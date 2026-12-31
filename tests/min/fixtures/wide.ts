@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // One change in every repository (loki-ts/src/wide, the Hub's /v1/wide and `loki wide`) over the stand-in company of tests/fixtures/wide/make_company.sh: 40 local
 // git repositories connected to a throwaway HOME. New file: tests/min/fixtures/workspace.ts drives three repositories and another command; nothing drove many.
 // Run with that HOME set: bun wide.ts <repo root> <company folder>. Prints PASS: / FAIL: lines for tests/min/wide.sh.

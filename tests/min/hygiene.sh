@@ -120,7 +120,7 @@ paths_out="$(python3 -I - <<'PY'
 import os, re, subprocess
 ROOTS = ["tests", "scripts", "docs", "skills", "loki-ts", "benchmarks", "eval", "examples", "demo", "references", "autonomy",
          "providers", "tools", "wiki", "packages", "dashboard", "deploy", "vscode-extension"]
-ALLOW = [r"^deploy/loki-", r"^docs/(comments|prd\.md|api\.html|AGENTS\.md)$", r"^\.github/", r"^wiki/My-Page\.md$",
+ALLOW = [r"^deploy/loki-", r"^deploy/pipeline$", r"^docs/(comments|prd\.md|api\.html|AGENTS\.md)$", r"^\.github/", r"^wiki/My-Page\.md$",
          r"^dashboard/(terminal|static/?)$", r"^scripts/CI$", r"^loki-ts/runner$", r"^loki-ts/dist(/.*)?$", r"^packages/control-plane/ui/dist(/.*)?$",  # built at publish time, not tracked
          r"^tests/(a\.py|Quick|monitoring|unit/?|load\.js)$", r"^autonomy/hooks/$"]
 TEST_REPO = re.compile(r"^tests/(test[-_][^/]*|run-[^/]*|check-[^/]*|(moat|managed|managed_memory|real-run|workspace|commands|fixtures|cli|council|memory|e2e|plugins|dashboard)(/.*)?)$")
@@ -611,13 +611,15 @@ const ALLOW = {
   [CP + "routes/verify.ts"]: "the reader of the receipt file",
   [CP + "routes/metrics.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
   [CP + "routes/cost_ledger.ts"]: "reads a receipt file in a repository folder with outcomeOf, no row at hand",
+  [CP + "routes/start.ts"]: "compares a signed composite with the approval it answers, not a stored run",
+  [CP + "routes/decisions.ts"]: "verifies the receipt file again itself before a decision that rests on it",
   [E + "proof.ts"]: "the one receipt reader of the command line (sealedRead)",
   [E + "issues_run.ts"]: "reads a receipt comment or file with readVerdict to carry its open findings on",
   [E + "issues_combine.ts"]: "judges a combined receipt it is about to write, not a stored run",
   [E + "verify_pr.ts"]: "the pull request check makes its own result, not a stored run",
   [E + "memory.ts"]: "a memory unit, not a run",
 };
-const PINNED = 9, seen = new Set(), bad = [];
+const PINNED = 11, seen = new Set(), bad = [];
 for (const [dir, g] of [["packages/control-plane/src/server", "**/*.ts"], ["packages/control-plane/ui/src", "**/*.{ts,tsx}"], ["loki-ts/src/mcp", "**/*.ts"], ["loki-ts/src/commands", "**/*.ts"]]) for (const p of new Bun.Glob(g).scanSync(dir)) {
   const f = `${dir}/${p}`, s = await Bun.file(f).text();
   if (!/effectiveVerdict\(/.test(s) && !/^\s*(?:import|export)\b[^;]*?\b(?:readVerdict|outcomeOf)\b[^;]*?\bfrom\b/m.test(s) && !/verdict["\x27]?\]?\s*===?\s*["\x27]VERIFIED["\x27]/.test(s)) continue;
@@ -655,5 +657,31 @@ PY
 oneway="$(cd "$ROOT/loki-ts/src" && { grep -nE '\b(writeFileSync|appendFileSync|atomicWriteText|renameSync|rmSync|mkdirSync)\b' metrics/improve_causes.ts measures/stages.ts
     grep -nE 'improve_causes|improve_data|readMarks|labels\.jsonl' engine10/closure.ts engine10/label_v2.ts engine10/hold_labels.ts engine10/proof_rerun.ts util/label_gate.ts engine10/stages/*.ts; } 2>&1)"
 [ -z "$oneway" ] && ok "the report writes nothing and nothing that decides a label reads it or a mark" || bad "one way: $oneway"
+
+# No driver reaches the person's home folder, also when run by hand: each imports fixtures/home-guard.ts before anything else. The sample repositories and
+# loop/tool-server.ts (copied alone into a repository) are not drivers.
+unguarded="$(python3 -I - "$ROOT/tests/min/fixtures" <<'PY'
+import os, sys
+base, out = sys.argv[1], []
+for at, dirs, names in os.walk(base):
+    dirs[:] = [d for d in dirs if d != "node_modules"]
+    for n in names:
+        p = os.path.join(at, n); rel = os.path.relpath(p, base)
+        if not n.endswith((".ts", ".js", ".mjs", ".cjs")) or rel.startswith(("context/", "e2e/repo/", "fn-steps-smoke/")) or rel in ("loop/tool-server.ts", "home-guard.ts"): continue
+        line = next((l for l in open(p, encoding="utf-8") if not l.startswith(("#!", "// @ts-"))), "")
+        if line.strip() != 'import "%shome-guard.ts";' % ("../" * rel.count(os.sep) or "./"): out.append(rel)
+print(" ".join(sorted(out)))
+PY
+)"
+[ -z "$unguarded" ] && ok "every fixture driver imports the home guard first" || bad "drivers without the home guard: $unguarded"
+# Planted: a stand-in for the person's home, never the real one.
+mkdir -p "$T/standin" "$T/holes-guard"
+planted="$(HOME="$T/standin" LOKI_TEST_PERSON_HOME="$T/standin" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/control-holes.ts" "$ROOT" "$T/holes-guard" 2>&1)"; planted_rc=$?
+[ "$planted_rc" = 64 ] && [ ! -e "$T/standin/.loki" ] && [ -z "$(ls -A "$T/holes-guard")" ] && ok "a driver started with the person's home refuses and writes nothing" || bad "planted person home: rc=$planted_rc $(printf '%s' "$planted" | head -2)"
+left="$(LOKI_LEG=one bash -c '. "$1/tests/min/lib.sh" >/dev/null 2>&1; printf "%s" "${LOKI_LEG-gone}"' _ "$ROOT" 2>/dev/null)"
+[ "$left" = gone ] && ok "a suite never runs only some legs because LOKI_LEG was left set" || bad "LOKI_LEG reaches a suite: $left"
+has "the refusal says why" "$planted" "test driver refused: HOME is the person's own home folder"
+found="$(bun --no-env-file --config=/dev/null -e 'console.log((await import(process.argv[1])).accountHome())' "$ROOT/tests/min/fixtures/home-guard.ts" 2>&1)"
+[ "$found" = "$(eval "printf %s ~$(id -un)")" ] && [ "$found" != "$HOME" ] && ok "the guard reads the account's home, not HOME" || bad "account home under a throwaway HOME: $found"
 
 finish

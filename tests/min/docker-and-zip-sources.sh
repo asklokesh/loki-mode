@@ -47,11 +47,11 @@
 #  21. configmap.yaml: drop CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: the ConfigMap switches leg fails.
 #  22. autonomy/loki: clear the required-egress verdict when LOKI_AIRGAP=true: the doctor exit-code leg fails.
 #  23. autonomy/loki: drop network_policy_enforcement from not_audited: the could-not-check leg fails.
-#  24. values-enterprise.yaml: swap the backup for shutil.copyfile: the backup leg fails.
+#  24. values-enterprise.yaml: swap the backup for a copy of control.db: the backup leg fails.
 #  25. configmap.yaml: read config.airgap as truthy again: the old-typed values leg fails.
 #  26. _helpers.tpl: refuse only the control token key in env lists: 20 route-and-name legs fail.
-#  27. docker-compose.enterprise.yml: backup copy to /tmp again: the compose backup-location leg fails.
-#  28. values-enterprise.yaml: writableDirSizeLimit "": the backup-location and sizeLimit legs fail.
+#  27. docker-compose.enterprise.yml: DIR=/tmp for the backup: the backup leg fails.
+#  28. values-enterprise.yaml: restore by mv onto control.db: the restore leg fails.
 #  29. _helpers.tpl: skip the LoadBalancer refusal: its refuse-and-allow leg fails.
 #  30. _helpers.tpl: skip the store-on-an-emptyDir refusal: its leg fails.
 #  31. deployment-controlplane.yaml: hard-code automountServiceAccountToken: true: the no-API-token leg fails.
@@ -290,7 +290,8 @@ tenant = dict(inventory_sha256=digest, users=100, organisations=24, repositories
               readiness_scope=dict(schema="loki.enterprise-readiness/1", scope="offline_simulation", inventory_sha256=digest,
                                    own_org_reads=24, own_org_empty=24, foreign_org_refusals=24,
                                    ungranted_operator_company_status=404, granted_operator_company_status=200, observed_rows=0),
-              checks=dict(identity=112, list=112, detail=112, permission=224, isolated=172, revoked=13))
+              checks=dict(identity=112, list=112, detail=112, permission=224, isolated=172, revoked=13),
+              access_controls=dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400]))
 app = dict(inventory_sha256=digest, host="github.enterprise.test", installations=24, repositories=300,
            initial_setup_prs=132, after_refresh_setup_prs=133,
            runtime=dict(before=app_pin, check=app_pin, first=app_pin, restart=app_pin, after=app_pin, tools=app_tools))
@@ -313,7 +314,7 @@ postgres_fixture = dict(rc=0,fail_count=0,interrupted=False,complete=True,childr
 register_cases = {
     "RUNNER_MATRIX": ["roster", "finished", "unsupported_go", "unsupported_maven", "unsupported_gradle", "unsupported_dotnet"] +
         [f"{tool}_{case}" for tool in ["bun", "jest", "pytest", "vitest"]
-         for case in ["blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"]],
+         for case in ["blocked", "empty", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"]],
     "MERGE_WITHDRAWAL": ["j20", "reviews", "permission", "head", "target", "lost_reply"],
     "QUEUE_ADVICE": ["retired_revision"],
     "PAIRED_GOAL_PATH": ["worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope", "primary_review", "signed_recovery"],
@@ -382,7 +383,7 @@ def gate_log(handoff=hand, roster=suites):
     ])
 
 baseline = dict(source=True, roster=True, statuses=True, negative_control=True, inventory=True, bundle_and_runtime=True, app_runtime=True,
-                control_decisions=True, goal_path=True, ship_program=True, single_rehearsal=True, paired_rehearsal=False, hub_postgres=True,
+                control_decisions=True, goal_path=True, ship_program=True, single_rehearsal=True, paired_rehearsal=False, dependency_rehearsal=False, hub_postgres=True,
                 group=False, cancellation=False, delivery=False, writer=True, mandatory_coverage=True, candidate_bound=False)
 baseline.update({label.lower(): True for label in register_cases})
 
@@ -409,11 +410,12 @@ log = gate_log()
 save("handoff.json", json.dumps(hand))
 save("release-gates.log", log)
 run("matching untrusted manifests lack candidate provenance", blocked="candidate_bound")
-for count in (1,2):
-    paired_line = 'ENTERPRISE_PAIRED_REHEARSAL ' + json.dumps(dict(rc=0,fail_count=0,interrupted=False,
-        schema="loki.fixture.paired-rehearsal/1",scope="offline_fixture",evidence_sha256="a"*64))
-    save("release-gates.log", log + ("\n" + paired_line)*count)
-    run("a paired marker needs its signed evidence exactly once",blocked="paired_rehearsal")
+for name in ("paired", "dependency"):
+    for count in (1,2):
+        line = f'ENTERPRISE_{name.upper()}_REHEARSAL ' + json.dumps(dict(rc=0,fail_count=0,interrupted=False,
+            schema=f"loki.fixture.{name}-rehearsal/1",scope="offline_fixture",evidence_sha256="a"*64))
+        save("release-gates.log", log + ("\n" + line)*count)
+        run(f"a {name} marker needs its signed evidence exactly once",blocked=f"{name}_rehearsal")
 save("release-gates.log", log)
 for label, nominal, changes in (
         ("SINGLE_REHEARSAL",single_fixture,({"scope":"customer_qualified"},{"stages":single_fixture["stages"][:1]},
@@ -482,6 +484,9 @@ for change in [dict(inventory_sha256="0"*64), dict(own_org_reads=23), dict(forei
     altered = dict(tenant, readiness_scope=dict(tenant["readiness_scope"], **change))
     save("release-gates.log", log.replace(json.dumps(tenant), json.dumps(altered)))
     run("permission-scoped readiness readback inconsistent", blocked="inventory", inventory=False)
+for controls in (None, dict(tenant["access_controls"], same_person_foreign_refused=11), dict(tenant["access_controls"], role_review=[200]*6)):
+    save("release-gates.log", log.replace(json.dumps(tenant), json.dumps(dict(tenant, access_controls=controls))))
+    run("foreign or role access was not refused", blocked="inventory", inventory=False)
 for label, decision_status in decision_fixtures.items():
     name = label.lower()
     marker = "ENTERPRISE_" + label + " " + json.dumps(decision_status)
@@ -953,6 +958,235 @@ def check_paired_intake():
         reject(why,assessor.paired_intake_proof,db,req)
 check_paired_intake()
 
+# Independent dependency evidence: freshly keyed, minimal and self-consistent. One accepted case, then one change at a time.
+def check_dependency_evidence():
+    import base64, copy, datetime, sqlite3
+    sha, encoded = assessor.sha, assessor.encoded
+    signer = r"""
+const c=require("node:crypto"), q=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const hash=s=>c.createHash("sha256").update(s), b64=s=>Buffer.from(s).toString("base64url");
+const sorted=v=>Array.isArray(v)?"["+v.map(sorted).join(",")+"]":v&&typeof v==="object"?
+  "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+sorted(v[k])).join(",")+"}":JSON.stringify(v??null);
+if(q.mode==="keys") console.log(JSON.stringify(q.names.map(()=>{const k=c.generateKeyPairSync("ed25519");
+  return {pem:k.privateKey.export({type:"pkcs8",format:"pem"}),pub:Buffer.from(k.publicKey.export({format:"jwk"}).x,"base64url").toString("hex")};})));
+else { const key=c.createPrivateKey(q.pem), x=c.createPublicKey(key).export({format:"jwk"}).x;
+  const kid=hash(JSON.stringify({crv:"Ed25519",kty:"OKP",x})).digest("base64url"), sig=m=>c.sign(null,Buffer.from(m),key);
+  if(q.mode==="raw") console.log(JSON.stringify(sig(q.value).toString("hex")));
+  else if(q.mode==="record") console.log(JSON.stringify({...q.value,signature:{alg:"EdDSA",kid,sig:sig(sorted(q.value)).toString("base64url")}}));
+  else { const id=hash(sorted(q.value)).digest("hex");
+    const head=b64(JSON.stringify({alg:"EdDSA",typ:"JWT",kid}))+"."+b64(JSON.stringify({run_id:q.value.run_id,job_id:q.value.run_id,receipt_sha256:id,iat:1}));
+    console.log(JSON.stringify({...q.value,composite_sha256:id,verification:{kid,jwt:head+"."+sig(head).toString("base64url")}})); } }
+"""
+    def node(**q):
+        return json.loads(subprocess.check_output(["node", "-e", signer], input=json.dumps(q).encode(), timeout=15))
+    names = ("writer", "observer", "reader", "rogue")
+    keys = dict(zip(names, node(mode="keys", names=names)))
+    zero = datetime.datetime(2026, 12, 30, 12, tzinfo=datetime.timezone.utc)
+    def at(seconds):
+        return (zero + datetime.timedelta(seconds=seconds)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    org, project, repo, peer, who = "acme", "orders", "acme/api", "acme/fulfillment", "separate-reader"
+    host, item, program = single_fixture["host"], single_fixture["item_id"], single_fixture["program"]
+    head, base = single_fixture["head"], single_fixture["base"]
+    assignment, protected = single_fixture["assignment_sha256"], single_fixture["protected_sha256"]
+    installation, boundary = single_fixture["installation_sha256"], single_fixture["boundary_sha256"]
+    invocation = "cb3db205-878f-4a80-a797-cce1752b106a"
+    goal = sha(b"Restore successful order dispatch.")
+
+    def build(recovery_start=64, window_key="observer", verdict="VERIFIED"):
+        observer = dict(public_key=keys[window_key]["pub"], max_age_s=120, min_samples=2, target="orders", environment="staging")
+        enrolled = dict(schema="loki.receiver-enrollment/1", org=org, project=project, host=host, repo=repo, requester="ada",
+            scope_action=2, reader=who, reader_scope_action=4, receiver=peer, observer_sha256=sha(encoded(dict(observer,
+            public_key=keys["observer"]["pub"]))), head="c"*40, base_ref="refs/heads/main", installation_sha256="d"*64,
+            public_key=keys["reader"]["pub"])
+        enrollment = encoded(enrolled).decode()
+        pin = sha(enrollment.encode())
+        receiver = sha(encoded(["loki.goal.receiver/1", host, peer, "refs/heads/main", "c"*40]))
+        agreement = dict(goal_sha256=goal, request_ref="req-"+invocation, owner="ada", metric="order_errors", baseline=1,
+                         direction="decrease", target=0, window_seconds=1)
+        expectation = sha(encoded(dict(agreement, observer=observer)))
+        intake = sha(encoded(["loki.goal.attested-dependency/1", pin, [[repo, 0], [peer, 0]], None, []]))
+        asked = encoded(dict(brief="Restore successful order dispatch.", via="start", by="ada", local_goal=dict(project=project,
+            agreement=agreement, invocation=invocation, checkout_binding_sha256="7"*64, dependency_sha256=intake))).decode()
+        composite = node(mode="composite", pem=keys["writer"]["pem"], value=dict(schema="loki.v10.program-composite/1",
+            run_id="prog-"+program, verdict=verdict, goal_sha256=goal, expectation_sha256=expectation))
+        composite_text = encoded(composite).decode()
+        output = dict(assignment_sha256=assignment, integrated_head=head, composite_sha256=sha(composite_text.encode()))
+        result = encoded(output).decode()
+        terminal = sha(result.encode())
+        pins = dict(enrollment_sha256=pin, receiver_sha256=receiver, installation_sha256="d"*64, reader_scope_action=4)
+        request = dict(pins, schema="loki.receiver-request/1", item=item, program=program, assignment_sha256=assignment,
+            integrated_head=head, result_sha256=terminal, composite_sha256=composite["composite_sha256"], finished_at=at(20))
+        whole = {k: v for k, v in request.items() if k != "schema"}
+        def proof(start, body=whole, phase="joint", life=240, key="reader"):
+            return encoded(node(mode="record", pem=keys[key]["pem"], value=dict(body, schema="loki.receiver-attestation/1",
+                phase=phase, passed=True, observed_at=at(start), expires_at=at(start+life)))).decode()
+        observations = [dict(stage="intake", report=proof(5, pins, "peer")), dict(stage="preview", report=proof(25))]
+        observations += [dict(stage="preview" if i < 4 else "staging", report=proof(31+2*i)) for i in range(8)]
+        stages, installations, approvals, lines = [], [], {}, []
+        def line(ident, kind, when, environment, data, by="owner", commit=None):
+            lines.append(node(mode="record", pem=keys["writer"]["pem"], value=dict(v=1, id=ident, kind=kind, at=at(when),
+                target="orders", environment=environment, commit=commit, by=by, data=data)))
+        for n, environment in enumerate(("preview", "staging")):
+            move, placed = single_fixture["stages"][n]["move"], f"ship-20261230T135000Z-00000{'ab'[n]}"
+            archive = b"fixture archive"
+            approvals[environment] = dict(target="orders", environment=environment, assignment_sha256=assignment,
+                scope_kind="single_repository", single_sha256="e"*64, composite_sha256=composite["composite_sha256"],
+                protected_sha256=protected, review_sha256=("f" if n else "a")*64)
+            stages.append(dict(environment=environment, move=move, head=head, archive_sha256=sha(archive)))
+            installations.append(dict(environment=environment, commit=head, deployment=placed, receipt_sha256=protected,
+                archive_sha256=sha(archive), archive_base64=base64.b64encode(archive).decode(),
+                receipt=dict(approvals[environment], rehearsed=True, program=program, move_id=move)))
+            line(placed, "deploy", 50+n, environment, {}, commit=head)
+            line(move, "program", 52+n, environment, dict(ok=True))
+        miss_id, repair_id, met_id = (f"ship-20261230T140000Z-00000{c}" for c in "cde")
+        def window(generation, start):
+            body = dict(schema="loki.outcome-window/1", boundary_sha256=boundary, generation=generation, started_at=at(start),
+                ended_at=at(start+1), observed_at=at(start+1), samples=2, value=2-generation, complete=True)
+            message = encoded(list(body.values())).decode()
+            return dict(message=message, report=dict(body, signature=node(mode="raw", pem=keys[window_key]["pem"], value=message)))
+        miss, recovery = window(1, 61), window(2, recovery_start)
+        def kept(ident, when, seen, state):
+            line(ident, "journey", when, "staging", dict(act="outcome_window", boundary_sha256=boundary, state=state,
+                expectation_sha256=expectation, sha256=sha(seen["message"].encode()), report=seen["report"]), by=None)
+        kept(miss_id, 62, miss, "missed")
+        line(repair_id, "journey", 63, "staging", dict(act="outcome_repair", boundary_sha256=boundary, miss=miss_id,
+            installation_sha256=installation, expectation_sha256=expectation))
+        kept(met_id, recovery_start+1, recovery, "met")
+        refusals = []
+        for i, label in enumerate(["missing_report", "wrong_head", "expired_report", "unrelated_receipt"]*2):
+            environment, when = "preview" if i < 4 else "staging", 30+2*i
+            seen = (None if label == "missing_report" else
+                    proof(when, dict(whole, integrated_head=base)) if label == "wrong_head" else
+                    proof(when, life=0.001) if label == "expired_report" else
+                    proof(when, dict(whole, result_sha256="9"*64)))
+            refusals.append(dict(label=label, stage=environment, attestation=seen, status=409,
+                request=dict(method="POST", path=f"/v1/programs/{program}/rehearse", body=approvals[environment]),
+                body=dict(code="writer_rehearsal_unavailable", error="Refresh the original assignment.")))
+        current = proof(70)
+        for label in ("revoked_grant", "stale_grant"):
+            for method, path, body in (("GET", f"/v1/programs/{program}/plan-delivery?target=orders&environment=staging&assignment={assignment}", None),
+                                       ("POST", f"/v1/programs/{program}/rehearse", approvals["staging"])):
+                refusals.append(dict(label=label, stage="staging", attestation=current, status=409,
+                    request=dict(method=method, path=path, **({} if body is None else dict(body=body))),
+                    body=dict(code="writer_rehearsal_unavailable", error="Refresh the original assignment.")))
+        def action(ident, kind, target, result="ok", actor="user:bea@acme", detail=None):
+            return dict(id=ident, ts=at(ident), actor=actor, org_id=org, kind=kind, target=target, result=result, detail=detail)
+        # A hold that takes a repository away (a first hold too) records the Hub's withdrawal, then the admin's row.
+        def held_to_less(ident, target):
+            return [action(ident, "member.scope", target, actor="service:authority", detail="consent withdrawn: held to less"),
+                    action(ident+1, "member.scope", target)]
+        members = [*held_to_less(1, "ada"), *held_to_less(3, who), *held_to_less(5, who), *held_to_less(7, who)]
+        def scope(user, subject):
+            return dict(org_id=org, user_id=user, scope="repository", subject=subject, set_by="user:bea@acme", set_at=at(0))
+        def shot(count, subject):
+            return dict(actions=members[:count], scopes=[scope("ada", repo), scope(who, subject)])
+        reserved = dict(id=item, org_id=org, repo=repo, kind="goal", state="queued", lease_epoch=0, request=asked, created_at=at(10))
+        tables = dict(actions=members + [action(9, "goal.start", item), action(10, "goal.output", item),
+                action(11, "queue.complete", item, "done"), action(12, "queue.finish_receipt", "1"*64, "2"*64)],
+            queue_items=[dict(reserved, state="done", attempts=0, lease_epoch=1, result=result, finished_at=at(20))],
+            queue_operation_keys=[dict(digest="3"*64, start_receipt=None)],
+            member_scopes=[scope("ada", repo), scope(who, peer)],
+            memberships=[dict(org_id=org, user_id="ada", role="operator"), dict(org_id=org, user_id=who, role="viewer")],
+            project_repos=[dict(org_id=org, project_id=project, repo=r) for r in (repo, peer)])
+        marker = dict(single_fixture, schema="loki.fixture.dependency-rehearsal/1", request_ref="req-"+invocation,
+            stages=stages, expectation_sha256=expectation, terminal_result_sha256=terminal,
+            missed_sha256=sha(miss["message"].encode()), recovered_sha256=sha(recovery["message"].encode()))
+        subject = {k: v for k, v in marker.items() if k not in
+                   ("schema", "rc", "fail_count", "interrupted", "recovery", "history_reopened", "scope_withdrawn")}
+        data = dict(subject, schema="loki.fixture.dependency-evidence/1", writer_public_key=keys["writer"]["pub"],
+            observer_public_key=observer["public_key"], reader_enrollment=enrollment, reader_enrollment_sha256=pin,
+            reader_request=request, reservation=dict(grants=shot(4, peer), item=reserved),
+            grants=dict(before=shot(4, peer), withdrawn=shot(6, repo), restored=shot(8, peer)),
+            observations=observations, refusals=refusals, installations=installations,
+            boundary=dict(boundary_sha256=boundary, installation_sha256=installation, expectation_sha256=expectation, deployed_at=at(60)),
+            miss=miss, correction=dict(miss=miss_id, repair=dict(by="owner", record=repair_id, reported_at=at(63)),
+            served_amount_file="302\n"), recovery=recovery,
+            restart=dict(dispatches=1, finish_calls=1, readback=dict(request={}, status=200,
+                body=dict(state="committed", result_sha256=terminal, output=output))),
+            result_text=result, composite_text=composite_text,
+            journal="".join(encoded(entry).decode()+"\n" for entry in lines),
+            receipt=installations[1]["receipt"], recorded_at=at(200))
+        return marker, copy.deepcopy(data), copy.deepcopy(tables)
+
+    def assess(case, marker, data, tables):
+        folder = root.resolve() / "dependency-controls" / case
+        folder.mkdir(parents=True)
+        store = folder / "dependency-reader.json.sqlite"
+        db = sqlite3.connect(store)
+        for table, rows in tables.items():
+            db.execute(f"create table {table} ({','.join(rows[0])})")
+            db.executemany(f"insert into {table} values ({','.join('?'*len(rows[0]))})", [list(r.values()) for r in rows])
+        db.commit()
+        db.close()
+        raw = encoded(dict(data, store_sha256=sha(store.read_bytes()))) + b"\n"
+        (folder / "dependency-reader.json").write_bytes(raw)
+        for path in (store, folder / "dependency-reader.json"):
+            path.chmod(0o600)
+        return assessor.dependency_rehearsal_report(dict(marker, evidence_sha256=sha(raw)), folder)
+
+    nominal = build()
+    accepted = assess("accepted", *copy.deepcopy(nominal))
+    assert accepted and accepted["refusals"] == 12, accepted
+
+    def refused(case, change, built=None):
+        marker, data, tables = copy.deepcopy(built or nominal)
+        change(marker, data, tables)
+        assert assess(case, marker, data, tables) is None, "accepted false dependency evidence: " + case
+    def same(marker, data, tables):
+        pass
+    def lines_without(match):
+        def change(marker, data, tables):
+            kept = [l for l in data["journal"].splitlines() if not match(json.loads(l))]
+            assert len(kept) < len(data["journal"].splitlines())
+            data["journal"] = "".join(l+"\n" for l in kept)
+        return change
+    def both(field, value):
+        def change(marker, data, tables):
+            marker[field] = data[field] = value
+            if field in data["boundary"]:
+                data["boundary"][field] = value
+        return change
+    refused("swapped-keys", lambda m, d, t: d.update(writer_public_key=d["observer_public_key"],
+                                                     observer_public_key=d["writer_public_key"]))
+    def observer_signed(marker, data, tables):
+        body = json.loads(data["observations"][2]["report"])
+        del body["signature"]
+        data["observations"][2]["report"] = encoded(node(mode="record", pem=keys["observer"]["pem"], value=body)).decode()
+    refused("observer-signed-report", observer_signed)
+    refused("unenrolled-observer", same, build(window_key="rogue"))
+    refused("unproven-composite", same, build(verdict="NOT PROVEN"))
+    refused("sql-disagrees", lambda m, d, t: t["queue_items"][0].update(result=t["queue_items"][0]["result"] + " "))
+    refused("removed-refusal", lambda m, d, t: d["refusals"].pop(3))
+    refused("valid-attestation", lambda m, d, t: d["refusals"][1].update(attestation=d["observations"][2]["report"]))
+    refused("foreign-approval", lambda m, d, t: d["refusals"][0]["request"].update(body=dict(d["refusals"][0]["request"]["body"],
+                                                                                           review_sha256="8"*64)))
+    def original_grant(marker, data, tables):
+        data["grants"]["restored"] = dict(data["grants"]["before"], actions=data["grants"]["withdrawn"]["actions"])
+        tables["actions"] = [r for r in tables["actions"] if r["id"] not in (7, 8)]
+    refused("restored-original-grant", original_grant)
+    def whole_organisation(marker, data, tables):
+        data["grants"]["withdrawn"]["scopes"] = data["grants"]["withdrawn"]["scopes"][:1]
+    refused("widened-not-withdrawn", whole_organisation)
+    def without_row(ident):
+        def change(marker, data, tables):
+            for shot_ in data["grants"].values():
+                shot_["actions"] = [r for r in shot_["actions"] if r["id"] != ident]
+            tables["actions"] = [r for r in tables["actions"] if r["id"] != ident]
+        return change
+    refused("missing-withdrawal-authority-row", without_row(5))
+    refused("missing-restore-authority-row", without_row(7))
+    refused("second-finish-receipt", lambda m, d, t: t["actions"].append(dict(t["actions"][-1], id=13, target="4"*64)))
+    refused("second-start", lambda m, d, t: t["actions"].append(dict(t["actions"][8], id=13)))
+    refused("unconfirmed-readback", lambda m, d, t: d["restart"]["readback"]["body"].update(state="reconcile"))
+    refused("window-before-repair", same, build(recovery_start=62))
+    refused("missing-deploy-line", lines_without(lambda l: l["kind"] == "deploy" and l["environment"] == "preview"))
+    refused("missing-program-line", lines_without(lambda l: l["kind"] == "program" and l["environment"] == "preview"))
+    refused("missing-repair-line", lines_without(lambda l: l["data"].get("act") == "outcome_repair"))
+    refused("same-false-head", both("head", "5"*40))
+    refused("same-false-expectation", both("expectation_sha256", "5"*64))
+    refused("same-false-installation", both("installation_sha256", "5"*64))
+check_dependency_evidence()
+
 def standalone(number, commit):
     return dict(number=number, head=commit, verdict="VERIFIED",
                 decision=dict(version=1,outcome="verified",basis="independent_check",follow_up="check_delivery_policy",
@@ -972,7 +1206,7 @@ def combined_receipt(kind):
     for member in (roster if success else roster[:1]):
         number = member["number"]
         case = dict(check=1,example="a"*24,base="unknown" if kind == "base" else "fail",
-                    head="unknown" if kind == "rebuilt" else "pass" if success else "fail",merge="same_as_head")
+                    head="unknown" if kind == "rebuilt" else "fail" if kind == "held" else "pass",merge="same_as_head")
         record = dict(label_definition_version=1,pr=dict(host=link["host"],repo=link["repo"],number=number),
             base=base,head=head,merge=dict(head=head,target=base,state="same"),verdict=verdict,source="issue",blocked=False,
             issue_examples=dict(rows=[case],truncated=False),reasons=[] if success else [reasons[kind]],
@@ -1621,12 +1855,33 @@ def check_writer_rehearsal():
         rollback_order=order[::-1],composite_sha256="d"*64)
     composite_text = assessor.encoded(composite).decode()
     org, invocation, primary = "acme", request[4:], repos[0][1]
-    brief, work_id, trace, claim_pin = "Restore successful order dispatch.", "chg-a1b2", "1"*32, "f"*64
+    brief, work_id, trace = "Restore successful order dispatch.", "chg-a1b2", "1"*32
+    # The checkout the Hub bound at intake, at the lease and at both physical starts.
+    checkout, workspace_checkout, physical = "3"*64, "4"*64, "8"*64
+    intake_pin = h(["loki.goal.intake-checkout/1",org,primary,invocation,checkout,physical])
     request_text = assessor.encoded(dict(via="start",brief=brief,provider="claude",model="sonnet",
-        local_goal=dict(project="orders",agreement=requested,invocation=invocation,workspace_sha256=scope),by="ada")).decode()
+        local_goal=dict(project="orders",agreement=requested,invocation=invocation,checkout_binding_sha256=intake_pin,workspace_sha256=scope),by="ada")).decode()
     original = dict(org=org,repo=primary,project="orders",item=item,requester="ada",invocation=invocation,
         change="brief:"+assessor.sha((primary+"\n"+brief).encode())[:16],trace_id=trace,request_sha256=assessor.sha(request_text.encode()),
-        goal_sha256=goal,expectation_sha256=expectation,lease_epoch=1,worker_claim_sha256=claim_pin,workspace_sha256=scope)
+        goal_sha256=goal,expectation_sha256=expectation,lease_epoch=1)
+    def start_receipt(principal, body):
+        return dict(digest=assessor.sha(("hub-retry:"+h([None,"rq-ui-"+h([principal,invocation])])).encode()),
+                    start_receipt=assessor.encoded(body).decode())
+    operator_receipt = start_receipt([org,"ada"],dict(mode="queued",state="accepted",repo=primary,item_id=item,work_id=work_id))
+    worker_actor, lease_actor, dedupe_key = "service:first@acme", "worker:"+"9"*64, "local-goal:"+"a"*64
+    admission = h([original,operator_receipt["start_receipt"],dedupe_key,checkout,physical,"claude","sonnet"])
+    heartbeat = dict(id=10,actor=worker_actor,ts=at(2),
+        detail=assessor.encoded(dict(owner="first",stage="local goal claim",lease_epoch=1)).decode())
+    claim_pin = h(["local_goal_worker",admission,heartbeat,lease_actor,at(2)])
+    lease_key = h([lease_actor,h(["loki.local-goal/1","lease",primary,item])])
+    lease = dict(
+        issued=dict(id=9,ts=at(2),actor=worker_actor,org_id=org,kind="queue.lease_receipt",target=lease_key,result="leased",
+                    detail=assessor.encoded(dict(item_id=item,lease_epoch=1)).decode()),
+        stage=dict(heartbeat,org_id=org,kind="queue.stage",target=item,result="local goal claim"),
+        checkout=dict(digest=h(["loki.goal.lease.checkout/1",lease_key]),start_receipt=assessor.encoded(dict(
+            lease_receipt=lease_key,item_id=item,lease_epoch=1,checkout_sha256=checkout,checkout_identity_sha256=physical,
+            workspace_checkout_sha256=workspace_checkout,request_sha256=original["request_sha256"])).decode()))
+    original.update(worker_claim_sha256=claim_pin,workspace_sha256=scope)
     output = dict(assignment_sha256=h(original),watch_id="rq-20260101000006-abcdef13",claim_sha256=claim_pin,
                   plan_revision="a"*64,hub_plan_sha256="b"*64,integrated_head=heads[0],
                   composite_sha256=assessor.sha(composite_text.encode()),workspace_sha256=scope,heads_sha256=heads_pin)
@@ -1669,14 +1924,10 @@ def check_writer_rehearsal():
         approval_sha256=approval,members=approved))
     row["protected_sha256"] = assessor.sha(protected)
     assignment = row["assignment_sha256"]
-    checkout, workspace_checkout, first_watch = "3"*64, "4"*64, "rq-20260101000003-abcdef12"
-    def start_receipt(principal, body):
-        return dict(digest=assessor.sha(("hub-retry:"+h([None,"rq-ui-"+h([principal,invocation])])).encode()),
-                    start_receipt=assessor.encoded(body).decode())
+    first_watch = "rq-20260101000003-abcdef12"
     first = dict(assignment_sha256=assignment,request_ref=invocation,goal_sha256=goal,checkout_sha256=checkout,
         watch_id=first_watch,provider="claude",model="sonnet",workspace_checkout_sha256=workspace_checkout)
     decision = dict(request_ref=invocation,revision=output["plan_revision"],outcome_id=expectation,assignment_sha256=assignment)
-    worker_actor = "service:first@acme"
     def accepted(action, watch):
         return dict(accepted_action=action,watch_id=watch,assignment_sha256=assignment)
     def intake_action(i,second,actor,kind,result,detail):
@@ -1684,14 +1935,14 @@ def check_writer_rehearsal():
             target="program-"+program if kind=="goal.plan" else item,result=result,detail=assessor.encoded(detail).decode())
     intake = dict(queue=dict(id=item,org_id=org,repo=primary,kind="goal",ref=original["change"],change_id=work_id,trace_id=trace,
         request=request_text,created_at=at(1),leased_at=at(2),finished_at=at(8),lease_owner="first",lease_epoch=1,
-        attempts=0,state="done",result=assessor.encoded(output).decode()),
-        operator_receipt=start_receipt([org,"ada"],dict(mode="queued",state="accepted",repo=primary,item_id=item,work_id=work_id)),
+        attempts=0,state="done",result=assessor.encoded(output).decode(),lease_actor=lease_actor,dedupe_key=dedupe_key),
+        operator_receipt=operator_receipt,lease=lease,
         owner_receipt=start_receipt(["owner"],dict(mode="local",state="accepted",goal_assignment=original,goal_expectation=agreed,
             goal_request=dict(request_ref=invocation,owner="owner",goal_sha256=goal,checkout_sha256=checkout,
                 assignment=dict(owner="ada",request_ref=request,expectation_sha256=expectation,assignment_sha256=assignment,workspace_sha256=scope)))),
         actions=[
             intake_action(11,2,worker_actor,"goal.worker_claim","bound",dict(scope="local_goal_worker",**original,
-                admission_sha256="5"*64,worker="first",checkout_sha256=checkout,provider="claude",model="sonnet",scope_revision=2)),
+                admission_sha256=admission,worker="first",checkout_sha256=checkout,provider="claude",model="sonnet",scope_revision=2)),
             intake_action(12,3,"owner","goal.start","ok",first),
             intake_action(13,3,worker_actor,"goal.drive","ok",accepted(12,first_watch)),
             intake_action(14,4,"owner","goal.plan","ok",dict(decision=decision,operator="ada",checkout_sha256=checkout,item=item,goal_sha256=goal)),
@@ -1897,7 +2148,8 @@ def check_writer_rehearsal():
         **{k:recovered_report[k] for k in ("generation","samples","value","started_at","ended_at","observed_at")},
         boundary_sha256=boundary,prior_misses=1,**observed["recovery"],
         incident=dict(state="target_restored",miss=ship(7),miss_sha256=observed["miss"]["sha256"],opened_at=at(25),
-                      restored_by=ship(9),repair=observed["repair"]))
+                      restored_by=ship(9),repair=observed["repair"],
+                      effect=dict(state="applied",hold=ship(10),action_sha256=action,record=ship(11),observed_at=at(26))))
     sidecar["learning"] = dict(writer_evidence=dict(repo=main,item_id=item,result_sha256=terminal_result),
         receipt=dict(target="orders",environment="staging",assignment_sha256=row["assignment_sha256"],workspace_sha256=scope,
                      heads_sha256=heads_pin,composite_sha256=row["composite_sha256"],protected_sha256=release,
@@ -1905,6 +2157,23 @@ def check_writer_rehearsal():
         protected_members=approved,steps=[dict(service=c["repository"].split("/",1)[1],commit=c["commit"]) for c in cohort],
         observation=dict({k:site[k] for k in ("goal_sha256","expectation_sha256","release_sha256","installation_sha256","deployed_at")},
                          observation="met",next_generation=3,request_history=dict(state="confirmed"),observer_sha256=observed["observer_sha256"],boundary_sha256=boundary,measurement=measurement))
+    # The retained owner offer, the one armed correction and what was observed after it.
+    miss_sha, adjustment = observed["miss"]["sha256"], {k:subject[k] for k in ("subject_sha256","service_evidence_sha256","adjustment_sha256")}
+    description = "Correct the recorded order amount from 301 to 302"
+    enrollment = h(["loki.fixture.local-correction/1",program,"orders","staging",boundary,ship(7),miss_sha,reference,a])
+    key = h(["loki.local-correction/1",org,item,assignment,boundary,ship(7)])
+    review = h(["loki.local-correction-review/1",key,sidecar["learning"]["receipt"],miss_sha,enrollment,description,reference,adjustment])
+    offered = dict(review_sha256=review,move=move,miss=ship(7),miss_sha256=miss_sha,boundary_sha256=boundary,
+                   expectation_sha256=expectation,assignment_sha256=assignment,installation_sha256=installation,
+                   reference=reference,enrollment_sha256=enrollment,description=description,adjustment=adjustment)
+    armed = dict(review_sha256=review,repair=ship(8),hold=ship(10),action_sha256=action)
+    owner_sql["correction"] = dict(
+        reservation=dict(digest=key,start_receipt=assessor.encoded(offered).decode()),
+        arm=dict(digest=h(["loki.local-correction-arm/1",key]),start_receipt=assessor.encoded(armed).decode()),
+        actions=[dict(id=140+i,ts=at(when),actor="owner",org_id=org,target=item,kind="goal.correction_"+kind,result=key,
+                      detail=assessor.encoded(detail).decode())
+                 for i,(kind,when,detail) in enumerate((("reserved",25,offered),("armed",26,armed),
+                     ("observed",26,dict(armed,record=ship(11),observed_at=at(26)))))])
     sidecar["journals"] = [dict(repo=r,lines="".join(assessor.encoded(l).decode()+"\n" for l in log[r])) for _,r in repos]
     row["observation"] = observed
     signatures = assessor.writer_rehearsal_signatures
@@ -1956,6 +2225,12 @@ def check_writer_rehearsal():
             response[0]["decision"]["order_sha256"] = b
         assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",
             {k:v for k,v in sidecar.items() if k != "owner_sql"})))
+        # Without the owner's correction record, or with another actor on it, the hold stays.
+        offer = owner_sql["correction"]
+        for correction in (None,dict(offer,actions=offer["actions"][:2]),
+                           dict(offer,actions=[*offer["actions"][:2],dict(offer["actions"][2],actor="worker")])):
+            assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",
+                dict(sidecar,owner_sql=dict(owner_sql,correction=correction)))))
         for damage in ("missing-start","different-operator-transport","other-request","worker-finish","late-settlement","changed-consent"):
             altered = json.loads(json.dumps(sidecar))
             history = altered["owner_sql"]["intake"]
@@ -3419,24 +3694,29 @@ rst = []
 for rel, text, stop in (("values-enterprise.yaml", ent, "--replicas=0"), ("docker-compose.enterprise.yml", co, "stop autonomi")):
     i = text.find("RESTORE")
     body = text[i:] if i >= 0 else ""
-    if not (body and stop in body and "control.db-wal" in body and "control.db-shm" in body and body.index(stop) < body.index("control.db-wal")):
+    swap = re.search(r"(?m)^#.*\b(mv|cp) \S.*control\.db", body)
+    if not (body and stop in body and "loki control restore" in text and "control restore" in body and not swap and body.index(stop) < body.rindex("control restore")):
         rst.append(rel)
-res("both enterprise files document a restore that stops the server first and removes -wal and -shm", rst)
+base = open(os.path.join(root, "deploy/docker-compose/docker-compose.yml")).read()
+res("docker-compose.yml: keys handed to the Hub are on a named volume", need(base, [r"^      - hubhome:/home/loki/\.loki$", r"^  hubhome:$"]))
+res("both enterprise files document a restore that stops the server first and runs loki control restore", rst)
+res("values-enterprise.yaml: the restore pod carries the image pull secrets", need(ent, [r"^#     imagePullSecrets: \$PULL$"]))
 bound = []
 for rel in ("deploy/helm/README.md", "docs/air-gapped.md", "deploy/docker-compose/README.md", "wiki/Enterprise-Setup.md"):
     t = re.sub(r"\s+", " ", open(os.path.join(root, rel)).read())
     if "one Control Plane on a SQLite file" not in t or "control-plane-container.md" not in t:
         bound.append(rel)
 res("install docs say these profiles run one Control Plane on a file, and where several on a database are set up (4 files)", bound)
-# The backup copy lands on a disk the tool can read back: compose writes it to the projects volume (not the store
-# directory, not the tmpfs /tmp, which docker cp cannot copy and which counts against mem_limit) and streams it out;
-# the Helm profile writes to a disk-backed emptyDir /tmp with a sizeLimit.
-bk = [l for l in co.split("\n") if l.startswith("#") and ("python3 -c" in l or "control-backup" in l)]
-cobad = [] if any("/workspace/.loki/backups/control-backup.db" in l for l in bk) else ["no copy on the projects volume"]
-cobad += [l.strip()[:60] for l in bk if "/tmp/" in l or " cp " in l or "/workspace/.loki/control/control-backup" in l]
-res("docker-compose.enterprise.yml: the backup copy goes to the projects volume and is streamed out (not tmpfs, not docker cp)", cobad)
-res("values-enterprise.yaml: the backup writes to the disk-backed /tmp emptyDir with a size limit",
-    need(ent, [r"^  writableDirSizeLimit: \d+Gi$", r"python3 -c .* /tmp/control-backup\.db$", r"-- cat /tmp/control-backup\.db > "]))
+# Both files back up with the Hub's own command, so the copy carries the sha256 file that restore checks. Compose writes it
+# to the projects volume (the tmpfs /tmp counts against mem_limit); neither file copies the live database by hand.
+cobad = []
+for rel, text in (("values-enterprise.yaml", ent), ("docker-compose.enterprise.yml", co)):
+    if "loki control backup $DIR/$F" not in text or ".sha256" not in text or "sqlite3" in text:
+        cobad.append(rel)
+if "DIR=/workspace/.loki/backups" not in co:
+    cobad.append("compose: no copy on the projects volume")
+res("both enterprise files back up with loki control backup (compose onto the projects volume)", cobad)
+res("values-enterprise.yaml: the disk-backed /tmp emptyDir keeps its size limit", need(ent, [r"^  writableDirSizeLimit: \d+Gi$"]))
 # The dashboard loads nothing from another host (fonts, scripts, styles): an air-gapped browser would wait on it.
 # A link a person may click (href on a or Button) loads nothing; only <link href> does.
 ext = re.compile(r"""(?:src|<link\b[^>]*\bhref)\s*=\s*["'](?:https?:)?//|@import\s+(?:url\()?["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//""", re.I)
@@ -3450,34 +3730,6 @@ for f in files:
 res("Control Plane UI loads no font, script or style from another host (%d files)" % len(files), hits if len(files) > 3 else ["parse"])
 PY
 e3res < "$T/e3-static.res"
-
-# The documented backup takes a consistent copy of a live WAL database: run the exact one-liner from each file under a
-# concurrent writer, then check it calls SQLite's online backup API and that the copy passes integrity_check.
-python3 -I - "$ROOT" "$T" > "$T/e3-backup.res" 2>&1 <<'PY'
-import os, re, sqlite3, subprocess, sys
-root, tmp = sys.argv[1], sys.argv[2]
-def res(label, bad):
-    print(("OK " if not bad else "NO ") + label + ((" :: " + " ".join(bad)) if bad else ""))
-for rel in ("deploy/helm/autonomi/values-enterprise.yaml", "deploy/docker-compose/docker-compose.enterprise.yml"):
-    m = re.search(r"python3 -c '([^']+)'", open(os.path.join(root, rel)).read())
-    if not m:
-        res("%s: documented backup command found" % rel, ["missing"]); continue
-    code = m.group(1)
-    bad = [] if ".backup(" in code and not re.search(r"shutil|copyfile|open\(", code) else ["not the online backup API"]
-    db, out = os.path.join(tmp, "e3-live.db"), os.path.join(tmp, "e3-copy.db")
-    for f in (db, db + "-wal", db + "-shm", out):
-        if os.path.exists(f): os.remove(f)
-    c = sqlite3.connect(db); c.execute("pragma journal_mode=wal"); c.execute("create table t(i integer, pad text)"); c.commit(); c.close()
-    w = subprocess.Popen([sys.executable, "-I", "-c", "import sqlite3,sys\nc=sqlite3.connect(sys.argv[1],timeout=5)\nfor i in range(4000):\n c.execute('insert into t values(?,?)',(i,'x'*200)); c.commit()", db])
-    r = subprocess.run([sys.executable, "-I", "-c", code, db, out], capture_output=True, text=True, timeout=120)
-    w.wait()
-    if r.returncode != 0 or r.stdout.strip() != "ok":
-        bad.append("rc=%d out=%s" % (r.returncode, (r.stdout + r.stderr).strip()[:120]))
-    elif sqlite3.connect(out).execute("pragma integrity_check").fetchone()[0] != "ok":
-        bad.append("copy fails integrity_check")
-    res("%s: the documented backup uses SQLite's online backup API and copies a live WAL database consistently" % rel, bad)
-PY
-e3res < "$T/e3-backup.res"
 
 if command -v helm >/dev/null 2>&1; then
     E=(-f "$H/values-enterprise.yaml" --set secrets.existingSecret=loki-control)
@@ -3632,7 +3884,24 @@ ALLOW
     if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "persistence off and no audit volume with replicas=2 still refuses to render"; else bad "replicas=2 with persistence and the audit volume off rendered (rc=$rc)"; fi
     t="$(bash "$ROOT/deploy/helm/exercise.sh" --render 2>&1)"; rc=$?
     if [ "$rc" -eq 0 ] && [ "$(grep -c '^PASS  render: ' <<< "$t")" = 3 ]; then ok "chart: replicated Hub and PostgreSQL writer settings render"; else bad "exercise --render rc $rc: $(head -c 400 <<< "$t")"; fi
-    ha=("${E[@]}" -f "$H/values-enterprise-ha.yaml" --set controlplane.database.existingSecret=hub-db)
+    ha=("${E[@]}" -f "$H/values-enterprise-ha.yaml" --set controlplane.database.existingSecret=hub-db --set persistence.hubFiles.existingClaim=hub-files)
+    # A4-1: a named claim for received files is mounted on every Hub.
+    t="$(helm template rel "$H" "${ha[@]}" --show-only templates/deployment-controlplane.yaml 2>&1)"
+    if grep -q 'claimName: "hub-files"$' <<< "$t" && grep -q 'mountPath: /home/loki/.loki/control/seen$' <<< "$t"; then ok "chart: every Hub mounts the shared claim where received files are kept"; else bad "chart: the shared claim is not mounted on the Hubs"; fi
+    # A4-2: keys handed to the Hub are kept on a volume, with a database (the shared claim) and without (the SQLite claim).
+    if grep -A1 'name: LOKI_SECRET_HOME$' <<< "$t" | grep -q 'value: "/home/loki/.loki/control/seen/.secret-home"$' &&
+        helm template rel "$H" --show-only templates/deployment-controlplane.yaml 2>&1 | grep -A1 'name: LOKI_SECRET_HOME$' | grep -q 'value: "/home/loki/.loki/control/secret-home"$'; then
+        ok "chart: keys handed to the Hub are kept on its volume"
+    else
+        bad "chart: keys handed to the Hub are not on a volume"
+    fi
+    # A config.controlDb outside ~/.loki keeps the keys under the denied folder, served by the same claim.
+    t="$(helm template rel "$H" --set config.controlDb=/data/control.db --show-only templates/deployment-controlplane.yaml 2>&1)"
+    if grep -A1 'name: LOKI_SECRET_HOME$' <<< "$t" | grep -q 'value: "/home/loki/.loki/control/secret-home"$' && grep -q 'subPath: secret-home$' <<< "$t"; then
+        ok "chart: keys stay under the denied control folder with the database elsewhere"
+    else
+        bad "chart: keys left the denied control folder with config.controlDb=/data/control.db"
+    fi
     for setting in controlplane.replicas=1 controlplane.database.existingSecret=loki-control worker.enabled=true controlplane.tenancy=false \
         controlplane.probes.readiness.path=/live controlplane.probes.readiness.path=/health controlplane.probes.liveness.path=/ready \
         controlplane.probes.readiness.port=9191 controlplane.probes.liveness.port=other \
@@ -3689,7 +3958,7 @@ ALLOW
     else
         ok "worker identity pins require a separate worker-only release"
     fi
-    t="$(helm template rel "$H" --set controlplane.replicas=2 --set controlplane.database.existingSecret=hub-db --set worker.enabled=false 2>&1)"
+    t="$(helm template rel "$H" --set controlplane.replicas=2 --set controlplane.database.existingSecret=hub-db --set worker.enabled=false --set persistence.hubFiles.existingClaim=hub-files 2>&1)"
     [ "$(grep -c '^kind: PodDisruptionBudget$' <<< "$t")" = 1 ] && ok "multiple Hubs get a disruption budget without workers" || bad "missing or extra Hub budget"
     # Plant: drop (?i) or \s* from the config.controlDb test of autonomi.controlplane.preflight (the Hub trims the address and reads it in any case).
     r=""
@@ -3821,6 +4090,10 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     [ -n "$wt" ] && [ "$wt" = "$ct" ] && ok "default values: the worker and the Hub read the same token Secret" || bad "default values: token sources differ: $wt | $ct"
     pvc="$(doc "$T/d793.yaml" PersistentVolumeClaim rel-autonomi-control-db)"; dbdir="$(sed -n '/name: LOKI_CONTROL_DB$/{n;s/.*value: "\(.*\)\/[^/]*"$/\1/p;}' <<< "$c")"
     [ -n "$dbdir" ] && grep -q "mountPath: $dbdir$" <<< "$c" && grep -q 'helm.sh/resource-policy: keep' <<< "$pvc" && grep -q 'type: Recreate' <<< "$c" && ok "default values: the Hub's database is on a volume of its own that an upgrade and an uninstall keep" || bad "default values: the Hub's database ($dbdir) is not on a kept volume"
+    ns="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set createNamespace=true -n own 2>&1)"
+    grep -q 'helm.sh/resource-policy: keep' <<< "$(doc <(printf '%s' "$ns") Namespace own)" && ok "createNamespace: an uninstall leaves the namespace, so the kept claim survives" || bad "createNamespace: an uninstall deletes the namespace and the Hub's record with it"
+    helm template rel "$ROOT/deploy/helm/control-plane" --set controlToken.existingSecret=t > "$T/hub.yaml" 2>&1
+    grep -q 'helm.sh/resource-policy: keep' <<< "$(doc "$T/hub.yaml" PersistentVolumeClaim rel-loki-control-plane)" && ok "Hub chart: an uninstall keeps the Hub's record" || bad "Hub chart: an uninstall deletes the Hub's record"
     t="$(helm template rel "$H" --set worker.spec=acme/shop#1 2>&1)"; rc=$?
     [ "$rc" != 0 ] && grep -q 'Set worker.mode=job' <<< "$t" && ok "worker.spec without job mode is refused, naming the setting (0.1.0 ran it by default)" || bad "worker.spec in deployment mode rendered: rc $rc"
     jn() { helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=job "$@" | sed -n '/^kind: Job/,/^spec:/s/^  name: //p'; }

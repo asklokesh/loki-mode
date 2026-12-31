@@ -2900,6 +2900,8 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
             return None
         if content_length < 0 or content_length > (max_bytes or self.MAX_BODY_BYTES):
             self._send_json(413, {"error": "payload too large"})
+            if content_length > 0:
+                self._discard_body(min(content_length, self.MAX_BODY_BYTES))
             return None
 
         prev_timeout = self.connection.gettimeout()
@@ -2928,6 +2930,20 @@ class WebhookHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": "incomplete request body"})
             return None
         return body
+
+    def _discard_body(self, left):
+        """Read and drop what a refused sender is still writing: closing over unread bytes resets the connection, and the answer is lost."""
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)  # the answer is complete
+            self.connection.settimeout(BODY_READ_TIMEOUT_SECONDS)
+            while left > 0:
+                chunk = self.rfile.read1(min(left, 65536))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except (socket.timeout, TimeoutError, ConnectionError, OSError):
+            pass
 
     def _handle_job_submit(self):
         """POST /jobs -- authenticated remote submit of a spec.

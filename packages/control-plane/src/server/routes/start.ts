@@ -371,12 +371,13 @@ function retainedBytes(file: string, max: number) {
 
 // A worker signs the file digest. Delivery uses the canonical statement
 // inside those exact bytes. A requester's read must establish the same link.
-export function retainedCompositeDigest(checkout: string, program: string, expected: string) {
-  if (!/^[a-f0-9]{16}$/.test(program)) return;
+export function retainedCompositeDigest(checkout: string, program: string, expected: string): string | undefined {
+  if (!/^[a-f0-9]{16}$/.test(program)) return undefined;
   const file = retainedBytes(join(checkout, ".loki", "milestones", program + ".composite", "composite.json"), 8_000_000);
-  if (createHash("sha256").update(file).digest("hex") !== expected) return;
+  if (createHash("sha256").update(file).digest("hex") !== expected) return undefined;
   const value = (parseOnce(file.toString("utf8"), "goal statement") as Record<string, unknown>).composite_sha256;
   if (typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) return value;
+  return undefined;
 }
 
 // Match steps by alias. Dependency order in the seal can differ from approval

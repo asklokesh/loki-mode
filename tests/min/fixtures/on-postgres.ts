@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Preload (bun --preload) for the control-*.ts drivers: every store they open is a Postgres database instead of a SQLite file, so the routes' own legs
 // prove both stores. New file: a preload cannot be one of the drivers it runs before. LOKI_TEST_PG names the server (postgres://user@host:port); each
 // store path gets a database of its own there, named by the hash of the path, so two processes that open one path share one database.

@@ -4,15 +4,16 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, requestGoalCorrection, saveBlob, type GoalCorrectionEffect, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
-import { useAct, useStartWatch, useStops } from "../lib/data";
+import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, type LearningExample, getGoalRehearsal, rehearseGoal, recordGoalObservation, requestGoalCorrection, saveBlob, type GoalCorrectionEffect, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
+import { actionFailure, useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
-import { duration, finishedGoalOutcome, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
+import { duration, finishedGoalOutcome, goalWait, outcomeReading, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
 import { withWorkReturn } from "../lib/nav";
 import { href, useHash, useRoute, withQuery } from "../lib/router";
-import { LocalLearningLink, protectedLearningPin, receiverLearningPin } from "./Learning";
+import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLearningPin, SavedExamples } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
+import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
@@ -45,7 +46,7 @@ type OutcomeObservation = "pending" | "met" | "missed" | "stale" | "unavailable"
 type OutcomeEnvironment = "preview" | "staging" | "production";
 interface OutcomeReceipt { record: string; sha256: string; admitted_at: string; generation: number }
 interface OutcomePins { move: string; boundary_sha256: string; installation_sha256: string; composite_sha256: string; release_sha256: string }
-interface OutcomeRepair { record: string; reference: string; reported_at: string; by?: string }
+interface OutcomeRepair { record: string; reference: string; reported_at: string; by?: string; allowed_by?: string }
 interface OutcomeIncident {
   miss: string; miss_sha256: string; opened_at: string;
   state: "open" | "awaiting_observation" | "target_restored";
@@ -90,6 +91,7 @@ type WorkspaceChecks = { checked: false; held: string } | {
 export interface Goal {
   outcome_required?: GoalRow["outcome_required"];
   outcome_finish?: GoalRow["outcome_finish"];
+  saved_examples?: LearningExample[] | null;
   hub_request?: GoalPlan["hub_request"];
   assignment_work?: GoalAssignmentWork;
   request_unavailable?: boolean;
@@ -98,6 +100,9 @@ export interface Goal {
   fresh?: boolean;
   goal_sha256?: string;
   workspace_checks?: WorkspaceChecks;
+  /** read and checked beside the change, never written */ read_only_repos?: string[];
+  /** every declared member */ workspace_repos?: { repo: string; access: "change" | "read_only"; work?: "started" | "no_work_yet" }[];
+  /** a signed miss with no later passing window */ outcome_breach?: { miss: unknown; opened_at: string; environment: string };
   origin?: string | null;
   /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
   /** the folders the Hub knows for the repository a held goal asks about */ repo_folders?: { name: string; folders: string[] } | null;
@@ -320,7 +325,7 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
         ["Replacement deployed", timeOfOutcome(replacement.deployed_at)],
         ["Replacement combined change", <code className="lk-long">{replacement.composite_sha256}</code>],
         ...(replacement.repair ? [["Operator-reported repair", <><code className="lk-long">{replacement.repair.reference}</code>
-          {replacement.repair.by ? <> by {replacement.repair.by} (self-reported)</> : null}</>]] as [string, ReactNode][] : []),
+          {replacement.repair.by ? <> by {replacement.repair.by} (self-reported)</> : null}, allowed by {replacement.repair.allowed_by ?? "not recorded"}</>]] as [string, ReactNode][] : []),
         ...(replacement.first_window ? [["First replacement window", <><code className="lk-long">{replacement.first_window.record}</code>
           {" "}{replacement.first_window.state}, started {timeOfOutcome(replacement.first_window.started_at)}, accepted {timeOfOutcome(replacement.first_window.admitted_at)}</>],
           ["First replacement window SHA-256", <code className="lk-long">{replacement.first_window.sha256}</code>]] as [string, ReactNode][] : []),
@@ -362,7 +367,7 @@ function CustomerOutcome({ goal, current, now, refresh, assignmentOwner, canRevi
           : restored ? "The target recovered earlier. The latest window missed."
           : incident.repair ? "Operator repair reference recorded. Awaiting a qualifying independent window."
           : "Outcome incident open."}</p>
-        {incident.repair ? <p>Operator reference <code className="lk-long">{incident.repair.reference}</code>{incident.repair.by ? <> by {incident.repair.by} (self-reported)</> : null}, reported {timeOfOutcome(incident.repair.reported_at)}. The independent observation supplies measurement evidence.</p> : null}
+        {incident.repair ? <p>Operator reference <code className="lk-long">{incident.repair.reference}</code>{incident.repair.by ? <> by {incident.repair.by} (self-reported)</> : null}, allowed by {incident.repair.allowed_by ?? "not recorded"}, reported {timeOfOutcome(incident.repair.reported_at)}. The independent observation supplies measurement evidence.</p> : null}
         {!replacement && incidentCurrent && !restored && commandReady ? <details><summary className="lk-tap">Terminal commands for this installation</summary>
           {!incident.repair ? <p><code className="lk-long">{`${command(history)} --repair-ref REF --miss ${incident.miss} --by NAME`}</code></p> : null}
           <p><code className="lk-long">{`${command(history)} --report FILE`}</code></p>
@@ -568,7 +573,9 @@ export function nextOf(g: Goal): string {
   const wait = goalWait(g); if (wait) return wait.how;
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
   if (isStopped(g) && g.hub_request && (g.hub_consent === "recorded" || g.hub_consent === "approved"))
-    return "Choose Continue local goal to resume on this computer.";
+    // the button is offered only for a request and a saved record that can be read (Continue)
+    return validHubRequest(g.hub_request) && typeof g.resume_revision === "string" && outcomeDigest(g.resume_revision)
+      ? "Choose Continue local goal to resume on this computer." : "Refresh the goal to confirm its request, saved record and checkout.";
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
   if (g.state === "unknown") return "Open the Hub on that computer to follow it.";
   const stuck = liveParts(g).filter((p) => p.where?.waits).length; // a part on a runner that a person has to help, listed under Waiting on you
@@ -775,6 +782,7 @@ function WorkspaceRecord({ checks }: { checks: WorkspaceChecks }) {
   return <Sect title="Workspace checks" id="goal-workspace">
     <p className="lk-long"><b>{checks.name}</b> · Signed record checked · {checks.members.length} {checks.members.length === 1 ? "repository" : "repositories"}</p>
     {checks.held ? <Note tone="warn">Held. {checks.held}</Note> : null}
+    {checks.members.some((m) => m.base === m.head) ? <p className="lk-long">Unchanged: {checks.members.filter((m) => m.base === m.head).map((m) => m.id).join(", ")}</p> : null}
     {checks.observations.length ? group("Goal checks", goal) : <p className="lk-f2">No workspace test was recorded.</p>}
     {phased ? <>
       <p className="lk-f2">Loki tested these versions together on local copies. Open a step to see the exact commits.</p>
@@ -782,7 +790,7 @@ function WorkspaceRecord({ checks }: { checks: WorkspaceChecks }) {
       {group("Rollback", rollback, checks.steps)}
     </> : null}
     <details className="lk-long"><summary className="lk-tap">Commits by repository</summary>
-      {checks.members.map((m) => <div key={m.id}><b>{m.id}</b><p>Base <code>{m.base}</code></p>{m.expanded ? <p>Before contract removal <code>{m.expanded}</code></p> : null}<p>Final <code>{m.head}</code></p></div>)}
+      {checks.members.map((m) => <div key={m.id}><b>{m.id}</b><p>Base <code>{m.base}</code></p>{m.expanded ? <p>Before contract removal <code>{m.expanded}</code></p> : null}<p>{m.base === m.head ? "Unchanged" : "Final"} <code>{m.head}</code></p></div>)}
     </details>
   </Sect>;
 }
@@ -916,7 +924,9 @@ function Parts({ g }: { g: Goal }) {
 
 /** Every repository of a goal of several, with its parts and its pull request, and the order to merge them in. */
 function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
-  if (!severalRepos(g)) return null;
+  const readOnly = g.workspace_repos?.length ? <ul className="lk-long" aria-label="Repositories in this workspace">{g.workspace_repos.map((m) => <li key={m.repo}>{m.repo}: {m.access === "read_only" ? "Read only" : m.work === "no_work_yet" ? "Can change, no work yet" : m.work === "started" ? "Can change, work started" : "Can change"}</li>)}</ul>
+    : g.read_only_repos?.length ? <p className="lk-long">Read only: {g.read_only_repos.join(", ")}</p> : null;
+  if (!severalRepos(g)) return readOnly ? <Sect title="Repositories of this goal" id="goal-repos">{readOnly}</Sect> : null;
   type Row = NonNullable<Goal["repos"]>[number];
   const done = (r: Row): string => `${r.parts_done} of ${r.parts} part${s(r.parts)} done`;
   const pr = (r: Row): ReactNode => {
@@ -948,6 +958,7 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
       <DataTable label="Repositories of this goal" columns={columns} rows={g.repos!} rowId={(r) => r.name} wrap
         summary={(r) => ({ title: repoWords(g, r.name), facts: [turn(r), done(r)].filter(Boolean).join(" · "), right: pr(r) })} />
       {order.length > 1 ? <p>Planned merge order: {order.map((n) => repoWords(g, n)).join(", then ")}. Check the code host for the result of each merge.</p> : null}
+      {readOnly}
     </Sect>
   );
 }
@@ -977,7 +988,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   const takeFolder = async (name: string, dir: string): Promise<void> => {
     setBusy(true); setMsg(null);
     try { await post(g, "answer", { folder: { name, dir } }); setUsed(g.held ?? name); setMsg({ t: `Loki uses ${dir} for ${name} when the goal goes on. Continue the goal below.`, bad: false, on: "" }); onActed?.(); }
-    catch (e) { setMsg({ t: (e as Error).message, bad: true, on: "" }); } finally { setBusy(false); }
+    catch (e) { setMsg({ t: actionFailure(e), bad: true, on: "" }); } finally { setBusy(false); }
   };
   const stuck = liveParts(g).filter((p) => p.where?.waits);
   const onRunners = stuck.length ? (
@@ -1006,7 +1017,7 @@ function Waiting({ g, lead, onActed, onAnswered }: { g: Goal; lead: Lead } & Pic
   const send = async (body: { text: string } | { decide: true }): Promise<void> => {
     setBusy(true); setMsg(null);
     try { const { applies } = await post(g, "answer", { run_id: q.run_id, ...body }); setMsg({ t: `${"decide" in body ? "Loki will decide, and tells you what it chose." : "Your answer was sent."} ${applies ?? ""}`.trim(), bad: false, on: q.run_id }); onAnswered?.(g, q.run_id, "decide" in body ? "Let Loki decide" : body.text); onActed?.(); }
-    catch (e) { setMsg({ t: (e as Error).message, bad: true, on: q.run_id }); } finally { setBusy(false); }
+    catch (e) { setMsg({ t: actionFailure(e), bad: true, on: q.run_id }); } finally { setBusy(false); }
   };
   return (
     <Sect title="Waiting on you" id="goal-waiting">
@@ -1112,7 +1123,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   const n = steerLength(text), over = n > STEER_MAX;
   const act = async (f: () => Promise<string | null>): Promise<void> => {
     setBusy(true); setMsg(null);
-    try { const t = await f(); setMsg(t ? { t, bad: false } : null); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsking(false); }
+    try { const t = await f(); setMsg(t ? { t, bad: false } : null); } catch (e) { setMsg({ t: actionFailure(e), bad: true }); } finally { setBusy(false); setAsking(false); }
   };
   return (
     <Sect title="Step in" id="goal-step-in">
@@ -1381,7 +1392,7 @@ export function RehearsalRecoverySummary({ outcome, canAct = true }: { outcome: 
       : repair ? "Repair recorded. Independent recovery proof pending" : "Miss open. Repair reference pending"}</strong></p>
     <FactList items={[
       ["Miss opened", timeOfOutcome(opened)],
-      ...(repair ? [["Operator repair reference", <><code className="lk-long">{repair.reference}</code> reported {timeOfOutcome(repair.reported_at)}{repair.by ? <> by {repair.by}</> : null}</>]] as [string, ReactNode][] : []),
+      ...(repair ? [["Operator repair reference", <><code className="lk-long">{repair.reference}</code> reported {timeOfOutcome(repair.reported_at)}{repair.by ? <> by {repair.by}</> : null}, allowed by {repair.allowed_by ?? "not recorded"}</>]] as [string, ReactNode][] : []),
       ...(accepted ? [["First recovery accepted", timeOfOutcome(accepted)]] as [string, ReactNode][] : []),
     ]} />
     <p>{!canAct ? "Refresh the exact local rehearsal to confirm the current evidence before recording anything."
@@ -2094,7 +2105,7 @@ function AssignmentWork({ work, checkout, owner, onOpen }: { work: GoalAssignmen
   const a = work.agreement;
   const description = unmatchedReceipt ? ["Retained finish receipt unconfirmed", "Refresh the goal and review the original assignment before relying on this receipt."]
     : progress?.phase === "cancelled" && writerDigest(progress.review_sha256)
-    ? ["Expired plan closed", "The owner released this reservation. Any new work requires a fresh request and approval."]
+    ? ["Expired plan closed", "The owner released this reservation. To do this again, send a new request and approve it."]
     : progress ? progressStatus[progress.phase] : status;
   return <Sect title="Assigned work" id="goal-assignment">
     <p role="status"><strong>{description[0]}.</strong> {description[1]}</p>
@@ -2152,8 +2163,9 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
-  const assignedScope = assignmentOwner && outcomeCurrent ? rehearsalScope(g) : null;
-  const rehearsal = actionsCurrent && !going && !still ? assignedScope : null;
+  const ownedScope = assignmentOwner ? rehearsalScope(g) : null, assignedScope = outcomeCurrent ? ownedScope : null;
+  // Stays on the page while the goal is read again, so what was reviewed is kept; its actions wait on `current`.
+  const rehearsal = actionsCurrent && !going && !still ? ownedScope : null;
   const actionHold = outcomeCurrent ? null : "Confirming the latest goal and permissions";
   const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
   const [more, setMore] = useState(false);
@@ -2204,6 +2216,11 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         <Sect title="What to do now" id="goal-next">{next}</Sect>
         {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
+        {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}
+        {g.outcome_breach ? <p className="lk-long" data-testid="goal-open-miss">The {g.outcome_breach.environment} target was missed on {timeOfOutcome(g.outcome_breach.opened_at)}. This stays open until a later window passes.
+          {typeof g.outcome_breach.miss === "string" ? <> Original miss <code>{g.outcome_breach.miss}</code></> : null}</p> : null}
+        {assignmentOwner && g.ledger?.outcome?.observer?.environment === "production" ? <ProductionLearning key={`${g.repo} ${g.program_id}`} program={g.program_id} repo={g.repo} />
+          : g.saved_examples === null ? <p className="lk-f2">Saved examples could not be read.</p> : g.saved_examples?.length ? <Sect title="Saved examples" id="goal-examples"><SavedExamples rows={g.saved_examples} /></Sect> : null}
         {showRequest && g.hub_request ? <Sect title="Hub request" id="goal-hub-request">
           <FactList items={[
             ["Approval authority", "Machine owner"],
@@ -2590,7 +2607,7 @@ export async function reconcileGoalSettlement(row: SettlementReview, readOnly: b
     return !current() ? "cancelled" : matches(ack) ? "confirmed" : "unconfirmed";
   } catch { return current() ? "unconfirmed" : "cancelled"; }
 }
-function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview?: () => void }) {
+function RecoveryCard({ row, onReview, onClosed }: { row: GoalAssignmentRecovery; onReview?: () => void; onClosed?: (say: string) => void }) {
   const committed = row.phase === "committed" || row.phase === "settled", cancelled = row.phase === "cancelled";
   const hold = row.output_hold, assignment = row.assignment_sha256;
   const headline = hold ? "Trusted worker output is missing" : row.phase === "settled" ? "Owner recorded existing output" : committed ? "Worker result committed"
@@ -2601,7 +2618,7 @@ function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview
     <h2 id={headingId}>{headline}</h2>
     <p>{hold ? "The approved work may have changed the primary checkout. Keep the original assignment on hold. Inspect the retained references on the Hub computer and refresh assignments when authorized evidence is available. Do not continue, retry or settle this request."
       : committed ? "Review the retained worker result and any separate delivery or outcome evidence."
-      : cancelled ? "Review the original cancellation before deciding on any new work."
+      : cancelled ? "Review the original cancellation before you decide what to do next."
       : onReview && row.planning_close ? "The lease expired before build approval. The owner can review and release the reservation."
       : onReview ? "Review the retained references. The Hub checks signed local evidence when you submit."
       : row.phase === "unknown" ? "The Hub could not confirm worker activity or its effects. Check the original queue item before taking further action."
@@ -2630,6 +2647,7 @@ function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview
     </ReceiverScope>
       : !committed && !cancelled ? <OriginalQueueStatus key={JSON.stringify([row.item_id, row.repo, row.request_ref, row.operator, row.updated_at])} identity={row} /> : null}
     {onReview ? <Button kind="main" onClick={onReview}>{row.planning_close ? "Review expired plan" : "Review retained evidence"}</Button> : null}
+    {row.close_without_replay && onClosed ? <CloseWithoutReplay item={row.item_id} review={row.close_without_replay} onClosed={onClosed} /> : null}
   </section>;
 }
 function validOffer(o: GoalAssignmentOffer): boolean {
@@ -2723,7 +2741,8 @@ function AssignmentFinder({ lookup, busy, onRefresh }: { lookup?: string; busy?:
   </form>;
 }
 
-export function GoalAssignmentInboxView({ owner, data, loading, error, now, back, lookup, attempted, busy, onRefresh, onChoose, onSettle, settlementBlocked }: {
+export function GoalAssignmentInboxView({ owner, data, loading, error, now, back, lookup, attempted, busy, onRefresh, onChoose, onSettle, settlementBlocked, onClosed }: {
+  onClosed?: (say: string) => void;
   lookup?: string;
   owner: boolean; data?: GoalAssignmentInbox; loading?: boolean; error?: boolean; now: number; back: Back;
   attempted?: ReadonlyMap<string, OfferAttempt>; busy?: boolean; onRefresh?: () => void; onChoose?: (offer: GoalAssignmentOffer) => void;
@@ -2751,7 +2770,7 @@ export function GoalAssignmentInboxView({ owner, data, loading, error, now, back
       ? <ErrorNote what="The Hub could not confirm current worker assignments." action={<Button onClick={onRefresh}>Refresh assignments</Button>} />
       : <>
         {data?.enabled === true ? <p className="lk-f2">Accepting prepares a plan on the Hub computer. Building requires your approval of that plan and its outcome agreement.</p>
-          : <Note>New worker assignments are unavailable.</Note>}
+          : <Note>Workers cannot be assigned now.</Note>}
         <Button small onClick={onRefresh} busy={busy}>Refresh assignments</Button>
         {completed ? <Sect title="Worker finish recorded" id="goal-completed-assignment">
           <p>The Hub matched the worker’s retained result to this assignment. Review verification, delivery and any customer outcome separately.</p>
@@ -2769,7 +2788,7 @@ export function GoalAssignmentInboxView({ owner, data, loading, error, now, back
         {data?.recovery_unavailable ? <Note>Some recovery evidence is unavailable. Refresh assignments to try reading it again.</Note> : null}
         {raw.some(o => o?.receiver !== undefined && !validOffer(o)) ? <Note>A paired assignment could not confirm its read-only receiver. Refresh assignments before acting.</Note> : null}
         {data?.recovery_more || recoverable.length > 50 ? <Note>More assignments need review. Use the queue item ID to open an older record.</Note> : null}
-        {recoverable.slice(0, 50).map(o => <RecoveryCard key={o.item_id} row={o}
+        {recoverable.slice(0, 50).map(o => <RecoveryCard key={o.item_id} row={o} onClosed={onClosed}
           onReview={!busy && !settlementBlocked?.has(o.item_id) && onSettle && settlementReview(data, o) ? () => onSettle(o) : undefined} />)}
         {recovery.length !== recoverable.length ? <Note>Some retained records could not be matched. Refresh assignments or ask the Hub owner to check the original requests.</Note> : null}
         {offers.filter(o => counts.get(o.assignment_sha256) === 1).slice(0, 50).map(o => {
@@ -2812,6 +2831,7 @@ export function GoalAssignmentInboxView({ owner, data, loading, error, now, back
 }
 
 function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Back; lookup?: string }) {
+  const [closedSay, setClosedSay] = useState<string | null>(null);
   const [data, setData] = useState<GoalAssignmentInbox>(), [error, setError] = useState(false), [loading, setLoading] = useState(owner);
   const [choice, setChoice] = useState<GoalAssignmentOffer>(), [pending, setPending] = useState<ReadonlyMap<string, OfferAttempt>>(() => new Map());
   const [busy, setBusy] = useState(false), [message, setMessage] = useState<string>(), [now, setNow] = useState(Date.now);
@@ -2946,7 +2966,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
         setUnconfirmed(result === "confirmed" ? undefined : row);
         setSettlementNotice(row);
       }
-      setMessage(row.planning_close && result === "confirmed" ? "The reservation was closed. No build was approved or started. New work needs a new request."
+      setMessage(row.planning_close && result === "confirmed" ? "The reservation was closed. No build was approved or started. To do this again, send a new request."
         : row.planning_close && result === "unconfirmed" ? "Closure is unconfirmed. Check the original receipt before requesting more work."
         : result === "confirmed" ? "The Hub confirmed that the owner recorded this signed local output."
         : result === "unconfirmed" ? "The Hub could not confirm whether the existing output was recorded. Reopen the exact settlement receipt to check."
@@ -2964,18 +2984,19 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
   const settlementGoal = settlementNotice && !heldNotice && !settlementNotice.planning_close
     ? withQuery(href.goal(settlementNotice.program_id), { repo: settlementNotice.repo, assignment: settlementNotice.assignment_sha256 }) : undefined;
   return <>
+    {owner && closedSay ? <div className="lk-pad" role="status"><Note>{closedSay}</Note></div> : null}
     {owner && (visibleMessage || visibleUnconfirmed || settlementGoal) ? <div className="lk-pad">{visibleMessage ? <div role="status"><Note>{visibleMessage}</Note></div> : null}
       {visibleUnconfirmed ? <Button disabled={busy || loading} onClick={() => void handleSettlement(visibleUnconfirmed, true)}>{visibleUnconfirmed.planning_close ? "Check closure receipt" : "Reopen settlement receipt"}</Button> : null}
       {settlementGoal ? <Button href={settlementGoal}>Open original goal</Button> : null}
     </div> : null}
     <GoalAssignmentInboxView owner={owner} data={data} lookup={lookup} error={error} loading={loading} now={now} back={back}
       attempted={pending} busy={busy} onRefresh={() => { if (!sending.current) reload(true); }} onChoose={setChoice}
-      onSettle={unconfirmed ? undefined : setReview} settlementBlocked={settlementBlocked} />
+      onSettle={unconfirmed ? undefined : setReview} settlementBlocked={settlementBlocked} onClosed={(say) => { setClosedSay(say); reload(true); }} />
     {review?.planning_close && owner ? <Dialog slim title="Close this expired plan?" onClose={() => setReview(undefined)}
       foot={<><Button onClick={() => setReview(undefined)}>Keep on hold</Button>
         <Button kind="main" onClick={() => void handleSettlement(review, false)}>Close reservation</Button></>}>
       <p>The worker reached plan review before its lease expired. The Hub will recheck the plan, worker and repository state before releasing the reservation.</p>
-      <p>This cancels the queue item and keeps its history. Any new work requires a fresh request and approval.</p>
+      <p>This cancels the queue item and keeps its history. To do this again, send a new request and approve it.</p>
       <FactList items={[
         ["Repository", <code className="lk-long">{review.repo}</code>], ["Operator", review.operator],
         ["Request", <code className="lk-long">{review.request_ref}</code>],

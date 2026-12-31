@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // bun tests/min/fixtures/runtime2-checkpoint.ts <repo root>: checkpoints kept off the machine (loki-ts/src/runner/ckpt). No network, no cloud, no model.
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

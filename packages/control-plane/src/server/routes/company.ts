@@ -2,7 +2,7 @@
 // (#1029, PUT /v1/scorecards). New file: routes/workspace.ts owns one organisation's members and tokens; nothing owned the level above. Creating a company and
 // choosing its organisations stay with the Hub's owner (loki enterprise company): an organisation's own admin must not be able to put another one's runs in front
 // of somebody. The company's figures are not made here: GET /v1/montrics answers for every organisation the reader may read (routes/montrics.ts).
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Context } from "hono";
 import type { CardParts, CardRow, HumanChange } from "../../../../../loki-ts/src/metrics/scorecard.ts";
 import { isOutcome } from "../../../../../loki-ts/src/util/repo_record.ts";
@@ -46,7 +46,7 @@ export function readParts(v: unknown): CardParts | string {
   if (!Array.isArray(p.rows) || !p.rows.every(isRow)) return "rows must be the rows of loki report scorecard";
   if (!Array.isArray(p.people) || !p.people.every(isPeople)) return "people must be the changes loki report scorecard read";
   if (!count(p.unread) || !count(p.open)) return "unread and open must be whole numbers";
-  return { repo: p.repo.toLowerCase(), rows: p.rows, people: p.people, ...(typeof p.people_since === "string" ? { people_since: p.people_since } : {}), unread: p.unread, open: p.open, merge_without_review: Array.isArray(p.merge_without_review) ? p.merge_without_review.filter((k): k is string => typeof k === "string") : [] };
+  return { repo: p.repo.toLowerCase(), rows: p.rows, people: p.people, ...(typeof p.people_since === "string" ? { people_since: p.people_since } : {}), unread: p.unread, open: p.open, lost_usd: typeof p.lost_usd === "number" && Number.isFinite(p.lost_usd) && p.lost_usd >= 0 ? p.lost_usd : null, merge_without_review: Array.isArray(p.merge_without_review) ? p.merge_without_review.filter((k): k is string => typeof k === "string") : [] };
 }
 
 /** Keeps one repository's card: the route's and the Hub's own follower's (server/follow.ts). */
@@ -54,8 +54,8 @@ export function storeParts(db: Db, p: CardParts, by: string): { org: string; rep
   const org = tenantOf(db, p.repo) ?? "";
   const row = { orgId: org, repo: p.repo, body: JSON.stringify(p), sentAt: new Date().toISOString(), sentBy: by };
   db.transaction((t) => {
-    // a repository that moved to another organisation takes its card along
-    t.delete(scorecards).where(eq(scorecards.repo, p.repo)).run();
+    // an organisation that held the repository before, the owner's included, keeps its card: only this holder's and one with no organisation are replaced
+    t.delete(scorecards).where(and(eq(scorecards.repo, p.repo), inArray(scorecards.orgId, [org, ""]))).run();
     t.insert(scorecards).values(row).run();
   });
   return { org, repo: p.repo, rows: p.rows.length };

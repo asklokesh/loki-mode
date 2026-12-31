@@ -54,7 +54,6 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-search-meta [role=status]{flex:1 1 10rem}
 @media(max-width:1479px){.lk-mast-label{display:none}.lk-mast .lk-tabs{gap:var(--s-3);padding:0}.lk-mast.lk-top{gap:var(--s-2);padding-inline:var(--s-4)}}
 @media(min-width:1024px) and (max-width:1279px){.lk-mast .lk-tabs .lk-i,.lk-mast>b{display:none}.lk-mast .lk-tabs{font-size:var(--t-sm)}}
-
 .lk-mast .lk-face,.lk-row[aria-selected=true]{background:var(--ac-wash);color:var(--ac);border-radius:var(--r-2)}
 .lk-side,.lk-body,.lk-view,.lk-panel,.lk-fields label,.lk-startbox,.lk-beside>*{display:flex;flex-direction:column}
 .lk-side{border-right:var(--edge);min-height:0}
@@ -210,7 +209,6 @@ textarea.lk-in{height:auto;min-height:calc(var(--s-7) * 2);padding:var(--s-2) va
 .lk-tight .lk-wideonly{display:none}.lk-tight .lk-line>:is(.lk-mk,.lk-btn){flex:none}
 .lk-xscroll{overflow-x:auto;overflow-wrap:normal}.lk-xscroll table{min-width:640px}.lk-xscroll .lk-table{table-layout:auto}
 .lk-bulk{padding-left:var(--s-5)}.lk-bulk b{margin-right:var(--s-2)}
-.lk-two2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .lk-rows .lk-pickrow{display:flex;align-items:stretch}
 .lk-pickrow label{display:flex;padding:0 var(--s-3)}
 .lk-rows{container-type:inline-size}.lk-rows h2{color:var(--fg-3);padding:var(--s-3) 0 var(--s-1)}.lk-rows>.lk-line>h2{border:0}
@@ -378,7 +376,7 @@ input,select,textarea,.lk-in,.lk-pick{font-size:var(--t-in)}
 .lk-tap::before,.lk-btn.lk-small::before,.lk-box.lk-tap::before{content:"";position:absolute;inset:min(0px,calc((100% - var(--tap)) / 2))}
 .lk-tabs{min-height:45px}
 .lk-nav a,.lk-nav .lk-sub,.lk-foot .lk-who,.lk-menu [role^=menuitem],.lk-menu a,.lk-files button,.lk-fold,.lk-pad>.lk-line.lk-tap[aria-expanded]{min-height:var(--tap)}
-.lk-kbd,[data-keys]{display:none}
+.lk-kbd{display:none}
 .lk-table td .lk-late,.lk-slot .lk-box{opacity:1}.lk-slot .lk-i{opacity:0}
 .lk-table td .lk-btn.lk-small:not(.lk-icon){border-color:var(--line-strong);background:var(--bg)}
 .lk-chart g:focus .lk-hit{fill:var(--bg-hover)}
@@ -425,7 +423,6 @@ body:has(.lk-book) .lk-pad{padding:0}
 .lk-row1:focus-visible{outline-offset:-2px}
 .lk-row1 .lk-lw{white-space:normal;overflow-wrap:anywhere}
 .lk-row1 .lk-lw>*{min-width:0}
-
 a.lk-row1:hover,button.lk-row1:hover{background:var(--bg-hover);text-decoration:none}
 .lk-row1[aria-current]{box-shadow:inset 3px 0 0 var(--ac);background:var(--bg-selected)}.lk-row1[aria-current] .lk-row1-t{font-weight:var(--w-head)}
 .lk-row1>:is(.lk-mk,.lk-i){grid-row:1/span 2}

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard rows of knowledge/book.ts. A planted ask, no model, no network. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no fixture holds rows for knowledge/book.ts.
 // Usage: HOME=<throwaway> bun book-write.ts <repo root> <temp dir>

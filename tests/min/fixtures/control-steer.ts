@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh (route legs) and tests/min/engine10-e2e-stub.sh (the live stub-run leg): Hub steering, lane STEER,
 // packages/control-plane/src/server/routes/steer.ts. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the dashboard, control-tenancy.ts auth and organisations, control-queue.ts the queue; none owns steering.

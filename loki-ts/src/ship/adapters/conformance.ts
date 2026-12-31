@@ -114,6 +114,9 @@ export async function databaseConformance(p: DatabaseProvider, place: DatabasePl
       });
       if (!consulted || changed !== false || !await guard.read(probe, id)) out.push("the queue guard did not respect a veto");
     });
+    const catalogOf = async (of: string): Promise<string | undefined> => p.catalog ? step("catalog", () => p.catalog!(place, of)) : undefined;
+    const catalog = await catalogOf(id);
+    if (p.catalog && !catalog) out.push("the catalog of a database with a table is empty");
     const snap = await step("snapshot", () => p.snapshot(place, id));
     if (snap) dropped.push(snap);
     await step("run", () => p.run(place, id, "insert into loki_conformance (id) values (2)"));
@@ -123,9 +126,11 @@ export async function databaseConformance(p: DatabaseProvider, place: DatabasePl
       if (copy) {
         dropped.push(copy);
         if ((await rowsOf(copy)) !== 1) out.push("the copy of the snapshot does not hold the data the snapshot held");
+        if ((await catalogOf(copy)) !== catalog) out.push("the copy of the snapshot does not have the catalog the database had");
       }
       await step("restore", () => p.restore(place, id, snap));
       if ((await rowsOf(id)) !== 1) out.push("after restore the database does not hold what the snapshot held");
+      if ((await catalogOf(id)) !== catalog) out.push("after restore the catalog differs from the one the snapshot held");
     }
   } finally {
     for (const d of dropped) await step("drop", () => p.drop(place, d));

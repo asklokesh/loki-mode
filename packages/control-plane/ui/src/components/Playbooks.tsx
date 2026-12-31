@@ -52,7 +52,7 @@ function PlaybookShelf({ repo }: { repo?: string }) {
       {data.can.write ? <Button disabled={busy} onClick={() => setWriting(true)}>Write a playbook</Button> : null}
       {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.text}</Note> : null}
       {data.playbooks.length === 0
-        ? <Empty small title="No playbooks yet">{data.can.write ? "Write how your organisation does a kind of work, then start work with it." : "Ask a playbook editor to add shared instructions."}</Empty>
+        ? <Empty small title="No playbooks yet">{data.can.write ? "Write how your organisation does a kind of work, then start a run with it." : "Ask a playbook editor to add shared instructions."}</Empty>
         : <DataTable label="Playbooks" columns={columns} rows={data.playbooks} rowId={(r) => r.id} wrap />}
       {reading ? <Dialog title={reading.name} onClose={() => setReading(null)} foot={data.start_receipts ?
         <Button onClick={() => { setChecking(true); setRunning(reading); setReading(null); }}>Check a previous start</Button> : null}>
@@ -118,21 +118,21 @@ function Start({ playbook, repo, receipts, canStart, onClose, onStarted }: { pla
       onStarted(`Hub accepted work ${own.item_id} from this playbook.`);
     } else if (own?.state === "refused") {
       await recovery.finish(recovery.request);
-      setErr("Hub recorded that this request did not start work. Review the inputs before trying again.");
+      setErr("Hub recorded that this request started nothing. Review the inputs before trying again.");
     } else setErr("The original request is still unconfirmed. Check Work for its result and keep the reference for another read.");
   });
   return (
     <Dialog title={canStart ? `Run ${playbook.name}` : `Check a start for ${playbook.name}`} onClose={() => { if (!pending.current) onClose(); }} foot={waiting
       ? <Button kind="main" busy={busy} onClick={check}>Check original request</Button> : !canStart ? null : cost === null
       ? <Button kind="main" busy={busy} disabled={!where.trim() || !goal.trim()} onClick={look}>See the expected cost</Button>
-      : <Button kind="main" busy={busy} disabled={!recovery.ready} onClick={start}>Start work</Button>}>
-      {waiting ? <Note>Hub saved a reference for an earlier request. Check it before starting new work with this playbook.</Note> : null}
+      : <Button kind="main" busy={busy} disabled={!recovery.ready} onClick={start}>Start</Button>}>
+      {waiting ? <Note>Hub saved a reference for an earlier request. Check it before you use this playbook again.</Note> : null}
       {!receipts ? <Note>Update this Hub to start playbook work with a recoverable request reference.</Note> : recovery.error ? <Note tone="bad">{recovery.error}</Note> : null}
       {canStart ? <>
         <TextField label="Repository (owner/name)" value={where} disabled={busy || waiting} onChange={(e) => { setWhere(e.target.value); setCost(null); setErr(null); }} />
         <TextArea label="Goal" rows={4} value={goal} disabled={busy || waiting} onChange={(e) => { setGoal(e.target.value); setCost(null); setErr(null); }} />
       </> : recovery.ready && !waiting ? <p role="status">This browser has no pending request for this playbook.</p> : null}
-      {cost !== null ? <><p>Expected cost for this repository and goal. Starting queues new work using this playbook.</p><pre className="lk-code lk-long">{cost}</pre></> : null}
+      {cost !== null ? <><p>Expected cost for this repository and goal. Starting queues a run with this playbook.</p><pre className="lk-code lk-long">{cost}</pre></> : null}
       {err ? <Note tone="bad">{err}</Note> : null}
     </Dialog>
   );

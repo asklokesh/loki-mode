@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { getAnswers, HttpError, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 import { getIssueAnswer, type IssueAnswer } from "../lib/backlog";
 import { pulse } from "../lib/pulse";
+import { actionFailure } from "../lib/data";
 import { useLive, useTouch } from "../lib/touch";
 import { Button, TextArea } from "./Controls";
 import { CommandSaid, Tag } from "./Status";
@@ -116,7 +117,7 @@ function ScopedQuestionCard({ card, source, run, sendTo, onSent }: { card: Card;
     } catch (e) {
       if (shown.current !== key) return;
       const code = e instanceof HttpError ? e.code : undefined;
-      setMsg({ t: (e as Error).message, bad: true, reload: code === "question_changed" || code === "answers_changed", conflict: code === "answers_conflict" });
+      setMsg({ t: actionFailure(e), bad: true, reload: code === "question_changed" || code === "answers_changed", conflict: code === "answers_conflict" });
     } finally { sending.current = false; if (shown.current === key) { setBusy(false); setAsked((n) => n + 1); } }
   };
   const readOnly = card.can_answer === false;

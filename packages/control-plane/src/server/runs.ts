@@ -152,7 +152,7 @@ export function statementOf(evs: readonly { type: string; data: Record<string, u
 /** Upserts one run's projection row from its stored events; false when it has none. Returns the change ids its events touch (A1). */
 function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[] = loadEvents(db, sourceId, runId), tenancy?: "present" | "absent"): string[] | null {
   if (evs.length === 0) return null;
-  const had = db.select({ c: runs.changeId, reread: runs.reread }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get(), prior = had?.c;
+  const had = db.select({ c: runs.changeId, reread: runs.reread, o: runs.orgId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get(), prior = had?.c;
   let projected = projectRun(evs, sourceId, runId, () => receiptHere(db, sourceId, runId), hubKeys(db));
   if (projected.reread === null && had?.reread) projected = underReceipt(projected, had.reread); // the folder is gone since: what was read stays known
   if (tenancy === "absent") {
@@ -160,7 +160,7 @@ function upsertRun(db: Db, sourceId: string, runId: string, evs: EventEnvelope[]
     db.insert(runs).values({ ...projected, orgId: null }).run();
     return [runId];
   }
-  const row = { ...projected, orgId: (tenancy === "present" ? assignedTenant : tenantOf)(db, projected.originRepo) };
+  const row = { ...projected, orgId: had?.o || (tenancy === "present" ? assignedTenant : tenantOf)(db, projected.originRepo) };
   // conflict is owned by ingest, so it is left out of the update set and survives a rebuild
   db.insert(runs).values(row).onConflictDoUpdate({ target: [runs.sourceId, runs.runId], set: row }).run();
   return [...new Set([row.changeId, ...(prior && prior !== row.changeId ? [prior] : []), ...namedChangeIds(evs)])];

@@ -1,4 +1,5 @@
 #!/usr/bin/env -S bun --no-env-file
+import "../home-guard.ts";
 // A stand-in coding agent that speaks the Agent Client Protocol, version 1, over stdio. It has a real tool loop: it asks the model at OPENAI_BASE_URL (the
 // conformance suite's stand-in), runs the shell commands the model asks for and sends the results back. It keeps each session on disk under HOME, so a second
 // process can go on with it. It names a file it never changed in a file event, asks for permission before every command, and sends the whole history again

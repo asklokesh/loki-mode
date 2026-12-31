@@ -284,7 +284,7 @@ class AutonomiClient:
         out: List[Run] = []
         cursor: Optional[str] = "0"
         while cursor is not None and len(out) < 50:
-            page = self._get("/v1/runs", params={"limit": 50 if status is None else 200, "cursor": cursor}) or {}
+            page = self._get("/v1/runs", params={"limit": 50 if status is None else 200, "cursor": cursor, "full": 1}) or {}
             out += [self._run(r) for r in page.get("runs", []) if status in (None, r.get("status"))]
             cursor = page.get("next_cursor")
         return out[:50]

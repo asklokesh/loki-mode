@@ -85,9 +85,8 @@ controlplane:
   # holding the kubelet root dir" and "There is no limit on how much space an
   # emptyDir ... can consume" unless sizeLimit is set
   # (https://kubernetes.io/docs/concepts/storage/volumes/). They count as the
-  # pod's ephemeral storage, not its memory. The backup below writes one copy of
-  # the store to /tmp, so keep this above the store's size: past it the kubelet
-  # evicts the pod.
+  # pod's ephemeral storage, not its memory. The restore pod below has its own
+  # /tmp; past this limit the kubelet evicts the Hub pod.
   writableDirSizeLimit: 4Gi
 
   resources:
@@ -191,36 +190,45 @@ security:
       - to:
           - podSelector: {}
 
-# BACKUP. The store is SQLite in WAL mode (packages/control-plane/src/db/migrate.ts).
-# Never copy control.db while the server runs: a copy taken mid-transaction, or
-# without its -wal file, can be corrupt (https://www.sqlite.org/howtocorrupt.html,
-# section 1.2). Use SQLite's online backup API, which "make[s] the destination a
-# bit-wise identical copy of the source database as it was when the copying
-# commenced" and restarts if the source is written meanwhile
-# (https://www.sqlite.org/backup.html); Python's sqlite3 Connection.backup
-# "works even if the database is being accessed by other clients"
-# (https://docs.python.org/3/library/sqlite3.html). python3 is in the image:
+# BACKUP. Never copy or replace control.db by hand: use the Hub's own commands. A hand-restored store skips the stop that a restore
+# must set: revoked tokens and sign-ins would work again and queued work would run a second time. Written from the chart and the
+# commands; not run on a cluster. Release `loki` in namespace `loki`. The copy is three files (.keys holds or names the kept keys):
 #
-#   POD=$(kubectl get pod -n loki -l app.kubernetes.io/component=controlplane -o name | head -n 1)
-#   kubectl exec -n loki "$POD" -- python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' /home/loki/.loki/control/control.db /tmp/control-backup.db
-#   kubectl exec -n loki "$POD" -- cat /tmp/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
-#   kubectl exec -n loki "$POD" -- rm -f /tmp/control-backup.db
+#   NS=loki; HUB=deploy/loki-autonomi-controlplane; DIR=/home/loki/.loki/control; F=copy-$(date +%Y%m%d)
+#   kubectl exec -n $NS $HUB -- env LOKI_CONTROL_URL=http://127.0.0.1:47821 loki control backup $DIR/$F
+#   for f in $F $F.sha256 $F.keys; do kubectl exec -n $NS $HUB -- cat $DIR/$f > $f; done
+# Check that `shasum -a 256 $F` matches $F.sha256, then remove the pod's copy:
+#   kubectl exec -n $NS $HUB -- rm $DIR/$F $DIR/$F.sha256 $DIR/$F.keys
 #
-# /tmp is a disk-backed emptyDir in this profile (see writableDirSizeLimit), so
-# the copy uses neither the store's volume nor the container's memory.
+# RESTORE. Stop the Hub, mount its claim (<release>-autonomi-control-db) in a short-lived pod on the release's image, and run
+# `loki control restore` there:
 #
-# RESTORE (written, not exercised). Release `loki` in namespace `loki`; the
-# claim is <release>-autonomi-control-db. Stop the Control Plane first (with
-# ReadWriteOncePod no second pod can mount the claim while it runs), mount the
-# claim in a short-lived pod running the same image as uid 1000, replace the
-# store, remove its -wal and -shm files, start again:
+#   kubectl scale -n $NS $HUB --replicas=0
+#   kubectl wait -n $NS --for=delete pod -l app.kubernetes.io/component=controlplane --timeout=120s
+#   IMAGE=$(kubectl get -n $NS $HUB -o jsonpath='{.spec.template.spec.containers[0].image}')
+#   PULL=$(kubectl get -n $NS $HUB -o jsonpath='{.spec.template.spec.imagePullSecrets}')   # empty when there are none
+#   kubectl apply -n $NS -f - <<EOF
+#   apiVersion: v1
+#   kind: Pod
+#   metadata: { name: hub-restore }
+#   spec:
+#     restartPolicy: Never
+#     imagePullSecrets: $PULL
+#     securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+#     containers:
+#       - name: restore
+#         image: $IMAGE
+#         command: ["sleep", "infinity"]
+#         env: [ { name: LOKI_CONTROL_DB, value: $DIR/control.db }, { name: LOKI_SECRET_HOME, value: $DIR/secret-home } ]
+#         securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+#         volumeMounts: [ { name: db, mountPath: $DIR } ]
+#     volumes:
+#       - { name: db, persistentVolumeClaim: { claimName: loki-autonomi-control-db } }
+#   EOF
+#   kubectl wait -n $NS --for=condition=Ready pod/hub-restore --timeout=120s
+#   for f in $F $F.sha256 $F.keys; do kubectl exec -i -n $NS hub-restore -- sh -c "cat > /tmp/$f" < $f; done
+#   kubectl exec -n $NS hub-restore -- loki control restore /tmp/$F
+#   kubectl delete -n $NS pod hub-restore
+#   kubectl scale -n $NS $HUB --replicas=1
 #
-#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=0
-#   kubectl wait -n loki --for=delete pod -l app.kubernetes.io/component=controlplane --timeout=120s
-#   IMAGE=$(kubectl get deploy -n loki loki-autonomi-controlplane -o jsonpath='{.spec.template.spec.containers[0].image}')
-#   kubectl run loki-restore -n loki --restart=Never --image="$IMAGE" --overrides='{"apiVersion":"v1","spec":{"securityContext":{"runAsUser":1000,"runAsGroup":1000,"fsGroup":1000,"runAsNonRoot":true},"containers":[{"name":"loki-restore","image":"'"$IMAGE"'","command":["sleep","3600"],"volumeMounts":[{"name":"store","mountPath":"/store"}]}],"volumes":[{"name":"store","persistentVolumeClaim":{"claimName":"loki-autonomi-control-db"}}]}}'
-#   kubectl wait -n loki --for=condition=Ready pod/loki-restore --timeout=120s
-#   kubectl exec -i -n loki loki-restore -- sh -c 'cat > /store/control.db.restore' < ./control-backup.db
-#   kubectl exec -n loki loki-restore -- sh -c 'mv /store/control.db.restore /store/control.db && rm -f /store/control.db-wal /store/control.db-shm && ls -ln /store'
-#   kubectl delete pod -n loki loki-restore
-#   kubectl scale -n loki deploy/loki-autonomi-controlplane --replicas=1
+# The restored Hub ends every sign-in and token in the copy and starts nothing until a person lifts the stop it names.

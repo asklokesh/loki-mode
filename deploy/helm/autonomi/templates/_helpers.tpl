@@ -518,6 +518,11 @@ Control-plane preflight, included once by the control-plane Deployment: more
 than one replica needs the database Secret, and the database address is never
 a plain value (see the comments inside).
 */}}
+{{- /* The shared (ReadWriteMany) claim for files a Hub receives. Empty without a database: the SQLite claim already holds them. */}}
+{{- define "autonomi.hubFilesClaim" -}}
+{{- if include "autonomi.controlDbSecret" . }}{{ include "autonomi.str" (list .Values "persistence" "hubFiles" "existingClaim") }}{{ end }}
+{{- end }}
+
 {{- define "autonomi.controlplane.preflight" -}}
 {{- /* #835: without a database every Hub replica opens its own SQLite store (on the persisted volume, or in its own pod filesystem when
   persistence is off), so two replicas are two Hubs with different data behind one Service. Refused whatever the profile or the volume settings. */}}

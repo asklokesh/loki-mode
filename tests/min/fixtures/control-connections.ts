@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Settings, Connections through the real Hub app with a stub loki binary that answers the JSON of `doctor --parts` and `control notify test`.
 // What each leg holds to (a leg turns red only on its own plant):
 //   K1 the list joins the parts with what the Hub stored, in the six groups; a viewer token gets 403 and an admin and the owner get rows

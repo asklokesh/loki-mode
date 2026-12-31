@@ -158,6 +158,10 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     headers.delete("content-length");
     c.res = new Response(JSON.stringify(out), { status: r.status, headers });
   });
+  // an API path this Hub does not serve (a part that is off, or an older server) answers as every other error does, never a bare page
+  app.notFound((c) => c.req.path.startsWith("/v1/")
+    ? c.json({ error: "This Hub does not serve this route. The work queue routes are there only when the queue is on.", code: "route_not_served" }, 404)
+    : c.text("404 Not Found", 404));
   app.onError((err, c) => {
     background(`answering ${c.req.method} ${c.req.routePath}`, err);
     return c.json({ error: currentActor()?.kind === "owner" ? (err.message.split("\n")[0] ?? "internal error") : "internal error", code: failureOf(err) ?? "internal" }, 500);

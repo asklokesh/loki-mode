@@ -359,7 +359,7 @@ export function mount(ctx: RouteCtx): void {
   };
   /** Keeps whether the checks of a pull request hold Loki back, for Needs you (needs.ts byItself), which promises nothing while they do. */
   const markHeld = (org: string, pr: string, held: boolean): void => {
-    if (held) sqlite.query("insert or replace into comment_acts (org_id, pr_url, words_sha, at) values (?, ?, 'held', ?)").run(org, pr, new Date().toISOString());
+    if (held) sqlite.query("insert into comment_acts (org_id, pr_url, words_sha, at) values (?, ?, 'held', ?) on conflict (org_id, pr_url, words_sha) do update set at = excluded.at").run(org, pr, new Date().toISOString());
     else sqlite.query("delete from comment_acts where org_id = ? and pr_url = ? and words_sha = 'held'").run(org, pr);
   };
   /** True while a start of this issue is still queued or with a runner: nothing is said about a try that has not ended. */

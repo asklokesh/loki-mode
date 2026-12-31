@@ -28,6 +28,9 @@ export function pgLabel(url: string): string {
 }
 
 // ---- SQLite's SQL as Postgres's ----
+/** The last column of an `order by` that falls back on the order rows were written: SQLite numbers every row, Postgres numbers only queue_items (ddlToPg),
+ *  so there the table's own id decides among rows of one moment. */
+export const rowTie = (client: unknown): "rowid" | "id" => (client instanceof PgDatabase ? "id" : "rowid");
 /** Runs f over the parts of a statement outside string literals, quoted names and comments. */
 function outsideQuotes(sql: string, f: (code: string) => string): string {
   return sql.split(/('(?:[^']|'')*'|"[^"]*"|`[^`]*`|--[^\n]*)/).map((part, i) => (i % 2 ? (part.startsWith("`") ? `"${part.slice(1, -1)}"` : part) : f(part))).join("");
@@ -49,6 +52,7 @@ export function toPg(sql: string): string {
   let out = sql.replace(/\bcase when json_valid\(([^()\s]+)\) then \1 end\b/gi, "$1") // SQLite's guard against a damaged cell: loki_json is that guard here
     .replace(/\bcast\(round\(([^()]+)\)\s+as\s+integer\)/gi, "cast(round(($1)::numeric) as bigint)") // half away from zero, as SQLite rounds
     .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\.([a-z_][a-z_0-9]*(?:\.[a-z_][a-z_0-9]*)*)'\s*\)/gi, (_, col: string, path: string) => (path.includes(".") ? `(loki_json(${col})#>>'{${path.split(".").join(",")}}')` : `(loki_json(${col})->>'${path}')`))
+    .replace(/json_extract\(\s*([^,()]+?)\s*,\s*'\$\[(\d+)\]'\s*\)/gi, "(loki_json($1)->>$2)") // one item of a stored array
     .replace(/\bjson_set\(\s*([^,()]+?)((?:\s*,\s*'\$\.[a-z_]+'\s*,\s*\?)+)\s*\)/gi, (_, col: string, pairs: string) => {
       // SQLite applies these text updates in order, including multiple paths in one call.
       let value = `loki_json(${col})::jsonb`;

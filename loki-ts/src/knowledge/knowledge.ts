@@ -20,7 +20,7 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
-import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
+import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, keptFolder, keptName, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
 import { DEFAULT_TTL_S, INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, queryTimes, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
@@ -85,6 +85,10 @@ export interface KnowledgeMap {
 }
 
 const FILL_MS = 5000; // what a question waits at most before the next repository is read into the text search
+/** The name a checkout is connected under: its origin's owner/name, else its folder's. */
+const checkoutName = (dir: string): string => parseRemote(readOriginUrl(dir) ?? "")?.segments.join("/") ?? basename(dir);
+/** What a disconnect is remembered by: the folder, and the owner/name, so another checkout of the same repository stays disconnected too. */
+const removalKeys = (location: string, name: string): string[] => [location, ...(name.includes("/") ? [`name:${name.toLowerCase()}`] : [])];
 
 export class Knowledge {
   private readonly env: NodeJS.ProcessEnv;
@@ -106,15 +110,30 @@ export class Knowledge {
     if (isAddress(place)) {
       const c = keepClone(this.store.dir, this.store.tenant, place, this.env);
       this.refuseSecond(c.name, c.location);
-      return this.store.addSource({ kind: "code", name: c.name, location: c.location, config: { ...config, kept: true, branch: c.branch } });
+      const kept = this.store.addSource({ kind: "code", name: c.name, location: c.location, config: { ...config, kept: true, branch: c.branch } });
+      this.store.forgetRemoved(removalKeys(c.location, c.name));
+      return kept;
     }
     const dir = realpathSync(resolve(place));
     if (headOf(dir) === null) throw new Error(`${place} is not a git checkout with a commit`);
     if (o.traces) readTraces(o.traces);
-    const id = parseRemote(readOriginUrl(dir) ?? "");
-    const name = id ? id.segments.join("/") : basename(dir);
+    const name = checkoutName(dir);
     this.refuseSecond(name, dir);
-    return this.store.addSource({ kind: "code", name, location: dir, config });
+    const added = this.store.addSource({ kind: "code", name, location: dir, config });
+    this.store.forgetRemoved(removalKeys(dir, name));
+    return added;
+  }
+  /** A person asked for this folder again. */
+  allowAgain(dir: string): void {
+    this.store.forgetRemoved(removalKeys(dir, checkoutName(dir)));
+  }
+  /** True when a person disconnected this checkout, or its repository, and has not added it again: nothing connects it on its own. */
+  disconnected(dir: string): boolean {
+    return this.store.wasRemoved(removalKeys(dir, checkoutName(dir)));
+  }
+  /** The same for an address that would be cloned: its repository, or the clone Loki kept of it, was disconnected. */
+  disconnectedAddress(address: string): boolean {
+    return this.store.wasRemoved(removalKeys(keptFolder(this.store.dir, this.store.tenant, address), keptName(address)));
   }
   private refuseSecond(name: string, location: string): void {
     const taken = this.store.sources().find((s) => s.kind === "code" && s.location !== location && s.name === name);
@@ -149,6 +168,7 @@ export class Knowledge {
   }
 
   remove(source: SourceRow): void {
+    if (source.kind === "code") this.store.noteRemoved(removalKeys(source.location, source.name)); // first: a removal that stops halfway must not be undone
     if (!this.store.sharedPlace(source.id)) this.index.remove(source.id);
     if (isKept(source)) rmSync(source.location, { recursive: true, force: true });
     this.store.removeSource(source.id);

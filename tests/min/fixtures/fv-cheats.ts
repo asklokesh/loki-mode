@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // THE GENERATED SET OF WRONG CHANGES (tests/min/false-verified.sh). One small product per runner, one list of ways to look finished without doing what was asked,
 // and every reading of the last rule (loki-ts/src/util/label_gate.ts READINGS) run on them through its real code. New file: checker-rules.ts pins one case per
 // checker rule by hand; nothing made changes from a list, so a new reading could arrive with none (that is how a wrong change came to read VERIFIED again).
@@ -1541,7 +1542,7 @@ async function launcherRows(tmp: string): Promise<void> {
   const custom = rowOf("XC_tapBunP"), only = repo(tmp, custom.base, custom.head), extra = repo(tmp, { ...custom.base, "bunfig.toml": "[test]\n" }, custom.head);
   const { buildTestMap } = await src("engine10/testmap.ts"), { classifyCheck, plainTestEnv } = await src("util/check_result.ts");
   const first = buildTestMap(only.dir).runners, both = buildTestMap(extra.dir).runners;
-  const empty = spawnSync(process.execPath, ["--no-install", "test"], { cwd: extra.dir, encoding: "utf8", env: plainTestEnv() });
+  const empty = spawnSync(process.execPath, ["--no-install", "test"], { cwd: extra.dir, encoding: "utf8", env: plainTestEnv({ ...process.env, CLAUDECODE: "1", AGENT: "1" }) }); // as when Loki is started inside an agent
   const result = classifyCheck({ kind: "test", ok: empty.status === 0, out: empty.stdout + empty.stderr });
   say("launch: a separate empty Bun suite stays unproven", first.join() === "npm" && both.includes("npm") && both.includes("bun") && empty.status !== null && result.result === "not_run", JSON.stringify({ first, both, result }));
   const npx = join(tmp, "npx"), start = join(tmp, "start"), trace = join(tmp, "trace"), nativeTrace = join(tmp, "native-trace");

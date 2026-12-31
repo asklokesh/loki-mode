@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Builder 2 (plan 2026-12-09 sections 5, 8 and 9): managed worktrees, the bare mirror, the cleanup checks, the issue lease and per-run caps, on real
 // git with local bare origins (a GitHub URL rewritten by this run's own GIT_CONFIG_GLOBAL), a git argv log (a PATH shim) and a throwaway HOME.
 // Driven by tests/min/run-safety.sh (MW_SET=cleanup) and tests/min/one-line-goal.sh (MW_SET=mirror). Prints PASS/FAIL lines in the lib.sh format.

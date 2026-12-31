@@ -5,8 +5,9 @@
 // its own, so the page asks again until it ended. What a card says of today is what the places hold today, not what the move left there.
 import { ROLLBACK_LIMITS } from "../../../../../loki-ts/src/cli/registry";
 import { useEffect, useRef, useState } from "react";
-import { askMove, getCustomerReview, type CustomerReview, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type RecordedProbe, type ShipEnvironment, type ShipProgram } from "../api";
+import { askMove, getCustomerReview, type CustomerReview, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type RecordedProbe, type SchemaWrite, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
+import { actionFailure } from "../lib/data";
 import { href, withQuery } from "../lib/router";
 import { useLive } from "../lib/touch";
 import { Field, Button, Select, TextField, vars } from "./Controls";
@@ -27,7 +28,7 @@ export const stamp = (iso: string): string => {
 /** What a step's end means, in words, and how heavy the word is. */
 export const END: Record<string, [word: string, weight?: Weight]> = {
   accepted: ["Live"], held: ["On hold, waiting for a yes", "look"], failed: ["Failed", "look"],
-  "rolled back": ["Taken back", "quiet"], refused: ["Refused", "look"], "not reached": ["Not reached", "quiet"], unconfirmed: ["Unconfirmed", "look"],
+  "rolled back": ["Taken back", "quiet"], refused: ["Refused", "look"], "may be there": ["Not accepted, its new build may be there", "look"], "not reached": ["Not reached", "quiet"], unconfirmed: ["Unconfirmed", "look"],
   "not there": ["Nothing to take back", "quiet"],
   "not passed": ["Did not pass, and its new build is not there", "look"], // held, with the build before it back in place: nothing waits for a yes
 };
@@ -49,8 +50,10 @@ export function stepsOf(p: ShipProgram): StepEnd[] {
   const d = p.data, row = (rows: readonly ProgramRow[], step: string): ProgramRow | undefined => rows.find((r) => r.step === step);
   const missing = d.end === "started" ? "unconfirmed" : "not reached";
   return d.order.map((step) => {
-    if (d.reverse) return { step, name: nameOf(p, step), end: row(d.rolled_back, step)?.end ?? missing, then: null, since: null };
-    const ended = row(d.moved, step)?.end ?? missing, fwd = ended === "held" && d.waits !== step ? "not passed" : ended, back = row(d.rolled_back, step)?.end ?? null;
+    // a failed step the move waits on: the record says its new build is, or may be, there
+    const mayBe = (end: string): string => (end === "failed" && d.waits === step ? "may be there" : end);
+    if (d.reverse) return { step, name: nameOf(p, step), end: mayBe(row(d.rolled_back, step)?.end ?? missing), then: null, since: null };
+    const ended = row(d.moved, step)?.end ?? missing, fwd = ended === "held" && d.waits !== step ? "not passed" : mayBe(ended), back = row(d.rolled_back, step)?.end ?? null;
     const then = fwd === "accepted" && back ? back : null, now = d.rehearsal ? undefined : p.now?.[step], left = fwd === "accepted" ? "live" : fwd === "held" ? "held" : null;
     return { step, name: nameOf(p, step), end: fwd, then, since: then === null && left !== null && now !== undefined && now !== left ? now : null };
   });
@@ -194,6 +197,17 @@ function Steps({ steps, rehearsal, history }: { steps: readonly StepEnd[]; rehea
   );
 }
 
+/** A schema write with no recorded result. It is closed from a terminal only, so there is no button here. */
+export function SchemaWrites({ rows }: { rows: readonly SchemaWrite[] | undefined }) {
+  return <>{(rows ?? []).map((w) => <section key={w.intent} className="lk-field" aria-label="Unrecorded schema write">
+    <Note tone="warn">Held. A {w.direction} schema write started on {stamp(w.started_at)} and recorded no result. The database may be unchanged, partly changed or complete. No migration runs while this is held; only a reviewed close as unchanged lets a later deployment run it again.</Note>
+    {w.migrations.length ? <p className="lk-long">Migrations: {w.migrations.join(", ")}</p> : null}
+    <p className="lk-long">Snapshot <code>{w.snapshot}</code></p>
+    <p>Run this from the checkout. It changes nothing and prints the command that closes the hold.</p>
+    <pre className="lk-code">{w.command}</pre>
+  </section>)}</>;
+}
+
 /** History describes this one signed event. No current-state labels or actions from a newer move belong here. */
 export function RecordedMove({ p, repo }: { p: ShipProgram; repo?: string }) {
   if (!p.trusted) return <Note tone="warn">This record could not be verified. Its steps and results are unavailable.</Note>;
@@ -257,7 +271,7 @@ function MoveForm({ repo, c, kind, onDone, onClose }: { repo: string; c: Change;
     setBusy(true); setBad(null); setAnswer(null);
     moveProgram({ repo, program: c.program, composite_sha256: proof, target, environment: env, ...(back ? { rollback: true as const, reason: why } : {}), ...(prod ? { confirm: "production" } : {}) })
       .then((a) => { setAnswer(a); onDone(); if (a.ok && !a.moving) { setReason(""); setTyped(""); } })
-      .catch((e: unknown) => setBad((e as Error).message)).finally(() => setBusy(false));
+      .catch((e: unknown) => setBad(actionFailure(e))).finally(() => setBusy(false));
   };
   return (
     <form className="lk-sect" aria-label={back ? "Take this change back" : "Put this change live"} onSubmit={(e) => { e.preventDefault(); send(); }} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }}>
@@ -391,7 +405,7 @@ export function CustomerOutcomeResult({ result, onRefresh, reviewCommand }: { re
     </div>
     <Button busy={view === "reading"} onClick={onRefresh}>Check again</Button>
     {planHeld && reviewCommand ? <details className="lk-sect">
-      <summary className="lk-tap">Read the local plan in a terminal</summary>
+      <summary className="lk-tap">Read the local plan</summary>
       <p>From the goal's repository on the computer that runs this Hub, run this command and read the <code>refused</code> entries.</p>
       <pre className="lk-code lk-long">{reviewCommand}</pre>
     </details> : null}

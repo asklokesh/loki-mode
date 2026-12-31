@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isPgUrl, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
@@ -15,15 +16,17 @@ import { redactSecrets } from "../util/redact.ts";
 import { defaultPort, liveControlPlane, storeAt } from "./control.ts";
 
 const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID]\n";
-const RESTORE_USAGE = "Usage: loki control restore <file> [--org ID --into COPY [--dry-run]]\n";
+const RESTORE_USAGE = "Usage: loki control restore <file> [--org ID --into COPY [--dry-run]]\n       loki control restore --loaded    (after loading a database server dump, before the Hub starts)\n";
+/** What the whole-Hub copy does not carry (routes/backup.ts takes the database and doors/keys.key). */
+const NOT_COPIED = "NOT in this copy: receipts, logs and pictures that runners sent, proof pages, the keys of connections and of alert senders, the sealing key, and every other kept secret. They are lost with this computer's disk; keep them yourself.";
 /** The document the Hub keeps the handed-over keys in. */
 const KEPT = "doors/keys.key";
 const NOT_AGENT = "a person does this; an agent's session cannot";
 const out = (s: string): void => { process.stdout.write(`${s}\n`); };
 const fail = (what: string, s: string): number => { process.stderr.write(`loki control ${what}: ${s}\n`); return 1; };
 
-// Offline recovery of an organisation's directory and run history. Never carry sessions,
-// tokens, local paths, queue work or automation settings into the receiving copy.
+// Offline recovery of an organisation's directory, run history, work and the limits its admins set. Never carry sessions,
+// tokens, local paths or automation settings into the receiving copy; queue work comes back held and grants ended (db/org_work.ts).
 const byRun = "(source_id, run_id) in (select source_id, run_id from runs where org_id = ?)";
 const scoped = "org_id = ?";
 const selection = {
@@ -34,15 +37,27 @@ const selection = {
   sources: "id in (select source_id from runs where org_id = ?)",
   runs: scoped, changes: scoped, events: byRun, run_decisions: byRun, run_ready: byRun,
   actions: scoped, audit: scoped,
+  // Restrictions, not permissions: a copy without them would let a run spend or send code where the organisation forbade it, start stopped work or keep
+  // records past the time its admin set.
+  spend_caps: scoped, model_endpoints: scoped, budget_reservations: scoped, team_pools: scoped, stops: scoped, retention: scoped,
+  // What people told runs: without it a team that takes over cannot see why a run did what it did.
+  run_notes: scoped, run_answers: scoped,
+  ...WORK_SELECTION,
 };
+/** Tables an earlier version did not carry: an archive without one still restores, and names what it lacks. */
+const LIMITS = ["spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers", ...Object.keys(WORK_SELECTION)];
 type Rows = Record<string, Record<string, string | number | null>[]>;
+/** A store an earlier version made, not yet opened by this one, lacks the newest tables: each reads as empty. */
+const NEWEST = ["budget_reservations", ...Object.keys(WORK_SELECTION)];
+const lacks = (db: Database, table: string): boolean => NEWEST.includes(table) && !db.query("select 1 from sqlite_master where type='table' and name=?").get(table);
 
 function snapshot(db: Database, org: string) {
   const rows: Rows = {};
   for (const [table, where] of Object.entries(selection)) {
-    rows[table] = db.query(`select * from ${table} where ${where} order by ${table === "sources" || table === "users" ? "id" : "rowid"}`).all(org) as Rows[string];
+    rows[table] = lacks(db, table) ? [] : db.query(`select * from ${table} where ${where} order by ${table === "sources" || table === "users" ? "id" : "rowid"}`).all(org) as Rows[string];
   }
   if (rows.orgs!.length !== 1) throw new Error("expected one standalone, non-owner organisation");
+  carryWork(db, rows);
   const counts = Object.fromEntries(Object.entries(rows).map(([table, data]) => [table, data.length]));
   return { version: 1, org, counts, audit: auditContinuity(db, org), rows };
 }
@@ -59,13 +74,18 @@ function checkReferences(db: Database): void {
     "team_repos r left join teams t on t.id=r.team_id left join project_repos p on lower(p.repo)=lower(r.repo) where t.id is null or p.repo is null",
     "member_scopes m left join memberships u using(user_id) left join teams t on t.id=m.subject left join project_repos p on lower(p.repo)=lower(m.subject) where u.user_id is null or case m.scope when 'team' then t.id is null when 'repository' then p.repo is null else 1 end",
   ];
-  for (const from of missing) if (db.query(`select 1 from ${from} limit 1`).get()) throw new Error(`broken reference in ${from.split(" ")[0]}`);
+  for (const from of [...missing, ...WORK_MISSING]) if (db.query(`select 1 from ${from} limit 1`).get()) throw new Error(`broken reference in ${from.split(" ")[0]}`);
 }
 
 type Snapshot = ReturnType<typeof snapshot>;
 function insertSnapshot(db: Database, copy: Snapshot): void {
   for (const table of Object.keys(selection)) {
-    if (db.query("select 1 from sqlite_master where type='trigger' and tbl_name=?").get(table)) throw new Error(`unexpected trigger on ${table}`);
+    const triggers = db.query("select name from sqlite_master where type='trigger' and tbl_name=?").all(table) as { name: string }[];
+    if (triggers.some(t => !WORK_TRIGGERS.includes(t.name))) throw new Error(`unexpected trigger on ${table}`);
+    if (lacks(db, table)) {
+      if (copy.rows[table]!.length) throw new Error(`the store lacks ${table}: start this version's Hub on it once, then restore`);
+      continue;
+    }
     const columns = (db.query(`pragma table_info(${table})`).all() as { name: string }[]).map(c => c.name);
     const insert = db.query(`insert into ${table} values (${columns.map(() => "?")})`);
     for (const row of copy.rows[table]!) {
@@ -111,11 +131,24 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         writeFileSync(file, data, { flag: "wx", mode: 0o600 });
         writeFileSync(`${file}.sha256`, createHash("sha256").update(data).digest("hex"), { flag: "wx", mode: 0o600 });
         out(JSON.stringify(copy.counts));
+        process.stderr.write("This organisation copy carries its queue items with their requests and results, its grants and its knowledge. It does not carry campaigns: a copy of the whole Hub (loki control backup <file>) does.\n");
       } else {
         const data = readFileSync(file);
         if (createHash("sha256").update(data).digest("hex") !== readFileSync(`${file}.sha256`, "utf8").trim()) throw new Error("wrong archive checksum");
         const copy = JSON.parse(data.toString("utf8")) as Snapshot;
         if (copy.org !== org || copy.version !== 1) throw new Error("wrong organisation or archive version");
+        const absent = Object.keys(selection).filter((t) => !copy.rows[t]);
+        // an archive made before the limits were carried still restores, and says that it brought none
+        if (absent.some((t) => !LIMITS.includes(t) && t !== "budget_reservations")) throw new Error("the archive lacks a table");
+        for (const t of absent) { copy.rows[t] = []; copy.counts[t] = 0; }
+        if (Object.keys(copy.rows).some((t) => !(t in selection))) throw new Error("the archive holds a table this version does not know");
+        // the round trip compares text, so the tables filled in above take this version's order
+        copy.rows = Object.fromEntries(Object.keys(selection).map((t) => [t, copy.rows[t]!]));
+        copy.counts = Object.fromEntries(Object.keys(selection).map((t) => [t, copy.counts[t]!]));
+        endWork(copy.rows, new Date().toISOString());
+        const limits = absent.filter((t) => t !== "budget_reservations");
+        if (limits.length) out(`This archive carries no ${limits.join(" or ")}: check limits, notes and work in the copy against the Hub before work starts.`);
+        if (absent.includes("budget_reservations")) out("This archive carries no budget_reservations: nothing is set aside for runs that were still going when it was made.");
         validate(copy);
         db.exec("pragma foreign_keys=on");
         db.exec("begin immediate");
@@ -124,6 +157,7 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
           db.exec(dry ? "rollback" : "commit");
         } catch (e) { db.exec("rollback"); throw e; }
         out(`${dry ? "Dry run" : "Restored"} ${org} ${JSON.stringify(copy.counts)}`);
+        out(WORK_NOT_CARRIED);
       }
     } finally { db.close(); }
     return 0;
@@ -143,7 +177,8 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   const a = (await res.json().catch(() => ({}))) as { error?: string; last?: { file: string; size_bytes: number | null; with_keys: boolean } | null };
   if (!res.ok || !a.last) return fail("backup", a.error ?? `the Hub answered HTTP ${res.status}`);
   out(`Copied this Hub to ${a.last.file} (${a.last.size_bytes ?? 0} bytes).`);
-  out(a.last.with_keys ? `The kept keys are in ${a.last.file}.keys: keep it as safe as the keys themselves.` : `No key is in this copy; ${a.last.file}.keys names the ones to paste again.`);
+  out(a.last.with_keys ? `The kept keys are in ${a.last.file}.keys: keep it as safe as the keys themselves.` : `No key is in this copy; ${a.last.file}.keys names the ones handed over in Settings, to paste again.`);
+  out(NOT_COPIED);
   return 0;
 }
 
@@ -199,18 +234,30 @@ export function stopCopy(file: string): string {
       .run(id, why, RESTORED_BY, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: true }));
     const r = setQueueSettings(sqlite, { halt: true, reason: why });
     if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
-    const journal = sqlite.query("PRAGMA journal_mode = DELETE").get() as { journal_mode: string } | null;
-    if (journal?.journal_mode !== "delete") throw new Error("could not finish the restored store's journal");
+    if (!isPgUrl(file)) {
+      const journal = sqlite.query("PRAGMA journal_mode = DELETE").get() as { journal_mode: string } | null;
+      if (journal?.journal_mode !== "delete") throw new Error("could not finish the restored store's journal");
+    }
   } finally { sqlite.close(); }
   return id;
 }
 
 export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (rest.includes("--org")) return orgCopy("restore", rest, env);
-  if (rest.length !== 1 || rest[0]!.startsWith("--")) { process.stderr.write(RESTORE_USAGE); return 2; }
+  const loaded = rest.length === 1 && rest[0] === "--loaded";
+  if (rest.length !== 1 || (!loaded && rest[0]!.startsWith("--"))) { process.stderr.write(RESTORE_USAGE); return 2; }
   if (agentSeated(env)) return fail("restore", NOT_AGENT);
   const file = resolve(rest[0]!), store = storeAt(env);
-  if (isPgUrl(store)) return fail("restore", "this Hub keeps its data in a database server: load it with that server's own tool");
+  if (loaded) {
+    // A dump loaded by a database tool brings back ended sign-ins and queued work, exactly as a copied file would.
+    if (!isPgUrl(store)) return fail("restore", "--loaded is for a Hub on a database server; give a file instead");
+    if (await hubAnswers(env, store)) return fail("restore", "Stop the Hub first: loki control stop");
+    try {
+      stoppedNote(stopCopy(store));
+    } catch (e) { return fail("restore", `the loaded store could not be stopped; keep the Hub down (${redactSecrets((e as Error).message).slice(0, 200)})`); }
+    return 0;
+  }
+  if (isPgUrl(store)) return fail("restore", "this Hub keeps its data in a database server: load it with that server's own tool, then run loki control restore --loaded before the Hub starts");
   if (await hubAnswers(env, store)) return fail("restore", "Stop the Hub first: loki control stop");
   if (!existsSync(file) || !statSync(file).isFile()) return fail("restore", `there is no file ${file}`);
   let want = "";
@@ -285,8 +332,12 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   } catch (e) {
     out(`The keys could not be brought back (${e instanceof SyntaxError ? "a file of keys cannot be read" : redactSecrets((e as Error).message).slice(0, 200)}); paste them again in Settings.`);
   }
+  stoppedNote(stop);
+  return 0;
+}
+
+function stoppedNote(stop: string): void {
   out("Every sign-in, sign-in link and token of the copy is ended: people sign in again, and tokens of workers and other computers are made anew. This computer's own token still works.");
   out("Start it with: loki dashboard");
   out(`Nothing starts by itself until you lift the stop in the Hub, or with: loki control stop --fleet --lift ${stop}`);
-  return 0;
 }

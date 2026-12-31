@@ -13,6 +13,7 @@ import { open as openWide } from "../../../../../loki-ts/src/wide/machine.ts";
 import { load as loadWide } from "../../../../../loki-ts/src/wide/record.ts";
 import { complies, startOf, type Rule } from "../../../../../loki-ts/src/wide/standing.ts";
 import { ownerOrg, startRight, tenantOf } from "../../db/tenancy.ts";
+import { rowTie } from "../../db/pg.ts";
 import { listedRepos } from "../repos.ts";
 import { TASK_MAX } from "../spawn.ts";
 import { actorLabel } from "../actor.ts";
@@ -108,7 +109,7 @@ function fellOf(sqlite: Database, org: string, rule: string, no: readonly string
 const changeOf = (org: string, id: string | null) => (id ? loadWide({ id, org: null }) ?? loadWide({ id, org }) : null);
 /** The change of this rule that is still going, if one is. */
 function goingOf(sqlite: Database, org: string, rule: string): string | null {
-  const before = sqlite.query("select wide_id from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc, rowid desc limit 1").get(org, rule) as { wide_id: string | null } | null;
+  const before = sqlite.query(`select wide_id from estate_starts where org_id = ? and rule_id = ? and state = 'started' order by at desc, ${rowTie(sqlite)} desc limit 1`).get(org, rule) as { wide_id: string | null } | null;
   const going = changeOf(org, before?.wide_id ?? null);
   return going && going.stage !== "done" && going.stage !== "stopped" ? going.id : null;
 }
@@ -239,10 +240,11 @@ export function mount(ctx: RouteCtx): void {
       const judged = rows.map((x) => ({ repo: x.repo, is: complies(x.facts.find((f) => f.key === r.key)?.value ?? null, r.version) }));
       const no = judged.filter((j) => j.is === "no").map((j) => j.repo);
       const s = startFor(r, no);
-      const newest = sqlite.query("select wide_id, state, at, by, note, repos from estate_starts where org_id = ? and rule_id = ? order by at desc, rowid desc limit 1").get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null; repos: string } | null;
-      const started = newest ? { wide_id: newest.wide_id, state: newest.state, at: newest.at, by: newest.by, note: newest.note } : null;
+      const newest = sqlite.query(`select wide_id, state, at, by, note, repos from estate_starts where org_id = ? and rule_id = ? order by at desc, ${rowTie(sqlite)} desc limit 1`).get(org, r.id) as { wide_id: string | null; state: string; at: string; by: string; note: string | null; repos: string } | null;
+      const mine = !!newest && (JSON.parse(newest.repos) as string[]).every(sees); // its note can name a repository this reader may not see
+      const started = newest ? { wide_id: newest.wide_id, state: newest.state, at: newest.at, by: newest.by, note: mine ? newest.note : null } : null;
       const can = { start: no.length > 0 && mayStart() };
-      const fell = fellOf(sqlite, org, r.id, no), alone = newest ? aloneOf(org, newest) : null;
+      const fell = fellOf(sqlite, org, r.id, no), alone = newest && (mine || newest.state === "started") ? aloneOf(org, newest) : null;
       return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell, alone };
     });
     const say = rows.length === 0

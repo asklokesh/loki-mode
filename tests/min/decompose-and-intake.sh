@@ -1024,7 +1024,7 @@ const { mkdirSync, writeFileSync, readFileSync, existsSync } = await import("nod
 const pl = await import(R + "/loki-ts/src/engine10/stages/plan.ts"), ic = await import(R + "/loki-ts/src/util/intent_card.ts"), oc = await import(R + "/loki-ts/src/features/opus_consult.ts");
 const pr = await import(R + "/loki-ts/src/engine10/stages/pr.ts"), se = await import(R + "/loki-ts/src/engine10/stages/seal.ts"), cr = await import(R + "/loki-ts/src/util/conflict_resume.ts"), rsm = await import(R + "/loki-ts/src/util/run_summary.ts"); // What I assumed moved to util/run_summary.ts (one rendering for the PR, the terminal and HANDOFF.md)
 const cx = await import(R + "/loki-ts/src/e10ext/context.ts"), im = await import(R + "/loki-ts/src/engine10/stages/implement.ts"), sa = await import(R + "/loki-ts/src/features/spec_ambiguity.ts");
-const out: string[] = []; const res = (name: string, ok: boolean, got: unknown = "") => out.push(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${typeof got === "string" ? got : JSON.stringify(got)}`}`);
+const res = (name: string, ok: boolean, got: unknown = "") => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${typeof got === "string" ? got : JSON.stringify(got)}`}`);
 process.env["LOKI_JUDGE"] = "on"; delete process.env["LOKI_INTENT_TTY"]; delete process.env["LOKI_E10_ASSUME"]; delete process.env["LOKI_CONFIRM"]; process.env["LOKI_INTENT_CARD"] = "0";
 let calls = 0, reply: unknown = null;
 oc.__setJudgeCallForTests(async () => { calls++; return { text: JSON.stringify(reply), usd: 0.01, outcome: "ok" }; });
@@ -1237,39 +1237,15 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && nowall.r?.status === "skipped" && nowall.briefs.length === 0 && stale.r?.status === "completed" && stale.r.data["behavior_change"] === true && stale.briefs.length === 1,
     { on: { st: on.r?.status, bc: on.r?.data["behavior_change"], n: on.briefs.length, asks: on.asks }, nowall: { st: nowall.r?.status, n: nowall.briefs.length }, stale: { st: stale.r?.status, n: stale.briefs.length } });
 }
-// A business expectation follows the same goal and its orders through a new wave and a stop.
-{
-  const R = repo("goal-outcome"), p = rg.openProgram(R, "Improve checkout latency");
-  const file = R + "/outcome.json";
-  const expectation = { goal_sha256: p.rec.spec_sha256, request_ref: "ticket:PAY-42", owner: "payments",
-    metric: "checkout_p95_ms", baseline: 400, direction: "decrease", target: 300, window_seconds: 604800 };
-  const answer = (input, env = {}) => {
-    fs.writeFileSync(file, JSON.stringify(input));
-    return ba.runAnswer(["--outcome", file], { repoDir: R, env, answerDir: R,
-      resume: async () => { throw new Error("outcome recording never resumes work"); }, out: () => {}, err: () => {} });
-  };
-  const wrong = await answer({ ...expectation, goal_sha256: "f".repeat(64) });
-  const agent = await answer(expectation, { LOKI_E10_STAGE: "implement" });
-  const first = await answer(expectation), duplicate = await answer(expectation), changed = await answer({ ...expectation, target: 250 });
-  rg.addProgramWave(p, [{ id: "measure", title: "Measure", slice: "Record the baseline" }]);
-  const resumed = rg.openProgram(R, p.rec.goal);
-  rg.addProgramWave(resumed, [{ id: "report", title: "Report", slice: "Report the observation", depends_on: ["measure"] }]);
-  resumed.rec.wanted = "stopped";
-  resumed.rec.stop_reason = "a hold remains open";
-  rg.writeProgram(resumed.path, resumed.rec);
-  const { programStatus } = await import(ROOT + "/loki-ts/src/commands/status.ts");
-  const { status } = await programStatus(R);
-  const saved = await rg.programOutcome(resumed);
-  f.push("GOALOUT " + [wrong, agent, first, duplicate, changed, status.state, status.stop_reason,
-    saved.observation, status.ledger.outcome.id === saved.id, status.ledger.orders.length,
-    status.ledger.orders.every(order => order.outcome_id === saved.id), !lg.goalLedger(R, resumed.rec).outcome].join("|"));
-}
 oc.__setJudgeCallForTests(null);
-console.log(out.join("\n"));
 ASKTS
-ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"
+ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"; ASKRC=$?
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
-case "$ASK" in *"PASS ASK1"*"PASS ASK2"*"PASS ASK3"*"PASS ASK4"*"PASS ASK6"*"PASS ASK7"*"PASS ASK8"*"PASS ASK9"*"PASS ASK10"*"PASS ASK11"*"PASS ASK12"*"PASS ASK13"*"PASS ASK14"*"PASS ASK15"*) ;; *) bad "RELEASE A ask-once legs did not all run: $(tail -3 <<< "$ASK" | tr '\n' ' ' | cut -c1-400)" ;; esac
+ASKMISS=""; ASKLAST="no leg"
+for n in 1 2 3 4 6 7 8 9 10 11 12 13 14 15; do
+    case "$ASK" in *"PASS ASK$n "*|*"FAIL ASK$n "*) ASKLAST="ASK$n" ;; *) ASKMISS="$ASKMISS ASK$n" ;; esac
+done
+[ -z "$ASKMISS" ] && [ "$ASKRC" = 0 ] || bad "RELEASE A ask-once driver stopped (exit $ASKRC) after $ASKLAST; legs with no result:${ASKMISS:- none}; $(grep -m1 -A1 -E '^[A-Za-z]*Error|^error' <<< "$ASK" | tr '\n' ' ' | cut -c1-300)"
 # --- PLAIN-FIRST (#701): an issue with its own acceptance list is implemented without a plan session, at any size. Pure cell, no model, no run.
 # Plant: stages/plan.ts ownListSkipsPlan returns false always (reads "ynnnn").
 PFU="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
@@ -3417,6 +3393,34 @@ oc.__setJudgeCallForTests(null);
     out: (s) => { out += s; }, err: () => {} } });
   const ep = JSON.parse(fs.readFileSync(R + "/run/epic.json", "utf8"));
   f.push("PD13 " + [rc, ep.results.map((x) => x.id + ":" + x.outcome).join(","), fs.existsSync(R + "/.loki/milestones")].join(" ")); }
+
+// A business expectation follows the same goal and its orders through a new wave and a stop.
+{
+  const R = repo("goal-outcome"), p = rg.openProgram(R, "Improve checkout latency");
+  const file = R + "/outcome.json";
+  const expectation = { goal_sha256: p.rec.spec_sha256, request_ref: "ticket:PAY-42", owner: "payments",
+    metric: "checkout_p95_ms", baseline: 400, direction: "decrease", target: 300, window_seconds: 604800 };
+  const answer = (input, env = {}) => {
+    fs.writeFileSync(file, JSON.stringify(input));
+    return ba.runAnswer(["--outcome", file], { repoDir: R, env, answerDir: R,
+      resume: async () => { throw new Error("outcome recording never resumes work"); }, out: () => {}, err: () => {} });
+  };
+  const wrong = await answer({ ...expectation, goal_sha256: "f".repeat(64) });
+  const agent = await answer(expectation, { LOKI_E10_STAGE: "implement" });
+  const first = await answer(expectation), duplicate = await answer(expectation), changed = await answer({ ...expectation, target: 250 });
+  rg.addProgramWave(p, [{ id: "measure", title: "Measure", slice: "Record the baseline" }]);
+  const resumed = rg.openProgram(R, p.rec.goal);
+  rg.addProgramWave(resumed, [{ id: "report", title: "Report", slice: "Report the observation", depends_on: ["measure"] }]);
+  resumed.rec.wanted = "stopped";
+  resumed.rec.stop_reason = "a hold remains open";
+  rg.writeProgram(resumed.path, resumed.rec);
+  const { programStatus } = await import(ROOT + "/loki-ts/src/commands/status.ts");
+  const { status } = await programStatus(R);
+  const saved = await rg.programOutcome(resumed);
+  f.push("GOALOUT " + [wrong, agent, first, duplicate, changed, status.state, status.stop_reason,
+    saved.observation, status.ledger.outcome.id === saved.id, status.ledger.orders.length,
+    status.ledger.orders.every(order => order.outcome_id === saved.id), !lg.goalLedger(R, resumed.rec).outcome].join("|"));
+}
 console.log(f.join("\n"));
 PDJS
 PD="$(cd "$T/pd" && env -u LOKI_NO_RESUME -u LOKI_NONINTERACTIVE GIT_CONFIG_GLOBAL=/dev/null LOKI_JUDGE=off ROOT="$ROOT" PD_DIR="$T/pd" bun --no-env-file --config=/dev/null "$T/pd.js" 2>&1)"
@@ -3810,7 +3814,7 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   await until(async () => (await items(h)).some((i) => i.state === "queued")); const wp = work(h, run, { env: { LOKI_QUEUE_LEASE_SEC: "10" } });
   await until(async () => run.calls.length > 0); setWanted(R, goal, "stopped", "stopped by loki control stop --all");
   const r = await pd, w = await wp, q = rec(R, goal), a = part(q, "a"), it = (await items(h))[0];
-  f.push("RP7 " + [r.rc, q.wanted, it.state, /its Hub item q-[0-9a-f-]+ was cancelled: the program was stopped/.test(r.out), /the lease on .* was lost/.test(w.err), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a.base_sha,
+  f.push("RP7 " + [r.rc, q.wanted, it.state, /its Hub item q-[0-9a-f-]+ was cancelled \(its worker stops at its next heartbeat\)/.test(r.out) && /the worker that held its cancelled item q-[0-9a-f-]+ may run until/.test(r.out), /the lease on .* was lost/.test(w.err), g(R + ".git", "rev-parse", "refs/heads/loki/p-" + key + "/a/a1") === a.base_sha,
     gok(R + ".git", "rev-parse", "--verify", "-q", "refs/loki/evidence/p-" + key + "/a/a1"), typeof it.result?.by === "string" && it.result.by !== "" && it.result.from === "hub" && !("verdict" in it.result)].join(" ")); h.a.close(); }
 
 // RP8 a usage limit on the worker is not a failed part: the worker sees its run waiting on the provider, stops it and hands the item back as a non-counting
@@ -3919,6 +3923,63 @@ fs.mkdirSync(D + "/wk", { recursive: true });
     !gok(R + ".git", "show-ref", "--verify", ref)];
   f.push("RP15 " + checks.join(" ")); h.a.close(); }
 
+// D11 to D14: finishing a stop that a driver recorded and did not live to carry out.
+const pidu = await import(ROOT + "/loki-ts/src/util/run_pid.ts");
+const resume = (R, goal, h, explicit, fetchImpl, more = {}) => { const out = []; return dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit, remote: more.remote ?? true,
+  env: { ...process.env, HOME: D + "/home", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_QUEUE_POLL_SEC: "0.05" },
+  inject: { plan: more.plan ?? mkPlan([]), read: async (o) => ({ lines: [o.goal], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }), askPerson: null, runner: more.runner ?? localRunner, out: (s) => out.push(s), verifyReceipt: vr, reprove, runCheck: async () => ({ exitCode: 0 }), hubFetch: fetchImpl ?? h.fetchImpl } }).then((rc) => ({ rc, out: out.join("") })); };
+// a driver that sent part a, then died right after it wrote "stopped"
+const died = async (name, goal, after) => { const R = repo(name), h = hub();
+  const first = go(R, goal, mkPlan([W([S("a", { lines: ["L1"] })], { goal_lines: ["a works"] })]), h);
+  await until(async () => (await items(h)).length === 1); setWanted(R, goal, "held", "the driver goes away"); await first;
+  if (after) await after(R, h);
+  setWanted(R, goal, "stopped", "stopped by the test"); return { R, h }; };
+const lease = (h) => h.call("POST", "/v1/queue/lease", { owner: "gone", kinds: ["part"], lease_seconds: 60 });
+const answer = (status, code) => new Response(JSON.stringify({ code }), { status, headers: { "content-type": "application/json" } });
+const through = (h, pick) => { const posts = []; const fetchImpl = async (u, init) => { const where = new URL(u).pathname, how = init?.method ?? "GET"; if (how === "POST") posts.push(where); return pick(how, where) ?? h.fetchImpl(u, init); }; return { fetchImpl, posts }; };
+const cancels = (posts) => posts.filter((x) => x.endsWith("/cancel")).length;
+
+try { const goal = "stop left a leased part", { R, h } = await died("d11", goal, (_R, h) => lease(h));
+  const w = through(h, () => null), plain = await resume(R, goal, h, false, w.fetchImpl), may = (await items(h))[0].worker_may_run;
+  const early = await resume(R, goal, h, true, w.fetchImpl), sent = (await items(h)).length;
+  h.a.db.$client.query("update queue_items set lease_expires_at = ? where state = 'cancelled'").run(new Date(Date.now() - 1000).toISOString());
+  const later = resume(R, goal, h, true, w.fetchImpl); await until(async () => (await items(h)).length === 2); setWanted(R, goal, "held", "seen"); await later;
+  const x = part(rec(R, goal), "a");
+  f.push("D11 " + [plain.rc, cancels(w.posts), may === true, early.rc !== 0, /may run until/.test(early.out), sent, x.attempt, (await items(h)).length, !/attempt 1 failed/.test(JSON.stringify(x))].join(" ")); h.a.close();
+} catch (e) { f.push("D11 threw " + String(e?.message ?? e).split("\n")[0]); }
+
+// D12 the run of a local part is slow to end (this leg takes about a minute: the driver waits that long for what it signalled)
+try { const goal = "stop left a local run", { R, h } = await died("d12", goal), tree = D + "/d12-tree", runId = part(rec(R, goal), "a").run_id, dir = tree + "/.loki/runs/" + runId;
+  fs.mkdirSync(dir, { recursive: true });
+  const file = rg.programRecordPath(R, goal), j = JSON.parse(fs.readFileSync(file, "utf8")); delete j.remote; for (const wave of j.waves) if (wave.parts.a) { delete wave.parts.a.remote; wave.parts.a.worktree = tree; } fs.writeFileSync(file, JSON.stringify(j));
+  const child = cp.spawn("sh", ["-c", "trap '' TERM; exec sleep 600"], { stdio: "ignore" }), ended = new Promise((r) => child.once("exit", r));
+  await new Promise((r) => setTimeout(r, 200)); pidu.writeRunPid(dir, runId, child.pid, ["sleep", "600"]);
+  let live, gone;
+  try { live = await resume(R, goal, h, true); } finally { child.kill("SIGKILL"); await ended; }
+  fs.writeFileSync(pidu.runPidPath(dir), "not a record\n"); const unread = await resume(R, goal, h, true);
+  fs.rmSync(pidu.runPidPath(dir)); setWanted(R, goal, "stopped", "stopped by the test");
+  const on = resume(R, goal, h, true, undefined, { remote: false, plan: mkPlan([DONE]), runner: partRunner() }); await new Promise((r) => setTimeout(r, 1500)); setWanted(R, goal, "held", "seen"); gone = await on;
+  const named = (o) => o.includes("part a: run " + runId + " has not ended");
+  f.push("D12 " + [live.rc !== 0, named(live.out), unread.rc !== 0, named(unread.out), !/was not restarted/.test(gone.out)].join(" ")); h.a.close();
+} catch (e) { f.push("D12 threw " + String(e?.message ?? e).split("\n")[0]); }
+
+// D13 the Hub is silent about the item, or about the cancel
+try { const goal = "stop with a silent hub", { R, h } = await died("d13", goal, (_R, h) => lease(h));
+  const mute = through(h, (how, where) => how === "GET" && where === "/v1/queue/items" ? answer(500, "x") : null);
+  const a = await resume(R, goal, h, true, mute.fetchImpl), a0 = await resume(R, goal, h, false, mute.fetchImpl);
+  const deaf = through(h, (how, where) => how === "POST" && where.endsWith("/cancel") ? answer(500, "x") : null);
+  const b = await resume(R, goal, h, true, deaf.fetchImpl), b0 = await resume(R, goal, h, false, deaf.fetchImpl);
+  f.push("D13 " + [a.rc !== 0, /did not answer/.test(a.out), a0.rc, /did not answer/.test(a0.out), b.rc !== 0, /could not be cancelled/.test(b.out), b0.rc, /could not be cancelled/.test(b0.out), (await items(h)).length].join(" ")); h.a.close();
+} catch (e) { f.push("D13 threw " + String(e?.message ?? e).split("\n")[0]); }
+
+// D14 the item finished meanwhile: seen done on the first look, or finished between the look and the cancel. Neither is a reason to refuse.
+try { const goal = "stop after the part finished", { R, h } = await died("d14", goal, (_R, h) => work(h, partRunner()));
+  const done = resume(R, goal, h, true, undefined, { plan: mkPlan([DONE]) }); await until(async () => part(rec(R, goal), "a").state === "done"); setWanted(R, goal, "held", "seen"); const r1 = await done, one = (await items(h)).length;
+  const goal2 = "stop as the part finished", two = await died("d14b", goal2, (_R, h) => lease(h));
+  const race = through(two.h, (how, where) => how === "POST" && where.endsWith("/cancel") ? answer(409, "item_finished") : null);
+  const stopped = await resume(two.R, goal2, two.h, false, race.fetchImpl);
+  f.push("D14 " + [!/was not restarted/.test(r1.out), part(rec(R, goal), "a").state, one, !/may run until|could not be cancelled/.test(stopped.out)].join(" ")); h.a.close(); two.h.a.close();
+} catch (e) { f.push("D14 threw " + String(e?.message ?? e).split("\n")[0]); }
 for (const l of f) console.log(l);
 process.exit(0);
 RPJS
@@ -3951,6 +4012,13 @@ grep -qxF 'RP10 0 true 1 true 0 true true 0 true 2 true true true true true' <<<
     && ok "remote RP10: loki control runners keys lists runner, key id and state; trust and revoke need the reported kid (a wrong kid exits 1, bad usage 2) and a person (an agent's session is refused); the held-program line names that command; --hub crosses the router, the registry (experimental) and the supervisor" || bad "RP10: $(grep '^RP10 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
 grep -qxF 'RP13 1 0.20 0.2 done planned held' <<< "$RP" \
     && ok "remote RP13: a goal's cost limit holds for parts on runners: the item carries what is left, the worker runs under it, and with nothing left no further part is sent" || bad "RP13: $(grep '^RP13 ' <<< "$RP" || printf '%s' "$RP" | tail -5)"
+for leg in "D11|0 1 true true true 1 2 2 true|a driver that died after recording a stop: the item is cancelled once, a restart waits out the old lease, then sends attempt 2" \
+    "D12|true true true true true|a restart is refused while the stopped part's run lives or cannot be verified" \
+    "D13|true true 0 true true true 0 true 1|a Hub that does not answer the look or the cancel is said, and only --program refuses" \
+    "D14|true done 1 true|an item that finished meanwhile refuses nothing and is not sent again"; do
+    IFS='|' read -r id want say <<< "$leg"
+    grep -qxF "$id $want" <<< "$RP" && ok "remote $id: $say" || bad "$id: $(grep "^$id " <<< "$RP" || printf '%s' "$RP" | tail -5)"
+done
 grep -qxF 'RP15 true true true true true true true' <<< "$RP" \
     && ok "remote RP15: a Hub queues the part from the joined checkout and only its origin has the attempt" || bad "RP15: $(grep '^RP15 ' <<< "$RP" || tail -3 <<< "$RP")"
 grep -qxF 'RP14 http://127.0.0.1:9 2 true 1' <<< "$RP" \

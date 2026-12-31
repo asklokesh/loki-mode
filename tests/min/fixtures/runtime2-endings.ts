@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Fixture for the five endings (runner/endings.ts) and the queue's hold, unhold, loss count and not-now rule (routes/queue.ts, migration 0032).
 // Run: HOME=<throwaway> bun tests/min/fixtures/runtime2-endings.ts <repo root>. A Hub store in its own folder with the real migrations, no network, no model.
 import { mkdtempSync, rmSync } from "node:fs";

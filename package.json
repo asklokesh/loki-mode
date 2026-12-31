@@ -90,7 +90,6 @@
     "benchmarks/seeded-defects/manifest.json",
     "benchmarks/seeded-defects/results/*.json",
     "loki-ts/package.json",
-    "packages/control-plane/src/",
     "packages/control-plane/drizzle/",
     "!packages/control-plane/drizzle/meta/*_snapshot.json",
     "packages/control-plane/package.json",

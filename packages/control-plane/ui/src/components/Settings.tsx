@@ -6,6 +6,7 @@ import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, HttpError, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { actionFailure, outcomeUnknown } from "../lib/data";
 import { href, setQuery, useRoute, withQuery, type SettingsPart, type SettingsTab } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
@@ -87,7 +88,10 @@ function Dashboard({ tick }: { tick: number }) {
   const restart = async (): Promise<void> => {
     if (!info) return;
     setPhase("restarting"); setMsg(serviceText("restarting"));
-    try { await restartService(); } catch (e) { setPhase("error"); setMsg(serviceText("error", { error: (e as Error).message })); return; }
+    try { await restartService(); } catch (e) {
+      if (!outcomeUnknown(e)) { setPhase("error"); setMsg(serviceText("error", { error: (e as Error).message })); return; }
+      setMsg(actionFailure(e)); // the reply was lost: watch for the new process, do not ask again
+    }
     const was = info.pid;
     for (const until = Date.now() + 30_000; Date.now() < until && alive.current;) {
       await new Promise((r) => setTimeout(r, 500));
@@ -106,7 +110,7 @@ function Dashboard({ tick }: { tick: number }) {
   };
   const stop = async (): Promise<void> => {
     setConfirm(false); setPhase("stopping"); setMsg(serviceText("stopping"));
-    try { await stopService(); setPhase("stopped"); setMsg(serviceText("stopped")); } catch (e) { setPhase("error"); setMsg(serviceText("error", { error: (e as Error).message })); }
+    try { await stopService(); setPhase("stopped"); setMsg(serviceText("stopped")); } catch (e) { setPhase("error"); setMsg(outcomeUnknown(e) ? actionFailure(e) : serviceText("error", { error: (e as Error).message })); }
   };
   const busy = phase === "restarting" || phase === "stopping" || phase === "stopped";
   const more = info ? <MenuButton ariaLabel="More actions for this Hub" items={[{ label: "Restart", icon: "run", harm: true, disabled: busy || !info.supervised, hint: SERVICE_HINT, onSelect: () => void restart() }, { label: "Stop", icon: "stop", harm: true, disabled: busy || !info.supervised, onSelect: () => setConfirm(true) }]} /> : null;

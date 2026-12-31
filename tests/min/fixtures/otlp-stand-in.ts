@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A stand-in for a trace collector (OTLP over HTTP, JSON or protobuf): a local listener on 127.0.0.1 that answers as it is told, so the sender is tried against
 // a collector that is up, down, busy, refusing or slow. It reads every body and answers 400 to one it cannot read. It is a stand-in: passes against it say
 // nothing about a real collector. Imported by safe-trace.ts and traces.sh.

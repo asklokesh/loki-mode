@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for "a later review reads only what moved" (engine10/review_since.ts, pr_body.ts sinceSection). Its own file: no fixture reads a continue record's
 // review. Prints "PASS <leg>" or "FAIL <leg>: <why>". No model, no server, no network. Usage: HOME=<throwaway> bun review-since.ts <repo root>
 import { mkdtempSync, rmSync } from "node:fs";

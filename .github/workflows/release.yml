@@ -244,6 +244,12 @@ jobs:
           [[ "$PACK_ARTIFACT" =~ ^npm-tarball-${GITHUB_RUN_ID}-([1-9][0-9]*)$ ]] || exit 1
           pack_attempt="${BASH_REMATCH[1]}"
           [ "$pack_attempt" -le "$GITHUB_RUN_ATTEMPT" ] && [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || exit 1
+          # Two attempts at one version must not leave the tag on one commit and the package on another.
+          refs="$(git ls-remote --tags origin "refs/tags/v${VERSION}" "refs/tags/v${VERSION}^{}")" || {
+            echo "FATAL: cannot read the tag v${VERSION}; rerun this job"; exit 1; }
+          tagged="$(awk '$2 ~ /\^\{\}$/ {peeled=$1} {last=$1} END {print peeled ? peeled : last}' <<< "$refs")"
+          [ -z "$tagged" ] || [ "$tagged" = "$GITHUB_SHA" ] || {
+            echo "FATAL: v${VERSION} is tagged at ${tagged}, not ${GITHUB_SHA}. Release a new version."; exit 1; }
           if npm publish "$tgz" --access public --tag next; then
             outcome=published
             receipt="$(printf '{"schema":"loki.npm-publisher/1","package":"loki-mode","version":"%s","revision":"%s","sha256":"%s","run_id":"%s","pack_attempt":"%s","publish_attempt":"%s","result":"published"}' \
@@ -254,6 +260,9 @@ jobs:
             # Rerun case: the version is already on the registry. Anything else is a real failure.
             if [ "$(npm view "loki-mode@${VERSION}" version --prefer-online 2>/dev/null || true)" = "$VERSION" ]; then
               outcome=preexisting
+              head="$(npm view "loki-mode@${VERSION}" gitHead --prefer-online 2>/dev/null || true)"
+              [ "$head" = "$GITHUB_SHA" ] || {
+                echo "FATAL: loki-mode@${VERSION} was published from '${head}', not ${GITHUB_SHA}. Release a new version."; exit 1; }
               echo "loki-mode@${VERSION} already exists. Use the original publisher receipt for custody."
             else
               echo "FATAL: npm publish failed and loki-mode@${VERSION} is not on the registry"; exit 1
@@ -612,6 +621,18 @@ jobs:
           set -uo pipefail
           TAG="v${VERSION}"
           RELEASE_SHA="$(git rev-parse HEAD)"
+          # An earlier attempt may have published this version from another commit. Not found is normal: npm runs beside this job.
+          # Any other failed read refuses: it does not say that nothing was published.
+          if ! PUBLISHED="$(npm view "loki-mode@${VERSION}" gitHead --prefer-online 2>npm-view.err)"; then
+            grep -q 'E404' npm-view.err || {
+              echo "ERROR: cannot read loki-mode@${VERSION} from npm; rerun this job"; cat npm-view.err; exit 1; }
+            PUBLISHED=""
+          fi
+          rm -f npm-view.err
+          if [ -n "$PUBLISHED" ] && [ "$PUBLISHED" != "$RELEASE_SHA" ]; then
+            echo "ERROR: loki-mode@${VERSION} on npm was built from ${PUBLISHED}, not ${RELEASE_SHA}. Bump the version instead."
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "${TAG}" -m "Release ${TAG}" "${RELEASE_SHA}" || exit 1

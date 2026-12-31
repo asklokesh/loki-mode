@@ -374,7 +374,13 @@ install profiles. For independent workers and a replicated Hub use the
 [enterprise PostgreSQL overlay](../deploy/helm/README.md#replicated-enterprise-hub).
 This differs from the worker HA preset, which keeps a single SQLite Hub. Use
 the same release for all Hubs and compatible workers. The operator supplies
-the database, backup policy, network and worker identities.
+the database, backup policy, network and worker identities. After loading a
+database dump, run `loki control restore --loaded` with every Hub stopped: it
+ends all sign-ins and tokens in the loaded store and holds the queue until a
+person lifts the stop. To back up, restore and remove an install, follow
+[the chart's steps](../deploy/helm/README.md#back-up-and-restore).
+
+**Regions.** Regions decide where work runs, not where the Hub keeps records: run records, logs and files from every region are stored by the one Hub and its database.
 
 **The Hub's store.** By default the Hub keeps its store in one SQLite file with one writer, so the chart refuses more than one Hub replica unless `controlplane.database.existingSecret` names a Postgres database (`LOKI_CONTROL_DB` takes a `postgres://` URL). The one-file store stays the default. It could go only when all of these hold; none is promised:
 - every Hub read and write passes on Postgres as it does on the file (not measured);
@@ -1554,6 +1560,13 @@ With this optional digest, a missing or substituted order stops promotion even i
 The command cannot establish the accuracy or independence of the intake export. Without the digest,
 matching checks only the two application reports.
 
+For a version 2 intake, which carries each order's result digest, `expectations` and `payments` remember the
+file's path under `~/.loki/intake-orders/`, named by the combined digest. No order ID or result is copied. When
+signed reports disagree with that digest, Loki reads the file again and names the orders by the first 12
+characters of their ID. Keep the intake file under your own retention rule: once it is deleted or changed, the
+orders are no longer named, and the next intake command removes a path whose file is gone. A backup of
+`~/.loki` holds these paths, not the order data; back up or delete the intake files separately.
+
 Run the same pinned plan. For each entry with `source: "operation_pair"`, have the sender's existing
 exporter write to `file` and the receiver's exporter write to `receiver_file`, both relative to the operator's
 home directory. Use the same private ownership, permissions and atomic replacement as above. Each file can
@@ -1992,7 +2005,22 @@ on:
       loki_id: { required: true }
       expected_commit: { required: false }
       expected_loki_id: { required: false }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: build
+        run: ./build.sh
+      - name: loki-deploy
+        run: ./deploy.sh
 ```
+
+**Name the writing step `loki-deploy`.** Give that name to every job or step that writes to
+the target, including migrations and rollbacks. When a run does not succeed and its job
+record shows each of them as skipped on the first attempt, Loki treats the failure as
+final. A writing step without that name is not seen, and Loki cannot tell that it ran. Otherwise, or with no such name, Loki holds the result as possibly
+written, keeps applied schema changes and asks you to check the run and what is serving.
+`loki doctor --parts deploy/pipeline --test` says when a workflow in this checkout lacks the name.
 
 **Automatic rollback requires a guarded workflow.** The last two inputs are only sent on
 guarded rollbacks. Before setting `pipeline.guarded_rollback` to `true` on the target, implement
@@ -2047,11 +2075,40 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 |---|---|
 | `kubernetes` | Updates a named container using a conditional patch and checks the rollout with `kubectl`. Set `kubernetes.namespace`, `deployment`, and `image` with `{commit}`. Optional fields are `container`, `context` and `rollout_s`. For multiple environments, include `{environment}` in the namespace, deployment or context. Store the kubeconfig with the deploy step. A first deployment requires an unmarked workload. If a marker already exists, reconcile the active deployment record. Loki compares the observed pod template with the API response before confirming the rollout.
 | `gitops` | Writes Kubernetes configuration to the repository watched by Argo CD or Flux. Its `gitops` block requires `repo`, `path`, `image` with `{commit}`, and `port`. Optional settings include `branch`, `namespace`, `host`, `gateway`, and `replicas`. A target shared by several environments needs `{environment}` in its path, namespace, and any host. Review the held move with `loki deploy environments --json`, then use `loki deploy accept --target "$TARGET" --environment "$ENVIRONMENT" --expected-deploy "$MOVE_ID" --by Dana --reason "verified $CONFIGURATION_COMMIT"`. Use the full applied configuration commit in the reason. Targets with configured controller observation require a fresh signed controller report for the move. A rollback writes the earlier configuration and waits for acceptance of its own new move before reversing pending migrations. Each environment has a separate working copy. The deploy refuses to overwrite an unlabeled file, a link, or an ignored file. |
-| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
+| `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health`, `remove` and `serving`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. `serving` prints the full commit that is serving, and nothing else. It is asked after each deploy and rollback: any other answer holds a deploy, and leaves a rollback unconfirmed. Without it, which build serves is reported as not confirmed. |
 | `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
 | `rehearsal` | Writes the simulated deployment locally. Configured checks and secret sources still run. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
+
+**A move with no recorded result**
+
+A `pipeline` run that outlasts its watch, or a `command` or `cli` deploy whose Loki process stops, may or may not have run. Later deployments and rollbacks of that environment are refused until somebody confirms that move. The refusal names it:
+
+```bash
+loki deploy reconcile-data --target web --environment production --move ID
+loki deploy reconcile-data --target web --environment production --move ID \\
+  --observed not-deployed --by Dana --reason "the run was cancelled before its deploy step"
+```
+
+The first command reads the original pipeline run, where there is one, and changes nothing. The second records the statement. A run that is still going cannot be closed. Nothing is run and the environment is not marked healthy.
+
+A Postgres restore that stopped part way can leave the database missing or half dropped beside the copy it was making. A later read of that database fails with the statement that finishes the restore, for an administrator to run.
+
+**What each provider can and cannot show**
+
+Read this before choosing a `provider`. No provider reads the bytes that serve a request, so an address that answers does not show which build answered.
+
+| `provider` | One signed image through every environment | What Loki reads back after a deploy | Undoes a failed deploy by itself |
+|---|---|---|---|
+| `kubernetes` | with `image_signer` | the admitted pod template, image reference and rollout | yes |
+| `gitops` | with `image_signer` | the configuration commit in Git, not what the controller applied | no |
+| `pipeline` | with `image_signer` | the workflow run and its jobs | only with `guarded_rollback: true` |
+| `command`, `cli` | no | nothing; only whether a health command or the address answers | no |
+| `local` | no | the process it recorded and the health address | no |
+| `rehearsal` | no | its own simulated files | yes, in the simulation |
+
+Where the last column says no, Loki records the environment as held or unconfirmed and a person decides whether to run `loki deploy rollback`. With a `database` of `postgres` or `neon`, a schema write whose outcome is unknown is held and never run again. A write with no recorded result can be closed by a named approver (see Schema changes).
 
 **One approval for a deployment with multiple database changes**
 
@@ -2410,6 +2467,16 @@ when the reversal does not bring back every table, column and row. In production
 
 Loki rechecks the deployment reservation, current approvals, change window and applicable evidence before each live migration. A refusal before the first write keeps the previous installation and database in place. A confirmed transaction abort allows reversal of the confirmed applied prefix. If the commit response is uncertain, Loki holds the rollout and leaves that prefix in place. Review the signed history and compare the live database with the recorded snapshot before proceeding. Matching table and catalog reads describe the observed state. A remote provider can still complete work it already accepted.
 
+Loki also records each schema write, forward or reversal, before it starts. If the process or machine stops during the write and no result is recorded, later deployments, rollbacks and acceptances of that environment are held, and the migration is not run again. The message names the command that previews the hold:
+
+```bash
+loki deploy reconcile-data --target web --environment staging --intent ID
+loki deploy reconcile-data --target web --environment staging --intent ID \
+  --preview-sha256 DIGEST --observed complete --by Dana --reason "compared with the snapshot"
+```
+
+The first command changes nothing: it shows the move, the direction, the migrations, the snapshot, and each table now beside the snapshot. The second records what a named approver saw: one of the target's `approvers`, and for production one named for `production-data`. An agent session cannot run either. `unchanged` and `complete` are accepted only when the current tables agree with that statement; if they cannot be read, or the application has written since, the hold stays. It also stays for `partial`, and when the tables look the same before and after the migration and accepting the statement would run SQL again. No SQL runs, the environment is not marked healthy, and the next deployment goes through every check.
+
 ```bash
 loki deploy yes --target web --environment staging --by Dana
 loki deploy database create --target web --environment staging --by Dana
@@ -2684,6 +2751,7 @@ without those digests turns delivery off. The status names the targets to review
 An authorized operator can run `loki deliver off --by Dana` to record an explicit stop and request disarming. Confirm the result at the
 host. Restoring the exact old configuration can otherwise reactivate a still-valid signed switch. A pass while delivery is off can stop
 individual changes. An activation does not reopen stopped changes. Review their recorded steps and reconcile each PR and rollout.
+It also takes back the approval Loki posted on an unmerged commit, and reports each one the host has not taken back.
 
 If the host loses a reply after a merge check, Loki can withdraw the success on that commit and cancel a pending
 automatic merge. A delivery pass can retry an unconfirmed withdrawal even while delivery is off. Run `loki deliver step`

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Hub lane of 13.4.0: the lease keeps its holder's rights (a lease nobody took is renewed by its token), every take raises an epoch and a stale one is
 // refused, standStill grants standalone SQLite recovery time, a stopped item ends its run's login, and fleet:stop is its own scope.
 // Usage: bun runtime-hub.ts <repo root>   (run it with a throwaway HOME; the migration 0031 of the store lane gives lease_epoch)

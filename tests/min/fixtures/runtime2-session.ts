@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Checks of a session that runs in a box through the box driver (loki-ts/src/runner/box/session_box.ts, engine10/session.ts sessionExecutor) over a
 // stand-in BoxDriver: a box is a temp folder, a job is the real sh command run in it, and git is the real git on a temp repository.
 // Usage: bun runtime2-session.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.

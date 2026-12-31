@@ -3,6 +3,7 @@
 // New file: no existing route module owns work grouping, runners or the checks view; runs.ts and diffstat.ts keep the per-run reads they share.
 // Every route is read-only. A scoped token sees only its organisation's repositories (the same repos list /v1/runs uses; the checks route is
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
+import { sameOrigin } from "./session_control.ts";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
@@ -22,7 +23,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { askedView, currentActor, runInOrg, viewOf } from "../auth.ts";
 import { covers, heldTo, within, type View } from "../../db/company.ts";
-import { orgRepos, ownerOrg, startRight, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
+import { AUTHORITY_ACTOR, orgRepos, ownerOrg, startRight, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { fileDiffFor, readRunJson, runDirFor, type FileDiff } from "../diffstat.ts";
 import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts";
 import { displayLabel, holdClassOf, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -171,8 +172,9 @@ const goalSentence = (s: string): string => { const said = s.trim().replace(/[.\
 export function goalWaits(g: GoalView): GoalWait[] {
   if (g.state === "finished") {
     const outcome = goalOutcomeFinish({ state: g.state, outcome_required: g.outcome_required, ledger: g.ledger });
-    return outcome?.state === "missed" ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
-      why: `The build ended and the measured target was missed${outcome.environment ? ` in ${outcome.environment}` : ""}. Review the evidence and recovery guidance.`,
+    const where = outcome?.environment ?? g.outcome_breach?.environment;
+    return outcome?.state === "missed" || g.outcome_breach ? [{ id: `goal:${g.program_id}:outcome`, kind: "outcome",
+      why: `The build ended and the measured target was missed${where ? ` in ${where}` : ""}. Review the evidence and recovery guidance.`,
       asked: null, run_id: null, lines: [], since: null }] : [];
   }
   const out: GoalWait[] = [], at = (id: unknown): string | null => g.asked_at?.[String(id)] ?? null;
@@ -846,6 +848,23 @@ export const mayStart = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]
 };
 /** A goal and its parts are one thing: the piece that holds a goal's part runs (they share the change id program-<id>) is the goal's row and card. */
 export const goalPieces = (goals: readonly Pick<GoalView, "program_id">[]): string[] => goals.map((g) => `change:program-${g.program_id}`);
+/** Repositories that two or more open goals change. Only what a goal's record names counts: its origin, and the other repositories it lists. A goal with no
+ *  known origin is counted as unread, never matched by folder name. Services inside a repository are not known. */
+export function goalOverlaps(goals: readonly GoalView[]) {
+  const by = new Map<string, { program_id: string; goal: string }[]>();
+  let unread = 0, open = 0;
+  for (const g of goals) {
+    if (g.bucket !== "needs" && g.bucket !== "running") continue;
+    open++;
+    const more = Array.isArray(g.changes_repos) ? g.changes_repos.filter((r): r is string => typeof r === "string") : [];
+    if (!g.origin) unread++;
+    for (const repo of new Set([...(g.origin ? [g.origin] : []), ...more].map((r) => r.toLowerCase()))) {
+      const list = by.get(repo) ?? [];
+      if (!list.some((x) => x.program_id === g.program_id)) by.set(repo, [...list, { program_id: g.program_id, goal: g.goal }]);
+    }
+  }
+  return { shared: [...by].filter(([, list]) => list.length > 1).sort(([a], [b]) => a.localeCompare(b)).map(([repo, list]) => ({ repo, goals: list })), unread: open > 1 ? unread : 0 }; // one open goal has nothing to be compared with
+}
 /** The goals GET /v1/programs read in the folders of this machine, for the person whose machine it is; a scoped token sees only runs. */
 export const goalsSeenBy = (ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0]): readonly GoalView[] => (ownerHere(ctx, c) ? ctx.goals?.rows ?? [] : []);
 
@@ -946,7 +965,7 @@ export function mount(ctx: RouteCtx): void {
       return c.json({ error: "Scoped goal intake is unavailable." }, 403);
     const grant = ctx.sqlite.query("select actor from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1")
       .get(user.orgId, user.userId) as { actor: string } | null;
-    const scope = new Set(grant && grant.actor !== user.label ? heldTo(db,user.orgId,user.userId)?.repos : []);
+    const scope = new Set(grant && grant.actor !== user.label && grant.actor !== AUTHORITY_ACTOR ? heldTo(db,user.orgId,user.userId)?.repos : []);
     const destinations = ctx.sqlite.query("select project_id as project,repo from project_repos where org_id=? order by repo,project_id")
       .all(user.orgId) as { project:string; repo:string }[];
     let checkout: string | undefined;
@@ -981,6 +1000,11 @@ export function mount(ctx: RouteCtx): void {
   const readPrs = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]): boolean => probeAllowed(ctx, c) && !!ctx.prs?.read().checking;
   const SORT_DIRS = ["asc", "desc"];
   /** The list the new pages draw: from the work index, by state, sort and direction, in pages by cursor, with counts by state that add up to the whole. */
+  /** Both work lists say which open goals change one repository, on their first page and for the whole Hub only. */
+  const overlapsOf = (c: Context, view: unknown, cursor: string | undefined) => {
+    const o = view || cursor ? null : goalOverlaps(goalsSeenBy(ctx, c));
+    return o && (o.shared.length || o.unread) ? { goal_overlaps: o } : {};
+  };
   const listIndexed = (c: Context, q: Record<string, string>) => {
     if (q.state !== undefined && q.state !== "all" && !(STATES as readonly string[]).includes(q.state)) return c.json({ error: `state must be all or one of ${STATES.join(", ")}` }, 400);
     if (q.sort !== undefined && !(SORTS as readonly string[]).includes(q.sort)) return c.json({ error: `sort must be one of ${SORTS.join(", ")}` }, 400);
@@ -1006,7 +1030,7 @@ export function mount(ctx: RouteCtx): void {
       limit: Math.max(a.rows.length, 1), slim: !full }).work.map((w) => [w.id, w]));
     const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...(full ? w : listRow(w)), title: r.title, ...indexed(r, sigOf(db, w.shown.source_id, w.shown.run_id), proofMissing(db, r, w.shown)) }] : []; });
     const first = !q.cursor, checking = first && readPrs(c);
-    return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), caps: capsOf(c, null) });
+    return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), ...overlapsOf(c, asked.view, q.cursor), caps: capsOf(c, null) });
   };
   app.get("/v1/work", (c) => {
     const q = c.req.query();
@@ -1032,7 +1056,7 @@ export function mount(ctx: RouteCtx): void {
     const harmParts = parts.size ? waitingRows(db, { view, repo: q.repo || undefined }).filter((x) => x.harm && parts.has(x.id)).length : 0;
     const full = q.full === "1";
     const listed = listWork(db, { slim: !full, heldDeploys: held, jobs, goals, harmParts, label: q.label, bucket: q.bucket, repo: q.repo || undefined, q: q.q, include_hidden: q.include_hidden === "1", view, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined, ...runFilterQuery(q) });
-    return c.json({ checking, ...listed, work: listed.work.map((w) => { const said = saidOf(ctx, w); return full ? said : listRow(said); }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), caps: capsOf(c, null) });
+    return c.json({ checking, ...listed, work: listed.work.map((w) => { const said = saidOf(ctx, w); return full ? said : listRow(said); }), ...(q.cursor ? {} : { facets: workFacets(db, view) }), ...overlapsOf(c, view, q.cursor), caps: capsOf(c, null) });
   });
   // The pieces of work counted per repository, for the list of repositories: the same scope and the same folding as the list, with no row read. Before /v1/work/:id.
   app.get("/v1/work/counts", (c) => {
@@ -1044,7 +1068,7 @@ export function mount(ctx: RouteCtx): void {
   });
   // A person says "I have seen this" about a piece of work that waits on them. The server keeps who and when, so every browser agrees; the mark holds for the
   // attempt it was given on (the body names it, so a person never marks an attempt they have not seen), and a later attempt puts the work back in front of people. Only work that is waiting can be marked.
-  const ackable = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]) => (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json") && probeAllowed(ctx, c);
+  const ackable = (c: Parameters<RouteCtx["peerIsLoopback"]>[0]) => (c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json") && sameOrigin(c) && probeAllowed(ctx, c);
   app.post("/v1/work/:id/ack", async (c) => {
     if (!ackable(c)) return c.json({ error: "acknowledging needs a JSON request from this machine or with the Hub's token", code: "ack_refused" }, 403);
     const id = c.req.param("id");
@@ -1059,7 +1083,8 @@ export function mount(ctx: RouteCtx): void {
     const no = actRefusal(db, "see", id);
     if (no) return c.json(no.body, no.status);
     const view = ownView(), w = pieceFor(db, id, view);
-    if (!w || !canReadAckAttempt(db, w, view))
+    // an exact write names the piece itself (its id, or its issue), never one of its runs or changes
+    if (!w || !canReadAckAttempt(db, w, view) || (exact && w.id !== id && !id.startsWith("issue:")))
       return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     if (w.latest.run_id !== seen || (exact && w.latest.source_id !== source)) return c.json({ error: "The current attempt changed. Review it first.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (!exact && !uniqueAckRun(db, seen)) return c.json({ error: "This attempt id has more than one source. Refresh the Hub before marking it.", code: "ambiguous_attempt" }, 409);
@@ -1071,7 +1096,7 @@ export function mount(ctx: RouteCtx): void {
     if (w.bucket !== "needs") return c.json({ error: "Nothing is waiting on a person for this work.", code: "not_waiting" }, 409);
     const row = { workId: w.id, sourceId: w.latest.source_id, runId: w.latest.run_id, actor: actorLabel(), at: new Date().toISOString() };
     db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
-    audit(db, { kind: "work.ack", target: w.id, result: "ok", detail: JSON.stringify({ source_id: row.sourceId, run_id: row.runId }) });
+    audit(db, { kind: "work.ack", target: w.issue_ref ? `issue:${w.issue_ref}` : w.id, result: "ok", detail: JSON.stringify({ source_id: row.sourceId, run_id: row.runId }) });
     refreshRuns(db, [{ s: w.latest.source_id, r: w.latest.run_id }]);
     return c.json({ ok: true, work_id: w.id, source_id: row.sourceId, run_id: row.runId, by: row.actor, at: row.at });
   });

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/verify-pr.sh: the verify-pr rules (loki-ts/src/commands/verify_pr.ts, contrib/verify_pr_f2p.ts) through judgePr with a fake
 // sandbox, plus the pure helpers (image pick, install plan, own test groups, check run text, result file reading). No docker, no network, no gh.
 // Prints "PASS: <leg>" or "FAIL: <leg>: <why>", then "VPR-DONE". Usage: bun verify-pr.ts <repo root> <tmp dir>
@@ -112,7 +113,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("HIST2 one result file per pull request, with its label", files.join() === "TESTED,FAILED,NOT PROVEN", files.join());
   expect("HIST3 the summary counts the wrong hold among the merged ones and the NOT PROVEN one, with counts", JSON.stringify([sum.wrong_holds, sum.not_proven]) === JSON.stringify([{ count: 1, of: 3, prs: [12] }, { count: 1, of: 3, nothing_to_run: 1 }]), JSON.stringify(sum));
   const text = h.summaryLines(sum, false).join("\n");
-  const breakdown = h.summarize("o/r", 5, [], [
+  const byRunner = h.summarize("o/r", 5, [], [
     { number: 1, label: "TESTED", result: { runner: "node", verdict: "TESTED" } },
     { number: 2, label: "BLOCKED", result: { runner: "python", blocked: true, obstacle: "dependencies" } },
     { number: 3, label: "NOT PROVEN", no_proof: true, result: { runner: "private-path", noProof: true } },
@@ -120,11 +121,11 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const empty = h.summaryLines(h.summarize("o/r", 1, [], [], [1]), false).join("\n");
   expect("HIST3b runner, setup and proof gaps reconcile without guessing a stack or treating unjudged work as a pass",
     sum.by_runner.some((g: any) => g.runner === "node" && g.by_basis.author_tests_only === 1) &&
-    breakdown.by_runner[0].by_basis.author_tests_only === 1 && breakdown.by_runner[1].by_basis.dependencies === 1 &&
-    breakdown.by_runner[2].runner === "unknown" && breakdown.by_runner[2].no_proof === 1 &&
-    breakdown.judged + breakdown.blocked + breakdown.pending + breakdown.not_judged.count === breakdown.asked &&
-    breakdown.pending === 1 && !JSON.stringify(breakdown).includes("private-path") && empty.includes("unknown") && !empty.includes("%"),
-    JSON.stringify([breakdown, empty]));
+    byRunner.by_runner[0].by_basis.author_tests_only === 1 && byRunner.by_runner[1].by_basis.dependencies === 1 &&
+    byRunner.by_runner[2].runner === "unknown" && byRunner.by_runner[2].no_proof === 1 &&
+    byRunner.judged + byRunner.blocked + byRunner.pending + byRunner.not_judged.count === byRunner.asked &&
+    byRunner.pending === 1 && !JSON.stringify(byRunner).includes("private-path") && empty.includes("unknown") && !empty.includes("%"),
+    JSON.stringify([byRunner, empty]));
   const unavailable = { verdict: "NOT PROVEN", blocked: false, merge: { state: "unknown" } };
   const gaps = h.summarize("o/r", 4, [], [
     { number: 1, label: "NOT PROVEN", result: unavailable },
@@ -245,14 +246,14 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
     wrong_holds: { count: 2, of: 50 }, good_fixes_not_approved: { count: 12, of: 60 } };
   const pilot = { ...calibration, source: "independent_pilot", protocol_sha256: "c".repeat(64), aggregates: byRisk(aggregates) };
   const pinned = assess(pilot, revision, true);
-  const bound = JSON.parse(pinned.json), high = bound.by_risk[2];
+  const bound = JSON.parse(pinned.json), boundHigh = bound.by_risk[2];
   expect("CAL4 a digest-bound supplied cohort accounts for both truth classes and exclusions without qualifying release",
     pinned.code === 1 && bound.evidence.binding === "matched_supplied_digest" &&
     bound.evidence.independence === "requires_external_attestation" && bound.evidence.protocol_sha256 === pilot.protocol_sha256 &&
-    bound.scorer === undefined && bound.automatic_actions_authorized === false && high.cohort.screened === 132 &&
-    high.cohort.eligible === 125 && high.cohort.labeled === 113 && high.cohort.labeled_decided === 100 &&
-    high.cohort.labeled_undecided === 13 && high.cohort.undecided_approve === 10 && high.cohort.undecided_hold === 3 &&
-    high.metrics[0].count === 1 && high.metrics[0].of === 50 && high.metrics[1].count === 2 && high.metrics[1].of === 50, pinned.json);
+    bound.scorer === undefined && bound.automatic_actions_authorized === false && boundHigh.cohort.screened === 132 &&
+    boundHigh.cohort.eligible === 125 && boundHigh.cohort.labeled === 113 && boundHigh.cohort.labeled_decided === 100 &&
+    boundHigh.cohort.labeled_undecided === 13 && boundHigh.cohort.undecided_approve === 10 && boundHigh.cohort.undecided_hold === 3 &&
+    boundHigh.metrics[0].count === 1 && boundHigh.metrics[0].of === 50 && boundHigh.metrics[1].count === 2 && boundHigh.metrics[1].of === 50, pinned.json);
   const unbound = JSON.parse(assess(pilot).json);
   expect("CAL5 an unpinned claim cannot supply cohort evidence and inconsistent pinned cohorts are refused",
     unbound.evidence.binding === "unbound" && unbound.by_risk.every(g => !g.cohort) &&
@@ -503,7 +504,7 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
   const r3 = await run(trees(BASE, { "src/calc.ts": "x\n" }), () => done(0));
   expect("T8c no test file changed and no issue check: no proof, exit 3, nothing ran", r3.code === 3 && r3.res.noProof === true && r3.calls.length === 0, JSON.stringify(r3.res));
   const r4 = await run(trees(BASE, headChange), () => done(0), { install: () => ({ blocked: "no lockfile for package.json" }) });
-  expect("T8d an install that fails is BLOCKED (exit 2), never a verdict about the PR", r4.code === 2 && r4.res.blocked === true && /sandbox blocked: no lockfile/.test(r4.res.reasons.join(" ")) && r4.calls.length === 0, JSON.stringify(r4.res));
+  expect("T8d an install that fails is BLOCKED (exit 2), never a verdict about the PR", r4.code === 2 && r4.res.blocked === true && /sandbox blocked: could not prepare dependencies on base: no lockfile/.test(r4.res.reasons.join(" ")) && r4.calls.length === 0, JSON.stringify(r4.res));
   const r5 = await run(trees(BASE, headChange), () => done(0), { image: () => ({ blocked: "docker not found (docker)" }) });
   expect("T8e no image is BLOCKED (exit 2)", r5.code === 2 && /docker not found/.test(r5.res.reasons.join(" ")), JSON.stringify(r5.res));
   expect("T8g missing proof, dependency and image problems are distinct",
@@ -1370,7 +1371,7 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
   const base = { [file]: py ? "from calc import double\n" : 'import { double } from "../src/calc";\n',
     [source]: py ? "def double(x): return x\n" : "export function double(x: number) { return x }\n" };
   const cases = ["correct", "wrong", "missing", "base exit zero without a report", "unreadable base report with edited test", "missing head report",
-    "runner unavailable", "head runner unavailable", "unavailable base with a red report", "interrupted base with a red report", "blocked install"];
+    "runner unavailable", "head runner unavailable", "unavailable base with a red report", "interrupted base with a red report", "blocked install", "no tests collected"];
   if (py) cases.push("changed module loaded before collection", "missing load record");
   if (runner === "jest") cases.push("missing counters");
   for (const scenario of cases) {
@@ -1385,6 +1386,13 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
         return { ...done(1, edited ? "{ unfinished report" : undefined), output: py ? "ModuleNotFoundError: No module named 'helper'" : "Cannot find module 'helper'" };
       if (side === "base" && scenario === "base exit zero without a report") return done(0);
       if (side === "head" && scenario === "missing head report") return done(0);
+      // A runner that exits zero after collecting nothing has shown nothing.
+      if (side === "head" && scenario === "no tests collected") {
+        const empty = done(0, runner === "jest"
+          ? JSON.stringify({ success: true, numPassedTests: 0, numFailedTests: 0, testResults: [] }) : junit([]));
+        if (py) empty.hits = 'H {"start":1}\nH {"end":1,"err":0}\nE\n';
+        return empty;
+      }
       const program = readFileSync(join(dir, source), "utf8");
       const failed = !/\breturn x \+ x\b/.test(program);
       const report = runner === "jest" ? JSON.stringify({
@@ -1427,6 +1435,11 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
           : result.code === vp.PR_EXIT.not_proven && (scenario === "wrong"
             ? reasons.includes("check still fails on head") && !reasons.includes("Setup:")
             : reasons.includes("without a readable runner report") && reasons.includes(setup)),
+        JSON.stringify(result.res));
+    }
+    if (scenario === "no tests collected") {
+      expect(`${runner} cannot count zero collected tests as a pass`, result.code !== vp.PR_EXIT.VERIFIED &&
+        result.code !== vp.PR_EXIT.TESTED && /passing test on head|readable runner report/.test(result.res.reasons.join(" ")),
         JSON.stringify(result.res));
     }
     if (scenario === "interrupted base with a red report") {
@@ -1778,8 +1791,8 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
     const missing = await attempt();
     expect("PIN6c a private directory alone does not authorize a launch", missing.code === 2 && !missing.res && !reads && !existsSync("phase-checkout"), JSON.stringify(missing));
     launch();
-    const unpinned = await pinned({ env }, ["o/r#1", "--json", workerFlag]);
-    expect("PIN6a a worker missing both pins cannot fall back to ordinary verification", unpinned.code === 2 && !unpinned.res && !unpinned.runs, JSON.stringify(unpinned));
+    const noPins = await pinned({ env }, ["o/r#1", "--json", workerFlag]);
+    expect("PIN6a a worker missing both pins cannot fall back to ordinary verification", noPins.code === 2 && !noPins.res && !noPins.runs, JSON.stringify(noPins));
     const names = ["checkout", "setup", "checking", "finalizing"], phases = new Set<string>();
     const step = () => phases.add(names.findLast(name => existsSync("phase-" + name)) ?? "missing");
     const watched = await pinned({ env, pinnedCurrent: () => { step(); return open; }, image: () => { step(); return { image: "img", kind: "node" }; }, packageSuites: (...a) => { step(); return vp.defaultPackageSuites(...a); } }, jobArgs);

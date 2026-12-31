@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs for the findings of known holes (loki-ts/src/supply/findings.ts and reach.ts): small samples made here, no network, no model, no Hub, no real
 // repository. Prints "  PASS: <leg>" or "  FAIL: <leg>: <why>", then "FINDINGS-DONE <passed> <failed>"; exits 1 when any leg failed.
 // Usage: bun holes-findings.ts <repo root> <tmp dir>

@@ -28,7 +28,7 @@ import { ALWAYS_CONFIG, INTENDED_CHANGE, isProofSidePath, protectedChanges, type
 import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { markBranches, stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { beyondByText, outsideOf, unenteredOf } from "../engine10/proof_rerun.ts";
-import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
+import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, UNENTERED_LEAD, type Verified, whyNot } from "../util/label_gate.ts";
 import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingCases, missingName, parseReport, type ParsedReport, passingCases, type RequiredCases, referencedFiles, reportedCheck, reportedFiles, taskChecks, type Gaps, NOT_MEASURED, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
@@ -2945,13 +2945,17 @@ export interface VerifiedGroupReceipt {
   members: { number: number; head: string; evidence_sha256: string }[];
 }
 
-/** Only a complete chain of two-parent merges back to the event base identifies every member.
+/** Only a complete chain of two-parent merges back to the target branch tip identifies every member.
  * Squashed, ambiguous or stale groups cannot borrow evidence from individual PRs. */
 export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pick<VerifyPrDeps, "env" | "out" | "err">,
   api = (path: string, query: string) => JSON.parse(sh(["api", path, "--jq", query], deps.env, host)), judge = judgeOnce, observed?: (receipt: VerifiedGroupReceipt) => void,
   observeResult?: (number: number, record: string, status: number) => void): Promise<number> {
   const { env, out, err } = deps;
   const reject = (why: string) => (err(`loki verify-pr merge-group: ${why}\n`), 1);
+  // An entry ahead merged exactly as this group was built on it: judge again from the new tip, without it. Each
+  // restart starts from a later commit of the walked chain, so there are fewer restarts than members.
+  let mergedAhead = (): boolean => false;
+  const restart = () => verifyGroup(host, deps, api, judge, observed, observeResult);
   try {
     // Bind any workflow server even when an older workflow has no dedicated
     // queue pin. An Enterprise host must have an explicit workflow server.
@@ -2972,29 +2976,44 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
         !isBranchName(g.head_ref) || g.head_ref.split("/").some(part => part.startsWith(".") || part.endsWith(".lock")) ||
         !g.head_ref.startsWith(`refs/heads/gh-readonly-queue/${event.repository.default_branch}/`) ||
         g.base_ref !== `refs/heads/${event.repository.default_branch}`) return reject("invalid queue event");
-    const head: string = g.head_sha, base: string = g.base_sha;
+    const head: string = g.head_sha, queued: string = g.base_sha;
     const { head_ref, base_ref } = g;
     const tip = (ref: string) => api(`repos/${repo}/git/ref/${ref.slice(5).split("/").map(encodeURIComponent).join("/")}`, ".object");
+    // A queue that builds entries together names the group head ahead as base_sha, not the branch tip. The group is judged
+    // from the live tip, so every entry between the two is counted and checked as a member.
+    const base = tip(base_ref)?.sha;
     const current = () => tip(head_ref)?.sha === head && tip(base_ref)?.sha === base;
-    if (!current()) return reject("queue or base moved");
+    if (!pinnedCommit(base) || base === head || !current()) return reject("queue or base moved");
+    const chain = new Set<string>([base]);
+    mergedAhead = () => {
+      try {
+        const now = tip(base_ref)?.sha;
+        return now !== base && chain.has(now) && tip(head_ref)?.sha === head;
+      } catch { return false; }
+    };
+    const uncounted = (why: string) => mergedAhead() ? restart() : reject(queued === base ? why :
+      `queue or base moved (${why}): not every commit between the branch tip and this group's base is a queue entry Loki can count. Queue the pull request again`);
+    const moved = (why: string) => mergedAhead() ? restart() : reject(`${why}. Queue the pull request again`);
     const members = new Map<number, string>();
     const seenRevisions = new Set<string>([base]);
     for (let sha = head; sha !== base;) {
       const parents = api(`repos/${repo}/git/commits/${sha}`, "[.parents[].sha]");
       if (!Array.isArray(parents) || parents.length !== 2 || !parents.every(pinnedCommit) || members.size >= 100 ||
-          seenRevisions.has(sha)) return reject("unknown merge parents");
+          seenRevisions.has(sha)) return uncounted("unknown merge parents");
       const previous = parents[0]!, member = parents[1]!;
-      if (previous === member || seenRevisions.has(member) || sha === member) return reject("ambiguous merge parents");
+      if (previous === member || seenRevisions.has(member) || sha === member) return uncounted("ambiguous merge parents");
       seenRevisions.add(sha);
       seenRevisions.add(member);
       const pulls = api(`repos/${repo}/commits/${member}/pulls?per_page=100`, "[.[] | {number, state, head:.head.sha, base:.base.ref}]");
-      if (!Array.isArray(pulls) || pulls.length >= 100) return reject("unknown queue member");
+      if (!Array.isArray(pulls) || pulls.length >= 100) return uncounted("unknown queue member");
       const open = pulls.filter(p => p.state === "open"), [pr] = open;
       if (open.length !== 1 || pr.head !== member || `refs/heads/${pr.base}` !== g.base_ref ||
-          !Number.isSafeInteger(pr.number) || pr.number <= 0 || members.has(pr.number)) return reject("ambiguous queue member");
+          !Number.isSafeInteger(pr.number) || pr.number <= 0 || members.has(pr.number)) return uncounted("ambiguous queue member");
       members.set(pr.number, member);
+      chain.add(previous);
       sha = previous;
     }
+    if (!chain.has(queued)) return reject("queue or base moved: this group's base is not between it and the branch tip. Queue the pull request again");
     const group = [...members].reverse().map(([number, revision]) => {
       const ref = parsePrRef(`${repo}#${number}`, host)!;
       const d = realDeps(ref, { ...deps, outDir: "" }, deps);
@@ -3018,11 +3037,11 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
     out(`${JSON.stringify({ repo, head, base, members: [...members].reverse() })}\n`);
     const proven: VerifiedGroupReceipt["members"] = [];
     for (const { ref, d, meta, change, live, revision } of group) {
-      if (!live() || !current()) return reject("member or queue moved");
+      if (!live() || !current()) return moved("member or queue moved");
       d.prMeta = () => ({ ...meta, headSha: head, mergeBase: base, files: undefined, change: { ...change, logins, firstCommitAt } });
       d.current = () => live() && current() ? { head, target: base } : null;
       const result = await judge(ref, d);
-      if (!live() || !current()) return reject("member or queue moved during verification");
+      if (!live() || !current()) return moved("member or queue moved during verification");
       out(`#${ref.number} on ${head}: ${result.verdict}\n`);
       const evidence = resultRecord(result), status = exitCodeFor(result);
       observeResult?.(ref.number, evidence, status);
@@ -3030,16 +3049,20 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
           pinnedSummary(evidence, status, { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED") {
         if (env.LOKI_MERGE_QUEUE_ROUTES && host === GITHUB && group.every(m => m.live()) && current())
           queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, ref.number, out);
-        return reject(`#${ref.number} lacks independent proof on the combined revision`);
+        // One member's check never counts for another, so say how a group of several can still pass. Only for a
+        // branch no check enters: any other cause may be a break that one at a time would not show.
+        const cause = result.reasons?.[0] ?? result.proof?.why ?? "";
+        return reject(`#${ref.number} lacks independent proof on the combined revision${cause ? `: ${cause}` : ""}${group.length < 2 || !cause.includes(UNENTERED_LEAD) ? "" :
+          `. This group holds ${group.length} pull requests, and each one's own issue check must enter every branch the whole group adds; no other member's check counts for it. Queue them one at a time, each after the one ahead has merged, so that a group holds one pull request`}`);
       }
       if (observed) proven.push({ number: ref.number, head: revision,
         evidence_sha256: createHash("sha256").update(evidence).digest("hex") });
     }
-    if (!group.every(m => m.live()) || !current()) return reject("queue revisions changed");
+    if (!group.every(m => m.live()) || !current()) return moved("queue revisions changed");
     observed?.({ host, repo, branch: event.repository.default_branch, head, base, members: proven });
     if (host === GITHUB) queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, null, out);
     return 0;
-  } catch { return reject("could not confirm the group or complete its checks"); }
+  } catch { return mergedAhead() ? restart() : reject("could not confirm the group or complete its checks"); }
 }
 
 export async function runVerifyPr(args: readonly string[], inject: Partial<VerifyPrDeps> = {}): Promise<number> {

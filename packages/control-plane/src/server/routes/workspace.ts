@@ -251,7 +251,9 @@ export function mount(ctx: RouteCtx): void {
       }
     } catch {
       audit(db, { kind: "workspace.save", result: "refused", detail: "workspace access could not be checked" });
-      return c.json({ error: "Workspace access could not be confirmed. Reload the workspace before saving.", code: "workspace_unconfirmed" }, 503);
+      const said = "Who has access to what could not be read from this Hub's database, so nothing was saved.";
+      return c.json({ error: said, code: "workspace_unconfirmed", plain: said, who_fixes: "owner", raw: said,
+        action: "Ask the person who runs this Hub to restart it, and to restore its database from a backup if it still cannot be read. Then save again." }, 503);
     }
     if (clash.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `repository in two organisations: ${clash.join(", ")}` }); return c.json({ error: `a repository can belong to one organisation only (${clash.join(", ")})`, code: "repo_in_two_orgs", repos: clash }, 409); }
     if (lost.length) { audit(db, { kind: "workspace.save", result: "refused", detail: `would remove repository access: ${lost.join(", ")}` }); return c.json({ error: `this save would remove repository access (${lost.join(", ")}); keep those owner/repo entries, or remove access with loki control tenancy`, code: "repo_access_would_be_removed", repos: lost }, 409); }

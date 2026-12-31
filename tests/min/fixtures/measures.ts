@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Montrics measures, hermetic. The hand case below follows the auditors' (19 pieces of work, 25 tries, 3 without a price, one issue tried three times, two
 // spellings of one repository) and the answers are worked out by hand in the comments, before any code is asked.
 //   bun tests/min/fixtures/measures.ts <repo root>        prints "PASS <name>" or "FAIL <name>" lines
@@ -27,6 +28,9 @@ function docText(): string {
     "| Id | Name | What it counts | Counted from | Count rule | Not measured |",
     "|---|---|---|---|---|---|",
     ...rows,
+    "",
+    "Two cost figures sit beside them. \"Cost per delivered piece\" reads \"Not measured in full\" when a session in the period has no full price or an edited",
+    "record. \"Cost per kept change\" includes the work that ended with nothing delivered, and is not given when that money is not fully known.",
     "",
     "The page also prints these, by Loki version (`OUTSIDE_DEFINITIONS` in the same file):",
     "",
@@ -144,7 +148,8 @@ leg("M12 two spellings of one repository are one row", byRepo.filter((r: any) =>
 leg("M13 the split rows add up to the whole", byRepo.reduce((n: number, r: any) => n + r.delivered.n, 0) === 6 && Math.round(byRepo.reduce((n: number, r: any) => n + (r.spent.value ?? 0), 0) * 100) / 100 === 35.65, byRepo.map((r: any) => [r.key, r.delivered.n, r.spent.value]));
 leg("M14 a piece tried three times is one piece and three sessions", rows("sessions").filter((r: any) => r.piece_id === "p16").length === 3 && rows("not_delivered").filter((r: any) => r.piece_id === "p16").length === 1, null);
 leg("M15 the end of the period is exclusive", C.rowsOf("delivered", facts, {}, { from: P.from, to: "2026-10-05T10:00:00.000Z" }).length === 0 && C.rowsOf("delivered", facts, {}, { from: "2026-10-05T10:00:00.000Z", to: P.to }).length === 6, null);
-leg("M16 cost per delivered piece is 5.94, and says so when nothing was delivered", C.costPerDelivered(facts, {}, P) === "$5.94" && C.costPerDelivered(facts, {}, { from: "2026-09-24T00:00:00Z", to: "2026-10-01T00:00:00Z" }) === "Nothing delivered", [C.costPerDelivered(facts, {}, P)]);
+const allPriced = { ...facts, pieces: facts.pieces.map((x: any) => ({ ...x, tries: x.tries.map((t: any) => ({ ...t, usd: t.usd ?? 0.25 })) })) };
+leg("M16 cost per delivered piece is 5.94 when every session has a price, not said while one has none, and says so when nothing was delivered", C.costPerDelivered(allPriced, {}, P) === "$5.94" && C.costPerDelivered(facts, {}, P) === "Not measured in full" && C.costPerDelivered(facts, {}, { from: "2026-09-24T00:00:00Z", to: "2026-10-01T00:00:00Z" }) === "Nothing delivered", [C.costPerDelivered(facts, {}, P)]);
 leg("M17 a change is a count, a percent only from 20 and 20", C.changeText(4, 2, 30) === "2 more than the 30 days before" && C.changeText(25, 20, 30) === "5 more than the 30 days before (25%)" && C.changeText(30, 19, 7) === "11 more than the 7 days before" && C.changeText(4, 0, 30) === "none in the 30 days before" && C.changeText(0, 0, 1) === "none in the 1 day before either", null);
 leg("M17b the last 30 days are whole UTC days with today in them", JSON.stringify(T.lastDays(30, Date.parse("2026-12-22T12:00:00Z"))) === JSON.stringify({ from: "2026-11-23T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" }), T.lastDays(30, Date.parse("2026-12-22T12:00:00Z")));
 leg("M18 the one sentence is built from the six figures", /^Loki delivered 6 pieces of work in the last 90 days, /.test(C.sentence(facts, {}, P)) && /2 wait on people; the oldest has waited 2 days/.test(C.sentence(facts, {}, P)), C.sentence(facts, {}, P));
@@ -217,6 +222,11 @@ leg("K4 under 10 settled the text says so", fig("kept", {}, P, made(3)).text ===
 leg("K5 the figure's n equals its rows and of equals the settled rows", fig("kept").n === rows("kept").length && fig("kept").of === rows("settled").length && rows("settled").length > 0, [fig("kept"), rows("settled").length]);
 const long = C.weeks(made(3), {}, 13), sum = (key: string): number => long.reduce((n: number, w: any) => n + w[key], 0);
 leg("K6 the weeks carry settled and kept and they add up to the figure", long.every((w: any) => typeof w.settled === "number" && typeof w.kept === "number") && sum("kept") === 3 && sum("settled") === 3, long);
+const failedToo = made(10);
+failedToo.pieces.push(piece("kf", "acme/k", "2026-11-03T08:00:00Z", 1, { ended_at: "2026-11-03T09:00:00Z", label: "FAILED", usd: 6, partial_usd: 0 }));
+const unpricedFailure = { ...failedToo, pieces: failedToo.pieces.map((x: any) => (x.id === "kf" ? { ...x, tries: x.tries.map((t: any) => ({ ...t, usd: null })) } : x)) };
+const perKept = (f: any): number => Number(C.costPerKeptText(f, {}, P).slice(1));
+leg("K14 work that failed with no pull request is in the cost per kept change, and an unpriced one leaves it unmeasured", Math.abs(perKept(failedToo) - perKept(made(10)) - 0.6) < 0.001 && C.costPerKeptText(unpricedFailure, {}, P) === "Not measured", [C.costPerKeptText(made(10), {}, P), C.costPerKeptText(failedToo, {}, P), C.costPerKeptText(unpricedFailure, {}, P)]);
 const unsure = made(1, { edited: null });
 leg("K9 a piece whose edit is not known is settled, not kept, and named in the note", fig("settled", {}, P, unsure).n === 1 && fig("kept", {}, P, unsure).n === 0 && /1 merged, reviews not read/.test(fig("kept", {}, P, unsure).note), fig("kept", {}, P, unsure));
 {

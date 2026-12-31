@@ -96,15 +96,21 @@ const before = (p: Period): { prev: Period; days: number } => {
 /** "Cost per delivered piece": the money spent in the period, failed work included, over the pieces delivered in it. */
 export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
   const sf = scoped(f, s);
-  const delivered = MEASURES.delivered.rows(sf, s, p).length, spent = moneyOf(MEASURES.spent.rows(sf, s, p));
+  const delivered = MEASURES.delivered.rows(sf, s, p).length, rows = MEASURES.spent.rows(sf, s, p), spent = moneyOf(rows);
   if (delivered === 0) return "Nothing delivered";
-  return usdText(spent === null ? null : spent / delivered);
+  if (spent === null) return usdText(null);
+  // a session with no price, or an edited record, makes the total a floor: never a figure
+  return rows.some((r) => !r.priced || r.result.toUpperCase().startsWith("TAMPERED")) ? "Not measured in full" : usdText(spent / delivered);
 }
 
-/** The money of every try of the settled changes over the ones kept (reviewed or checked, and still standing); null when nothing was kept or the money is not fully known. */
+/** The money of every try of the settled changes, and of the work that ended in the period with nothing delivered, over the changes kept (reviewed or checked, and
+ *  still standing); null when nothing was kept or the money is not fully known. */
 function costPerKeptUsd(f: Facts, s: Scope, p: Period): number | null {
   const sf = scoped(f, s), settled = MEASURES.settled.rows(sf, s, p);
-  const usd = settled.some((r) => !r.priced || r.usd === null) ? null : microsOf(settled) / 1e6;
+  const ids = new Set(settled.map((r) => r.id)); // a closed pull request is settled and not delivered: once
+  const paid = [...settled, ...MEASURES.not_delivered.rows(sf, s, p).filter((r) => !ids.has(r.id))];
+  const edited = (r: Row): boolean => !!pieceAt(sf, r.piece_id)?.tries.some((t) => t.label.toUpperCase().startsWith("TAMPERED"));
+  const usd = paid.some((r) => !r.priced || r.usd === null || edited(r)) ? null : microsOf(paid) / 1e6;
   return costPerKept(usd, MEASURES.kept.rows(sf, s, p).length);
 }
 

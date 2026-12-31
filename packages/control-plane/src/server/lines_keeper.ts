@@ -14,7 +14,7 @@ import type { RouteCtx } from "./routes/index.ts";
 import { ISSUE_OF, planStart, registryRepos, runFlags, spawnStart, spawnWatched, StartRequests } from "./spawn.ts";
 import { stoppedFor } from "./stopper.ts";
 import { memberships } from "../db/schema.ts";
-import { isRole, ownerOrg, ROLE_SCOPES, tenantOf } from "../db/tenancy.ts";
+import { consentWithdrawn, onlyBeforeRecords, isRole, ownerOrg, ROLE_SCOPES, tenantOf } from "../db/tenancy.ts";
 import { firingId, getLine, insertFiring, lineId, mendStarts, mendTimes, newestDue, runOfFiring, startsOf, traceOfFiring, updateFiring, upsertLine, type LineRow } from "../db/lines.ts";
 import { leaveEnded, mayOpenReady, moveSchedules, oldFacts, parseLine, readLine, readLines, type LineSpec } from "../../../../loki-ts/src/lines/line_file.ts";
 import { trigger } from "../../../../loki-ts/src/lines/trigger.ts";
@@ -128,10 +128,17 @@ async function startWork(ctx: RouteCtx, line: LineRow, spec: LineSpec, fid: stri
   const outside = outsideOrg(ctx, line);
   if (outside && !(ctx.queue && ctx.sqlite)) return refusedStart("A job of another organisation starts only through the work queue, and the queue of this Hub is off.");
   // the work goes on under a person who may start work in that organisation now: one who left starts nothing any more
-  if (outside && ![spec.owner, spec.stand_in].some((p) => mayStartFor(ctx, line.org_id, p))) return refusedStart(`Neither ${spec.owner} nor ${spec.stand_in} may start work in ${line.org_id} now. Name somebody who may in the job's file.`);
+  // A permission taken away since the job was approved stays taken away for this job when the role is given back: it needs a new yes.
+  const may = [spec.owner, spec.stand_in].filter((p) => mayStartFor(ctx, line.org_id, p)).map((p) => p.trim());
+  const who = may.find((p) => !consentWithdrawn(sqlite, line.org_id!, p, line.approved_at ?? line.first_read_at));
+  if (may.length && who === undefined) return refusedStart(may.every((p) => onlyBeforeRecords(sqlite, line.org_id!, p, line.approved_at ?? line.first_read_at))
+    ? `${line.name} was approved before this Hub kept permission records. Turn the job on again.`
+    : `The permission of ${may.join(" and ")} was withdrawn after ${line.name} was approved. Turn the job on again.`);
+  if (outside && who === undefined) return refusedStart(`Neither ${spec.owner} nor ${spec.stand_in} may start work in ${line.org_id} now. Name somebody who may in the job's file.`);
   const repo = queueRepo(ctx, line, spec, where);
   if (repo) {
-    const request: Record<string, unknown> = { via, ...(ready ? {} : { draft: true }) };
+    // named as a person's request names them, so losing the role holds or cancels this item too
+    const request: Record<string, unknown> = { via, ...(ready ? {} : { draft: true }), ...(who === undefined ? {} : { by: who }) };
     if (fl.budget) request.budget = fl.budget;
     const r = issue
       ? enqueue(sqlite, { kind: "start", ref: `${normRepo(repo)}#${issue[2]}`, repo: normRepo(repo), request, dedupe_key: `job:${fid}` }, { org: line.org_id })

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the scorecard (loki-ts/src/metrics/scorecard.ts, #1015 and #772), run by tests/min/outcome-metrics.sh. Hermetic: a throwaway HOME, one
 // throwaway repository with a made-up history and record, no gh call. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun scorecard.ts <repo root> <tmp dir>
@@ -131,6 +132,10 @@ await leg("SC4 a wrong hold is a held change people merged as delivered and that
 });
 await leg("SC5 cost per change merged as delivered that stayed is the settled money over those, and is not measured when a settled change has no cost", () => {
   eq([line("code").cost_per_kept_usd, line("docs").cost_per_kept_usd, line("docs").unpriced], [5, null, 1], "cost");
+});
+await leg("SC5b work that delivered nothing is in the cost per kept change of all changes, and unmeasured work leaves it unsaid", () => {
+  const rows = card.rows.filter((r: { category: string }) => r.category === "code"), at = (lost: number | null) => sc.cardLine("all", rows, [], [], lost).cost_per_kept_usd;
+  eq([at(4) - at(0), at(null), sc.cardLine("code", rows, [], [], 4).cost_per_kept_usd], [2, null, at(0)], "lost");
 });
 // planted fault: PICKS.kept counts an edited change (kept drops `edited === false`): SC-K1 goes red
 await leg("SC-K1 kept and settled on the made-up history: the edited one and the taken back ones are settled and not kept, the young one is neither", () => {

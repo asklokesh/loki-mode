@@ -1,9 +1,9 @@
 // Neon as a database adapter: a branch of a database there is a copy of its data, so a snapshot and a copy to try a migration on cost one call each.
 // Its calls follow neon.com/docs/reference/api.
 import { SQL } from "bun";
-import { randomBytes } from "node:crypto";
-import { databaseRunFailure, type DatabasePlace, type DatabaseProvider } from "../providers.ts";
-import { postgresFacts } from "./postgres.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { DatabaseRunFailure, type DatabasePlace } from "../providers.ts";
+import { connectPostgres, holdsSnapshot, postgresCatalog, postgresFacts, postgresRun, type Connect, type ReadbackProvider } from "./postgres.ts";
 
 export const NEON_KEY = "NEON_API_KEY";
 export const NEON_CREDENTIAL_NAMES: readonly string[] = [NEON_KEY];
@@ -17,7 +17,7 @@ function neonCall(p: DatabasePlace, base: string): Call {
   return async (method, path, body) => {
     const r = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(60_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!r.ok) throw new Error(`the database provider answered ${r.status}${typeof j["message"] === "string" ? `: ${j["message"].slice(0, 200)}` : ""}`);
+    if (!r.ok) throw Object.assign(new Error(`the database provider answered ${r.status}${typeof j["message"] === "string" ? `: ${j["message"].slice(0, 200)}` : ""}`), { status: r.status });
     return j;
   };
 }
@@ -28,7 +28,7 @@ const settingsOf = (p: DatabasePlace): { project: string; database: string; role
   return { project: encodeURIComponent(d.project), database: d.database, role: d.role };
 };
 
-export function neonDatabase(base: string = NEON_API): DatabaseProvider {
+export function neonDatabase(base: string = NEON_API, connect: Connect = connectPostgres): ReadbackProvider {
   const branch = async (p: DatabasePlace, name: string, parent: string | null, open: boolean): Promise<string> => {
     const { project } = settingsOf(p);
     const r = await neonCall(p, base)("POST", `/projects/${project}/branches`, { branch: { name, ...(parent ? { parent_id: parent } : {}) }, ...(open ? { endpoints: [{ type: "read_write" }] } : {}) });
@@ -44,7 +44,7 @@ export function neonDatabase(base: string = NEON_API): DatabaseProvider {
     return uri;
   };
   const withSql = async <T>(p: DatabasePlace, id: string, f: (sql: SQL) => Promise<T>): Promise<T> => {
-    const sql = new SQL(await address(p, id), { max: 1, connectionTimeout: 10 });
+    const sql = connect(await address(p, id));
     try {
       for (let i = 1; ; i++) {
         try {
@@ -60,7 +60,10 @@ export function neonDatabase(base: string = NEON_API): DatabaseProvider {
       await sql.close();
     }
   };
-  const fresh = (p: DatabasePlace, what: string): string => `loki-${p.target.name}-${p.environment}-${what}-${randomBytes(3).toString("hex")}`;
+  const named = (p: DatabasePlace, what: string): string => `loki-${p.target.name}-${p.environment}-${what}`;
+  const fresh = (p: DatabasePlace, what: string): string => `${named(p, what)}-${randomBytes(3).toString("hex")}`;
+  // The branch a restore keeps the replaced data under says which snapshot was put back, so a lost answer can be looked up.
+  const keptAs = (snapshot: string): string => `before-restore-${createHash("sha256").update(snapshot).digest("hex").slice(0, 6)}`;
   return {
     name: "neon",
     rehearsal: false,
@@ -73,24 +76,43 @@ export function neonDatabase(base: string = NEON_API): DatabaseProvider {
     async drop(p, id) {
       await neonCall(p, base)("DELETE", `/projects/${settingsOf(p).project}/branches/${encodeURIComponent(id)}`);
     },
-    async run(p, id, text) {
-      let submitted = false, committed = false;
-      try {
-        await withSql(p, id, async (sql) => {
-          await sql.begin(async (tx) => {
-            p.beforeForwardWrite?.();
-            submitted = true;
-            await tx.unsafe(text);
-          });
-          committed = true;
-        });
-      } catch (error) { if (!committed) throw databaseRunFailure(error, submitted ? "unknown" : "aborted"); }
-    },
+    run: (p, id, text) => postgresRun((f) => withSql(p, id, f), text, p.beforeForwardWrite),
     facts: (p, id) => withSql(p, id, postgresFacts),
+    catalog: (p, id) => withSql(p, id, postgresCatalog),
     async restore(p, id, snapshot) {
       p.beforeForwardWrite?.();
-      await neonCall(p, base)("POST", `/projects/${settingsOf(p).project}/branches/${encodeURIComponent(id)}/restore`, { source_branch_id: snapshot, preserve_under_name: fresh(p, "before-restore") });
+      const call = neonCall(p, base), { project } = settingsOf(p);
+      const kept = fresh(p, keptAs(snapshot));
+      let sent: Record<string, unknown>;
+      try {
+        sent = await call("POST", `/projects/${project}/branches/${encodeURIComponent(id)}/restore`, { source_branch_id: snapshot, preserve_under_name: kept });
+      } catch (error) {
+        // A refusal of the request is proof that nothing was restored. No answer, a time out or a server fault is not.
+        const status = (error as { status?: number }).status;
+        if (status !== undefined && status >= 400 && status < 500 && status !== 408) throw new DatabaseRunFailure("aborted", (error as Error).message);
+        throw new Error(`no answer to the restore. Do not repeat it: look for branch ${kept} at Neon (${(error as Error).message})`);
+      }
+      // The answer only says the restore was accepted. Read each operation until the provider says it ended.
+      const operations = sent["operations"] as { id?: unknown }[] | undefined;
+      if (!Array.isArray(operations) || !operations.length) throw new Error("the database provider named no restore operation to read back");
+      for (const op of operations) {
+        if (typeof op?.id !== "string") throw new Error("the database provider named no restore operation to read back");
+        for (;;) {
+          const status = ((await call("GET", `/projects/${project}/operations/${encodeURIComponent(op.id)}`))["operation"] as { status?: unknown } | undefined)?.status;
+          if (status === "finished" || status === "skipped") break;
+          if (status !== "scheduling" && status !== "running" && status !== "cancelling") throw new Error(`the restore operation ${op.id} reads as ${String(status)}`);
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    },
+    // Neon keeps no name that proves a restore did not happen, so this answers "confirmed" or "unknown" and never "not applied".
+    async readback(p, id, snapshot) {
+      if (await holdsSnapshot(this, p, id, snapshot)) return { effect: "confirmed" };
+      const prefix = `${named(p, keptAs(snapshot))}-`;
+      const listed = (await neonCall(p, base)("GET", `/projects/${settingsOf(p).project}/branches`))["branches"];
+      const kept = (Array.isArray(listed) ? listed as { name?: unknown }[] : []).map((b) => b?.name).filter((n): n is string => typeof n === "string" && n.startsWith(prefix));
+      return { effect: "unknown", next: kept.length ? `the provider kept ${kept.join(", ")}, so a restore of this snapshot was accepted: compare ${id} with that branch. Do not restore again`
+        : `no branch ${prefix}* is listed: check the project's operations at Neon before any further restore` };
     },
   };
 }
-

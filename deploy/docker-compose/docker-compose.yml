@@ -6,6 +6,12 @@
 #   docker compose --profile observability up -d
 #   Jaeger UI: http://localhost:16686
 #
+# Upgrading a stack started before the hubhome volume: its keys are inside the old container. Copy them out BEFORE `up`
+# recreates it, and put them back after (with the enterprise override, add both -f files). hub-keys.tar holds secrets; delete it afterwards:
+#   docker compose exec -T autonomi tar -C /home/loki/.loki -cf - secrets keys > hub-keys.tar
+#   docker compose up -d
+#   docker compose exec -T autonomi tar -C /home/loki/.loki -xf - < hub-keys.tar
+#
 # See .env.example for all configurable variables.
 
 services:
@@ -25,6 +31,8 @@ services:
       - checkpoints:/workspace/.loki/state
       - audit:/workspace/.loki/audit
       - projects:/workspace
+      # Keys handed to the Hub (.loki/secrets) and their sealing key (.loki/keys) outlive the container.
+      - hubhome:/home/loki/.loki
     environment:
       - LOKI_CONTROL_HOST=0.0.0.0
       # REQUIRED. The Control Plane has no open mode here: compose fails to
@@ -81,3 +89,4 @@ volumes:
   checkpoints:
   audit:
   projects:
+  hubhome:

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: GET /v1/verify-pr/checks, /setup and /preview (packages/control-plane/src/server/repos.ts), release 11.250.0.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-hub.ts drives the Hub's older read routes and none owns the pull request check routes.
 // In-process, gh stubbed (the ghImpl seam), nothing bound, no network, no real gh. Usage: bun control-verify-routes.ts <repo root> <temp dir>
@@ -76,6 +77,13 @@ await leg("V1b every checks list reads the target tip without enabling proof acc
   eq(r.json.prs.map((p: any) => [p.base_sha ?? null, !!p.stale, !!p.proof_source]),
     [[tip, true, false], [tip, false, false], [null, true, false]], "live target and exact decision pins");
   ok(!r.text.includes("local-only detail"), "raw check data stays out of the answer");
+  t.close();
+});
+
+await leg("V1b a run with our kind wins over a newer run that only has the name", async () => {
+  const t = mk(async () => ({ code: 0, stdout: answer([node(9, [[run({ ext: "loki-verify/1 FAILED", title: "ours", conclusion: "FAILURE", at: "2026-12-18T08:00:00Z" })], [run({ title: "a job of the same name", conclusion: "SUCCESS", at: "2026-12-18T09:00:00Z" }), run({ title: "still going", at: null })]])]), stderr: "" }));
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq([r.json.prs[0].check.kind, r.json.prs[0].check.title], ["FAILED", "ours"], "our kind wins");
   t.close();
 });
 

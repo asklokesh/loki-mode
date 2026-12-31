@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Hub's contract preview (packages/control-plane/src/server/routes/contract.ts) and the
 // `loki start --dry-run --json` form it reads (loki-ts/src/commands/dry_run_contract.ts, bin/loki). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the dashboard and the Start route, control-tenancy.ts the guards; no fixture owns a stored preview or the dry run's

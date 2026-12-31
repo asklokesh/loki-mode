@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard rows of the one recorded reading of a task (util/intent_card.ts TaskReading) and its readers: open choices and the stray function hold.
 // A file of its own: no existing fixture owns the reading. Pure imports, no model.
 // Usage: bun reading.ts <repo root>

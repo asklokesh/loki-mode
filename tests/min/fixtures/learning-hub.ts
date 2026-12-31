@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The night rows of the Hub's learning routes (13.22.0, packages/control-plane routes/improve.ts: GET /v1/learning and the four acts). A Hub on a store of
 // its own, with stub functions behind the route's one seam (learningIo), so no loop, policy or record of a real repository is read. Prints "PASS <row>" or
 // "FAIL <row>: why". Run by tests/min/control-ui.sh. New file: no fixture drove these routes.
@@ -231,6 +232,7 @@ await row("H25 a yes may carry an end: the list says when it ends or why no run 
 await row("H9 the routes each have a scope row", async () => {
   eq((ROUTE_SCOPES as [string, string, string][]).filter(([, p]) => p.startsWith("/v1/learning")), [
     ["GET", "/v1/learning", "runs:read"],
+    ["GET", "/v1/learning/rehearsals", "runs:read"],
     ["POST", "/v1/learning/lessons/:id/try", "work:start"],
     ["POST", "/v1/learning/lessons/:id/take-back", "work:start"],
     ["POST", "/v1/learning/lessons/:id/accept", "work:start"],

@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { PgDatabase, pgLabel } from "./pg.ts";
@@ -58,22 +58,69 @@ export function openReadOnly(store: string): Database {
   return isPgUrl(store) ? (new PgDatabase(store.trim(), { readonly: true }) as unknown as Database) : new Database(store, { readonly: true });
 }
 
+/** An older Loki must not write to a store a newer one has changed: its rows would lack what the newer version relies on. Closes the store and throws. */
+function refuseNewer(sqlite: Database, newest: number): void {
+  const made = hasTable(sqlite, "__drizzle_migrations") ? Number((sqlite.query("select max(created_at) m from __drizzle_migrations").get() as { m: number | null }).m ?? 0) : 0;
+  if (made <= newest) return;
+  sqlite.close();
+  throw new Error("this Hub's data was changed by a newer version of Loki: start that version or a later one, or restore a copy made before the upgrade");
+}
+
+type Migration = { tag: string; when: number; sql: string };
+
+/** How long a SQLite opener waits for another's lock: busy_timeout, and the same wait for the one statement SQLite does not apply it to. */
+const BUSY_MS = 5000;
+/** A file not yet in WAL (a brand new one, a restored copy) is switched by the first opener. SQLite answers busy at once, without busy_timeout, when
+ *  another opener holds the write lock at that moment, so the same wait is made here. */
+function toWal(sqlite: Database): void {
+  for (const until = Date.now() + BUSY_MS; ; Bun.sleepSync(20)) {
+    try { return void sqlite.exec("PRAGMA journal_mode = WAL"); }
+    catch (e) { if (!(e as { code?: string }).code?.startsWith("SQLITE_BUSY") || Date.now() > until) throw e; }
+  }
+}
+
+/** drizzle's SQLite migrator (same table, same hash, one statement per part, all or nothing), except that what is pending is read under the write lock.
+ *  drizzle reads it first and locks later, so the Hub and a command line opening an upgraded store together both ran the same CREATE and one failed. */
+function migrateFile(sqlite: Database, entries: Migration[]): void {
+  sqlite.exec("CREATE TABLE IF NOT EXISTS __drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)");
+  const pending = (): Migration[] => {
+    const last = Number((sqlite.query("select max(created_at) m from __drizzle_migrations").get() as { m: number | null }).m ?? 0);
+    return entries.filter((e) => e.when > last);
+  };
+  if (!pending().length) return; // the ordinary start takes no write lock
+  sqlite.transaction(() => {
+    for (const e of pending()) {
+      for (const s of e.sql.split("--> statement-breakpoint")) sqlite.prepare(s).run();
+      sqlite.query("insert into __drizzle_migrations (hash, created_at) values (?, ?)").run(createHash("sha256").update(e.sql).digest("hex"), e.when);
+    }
+  }).immediate();
+}
+
 /** Opens the store and applies the drizzle/ migrations; runs on boot. A path (":memory:" for tests) is a SQLite file, for one person on one machine; a
  *  postgres:// URL is the team store (db/pg.ts). A URL connects or throws one sentence. */
 export function openDb(store: string) {
   const refused = storeRefusal(store);
   if (refused) throw new Error(refused);
   const folder = migrationsFolder();
+  const journal = JSON.parse(readFileSync(join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
+  const newest = Math.max(...journal.entries.map((e) => e.when));
+  const entries = (): Migration[] => journal.entries.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
+  // refuseNewer is asked again after migrating: a newer version may commit while this opener waits to migrate, and then neither migrator has anything to do.
+  // That is all it covers: a file opener with nothing pending does not wait for a newer migration still uncommitted, and a Hub already running is not asked.
   if (isPgUrl(store)) {
     const pg = new PgDatabase(store.trim());
-    const journal = JSON.parse(readFileSync(join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] };
-    pg.migrate(journal.entries.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") })));
+    refuseNewer(pg as unknown as Database, newest);
+    pg.migrate(entries());
+    refuseNewer(pg as unknown as Database, newest);
     const sqlite = pg as unknown as Database;
     return { db: drizzle(sqlite, { schema }), sqlite };
   }
   const sqlite = new Database(store, { create: true });
-  sqlite.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;");
-  const db = drizzle(sqlite, { schema });
-  migrate(db, { migrationsFolder: folder });
-  return { db, sqlite };
+  sqlite.exec(`PRAGMA busy_timeout = ${BUSY_MS};`);
+  refuseNewer(sqlite, newest);
+  toWal(sqlite);
+  sqlite.exec("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;");
+  migrateFile(sqlite, entries());
+  refuseNewer(sqlite, newest);
+  return { db: drizzle(sqlite, { schema }), sqlite };
 }

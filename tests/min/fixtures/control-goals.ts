@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Hub's page of one goal (#goal/<id>), the goal rows in the work lists and the long goal checkbox in New work. Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: control-ui.ts owns the shell and the run views, control-programs-routes.ts the routes; no fixture owns this page.
 // G1 to G8 draw GoalsView (one goal) and GoalRows (its row in a list) from fixed data. G17 reads a real record through the real `loki status` and the real route, and holds the fixed data to what they send.
@@ -24,7 +25,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = process.argv[2]!, CP = join(ROOT, "packages/control-plane"), UI = join(CP, "ui");
-const leg = async (name: string, f: () => unknown): Promise<void> => { try { await f(); console.log(`PASS ${name}`); } catch (e) { console.log(`FAIL ${name}: ${String((e as Error).message ?? e).split("\n").slice(0, 4).join(" ").slice(0, 600)}`); } };
+// LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
+const ONLY = new RegExp(process.env.LOKI_LEG ?? "");
+const leg = async (name: string, f: () => unknown): Promise<void> => { if (!ONLY.test(name)) return; try { await f(); console.log(`PASS ${name}`); } catch (e) { console.log(`FAIL ${name}: ${String((e as Error).message ?? e).split("\n").slice(0, 4).join(" ").slice(0, 600)}`); } };
 const ok = (c: unknown, why: string): void => { if (!c) throw new Error(why); };
 const eq = (a: unknown, b: unknown, why: string): void => ok(JSON.stringify(a) === JSON.stringify(b), `${why}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`);
 const has = (t: string, w: string): void => ok(t.includes(w), `missing "${w}" in: ${t.slice(0, 500)}`), hasNot = (t: string, w: string): void => ok(!t.includes(w), `"${w}" must not be in: ${t.slice(0, 500)}`);
@@ -380,7 +383,7 @@ await leg("G2 each goal is a row on one list by the same names as a piece of wor
   eq([idsOf(onTab(list, "needs", "BILLING")), idsOf(onTab(list, "needs", "zebra")), idsOf(onTab(list, "all", "", "api"))], [["b2"], [], ["b2"]], "the search words and the repository pick leave goals out");
   eq(listed(list)["counts"], { needs: 4, running: 2, delivered: 1, history: 2, all: 8, held_deploys: 0, odd: 0 }, "counts: one for each goal on its list, and in All; Needs you counts what waits (13.6.0), and one of the three goals asks two questions");
   eq([G.askStopped, G.asking, G.login].map((g) => (listed([g])["counts"] as O)["needs"]), [2, 1, 1], "what each of the three waits for");
-  eq(rowOf(G.asking).href, `#goal/${idOf0(G.asking)}`, "its row opens its page");
+  eq(rowOf(G.asking).href, `#goal/${idOf0(G.asking)}?repo=api`, "its row opens its page in its own checkout");
 });
 
 await leg("G3 a promised line is proven by a named part with a link to its run, or not proven yet, or dropped with the written reason; the count is of proven lines only", () => {
@@ -463,7 +466,7 @@ await leg("G8b a linked stopped goal distinguishes planning, Go recorded and an 
   has(waiting, "Review the plan"); hasNot(waiting, "Continue local goal");
   const recorded = words(one({ ...linked, hub_consent: "recorded", plan_waits: false }));
   has(recorded, "Continue local goal"); has(recorded, "Hub recorded your Go"); has(recorded, "without opening a pull request automatically");
-  const unavailable = words(one({ ...linked, request_unavailable: true }));
+  const unavailable = words(one({ ...linked, request_unavailable: true }, { onActed: () => undefined }));
   has(unavailable, "Refresh goal"); hasNot(unavailable, "Continue local goal"); hasNot(unavailable, request_ref);
   const assignment = { owner: "delegate-ops", request_ref: "assigned-order-8", expectation_sha256: "1".repeat(64), assignment_sha256: "2".repeat(64) };
   const delegated = words(one({ ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment } }));
@@ -514,7 +517,7 @@ await leg("G8b a linked stopped goal distinguishes planning, Go recorded and an 
   const stale = one(scoped, { one: read({ ...withProgress("leased"), fresh: false }) });
   hasNot(stale, "q-payments-9"); hasNot(stale, "Open assigned run"); hasNot(stale, "Continue local goal");
   hasNot(stale, "Assignment trace references");
-  const malformed = words(one({ ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment: { ...assignment, assignment_sha256: "invalid" } } }));
+  const malformed = words(one({ ...linked, hub_consent: "recorded", hub_request: { ...linked.hub_request, assignment: { ...assignment, assignment_sha256: "invalid" } } }, { onActed: () => undefined }));
   has(malformed, "Refresh goal"); hasNot(malformed, "Continue local goal"); hasNot(malformed, assignment.request_ref);
 });
 
@@ -535,7 +538,7 @@ await leg("G8history requester outcome requires a matching retained agreement, t
   const { restored_at: _at, restored_sha256: _sha, ...reported } = i;
   eq(wl.requestedRehearsalEvidence({ ...row, outcome_history: { ...o, value: 1, state: "missed" },
     rehearsal_evidence: { ...e, incident: { ...reported, state: "awaiting_observation" } } }, NOW)?.incident?.state,
-  "a repair reference beside a miss can only await fresh observation");
+  "awaiting_observation", "a repair reference beside a miss can only await fresh observation");
   for (const changed of [
     { ...e, agreement_sha256: "f".repeat(64) }, { ...e, evidence_sha256: "f".repeat(64) },
     { ...e, installation_sha256: "0".repeat(64) }, { ...e, deployed_at: o.expires_at },
@@ -715,18 +718,18 @@ await leg("G8rehearsal only the current owner sees controls for the exact two te
     { ...goal, workspace_checks: { ...workspaceChecks, members: workspaceChecks.members.slice(0, 1) } },
     { ...goal, workspace_checks: { ...workspaceChecks, members: [workspaceChecks.members[0], workspaceChecks.members[0]] } },
     { ...goal, workspace_checks: { ...workspaceChecks, held: "another writer is missing" } },
-  ]) hasNot(show(unrelated), "Local delivery rehearsal");
+  ]) { hasNot(show(unrelated), "Review local targets"); hasNot(show(unrelated), "Merge locally and preview"); }
   ok(gp.matchesRehearsal(ready, scope, "preview"), "the ready plan matches both exact revisions");
   ok(gp.matchesRehearsal(terminal, scope, "preview", ready.target), "the owner can reopen the exact terminal receipt");
   const { reconcile } = writerFixture;
   ok(gp.matchesRehearsal(reconcile, scope, "preview"), "a lost Hub write offers receipt-only reconciliation");
-  const held = { ...ready, ready: false, approval: undefined, held: "No target exists on the other writer." };
-  ok(gp.matchesRehearsal(held, scope, "preview"), "held evidence can be shown without authorizing a mutation");
-  ok(gp.matchesRehearsal({ ...held, target: "", targets: [], steps: [] }, scope, "preview"), "no configured targets is an explicit hold");
+  const noTarget = { ...ready, ready: false, approval: undefined, held: "No target exists on the other writer." };
+  ok(gp.matchesRehearsal(noTarget, scope, "preview"), "held evidence can be shown without authorizing a mutation");
+  ok(gp.matchesRehearsal({ ...noTarget, target: "", targets: [], steps: [] }, scope, "preview"), "no configured targets is an explicit hold");
   for (const bad of [
     { ...ready, program: "f".repeat(16) },
     { ...ready, target: "foreign", targets: ["foreign"] },
-    { ...held, observation: writerObservation(NOW).pending.observation },
+    { ...noTarget, observation: writerObservation(NOW).pending.observation },
     { ...reconcile, approval: ready.approval },
     { ...reconcile, receipt: terminal.receipt },
     { ...reconcile, ready: true },
@@ -1085,6 +1088,12 @@ await leg("G8assign owner inbox shows exact offers and holds stale or ambiguous 
   has(hidden, "Decision unconfirmed"); hasNot(hidden, history.review_sha256); hasNot(hidden, "Open recorded work");
 });
 
+await leg("G20 two open goals that change one repository are named; finished work and a goal with no origin are not matched", async () => {
+  const { goalOverlaps } = await import(join(CP, "src/server/routes/work.ts"));
+  const g = (id: string, bucket: string, origin: string | null, more: string[] = []) => ({ program_id: id, goal: id, bucket, origin, repo: "web", changes_repos: more });
+  const got = goalOverlaps([g("a", "running", "Acme/API"), g("b", "needs", "acme/web", ["acme/api"]), g("c", "delivered", "acme/api"), g("d", "running", null), g("e", "running", null)]);
+  eq(got, { shared: [{ repo: "acme/api", goals: [{ program_id: "a", goal: "a" }, { program_id: "b", goal: "b" }] }], unread: 2 }, "overlaps");
+});
 await leg("G8c duplicate goal checkout requires an explicit link before any action", () => {
   const a = { ...G.stopped, repo: "one/web" }, b = { ...G.stopped, repo: "two/web" };
   const dashboard = read(answer([a, b]));
@@ -1179,7 +1188,7 @@ else await leg("G17 the real route's answer has every field the fixed data here 
       ["changed", "ok", "same", "changed", "changed"], "one decision per revision with exact lost-reply recovery");
     const recordedGoal = rg.readProgram(web, decisionGoal.rec.goal)!;
     const agreement = { goal_sha256: recordedGoal.rec.spec_sha256, request_ref: "request-8", owner: "operator", metric: "errors",
-      baseline: 1, target: 0, direction: "decrease" as const, window_seconds: 1 };
+      baseline: 1, direction: "decrease" as const, target: 0, window_seconds: 1 };
     const sidecar = rg.outcomePath(recordedGoal), agreementId = rg.outcomeId(agreement);
     writeFileSync(sidecar, JSON.stringify({ id: agreementId, expectation: agreement }), { mode: 0o600 });
     const checkpoint = "3".repeat(64);
@@ -1336,7 +1345,7 @@ try {
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
       if (p === "/v1/providers") return json({ providers: [{ id: "claude", installed: true }, { id: "opencode", installed: true }] });
       if (p === "/v1/repos") return json({ repos: ["web", "api"], default_repo: "web" });
-      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), states: { queued: 0, running: 0, waiting: 0, ready: 0, merged: 0, closed: 0, all: 0 }, caps: { act: !operatorIntake, queue: operatorIntake, repo_local: null, local_goal_consent: operatorIntake ? false : localGoalConsent, ...(operatorIntake ? { assigned_goals: true, start: true } : {}) } }); }
+      if (p === "/v1/work") { const q = Object.fromEntries(u.searchParams); return json({ ...listed(programs, { bucket: q["bucket"], q: q["q"], label: q["label"], repo: q["repo"] }), states: { queued: 0, running: 0, waiting: 0, ready: 0, merged: 0, closed: 0, all: 0 }, caps: { act: !operatorIntake, start: true, queue: operatorIntake, repo_local: null, local_goal_consent: operatorIntake ? false : localGoalConsent, ...(operatorIntake ? { assigned_goals: true, start: true } : {}) } }); }
       if (p === "/v1/pr-state") return json({ states: {}, checking: false });
       if (p === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (p === "/v1/runs") return json({ runs: [], next_cursor: null });
@@ -1408,7 +1417,7 @@ try {
       try {
         await page.keyboard.press("j"); await page.waitForFunction("(document.activeElement.getAttribute('href') || '').startsWith('#goal/')").catch(async () => { throw new Error(`j did not focus a goal row: active ${await page.evaluate("document.activeElement.outerHTML.slice(0, 120)")}, rows ${await page.evaluate("document.querySelectorAll('tr[data-row]').length")}`); }); eq(await hash(page), "#all", "j only moves the focus onto a goal row");
         await page.keyboard.press("Enter"); await page.waitForSelector('[data-testid=goal-page] h1'); ok(String(await hash(page)).startsWith("#goal/"), "Enter opens it");
-        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#work'"); await page.waitForSelector('main a[href^="#goal/"]');
+        await page.keyboard.press("Escape"); await page.waitForFunction("location.hash === '#all'"); await page.waitForSelector('main a[href^="#goal/"]');
         await page.goto(`${url}#goal/${idOf(G.asking)}`); await page.waitForSelector('[data-testid=goal-page] h1'); await page.keyboard.press("ArrowDown"); eq(await hash(page), `#goal/${idOf(G.asking)}`, "an arrow does not change the goal");
       } finally { await close(); }
     });
@@ -1507,11 +1516,11 @@ try {
         await workspace.check();
         await dialog.getByRole("list", { name: "Writable repositories" }).getByText("github.com/acme/orders").waitFor();
         await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
-        await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+        await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("claude"))').click();
         await dialog.locator("textarea").fill("  " + brief + "  ");
         await dialog.getByLabel("Metric ID").fill("refund_errors");
         await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
-        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("Decrease"))').click();
         await dialog.getByLabel("Baseline").fill("2.5");
         await dialog.getByLabel("Target").fill("3");
         await dialog.getByLabel("Observation window (seconds)").fill("60");
@@ -1579,14 +1588,14 @@ try {
         const refresh = dialog.getByRole("button", { name: "Refresh projects" });
         const chooseProvider = async () => {
           await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
-          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+          await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("claude"))').click();
         };
         await dialog.getByText("The business outcome will remain unmeasured.", { exact: false }).waitFor();
         await chooseProvider();
         await dialog.locator("textarea").fill("Verify that refunds are correct");
         await dialog.getByLabel("Metric ID").fill("refund_errors");
         await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
-        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("Decrease"))').click();
         await dialog.getByLabel("Baseline").fill("2");
         await dialog.getByLabel("Target").fill("0");
         await dialog.getByLabel("Observation window (seconds)").fill("60");
@@ -1647,7 +1656,7 @@ try {
         const verifyPeer = dialog.getByLabel("Confirm the writable repository and read-only peer");
         const chooseProvider = async () => {
           await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
-          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+          await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("claude"))').click();
         };
         await dialog.getByRole("heading", { name: `${peer.host}/${peer.repo}` }).waitFor();
         await dialog.getByText(peer.start_sha, { exact: true }).waitFor();
@@ -1655,7 +1664,7 @@ try {
         await dialog.locator("textarea").fill("Verify that refunds match the contract");
         await dialog.getByLabel("Metric ID").fill("refund_errors");
         await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
-        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("Decrease"))').click();
         await dialog.getByLabel("Baseline").fill("2");
         await dialog.getByLabel("Target").fill("0");
         await dialog.getByLabel("Observation window (seconds)").fill("60");
@@ -1667,7 +1676,8 @@ try {
         await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
         eq(posts.length, 0, "regranted scope requires a fresh review");
         await dialog.getByRole("button", { name: "Refresh projects" }).press("Enter");
-        await verifyPeer.waitFor();
+        // the box from before the refresh is still there for a moment: wait for the unchecked one, which a kept consent never becomes
+        await verifyPeer.and(page.locator(":not(:checked)")).waitFor();
         ok(!(await verifyPeer.isChecked()), "refresh resets explicit peer consent");
         await dialog.getByText("Each measurement needs at least 3 samples", { exact: false }).waitFor();
         await dialog.getByText("Observer digest", { exact: true }).press("Enter");
@@ -1703,13 +1713,13 @@ try {
         const refresh = dialog.getByRole("button", { name: "Refresh projects" });
         const provider = async () => {
           await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
-          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+          await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("claude"))').click();
         };
         await provider();
         await dialog.locator("textarea").fill("Verify that refunds match the contract");
         await dialog.getByLabel("Metric ID").fill("refund_errors");
         await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
-        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await page.locator('.lk-menu [role^=menuitem]:has(span:text-is("Decrease"))').click();
         await dialog.getByLabel("Baseline").fill("2");
         await dialog.getByLabel("Target").fill("0");
         await dialog.getByLabel("Observation window (seconds)").fill("60");
@@ -2189,7 +2199,7 @@ try {
       const newerAttempt = { source_id, run_id: newerRun, change_id };
       let duplicate = true;
       assignedWorkRead = path => {
-        if (path === "/v1/work/" + change_id) return { work: { id: change_id, change_id, origin_repo: work.repo,
+        if (path === "/v1/work/" + change_id || decodeURIComponent(path).startsWith(`/v1/work/run:${source_id}/`)) return { work: { id: change_id, change_id, origin_repo: work.repo,
           latest: newerAttempt, runs: [newerAttempt, originalAttempt] } };
         const r = path === `/v1/runs/${source_id}/${originalRun}` ? originalAttempt :
           path === `/v1/runs/${source_id}/${newerRun}` ? newerAttempt : null;
@@ -2481,10 +2491,11 @@ try {
           eq(posts.length, start, "review and cancellation never write");
         } finally { await close(); }
         writerRole = "operator";
-        const operator = await open("desktop", "light", route, '[data-testid=goal-page] h1');
+        // a goal is read with the machine scope (server/auth.ts), which this operator does not hold
+        const operator = await open("desktop", "light", route, '[data-testid=goal-page]:has-text("Goals are not shown here")');
         try {
           await Promise.all([operator.page.waitForResponse(r => r.url().endsWith("/v1/whoami") && r.status() === 200), operator.page.reload()]);
-          await operator.page.locator('[data-testid=goal-page] h1').waitFor();
+          await operator.page.locator('[data-testid=goal-page]:has-text("Goals are not shown here")').waitFor();
           eq(await operator.page.getByRole("button", { name: "Review local targets" }).count(), 0, "the scoped operator has no owner rehearsal action");
           eq(posts.length, start, "the operator view cannot request either action");
         } finally { await operator.close(); }
@@ -2617,7 +2628,7 @@ try {
           const lostReply = (next: O) => { stage = next; return Response.json({ error: "private-transport-detail" }, { status: 503 }); };
           says[path] = () => lostReply(waiting);
           await button("Record repair reference").click();
-          await text("Repair recorded. Start the next window after the repair.");
+          await text("Repair recorded. Independent recovery proof pending"); await text("Ask the configured observer to start a new signed window after the repair was recorded.");
           await text("The last window missed the target.");
           eq(posts.at(-1), { path, body: { ...pins, repair: { miss: missed.observation.measurement.record, reference: "fix-42" } } },
             "the owner submits a reference for this miss without choosing an actor");
@@ -2641,7 +2652,7 @@ try {
           eq(errors, [], "no client exceptions during signed report review");
         } finally { await close(); }
         writerRole = "operator";
-        const operator = await open("phone", "dark", route, "[data-testid=goal-page] h1");
+        const operator = await open("phone", "dark", route, '[data-testid=goal-page]:has-text("Goals are not shown here")');
         try {
           eq(await operator.page.getByRole("button", { name: "Review local targets" }).count(), 0, "operator cannot open writer evidence");
           eq(await operator.page.getByRole("region", { name: "Independent observation" }).count(), 0, "operator has no import form");

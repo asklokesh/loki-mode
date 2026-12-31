@@ -66,6 +66,13 @@ serviceAccount:
 # ---------------------------------------------------------------------------
 # Control Plane (Dashboard / API)
 # ---------------------------------------------------------------------------
+# KEYS AND UPGRADES. Keys handed to the Hub are kept on its volume (LOKI_SECRET_HOME, set by the chart). A release installed by an earlier chart
+# kept them inside the pod: copy them out BEFORE helm upgrade, or they are gone and must be pasted again:
+#   kubectl exec deploy/<release>-autonomi-controlplane -- tar -C /home/loki/.loki -cf - secrets keys > hub-keys.tar
+# and put them back after it:
+#   kubectl exec -i deploy/<release>-autonomi-controlplane -- sh -c 'd="${LOKI_SECRET_HOME:-$HOME/.loki}"; mkdir -p "$d" && tar -C "$d" -xf -' < hub-keys.tar
+# With several Hubs each pod has its own keys and sealing key, and deploy/... reads only one of them: list the pods (kubectl get pods) and copy
+# from each into its own file. The copies cannot be merged: put back one of them and paste the keys it lacks again in Settings.
 controlplane:
   # SIZING BASIS, measured 2026-07-30 on this repo rather than guessed:
   #   import of dashboard.server        118 MB peak RSS, 0.5s
@@ -585,6 +592,12 @@ persistence:
     size: 1Gi
     existingClaim: ""
 
+  # Files a Hub on a database receives from runners (receipts, event logs, app proof records, pictures) and, with them, the keys handed to it.
+  # Name a ReadWriteMany claim that uid 1000 can write to; every Hub mounts it. Set it when controlplane.replicas is above 1, or each Hub keeps
+  # only its own. With no claim, these files live in the pod and are lost when it is replaced. Unused without controlplane.database.existingSecret.
+  # hubFiles:
+  #   existingClaim: ""
+
   # Job-mode worker /workspace volume (the checkout and its .loki run folder).
   # Not created in deployment or serverless mode.
   checkpoints:
@@ -738,6 +751,9 @@ security:
     # name-based policy, and list those rules here instead. Applies only with
     # security.networkPolicy.enabled=true (off by default).
     workerEgress: []
+    # Egress rules for the webhook receiver. EMPTY = DNS to kube-system and the Hub only. Notification or comment hosts are listed here
+    # (the list replaces the default, so keep DNS and the Hub in it).
+    receiverEgress: []
 
 # ---------------------------------------------------------------------------
 # Pod Disruption Budget

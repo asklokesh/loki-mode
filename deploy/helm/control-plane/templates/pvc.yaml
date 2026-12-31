@@ -5,6 +5,12 @@ metadata:
   name: {{ include "lcp.fullname" . }}
   labels:
     {{- include "lcp.labels" . | nindent 4 }}
+  {{- if .Values.persistence.retainOnUninstall }}
+  annotations:
+    # The Hub's record outlives an uninstall. Delete the claim by hand when you want it gone.
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false
+  {{- end }}
 spec:
   accessModes: [ReadWriteOnce]
   {{- if .Values.persistence.storageClass }}

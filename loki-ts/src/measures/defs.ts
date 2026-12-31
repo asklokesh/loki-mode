@@ -72,6 +72,8 @@ export const OUTSIDE_DEFINITIONS = {
   wrong_holds: { name: "Holds spoken against", rule: "Holds of a kind on a change that then stood as delivered: merged, reviewed by somebody else, not edited, not repaired and not taken back. n of the holds of that kind with a known outcome." },
   right_holds: { name: "Holds agreed with", rule: "Holds of a kind on a change that was merged and then taken back or repaired. n of the holds of that kind with a known outcome." },
   verified_taken_back: { name: "Verified, then taken back or repaired", rule: "Changes Loki called Verified that were merged and then taken back or repaired, n of the Verified changes with a known outcome." },
+  wrong_approvals: { name: "Wrong approvals", rule: "Of the merged changes that were taken back or repaired, the ones Loki had approved (Verified or already satisfied). Work with no known outcome is in neither number and is counted as undecided." },
+  wrong_holds_of_correct: { name: "Wrong holds", rule: "Of the merged changes that stood as delivered, reviewed by somebody else, the ones Loki had held." },
   flipped: { name: "Changes that read differently", rule: "Pieces of work finished by both Loki versions in the period whose label differs, newest finished run of each version." },
 } as const;
 

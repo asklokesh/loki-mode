@@ -138,6 +138,13 @@ function endOf(response: PromptResponse): { exitCode: number; why?: string } {
   }
 }
 
+/** An error with its reason: a protocol error's message is often only "Internal error", and the reason is in its data. */
+export function errorSaid(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e), data = (e as { data?: unknown } | null)?.data;
+  const why = typeof data === "string" ? data : data ? JSON.stringify(data) : "";
+  return why && !message.includes(why) ? `${message}: ${why}` : message;
+}
+
 // ---- one turn -----------------------------------------------------------------------------------------------------------------------
 /** The session a turn talks to: the one it goes on with, or a new one. `live` turns true when what the agent sends belongs to this turn: an agent that
  *  loads a session first sends its whole history again. */
@@ -189,7 +196,7 @@ export async function protocolTurn(def: ProtocolAgent, call: AdapterTurn): Promi
     reply.close();
     await Promise.race([exited, new Promise((done) => setTimeout(done, 500))]); // a closed connection is seen before the exit that caused it: its last words say why
     const died = child.exitCode !== null || child.signalCode !== null || startError !== "";
-    const said = e instanceof Error ? e.message : String(e), detail = died && !call.signal?.aborted ? startError || stderr.trim().split("\n").slice(-5).join("\n") : "";
+    const said = errorSaid(e), detail = died && !call.signal?.aborted ? startError || stderr.trim().split("\n").slice(-5).join("\n") : "";
     const why = neutralizeEngineMarkers(redactSecrets([said, detail].filter(Boolean).join("\n"))).slice(0, 2000);
     return { exitCode: call.signal?.aborted ? 143 : 1, output: reply.text ? `${why}\n${reply.text}` : why, stderr: why, ...(sessionId ? { sessionId } : {}) };
   } finally {

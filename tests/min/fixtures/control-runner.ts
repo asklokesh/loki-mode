@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the always-on runner (#955, #828, #958) and work entered from team chat and the tracker (#956). Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: control-queue.ts drives the queue in-process with a stub runner; here everything is a real process (the Hub server, `loki
 // runner start`, the engine with its worker) and only the model is the e2e stub, because what is tested is what survives when a process is killed.

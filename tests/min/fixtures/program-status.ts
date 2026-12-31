@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // What `loki status` says about a long goal run as a program: its pull request and each part's label (loki-ts/src/commands/status.ts programStatus).
 // Real git, real sealed and signed receipts (stages/seal.ts receiptSha256, util/receipt_signer.ts) under a throwaway HOME, the real printer
 // (commands/run_status.ts runModernStatus). Driven by tests/min/decompose-and-intake.sh. Prints PASS/FAIL lines in the lib.sh format.

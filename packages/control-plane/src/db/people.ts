@@ -8,9 +8,9 @@ import { readFileSync } from "node:fs";
 import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
 import { hasColumn, hasTable, type Db } from "./migrate.ts";
-import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
+import { actions, apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
 import { teamJoined } from "./company.ts";
-import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
+import { createToken, removeMembership, setMembership, TenancyError, withdrawConsent, USER_ID, type CreatedToken } from "./tenancy.ts";
 
 export const SESSION_MS = 12 * 3_600_000;
 /** The roles a provider can give, strongest first. Owner is never one: only the Hub's owner makes an owner. */
@@ -249,6 +249,8 @@ function endMembership(db: Db, orgId: string, userId: string, at: Date): void {
   removeMembership(db, { orgId, userId, at });
   takeBackInvites(db, orgId, userId, at);
   for (const k of kept) db.insert(teamMembers).values(k).onConflictDoNothing().run();
+  // a transaction's handle keeps the connection on its session, not as $client
+  endWork(db, orgId, userId, at, db.$client ?? (db as unknown as { session: { client: Db["$client"] } }).session.client);
 }
 /** True once the organisation has given its provider a token to keep people with: then only people the provider added may sign in. */
 export const isProvisioned = (db: Db, orgId: string): boolean => !!db.select({ i: apiTokens.id }).from(apiTokens).where(and(eq(apiTokens.orgId, orgId), eq(apiTokens.role, "provisioner"), isNull(apiTokens.revokedAt))).limit(1).get();
@@ -291,14 +293,14 @@ function takeBackInvites(db: Db, orgId: string, userId: string, at = new Date())
   for (const r of open) if ((gone && r.forUser === userId) || (r.invitedBy === by && !inviterStill(db, orgId, by, r.role))) db.update(orgInvites).set({ revokedAt: at.toISOString() }).where(eq(orgInvites.id, r.id)).run();
 }
 /** Removes a member and keeps them out: signing in again gives no access until somebody gives a role, or the provider adds them again. */
-export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date }): boolean {
+export function dropMember(db: Db, o: { orgId: string; userId: string; at?: Date }): string[] | null {
   return db.transaction((t) => {
-    const tx = t as unknown as Db, stamp = (o.at ?? new Date()).toISOString();
-    if (!removeMembership(tx, o)) return false;
+    const tx = t as unknown as Db, at = o.at ?? new Date(), stamp = at.toISOString();
+    if (!removeMembership(tx, o)) return null;
     takeBackInvites(tx, o.orgId, o.userId, o.at);
     const out = { orgId: o.orgId, userId: o.userId, active: 0, updatedAt: stamp };
     tx.insert(identities).values({ ...out, subject: null, externalId: null, createdAt: stamp }).onConflictDoUpdate({ target: [identities.orgId, identities.userId], set: out }).run();
-    return true;
+    return endWork(tx, o.orgId, o.userId, at, db.$client);
   });
 }
 /** True when the person is this organisation's already, or nobody's: an admin gives a role to no other organisation's person. */
@@ -364,15 +366,19 @@ export function putPerson(db: Db, orgId: string, p: { userId: string; externalId
     if (was) tx.update(identities).set(row).where(and(eq(identities.orgId, orgId), eq(identities.userId, p.userId))).run();
     else tx.insert(identities).values({ ...row, subject: null, createdAt: stamp }).run();
     if (p.active) settleRole(tx, orgId, p.userId);
-    else endAccess(tx, orgId, p.userId, at, db.$client);
+    else endAccess(tx, orgId, p.userId, at);
   });
   return getPerson(db, orgId, p.userId)!;
 }
 /** Ends a member's access; an owner is never removed this way. */
-function endAccess(db: Db, orgId: string, userId: string, at: Date, sqlite: Db["$client"]): void {
+function endAccess(db: Db, orgId: string, userId: string, at: Date): void {
   if (roleNow(db, orgId, userId) === "owner") refuse(`${userId} is an owner of this organisation`);
   endMembership(db, orgId, userId, at);
-  if (!hasTable(sqlite, "queue_items")) return;
+}
+const ACCESS_ENDED = "The person who asked for this, or ran it, no longer has access, and it could not be cancelled. Check what it already did, then cancel it.";
+/** Cancels the open work of a person who is losing access. Access ends whatever happens: what cannot be cancelled is held, its runner refused, and returned. */
+function endWork(db: Db, orgId: string, userId: string, at: Date, sqlite: Db["$client"]): string[] {
+  if (!hasTable(sqlite, "queue_items")) return [];
   // Only pre-migration stores need the audit fallback. The worker name is caller supplied.
   const actor = hasColumn(sqlite, "queue_items", "lease_actor") ? "q.lease_actor"
     : "(select actor from actions where kind = 'queue.lease' and target = q.id order by id desc limit 1)";
@@ -380,17 +386,31 @@ function endAccess(db: Db, orgId: string, userId: string, at: Date, sqlite: Db["
     where q.org_id = ? and q.state in ('queued', 'leased') and (
       json_extract(case when json_valid(q.request) then q.request end, '$.by') = ? or (q.state = 'leased' and ${actor} = ?)
     )`).all(orgId, userId, `user:${userId}@${orgId}`) as { id: string }[];
-  if (!items.length) return;
+  if (!items.length) return [];
   const { cancel } = require("../server/routes/queue.ts") as typeof import("../server/routes/queue.ts");
+  const stamp = at.toISOString(), endings = hasColumn(sqlite, "queue_items", "held_reason"), kept: string[] = [];
   for (const { id } of items) {
-    if (cancel(sqlite, id, { now: at }).status !== 200) refuse("could not cancel the person's queue work");
+    // A cancel that is refused or fails changes nothing about the access: the item is held below.
+    try { cancel(sqlite, id, { now: at }); } catch { /* read back next */ }
+    const left = sqlite.query(`select state, ${endings ? "held_reason" : "null as held_reason"} from queue_items where id = ?`).get(id) as { state: string; held_reason: string | null };
+    if (left.state !== "queued" && left.state !== "leased") continue;
+    kept.push(id);
+    if (left.state === "queued" && left.held_reason !== null) continue; // already held, for this or a stronger reason
+    if (!endings) {
+      sqlite.query("update queue_items set state = 'failed', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, last_error = ? where id = ?").run(stamp, stamp, ACCESS_ENDED, id);
+      continue;
+    }
+    sqlite.query("update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ? where id = ?")
+      .run(stamp, ACCESS_ENDED, stamp, id);
+    db.insert(actions).values({ ts: stamp, actor: "service:tenancy", orgId, kind: "queue.hold", target: id, result: "held", detail: JSON.stringify({ cause: "unknown_act", reason: ACCESS_ENDED }) }).run();
   }
+  return kept;
 }
 export function removePerson(db: Db, orgId: string, userId: string, at = new Date()): boolean {
   return db.transaction((t) => {
     const tx = t as unknown as Db;
     if (!getPerson(tx, orgId, userId)) return false;
-    endAccess(tx, orgId, userId, at, db.$client);
+    endAccess(tx, orgId, userId, at);
     tx.delete(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.userId, userId))).run();
     tx.delete(identities).where(and(eq(identities.orgId, orgId), eq(identities.userId, userId))).run();
     return true;
@@ -415,6 +435,7 @@ export function putGroup(db: Db, orgId: string, id: string | null, g: { name: st
     else tx.insert(teams).values({ orgId, id: key, name: g.name, createdAt: at.toISOString(), provisioned: 1 }).run();
     tx.delete(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.teamId, key))).run();
     for (const userId of wanted) tx.insert(teamMembers).values({ orgId, teamId: key, userId }).run();
+    for (const userId of was?.members ?? []) if (!wanted.includes(userId)) withdrawConsent(tx, orgId, userId, `removed from group ${g.name}`, at);
     // leaving needs no call: heldTo reads team_members
     for (const userId of wanted) if (!was?.members.includes(userId)) teamJoined(tx, orgId, key, userId, "identity provider");
     settleAll(tx, orgId, [...(was?.members ?? []), ...wanted]);
@@ -427,6 +448,7 @@ export function removeGroup(db: Db, orgId: string, id: string): boolean {
     if (!was) return false;
     tx.delete(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.teamId, id))).run();
     tx.delete(teams).where(and(eq(teams.orgId, orgId), eq(teams.id, id))).run();
+    for (const userId of was.members) withdrawConsent(tx, orgId, userId, `group ${was.name} removed`);
     settleAll(tx, orgId, was.members);
     return true;
   });

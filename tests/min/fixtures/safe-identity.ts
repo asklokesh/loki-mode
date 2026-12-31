@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Agent identity: a token reads back to its claim; a changed role, an expired token and another key all read as null; two sessions of one run differ;
 // names the outer process keeps to itself are absent from a session's environment. Usage: HOME=<throwaway> bun safe-identity.ts <repo root>
 import { mkdtempSync, rmSync } from "node:fs";

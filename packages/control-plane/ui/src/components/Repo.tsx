@@ -23,7 +23,7 @@ import { Practice } from "./Practice";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, getRepoCounts, isProven, needLine, RepoSeal } from "./Repos";
 import { useFrame } from "./Shell";
-import { AsOf, Empty, ErrorNote, Loading, metWords, STATE_WORD, Time, proofWord } from "./Status";
+import { AsOf, Empty, ErrorNote, Loading, metWords, STATE_WORD, Time, Unread, proofWord } from "./Status";
 import { ListRow, ListRows } from "./Table";
 import { WideForRepo } from "./Wide";
 
@@ -33,7 +33,7 @@ const NO_COPY = "This Hub has no copy of this repository. Connect its folder to 
 
 /** The whole repository's counts, from the server: the rows below are only the pages read so far. */
 export interface RepoTotals { waiting: number; ready: number; running: number; all: number; proven?: number; merged30?: number }
-export interface RepoData { totals?: RepoTotals; work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; imported?: ImportedRun[] }
+export interface RepoData { totals?: RepoTotals; work: WorkItem[] | null; workErr: string | null; know: RepoKnowledge | null; knowErr: string | null; imported?: ImportedRun[]; /** side reads that failed, each in words */ unread?: string[] }
 
 /** The Open issues of one repository, keyed by it: going to another repository's page mounts a new list (fresh list, selection and result),
  *  so a start still in flight on the old one can never fill the new page with the old repository's issues or answer. */
@@ -204,6 +204,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
               {!work ? (d.workErr ? null : <Loading what="Reading the work" />)
                 : work.length ? <><ListRows label="Work">{work.map(workRow)}</ListRows>{onMore ? <More key={work.length} onMore={onMore} /> : null}</>
                 : d.workErr ? null : <Empty icon="work" title="No work in this repository" action={start ?? undefined}>{code ? <a className="lk-link" href={href.repo(name, "issues")}>Review open issues</a> : null}</Empty>}
+              {d.unread?.length ? <div className="lk-pad"><Unread what={`Not read: ${d.unread.join(" and ")}.`} retry={onRetry} /></div> : null}
               {importedPart(d.imported)}
               {readiness ? <div className="lk-pad">{readiness}</div> : null}
               {name ? (
@@ -229,13 +230,14 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
   const list = useWorkIndex({ repo: name, state: "all", limit: 50 }, `${tick}.${again}`);
   // what the pages of the list cannot say: how many are proven, and how many were merged lately
   const [extra, setExtra] = useState<{ proven?: number; merged30?: number }>({});
+  const [lost, setLost] = useState({ extra: false, imported: false });
   useEffect(() => {
     if (!name) return;
     let alive = true;
     const since = new Date(Date.now() - DAY30).toISOString();
     Promise.all([getRepoCounts(), getWorkIndex({ repo: name, state: "merged", since, limit: 1 })])
-      .then(([c, m]) => { if (alive) setExtra({ proven: c.repos.find((r) => r.repo.toLowerCase() === name.toLowerCase())?.proven, merged30: m.total }); })
-      .catch(() => undefined); // the list says what could not be read
+      .then(([c, m]) => { if (alive) setExtra({ proven: c.repos.find((r) => r.repo.toLowerCase() === name.toLowerCase())?.proven, merged30: m.total }); setLost((o) => ({ ...o, extra: false })); })
+      .catch(() => { if (alive) setLost((o) => ({ ...o, extra: true })); });
     return () => { alive = false; };
   }, [name, tick, again]);
   const s = list.data?.states;
@@ -246,9 +248,10 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
   useEffect(() => {
     if (!name) return;
     let alive = true;
-    ownsHub().then((owner) => (owner ? getImported(name) : null)).then((r) => { if (alive && r) setD((o) => ({ ...o, imported: r.runs })); }).catch(() => undefined); // the route is this machine's owner's only; an older Hub has no such answer
+    ownsHub().then((owner) => (owner ? getImported(name) : null)).then((r) => { if (alive && r) setD((o) => ({ ...o, imported: r.runs })); if (alive) setLost((o) => ({ ...o, imported: false })); })
+      .catch((e: unknown) => { if (alive) setLost((o) => ({ ...o, imported: !(e instanceof HttpError && (e.status === 403 || e.status === 404)) })); }); // the route is this machine's owner's only; an older Hub has no such answer
     return () => { alive = false; };
-  }, [name, tick]);
+  }, [name, tick, again]);
   const wantKnow = part === "knowledge" && !hasLocalRehearsalLearning();
   useEffect(() => {
     if (!name || !wantKnow) return;
@@ -260,7 +263,7 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
     return () => { alive = false; };
   }, [name, wantKnow]);
   const scanRepo = !folder && (tab === "work" || tab === "about") ? readinessRepo.exec(name) : null;
-  return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
+  return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error, unread: [...(lost.extra ? ["how many pieces are proven and merged lately"] : []), ...(lost.imported ? ["runs imported from another machine"] : [])] }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
     wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     readiness={scanRepo ? <OrgReady repo={scanRepo[2]} host={scanRepo[1]?.toLowerCase()} /> : null}
     issues={folder ? <Empty icon="list" title="No issues to list">Loki recorded no GitHub repository for this folder, so it has no issues to list.</Empty> : issuesCard(name)} />;

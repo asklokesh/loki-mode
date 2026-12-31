@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for the loki improve TRIAGE checks (B1 to B4, B6), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the causes view (the CORE driver owns blame per run). No model, no network; every run folder is written under the temp
 // dir given, and the control plane is in memory, in this process. Usage: bun causes.ts <temp dir>

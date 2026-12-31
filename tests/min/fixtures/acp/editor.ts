@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // A stand-in editor: it starts `loki acp` the way an editor does and drives it through the published client library.
 //   bun editor.ts <loki> <folder> <prompt> [cancel]   Prints: init, text (one line, the whole reply), label, stop. cancel: cancels once the first text is in.
 import { spawn } from "node:child_process";

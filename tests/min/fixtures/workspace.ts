@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Workspaces in TypeScript (loki-ts/src/workspace): inferred ordering, the clone of a member with no checkout, the deploy of a finished workspace goal
 // (loki-ts/src/ship/front.ts), the workspace check on the final trees, the status of an older version's run, the infer output, the loki.yaml keys, the CLI.
 // Driven by tests/min/workspace.sh (it makes the repos and the fake gh). Prints PASS: / FAIL: / INFO: lines.
@@ -7,12 +8,31 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 const T = process.env["T"]!, ROOT = process.env["ROOT"]!;
-// a fixture that never ends is a failure of this test, not a hang of the suite
-setTimeout(() => { console.log("FAIL: the workspace fixture did not finish in 150 s "); process.exit(1); }, 150_000).unref();
+// tests/min/workspace.sh runs the parts side by side, each in a process and a HOME of its own; with no part named, every block runs
+const PART = process.env["LOKI_WS_PART"] ?? "", on = (p: string): boolean => !PART || PART === p;
+// a part that never ends is a failure of this test, not a hang of the suite, and a part that stops says which legs did not report
+const T0 = Date.now(), seen: string[] = [], took = (): number => Math.round((Date.now() - T0) / 1000);
+let done = false;
+setTimeout(() => { console.log(`FAIL: the workspace fixture part ${PART || "all"} did not finish in 150 s`); process.exit(1); }, 150_000).unref();
+process.on("exit", () => {
+  if (done) return;
+  let at = "";
+  const missing = new Set<string>();
+  for (const line of readFileSync(import.meta.path, "utf8").split("\n")) {
+    at = /^if \(on\("(\w+)"\)\) \{/.exec(line)?.[1] ?? at;
+    if (at && on(at)) for (const m of line.matchAll(/\bchk\((["'`])((?:\\.|(?!\1).)*)\1/g)) {
+      const name = m[2]!.split("${")[0]!;
+      if (!seen.some((s) => s.startsWith(name))) missing.add(name);
+    }
+    if (line === "}" || (line.startsWith("if (on(") && line.endsWith("}"))) at = "";
+  }
+  console.log(`FAIL: workspace part ${PART || "all"} stopped after ${took()} s; last leg reported: ${seen.at(-1) ?? "none"}`);
+  for (const name of missing) console.log(`FAIL: did not report: ${name}`);
+});
 const W = (n: string): Promise<any> => import(join(ROOT, "loki-ts/src/workspace", n));
 const ws = await W("config.ts"), cli = await W("index.ts");
 const integ: any = await import(join(ROOT, "loki-ts/src/plan/integrate.ts")), epic: any = await import(join(ROOT, "loki-ts/src/commands/issues_epic.ts"));
-const chk = (desc: string, cond: boolean, detail: unknown = ""): void => { console.log(`${cond ? "PASS" : "FAIL"}: ${desc}${cond ? "" : ` (${JSON.stringify(detail)})`}`); };
+const chk = (desc: string, cond: boolean, detail: unknown = ""): void => { seen.push(desc); console.log(`${cond ? "PASS" : "FAIL"}: ${desc}${cond ? "" : ` (${JSON.stringify(detail)})`}`); };
 const lines = (): { say: (s: string) => void; text: () => string } => { const l: string[] = []; return { say: (s) => { l.push(s); }, text: () => `${l.join("\n")}\n` }; };
 
 const R = join(T, "repos");
@@ -20,7 +40,7 @@ const repo = (n: string) => ({ repo: `acme/${n}`, path: join(R, n) });
 const cfg = (names: string[], extra: Record<string, unknown> = {}) => ({ workspaces: { shop: { repos: names.map(repo), ...extra } } });
 const load = (c: object): any => { const l = ws.loadWorkspaces(c); return l.workspaces; };
 
-{
+if (on("rest")) {
   const { workspaceOf } = await import(join(ROOT, "loki-ts/src/plan/orders.ts"));
   const record = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
   const { captureWorkspaceApproval, linkedGoalUsesPeers, programKey, workspaceHeadLineage } = record;
@@ -150,7 +170,7 @@ const load = (c: object): any => { const l = ws.loadWorkspaces(c); return l.work
 }
 
 // Run the buyer's checkout example exactly as printed. A setup error must never count as a failure of the behavior.
-{
+if (on("rest")) {
   const store = join(T, "documented-store"), price = join(T, "documented-price");
   const guide = readFileSync(join(ROOT, "docs/WORKSPACES.md"), "utf8");
   const config = guide.split("```yaml\n")[1]?.split("```")[0] ?? "";
@@ -176,7 +196,7 @@ const load = (c: object): any => { const l = ws.loadWorkspaces(c); return l.work
 
 const w3 = load(cfg(["api", "web", "docs"]));
 
-{
+if (on("rest")) {
   const { resourceImpact } = await W("select.ts");
   const table = { kind: "table", environment: "prod", name: "orders" };
   const queue = { ...table, kind: "infrastructure" };
@@ -208,7 +228,7 @@ const w3 = load(cfg(["api", "web", "docs"]));
 }
 
 // Workspace names are bound to their full identity and real folders. Two different APIs must stay different through the plan and the final check.
-{
+if (on("rest")) {
   const sel = await W("select.ts"), ord = await import(join(ROOT, "loki-ts/src/plan/orders.ts"));
   const invalid = (repos: object[]) => { try { sel.orderRepos({ repos }); return false; } catch { return true; } };
   for (const pair of [["org/api-v2", "org/api_v2"], ["org/api", "Org/Api"], ["org/api", "org/.."]])
@@ -244,7 +264,7 @@ const w3 = load(cfg(["api", "web", "docs"]));
   chk("bad workspace YAML never means an empty set of checks", ws.loadWorkspaces(undefined, sub).errors.length > 0);
   unlinkSync(file);
 }
-{
+if (on("rest")) {
   const file = join(T, "receipt.json"), cwd = "packages/shop ui", argv = ["node", "src/order test.js", "one $line; two"];
   const checks = [cwd, "packages/other"].map((cwd) => ({ name: "vitest:ambiguous", cmd: "node src/order test.js", cwd, argv, result: "pass" }));
   writeFileSync(file, JSON.stringify({ checks: [...checks, ...checks] }));
@@ -259,7 +279,7 @@ const w3 = load(cfg(["api", "web", "docs"]));
   const no = await integ.runCommand(T, { cmd: "true", cwd: ".." }, async () => { started++; return { exitCode: 0 }; });
   chk("a receipt cannot move a check outside its tree", no.exitCode !== 0 && !started, no);
 }
-{
+if (on("rest")) {
   const source = { LOKI_PROVIDER: "opencode", LOKI_BUDGET_LIMIT: "1" };
   const opt = cli.workspaceRunOptions(R, { provider: "claude", sessionModel: "medium", maxCost: ".01", noPr: true }, source);
   chk("the effective run keeps the person's provider, pin, cap and PR decision without changing process settings", opt.provider === "claude" && opt.env.LOKI_SESSION_MODEL === "development" && opt.capUsd === 0.01 && opt.noPr && source.LOKI_PROVIDER === "opencode", opt.error);
@@ -270,7 +290,7 @@ const w3 = load(cfg(["api", "web", "docs"]));
 }
 
 // Prices and discounts have independent local tests. Only the trusted checkout contract can catch the wrong combined total.
-{
+if (on("joint")) {
   const root = join(T, "customer order"), work = join(T, "joint proof");
   const g = (at: string, ...args: string[]): string => {
     const p = Bun.spawnSync(["git", "-C", at, ...args]);
@@ -408,12 +428,12 @@ const w3 = load(cfg(["api", "web", "docs"]));
 
 // golden: the infer output
 let inf: string;
-{ const o = lines(); const rc = await cli.infer("shop", w3, o.say); inf = o.text();
+if (on("rest")) { const o = lines(); const rc = await cli.infer("shop", w3, o.say); inf = o.text();
   chk("infer prints web after api with manifest evidence", rc === 0 && inf.includes("acme/web") && inf.includes("acme/api") && inf.includes("manifest dependency"), inf); }
-console.log(`INFER_BEGIN\n${inf}INFER_END`);
+if (on("rest")) console.log(`INFER_BEGIN\n${inf!}INFER_END`);
 
 // the workspace's own check on the final trees (plan/integrate.ts runWorkspaceCheck)
-{
+if (on("rest")) {
   const ran: [string, string][] = [];
   const run = async (dir: string, cmd: string): Promise<any> => { ran.push([dir, cmd]); return { exitCode: 0, stdout: "", stderr: "" }; };
   chk("runWorkspaceCheck is null when the workspace names no command", (await integ.runWorkspaceCheck({}, { "acme/api": T }, run)) === null && ran.length === 0, ran);
@@ -424,18 +444,18 @@ console.log(`INFER_BEGIN\n${inf}INFER_END`);
   chk("runWorkspaceCheck returns the bare command", r.cmd === "true", r);
 }
 // the workspace check is one more command row of the closing check, pushed before the label is decided, so it can only take it down
-{
+if (on("rest")) {
   const src = readFileSync(join(ROOT, "loki-ts/src/plan/integrate.ts"), "utf8"), row = src.indexOf('commands.push({ order: "workspace"');
   chk("closeOnFinal adds the workspace check's exit before it decides the label", row > 0 && row < src.indexOf("const all = rows.length > 0"), row);
 }
 // every name commands/issues_run.ts imports from commands/issues_epic.ts still resolves there
-{
+if (on("rest")) {
   const names = /import \{([^}]*)\} from "\.\/issues_epic\.ts"/.exec(readFileSync(join(ROOT, "loki-ts/src/commands/issues_run.ts"), "utf8"))?.[1]?.split(",").map((x) => x.trim()).filter((x) => x && !x.startsWith("type ")) ?? [];
   const values = names.filter((n) => !["Decomposition", "Slice", "SliceResult", "EpicProgress", "CombinedSummary", "DecomposeOutcome"].includes(n));
   chk("issues_epic.ts still exports what issues_run.ts imports", values.length > 0 && values.every((n) => n in epic), values.filter((n) => !(n in epic)));
 }
 // schema
-{
+if (on("rest")) {
   const sch = ws.loadSchema();
   chk("schema accepts affected: true", ws.validate({ workspaces: { shop: { repos: [], affected: true } } }, sch).length === 0);
   const errs = ws.validate({ workspaces: { shop: { repos: [], afected: true } } }, sch);
@@ -449,10 +469,10 @@ const capture = async (fn: () => Promise<number>): Promise<{ rc: number; out: st
   Object.assign(process.stdout, { write: take }); Object.assign(process.stderr, { write: take });
   try { return { rc: await fn(), out }; } finally { Object.assign(process.stdout, { write: o }); Object.assign(process.stderr, { write: e }); }
 };
-const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
-{ const r = await capture(() => cli.runWorkspaceCli(["run", "shop"], w3)); chk("CLI run without a goal exits 2", r.rc === 2, r.rc); }
+const cwd = join(T, `cliwd-${PART}`); mkdirSync(cwd); process.chdir(cwd);
+if (on("rest")) { const r = await capture(() => cli.runWorkspaceCli(["run", "shop"], w3)); chk("CLI run without a goal exits 2", r.rc === 2, r.rc); }
 // the cost limit a person set holds for a workspace goal: one that cannot be read stops it before anything is asked or started
-{
+if (on("rest")) {
   const at = join(T, "capped");
   mkdirSync(join(at, "web"), { recursive: true });
   for (const d of [at, join(at, "web")]) Bun.spawnSync(["git", "init", "-q", d]);
@@ -464,7 +484,7 @@ const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
   finally { delete process.env["LOKI_BUDGET_LIMIT"]; process.chdir(cwd); }
 }
 // The selected workspace can come from the operator's file outside the checkout. Its check must agree with the home project's.
-{
+if (on("rest")) {
   const home = join(T, "phased-home");
   mkdirSync(home);
   Bun.spawnSync(["git", "init", "-q", home]);
@@ -481,7 +501,7 @@ const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
   } finally { delete process.env["GH_ISSUE_FAIL"]; }
 }
 // list, show, status (capability b)
-{
+if (on("rest")) {
   const r = await capture(() => cli.runWorkspaceCli(["list"], w3));
   chk("CLI list names each workspace and its repos", r.rc === 0 && r.out.trim() === "shop: acme/api, acme/web, acme/docs", r.out);
   const sh = await capture(() => cli.runWorkspaceCli(["show", "shop"], w3));
@@ -498,7 +518,7 @@ const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
 }
 const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync(["git", "-C", dir, ...a]); if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.toString().trim(); };
 // Two independent services and a downstream client resume from the persisted goal.
-{
+if (on("events")) {
   const rg = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
   const dir = (name: string) => join(T, "restart-" + name), head = (name: string) => git(dir(name), "rev-parse", "HEAD");
   const goal = "resume services", names = ["api", "docs", "web"];
@@ -557,7 +577,7 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("a lost dependency removes the consumer from completed work", lost.lost.join() === "api,web" && lost.done.join() === "docs", lost);
 }
 // Impact is a read-only downstream preview, even when the configured order lists consumers first.
-{
+if (on("events")) {
   const billing = join(T, "impact-billing");
   mkdirSync(billing);
   git(billing, "init", "-q", "-b", "main");
@@ -580,7 +600,7 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("impact refuses an inferred cycle and an unknown starting repository", cycle.rc === 1 && JSON.parse(cycle.out).error.includes("cycle") && (await run("acme/unknown")).rc === 2);
 }
 // AsyncAPI declarations are review leads only, including a sender's previous topic.
-{
+if (on("events")) {
   const { symlinkSync, unlinkSync } = await import("node:fs");
   const file = "asyncapi.json";
   const contract = (action: string, address: string, ref = "#/channels/orders") => JSON.stringify({
@@ -626,7 +646,7 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("event discovery skips linked files", !inspect().includes("shop/other@"));
 }
 // A prior client setting is evidence to ask about a consumer. It never changes the ordering.
-{
+if (on("events")) {
   const { symlinkSync, unlinkSync } = await import("node:fs");
   const caller = join(T, "pickup"), owner = join(T, "inventory"), config = "openapi-generator.json", spec = "openapi.json";
   const entries: { repo: string; path: string; after?: string[] }[] = [{ repo: "acme/pickup", path: caller }, { repo: "acme/inventory", path: owner }];
@@ -696,7 +716,7 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("older history stays out of the current plan", !inspect().includes("Earlier client settings"));
 }
 // a member with no path and no checkout here is cloned into ~/.loki/repos before the goal starts (the bare repositories stand in for the code host)
-{
+if (on("rest")) {
   const kept = (n: string): string => join(process.env["HOME"]!, ".loki", "repos", `acme__${n}`);
   for (const n of ["one", "two"]) {
     const at = join(T, "seed", n); mkdirSync(at, { recursive: true });
@@ -722,7 +742,7 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
 }
 
 // `loki start --workspace NAME --deploy`: the change of a finished goal goes on to its deploy
-{
+if (on("rest")) {
   Object.assign(process.env, { LOKI_JUDGE: "off", LOKI_DEPLOY_HEALTH_ATTEMPTS: "1", LOKI_DEPLOY_HEALTH_INTERVAL: "0" });
   const S = (n: string): Promise<any> => import(join(ROOT, "loki-ts/src", n));
   const front = await S("ship/front.ts"), rg = await S("plan/record.ts"), envs = await S("ship/environments.ts"), ledger = await S("ship/ledger.ts"), seal = await S("util/composite_seal.ts");
@@ -801,3 +821,5 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("--workspace with --deploy: the finished change is deployed in its order", pre.rc === 0 && pre.out.includes("docs, then .") && at(docs.dir, "preview") === docs.tip && at(api.dir, "preview") === api.tip, pre);
   app.stop(true);
 }
+done = true;
+console.log(`INFO: DONE ${PART || "all"} in ${took()} s`);

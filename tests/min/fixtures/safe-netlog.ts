@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Fixture for the netlog lane of 13.3.0: the outside log chain, the summary, the proxy's request line. Prints "ok <leg>" or "bad <leg>: <why>"; exit 1 on any bad.
 // No docker and no network: proxy lines are fed in as the proxy prints them. Runs under a throwaway HOME made here.
 // Usage: bun safe-netlog.ts   (needs the shared types module another lane owns, so it runs after the merge)

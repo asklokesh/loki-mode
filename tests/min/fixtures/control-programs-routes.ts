@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Hub's goal routes (packages/control-plane/src/server/routes/programs.ts) and program: true on POST /v1/start.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-steer.ts owns a direction to one run and control-hub.ts the run starts; none owns a goal.
 // In-process (P11 alone binds a free loopback port), no model, no network. `loki status` is a stand-in script, except in P8, P12 and P13, which ask the real one. Goal records are made by
@@ -402,6 +403,51 @@ await leg("P7w local writer observation never accepts an unbound receipt, extern
     ]) eq(await post(body), 400, "reject a changed observation contract before looking up the receipt");
     eq(await post({ ...pins, report }, "?target=other"), 400, "no query overrides");
     eq([spawned.length, checked.length, asked().length], before, "rejected imports launch no work");
+  } finally { t.close(); }
+});
+
+await leg("P6b a finished goal's last reading keeps the retained miss beside a recovery", () => {
+  const observed_at = "2026-12-30T00:00:02.000Z", missed_at = "2026-12-30T00:00:01.000Z";
+  const goal = (measurement: Record<string, unknown>) => ({ state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", measurement } } });
+  const m = { scope: "deployment", environment: "production", sha256: "a".repeat(64), value: 0, expires_at: observed_at, observed_at,
+    incident: { opened_at: missed_at, state: "target_restored" } };
+  eq(P.goalOutcomeFinish(goal(m))?.last, { metric: "errors", value: 0, target: 0, direction: "decrease", observed_at, missed_at }, "recovery and miss");
+  eq(P.goalOutcomeFinish(goal({ ...m, observed_at: "yesterday" }))?.last, undefined, "no reading without its time");
+  eq(P.goalOutcomeFinish(goal({ ...m, sha256: "bad" }))?.last, undefined, "no reading from invalid evidence");
+});
+
+await leg("P6c an open signed miss keeps a finished goal waiting on a person when its reading is stale or gone", () => {
+  const stale = { state: "finished", outcome_required: true, ledger: { outcome: { observation: "unavailable" } } };
+  eq(P.goalBucket(stale), "history", "no retained miss");
+  eq(P.goalBucket({ ...stale, outcome_breach: { miss: "ship-20261230T000001Z-bbbbbb", opened_at: "2026-12-30T00:00:01.000Z" } }), "needs", "retained miss");
+});
+
+await leg("P6d an overdue reading waits for a new one without reading as missed, and a rehearsal reading says so", () => {
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const goal = (scope: string, ended_at: string, window_seconds: number) => ({ state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+    metric: "errors", target: 0, direction: "decrease", window_seconds, measurement: { scope, environment: "staging", sha256: "a".repeat(64), value: 0,
+      ended_at, observed_at: ended_at, expires_at: ended_at } } } });
+  const late = P.goalOutcomeFinish(goal("deployment", ago(7_200_000), 3600)) as any;
+  eq([late.state, typeof late.reading_due_at, late.last.rehearsal], ["stale", "string", undefined], "due, not missed");
+  eq(P.goalBucket(goal("deployment", ago(7_200_000), 3600)), "needs", "overdue waits on a person");
+  eq((P.goalOutcomeFinish(goal("deployment", ago(1000), 3600)) as any).reading_due_at, undefined, "the next window has not had time to end");
+  const rehearsal = P.goalOutcomeFinish(goal("rehearsal", ago(7_200_000), 3600)) as any;
+  eq([rehearsal.reading_due_at, rehearsal.last.rehearsal], [undefined, true], "a rehearsal is labelled and never due");
+});
+
+await leg("P7l production learning holds without scope or a decision and writes nothing", async () => {
+  const tok = "owner-secret", d = folder("learning-hold"), p = goalIn(d); register([d]);
+  const t = mk({ tenancy: true, queue: true, token: tok });
+  try {
+    const before = tables(t), base = "/v1/programs/" + p.id;
+    const read = await call(t, "GET", base + "/plan-delivery?environment=production", { tok });
+    eq([read.status, read.json.code, read.json.save], [409, "production_learning_unavailable", undefined], "no organisation, no scope");
+    for (const body of [{ environment: "production", act: "save" }, { environment: "production", act: "deploy", miss: "a" },
+      { environment: "production", act: "erase", example_sha256: "a".repeat(64), extra: "x" }])
+      eq((await call(t, "POST", base + "/regression-example", { tok, body })).status, 400, "one exact decision");
+    eq((await call(t, "GET", base + "/plan-delivery?environment=production", { tok, peer: "192.0.2.1" })).status, 403, "this machine only");
+    eq(tables(t), before, "nothing was written");
   } finally { t.close(); }
 });
 

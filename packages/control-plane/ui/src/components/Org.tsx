@@ -4,11 +4,11 @@
 // The parts of Access and of the audit are in Admin.tsx.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
-  addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
+  addTenant, addTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
-import { accessText, goalTitle, mayAdminister, ORG_CLI } from "../lib/model";
-import { setQuery, useRoute } from "../lib/router";
+import { accessText, goalTitle, mayAdminister, ORG_CLI, safeHttpsHref } from "../lib/model";
+import { href, setQuery, useRoute } from "../lib/router";
 import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, Endpoints, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
@@ -18,23 +18,24 @@ import { Playbooks } from "./Playbooks";
 import { SavedEnvs } from "./SavedEnvs";
 import { TeamPools } from "./TeamPools";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time, Unread } from "./Status";
 import { StateWord } from "./LabelWord";
 
 export type Err = { status: number; code?: string; message?: string };
 export const errOf = (e: unknown): Err => (e instanceof HttpError ? { status: e.status, code: e.code, message: e.message } : { status: 0, message: (e as Error)?.message });
 const ADMINS = "admins of the organisation and the owner of this Hub";
 
-/** Reads one thing and fails alone: the answer, the error and a way to read again. */
-export function useRead<T>(read: () => Promise<T>, deps: unknown[]): { data: T | null; err: Err | null; again: () => void; set: (v: T) => void } {
-  const [data, setData] = useState<T | null>(null), [err, setErr] = useState<Err | null>(null), [n, setN] = useState(0);
+/** Reads one thing and fails alone: the answer, the error and a way to read again. An answer is shown only for the scope (the organisation) it was read for. */
+export function useRead<T>(read: () => Promise<T>, deps: unknown[], scope = ""): { data: T | null; err: Err | null; again: () => void; set: (v: T) => void } {
+  const [got, setGot] = useState<{ scope: string; data: T | null; err: Err | null }>({ scope, data: null, err: null }), [n, setN] = useState(0);
   useEffect(() => {
     let live = true;
-    read().then((d) => { if (live) { setData(d); setErr(null); } }).catch((e: unknown) => { if (live) setErr(errOf(e)); });
+    read().then((d) => { if (live) setGot({ scope, data: d, err: null }); }).catch((e: unknown) => { if (live) setGot((was) => ({ scope, data: was.scope === scope ? was.data : null, err: errOf(e) })); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, n]);
-  return { data, err, again: () => setN((x) => x + 1), set: setData };
+  }, [...deps, n, scope]);
+  const here = got.scope === scope ? got : null;
+  return { data: here?.data ?? null, err: here?.err ?? null, again: () => setN((x) => x + 1), set: (v) => setGot((was) => (was.scope === scope ? { scope, data: v, err: null } : was)) };
 }
 
 /** What somebody who is no admin gets instead of these pages. */
@@ -57,6 +58,24 @@ const useOrgs = (who: WhoAmI | null, may: boolean): Tenant[] => {
 };
 
 // ---- People and limits ----
+interface Reserved { run_id: string; person: string | null; repo: string | null; usd: number }
+/** Money a run holds back from the caps before it reports. Releasing frees the hold only: the run may go on. */
+export function SetAside({ rows, onRelease }: { rows: Reserved[]; onRelease: (run: string) => Promise<void> }) {
+  const [ask, setAsk] = useState<Reserved | null>(null);
+  const { busy, run } = useDo();
+  if (!rows.length) return null;
+  return (
+    <section className="lk-sect" aria-label="Set aside for runs">
+      <h2>Set aside for runs</h2>
+      <ul className="lk-left">{rows.map((r) => <li key={r.run_id}>
+        <div className="lk-long">{cap$(r.usd)} for run <code>{r.run_id}</code>{[r.person, r.repo].filter(Boolean).map((v) => `, ${v}`).join("")}</div>
+        <Button small aria-label={`Release the money set aside for run ${r.run_id}`} disabled={busy} onClick={() => setAsk(r)}>Release</Button>
+      </li>)}</ul>
+      {ask ? <ConfirmDialog title={`Release ${cap$(ask.usd)}?`} say={`The run ${ask.run_id} may still be spending. Releasing stops holding this money back from the limits, and the cost the run reports stays counted.`} verb="Release" busy={busy} onClose={() => setAsk(null)}
+        onConfirm={() => void run(async () => { await onRelease(ask.run_id); return "Released."; }).then(() => setAsk(null))} /> : null}
+    </section>
+  );
+}
 interface CapRow { scope: string; subject: string; usd: number; warn_pct: number; spent_usd: number | null; reached: boolean | null }
 /** 80 percent of a cap or more, counted from the two measured numbers; nothing when either is missing or the cap is nothing. */
 export function nearLimit(cap: { usd: number | null; spent_usd: number | null } | null | undefined): boolean {
@@ -75,7 +94,7 @@ export function SignInsPart({ user, name, company, qs = "", onLink }: { user: st
   const path = `/v1/org/members/${encodeURIComponent(user)}`;
   return (
     <section className="lk-sect" aria-label="Sign-ins"><h2>Sign-ins</h2>
-      <p className="lk-f2">{company ? `${name} signs in through the company sign-in.` : `${name} signs in with an invite link.`}</p>
+      <p className="lk-f2">{company === null ? `How ${name} signs in is not read.` : company ? `${name} signs in through the company sign-in.` : `${name} signs in with an invite link.`}</p>
       <div className="lk-acts">
         <Button disabled={busy} onClick={() => setAsk(true)}>Sign out everywhere</Button>
         {company === false ? <Button disabled={busy} onClick={() => void run(async () => { const r = await sendJson<{ url: string; ends_at: string }>("POST", `${path}/link${qs}`, {}); setLink(r); onLink?.(r); return "The link is made. It works once."; })}>Make a sign-in link</Button> : null}
@@ -121,7 +140,7 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
   </>);
 }
 
-export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [] }: { org?: string; teams?: TeamRow[]; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
+export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [], capUnread = false, leaveUnread = false, handTo }: { /** the people a goal may go to; absent: another organisation, whose queue this page does not read */ handTo?: Person[]; capUnread?: boolean; leaveUnread?: boolean; org?: string; teams?: TeamRow[]; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
   const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
@@ -135,7 +154,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, o
           : <Select label={`Role of ${nameOf(m)}`} value={m.role} options={roleOptions} disabled={busy} onChange={(role) => void run(async () => { await acts.onRole(m.user_id, role); return `Now ${role}.`; })} />}
       </section>
       <section className="lk-sect"><h2>Monthly cap</h2>
-        <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : "No cap is set."}{nearLimit(cap) ? " This person is near the limit." : ""}</p>
+        <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : capUnread ? "The cap is not read, so it is unknown." : "No cap is set."}{nearLimit(cap) ? " This person is near the limit." : ""}</p>
         <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (okValue && !busy) void run(async () => { await acts.onCap(m.user_id, value); return `Cap for ${nameOf(m)} is ${cap$(value)} a month.`; }); }}>
           <TextField kind="number" label="Dollars a month" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
           <Button type="submit" kind="main" disabled={busy || !okValue}>Save</Button>
@@ -143,12 +162,13 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, o
         </form>
       </section>
       <section className="lk-sect"><h2>Leave given</h2>
-        {leave.length === 0 ? <p className="lk-f2">None.</p> : leave.map((g) => {
+        {leave.length === 0 ? <p className="lk-f2">{leaveUnread ? "Leave is not read, so it is unknown." : "None."}</p> : leave.map((g) => {
           const host = g.actions.includes("host.reach") ? g.targets[0] : undefined; // a host allowed for a repository is for no goal and is never counted
           const name = host ? `${host} for every run of ${g.repos.join(", ")}, until ${g.until.slice(0, 10)}` : (g.goal_words ? goalTitle(g.goal_words) : `A goal in ${g.repos.join(", ") || "no repository"}`).replace(/\.$/, "");
           return <p key={g.id} className="lk-line"><span className="lk-grow lk-cut">{name}{host ? "" : `, ${g.used} of ${g.limit} used`}</span><Button small disabled={busy} aria-label={`Take back leave for ${name}`} onClick={() => void run(async () => { await acts.onTakeBack(g.id); return "Taken back."; })}>Take back</Button></p>;
         })}
       </section>
+      {handTo ? <PersonGoals user={m.user_id} name={nameOf(m)} others={handTo.filter((p) => p.user_id && p.user_id !== m.user_id)} /> : null}
       <SignInsPart user={m.user_id} name={nameOf(m)} company={company} qs={qs} />
       <section className="lk-sect"><h2>Teams and repositories</h2>
         <HeldPart m={m} org={org} teams={teams} onHold={acts.onHold} />
@@ -208,30 +228,69 @@ function Invites({ org, invites, again }: { org: string | undefined; invites: In
 
 type Unmatched = { spent_usd: number; unpriced_runs: number };
 
+/** One person's open goals: which goes first, and who takes one over. The new person starts it and approves it again. */
+function PersonGoals({ user, name, others }: { user: string; name: string; others: Person[] }) {
+  const read = useRead(getOpenGoalItems, [user], user), { busy, run } = useDo();
+  const rows = read.data?.items.filter((i) => i.request?.by === user) ?? [];
+  if (read.data && !rows.length && !read.data.next_cursor) return null;
+  return (
+    <section className="lk-sect" aria-label="Open goals"><h2>Open goals</h2>
+      {read.err ? <p className="lk-f2">Open goals could not be read. <Button small onClick={read.again}>Try again</Button></p> : !read.data ? <p className="lk-f2">Reading open goals.</p> : null}
+      {rows.map((i) => <PersonGoal key={i.id} item={i} name={name} others={others} busy={busy}
+        onPriority={(n) => void run(async () => { await setItemPriority(i.id, n); read.again(); return `Priority ${n} saved.`; })}
+        onHandOver={(to, reason) => void run(async () => { await handOverGoal(i.id, to, reason); read.again(); return "Handed over. The new person starts the goal and approves it again."; })} />)}
+      {read.data?.next_cursor ? <p className="lk-f3 lk-sm">Only the newest open requests were checked.</p> : null}
+    </section>
+  );
+}
+function PersonGoal({ item, name, others, busy, onPriority, onHandOver }: { item: OwnGoalItem; name: string; others: Person[]; busy: boolean; onPriority: (n: number) => void; onHandOver: (to: string, reason: string) => void }) {
+  const [priority, setPriority] = useState(String(item.priority ?? 0)), [to, setTo] = useState<string | null>(null), [reason, setReason] = useState(""), [ask, setAsk] = useState(false);
+  const what = (item.repo ?? item.id).replace(/^github\.com\//, ""), n = Number(priority), ok = priority.trim() !== "" && Number.isInteger(n) && n >= -100 && n <= 100;
+  const next = others.find((p) => p.user_id === to);
+  return (
+    <div className="lk-field">
+      <p className="lk-long"><b>{what}</b>, {item.state}, updated <Time at={item.updated_at} /></p>
+      <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) onPriority(n); }}>
+        <TextField kind="number" label="Priority, -100 to 100, higher first" type="number" min="-100" max="100" step="1" value={priority} onChange={(e) => setPriority(e.target.value)} width="s" />
+        <Button type="submit" disabled={busy || !ok}>Save priority</Button>
+      </form>
+      <Select label={`Hand ${what} to`} value={to} options={others.map((p) => ({ value: p.user_id!, label: nameOf(p) }))} disabled={busy} onChange={setTo} />
+      <TextField label="Reason (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      <div><Button disabled={busy || !next} onClick={() => setAsk(true)}>Hand over</Button></div>
+      {ask && next ? <ConfirmDialog title={`Hand ${what} to ${nameOf(next)}?`} say={`This request by ${name} is cancelled. ${nameOf(next)} starts the goal and approves it again.`} verb="Hand over" busy={busy} onClose={() => setAsk(false)} onConfirm={() => { setAsk(false); onHandOver(next.user_id!, reason.trim()); }} /> : null}
+    </div>
+  );
+}
+
 /** People and limits: who is in the organisation, their role, what they spent this month and their cap. The row opens a panel to change role and cap. */
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   useFrame({ ownMain: true });
   const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, qs = org ? `?org=${encodeURIComponent(org)}` : "";
   const may = mayAdminister(who);
-  const [held, setHeld] = useState<{ org: string; teams: TeamRow[]; unmatched?: Unmatched }>({ org: "", teams: [] });
-  const people = useRead(() => (may ? getPeople(org).then((r) => { setHeld({ org: r.org, teams: (r as { teams?: TeamRow[] }).teams ?? [], unmatched: (r as { unmatched?: Unmatched }).unmatched }); return r.people; }) : Promise.resolve([] as Person[])), [may, org, tick]);
-  const caps = useRead(() => (may ? get<{ caps: CapRow[] }>(`/v1/org/caps${qs}`).then((r) => r.caps).catch(() => [] as CapRow[]) : Promise.resolve([] as CapRow[])), [may, qs, tick]);
-  const grants = useRead(() => (may ? listGrants().catch(() => [] as Grant[]) : Promise.resolve([] as Grant[])), [may, tick]);
-  const invites = useRead(() => (may ? getInvites(org).then((r) => r.invites).catch(() => [] as InviteRow[]) : Promise.resolve([] as InviteRow[])), [may, org, tick]);
-  const company = useRead(() => (may ? get<{ provider: unknown; enabled?: boolean }>(`/v1/org/sign-in${qs}`).then((r) => (r.enabled ?? !!r.provider)).catch(() => null) : Promise.resolve(null)), [may, qs]);
+  const scope = org ?? "";
+  // said after the person has left the table, so it lives here and not in their panel
+  const [remains, setRemains] = useState<{ of: string; lines: string[] } | null>(null);
+  const people = useRead(() => (may ? getPeople(org) : Promise.resolve({ org: "", month: "", people: [] as Person[] })), [may, org, tick], scope);
+  const held = people.data as { org: string; people: Person[]; teams?: TeamRow[]; unmatched?: Unmatched } | null, folk = held?.people ?? null;
+  // a failed read stays unknown: it is never drawn as no cap, no leave or no invite
+  const caps = useRead(() => (may ? get<{ caps: CapRow[]; reserved?: Reserved[] }>(`/v1/org/caps${qs}`) : Promise.resolve({ caps: [] as CapRow[], reserved: [] as Reserved[] })), [may, qs, tick], scope);
+  const capRows = caps.data?.caps ?? null;
+  const grants = useRead(() => (may ? listGrants() : Promise.resolve([] as Grant[])), [may, tick]);
+  const invites = useRead(() => (may ? getInvites(org).then((r) => r.invites) : Promise.resolve([] as InviteRow[])), [may, org, tick], scope);
+  const company = useRead(() => (may ? get<{ provider: unknown; enabled?: boolean }>(`/v1/org/sign-in${qs}`).then((r) => (r.enabled ?? !!r.provider)).catch(() => null) : Promise.resolve(null)), [may, qs], scope);
   const orgs = useOrgs(who, may);
   const [inviting, setInviting] = useState(false), [find, setFind] = useState("");
   if (!may) return <NotAdmin who={who} />;
   const reload = (): void => { people.again(); caps.again(); grants.again(); invites.again(); };
-  const rows = (people.data ?? []).filter((m) => !find.trim() || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(find.trim().toLowerCase()));
-  const each = (caps.data ?? []).find((c) => c.scope === "person" && c.subject === "*") ?? null;
-  const showSeen = (people.data ?? []).some((m) => m.last_seen);
+  const rows = (folk ?? []).filter((m) => !find.trim() || `${m.user_id} ${m.name ?? ""} ${m.email ?? ""} ${m.role}`.toLowerCase().includes(find.trim().toLowerCase()));
+  const each = (capRows ?? []).find((c) => c.scope === "person" && c.subject === "*") ?? null;
+  const showSeen = (folk ?? []).some((m) => m.last_seen);
   // what no member's name matches is its own row, so the column adds up to what Montrics says for the month
-  const nobody = held.unmatched && (held.unmatched.spent_usd > 0 || held.unmatched.unpriced_runs > 0) && !find.trim()
+  const nobody = held?.unmatched && (held.unmatched.spent_usd > 0 || held.unmatched.unpriced_runs > 0) && !find.trim()
     ? [{ user_id: "", name: "Not matched to a person", email: null, role: "", last_seen: null, ...held.unmatched } as Person] : [];
   const acts: PeopleActs = {
     onRole: async (u, to) => { await setRole(org, u, to); reload(); },
-    onRemove: async (u) => { await removeMember(org, u); reload(); },
+    onRemove: async (u) => { const r = await removeMember(org, u); setRemains({ of: scope, lines: r.remains ?? [] }); reload(); },
     onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
     onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
     onHold: async (u, teams, repos) => { await sendJson("PUT", `/v1/org/members/${encodeURIComponent(u)}/scope${qs}`, { teams, repos }); reload(); },
@@ -240,38 +299,43 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
     { key: "spent", label: "Spent this month", w: 150, num: true, cell: (m) => <Money usd={m.spent_usd} missing="Not measured" /> },
-    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, caps.data ?? []), shown = c ?? each; return <span>{shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <b>Near the limit</b></> : null}</span>; } },
+    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <b>Near the limit</b></> : null}</span>; } },
     ...(showSeen ? [{ key: "seen", label: "Last seen", from: 1280 as const, w: 110, num: true, cell: (m: Person) => (!m.user_id ? null : m.last_seen ? <Time at={m.last_seen} /> : <span className="lk-f3">Never</span>) }] : []),
   ];
-  const openRow = people.data?.find((m) => m.user_id === open) ?? null;
+  const openRow = folk?.find((m) => m.user_id === open) ?? null;
   const body = people.err ? <Refused what="the list of people" err={people.err} cli={ORG_CLI.members} retry={people.again} />
-    : people.data === null ? <Loading what="Reading people, caps and leave" rows={4} />
+    : folk === null ? <Loading what="Reading people, caps and leave" rows={4} />
     : <DataTable label="People and limits" columns={cols} rows={[...rows, ...nobody]} rowId={(m) => m.user_id} openId={open} onPeek={(m) => { if (m.user_id) setQuery({ org, open: m.user_id }); }} flush
         summary={(m) => ({ title: nameOf(m), facts: `${m.role ? `${m.role} · ` : ""}${m.spent_usd === null ? "not measured" : cap$(m.spent_usd)} this month`, right: <Icon id="right" /> })}
         empty={<Empty small icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
   return (
     <>
-      <PageHead title="People" facts={people.data ? <span>{people.data.length} {people.data.length === 1 ? "person" : "people"}</span> : undefined}
+      <PageHead title="People" facts={folk ? <span>{folk.length} {folk.length === 1 ? "person" : "people"}</span> : undefined}
         actions={<>{orgPicker(who, orgs, org, (id) => setQuery({ org: orgs.find((o) => o.id === id)?.owner ? null : id }))}<Button kind="main" icon="plus" onClick={() => setInviting(true)}>Invite</Button></>} />
-      <TeamPools />
+      {!org || org === who?.org ? <TeamPools /> : null}
       <div className="lk-bar"><span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" placeholder="Search people" aria-label="Search people" value={find} onChange={(e) => setFind(e.target.value)} /></span></div>
+      {remains?.of === scope && remains.lines.length > 0 ? <section className="lk-field" aria-label="What remains after the removal" role="status"><h2 className="lk-label">What remains after the removal</h2>
+        <ul className="lk-long">{remains.lines.map((x) => <li key={x}>{x}</li>)}</ul><Button small onClick={() => setRemains(null)}>Dismiss</Button></section> : null}
       {body}
+      {caps.data?.reserved ? <SetAside rows={caps.data.reserved} onRelease={async (id) => { try { await sendJson("PUT", `/v1/org/caps${qs}`, { release: id }); } finally { caps.again(); } }} /> : null}
       {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
-      <PeopleNames who={who} />
+      {caps.err ? <Refused what="the monthly caps" err={caps.err} retry={caps.again} /> : null}
+      {grants.err ? <Refused what="the leave people gave" err={grants.err} retry={grants.again} /> : null}
+      {invites.err ? <Refused what="the invite links" err={invites.err} retry={invites.again} /> : null}
+      {!org || org === who?.org ? <PeopleNames who={who} /> : null}
       <OrgReady org={org} />
       <SavedEnvs org={org} orgName={orgs.find((o) => o.id === org)?.name} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
-      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, caps.data ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held.org} teams={held.teams} /> : null}
+      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, capRows ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} capUnread={!caps.data} leaveUnread={!grants.data} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held?.org ?? ""} teams={held?.teams ?? []} handTo={!org || org === who?.org ? folk ?? [] : undefined} /> : null}
     </>
   );
 }
 
 /** One switch, off by default: whether Montrics names the people behind the work. For an organisation admin only; the reason is one sentence beside it. */
 export function PeopleNames({ who }: { who: WhoAmI | null }) {
-  const [on, setOn] = useState<boolean | null>(null);
+  const read = useRead(() => getMontrics({}).then((m) => m.people_names), []), on = read.data, setOn = read.set;
   const { busy, run } = useDo();
-  useEffect(() => { let live = true; getMontrics({}).then((m) => { if (live) setOn(m.people_names); }).catch(() => { if (live) setOn(null); }); return () => { live = false; }; }, []);
   if (!mayAdminister(who)) return null;
   const flip = (to: boolean): void => void run(async () => { await setPeopleNames(to); setOn(to); return to ? "Montrics now shows people by name." : "Montrics now shows no names."; });
   return (
@@ -279,6 +343,7 @@ export function PeopleNames({ who }: { who: WhoAmI | null }) {
       <h2>Privacy</h2>
       <p className="lk-line"><Switch label="Show people by name on Montrics" checked={on === true} disabled={busy || on === null} onChange={flip} /><span>Show people by name on Montrics</span></p>
       <p className="lk-f2 lk-sm">Off by default, because a count of work per person can be read as a judgement of the person. Turn it on only if your organisation agrees to that.</p>
+      {read.err ? <Unread what="This setting could not be read, so the switch is off limits." retry={read.again} details={read.err.message} /> : null}
     </section>
   );
 }
@@ -287,10 +352,10 @@ export function PeopleNames({ who }: { who: WhoAmI | null }) {
 /** Four parts with their content in view, each read alone: places Loki may reach, how long records are kept, organisations, keys for programs; the roles on top. */
 export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   const route = useRoute(), org = route.query?.["org"], may = mayAdminister(who), owner = who?.kind === "owner";
-  const ends = useRead(() => (may ? getEndpoints(org).then((r) => r.endpoints) : Promise.resolve([] as AllowedEndpoint[])), [may, org, tick]);
-  const keep = useRead(() => (may ? getRetention(org).then((r) => r.retention) : Promise.resolve(null as unknown as Retention)), [may, org, tick]);
+  const ends = useRead(() => (may ? getEndpoints(org).then((r) => r.endpoints) : Promise.resolve([] as AllowedEndpoint[])), [may, org, tick], org ?? "");
+  const keep = useRead(() => (may ? getRetention(org).then((r) => r.retention) : Promise.resolve(null as unknown as Retention)), [may, org, tick], org ?? "");
   const tens = useRead(() => (may ? getTenants().then((r) => r.orgs) : Promise.resolve([] as Tenant[])), [may, tick]);
-  const toks = useRead(() => (may ? getTokens(org).then((r) => r.tokens) : Promise.resolve([] as TokenRow[])), [may, org, tick]);
+  const toks = useRead(() => (may ? getTokens(org).then((r) => r.tokens) : Promise.resolve([] as TokenRow[])), [may, org, tick], org ?? "");
   if (!may) return <NotAdmin who={who} />;
   const load = <T,>(r: { data: T | null; err: Err | null; again: () => void }, what: string, draw: (d: T) => ReactNode, cli?: string): ReactNode =>
     r.err ? <section className="lk-sect"><Refused what={what} err={r.err} cli={cli} retry={r.again} /></section> : r.data === null ? <section className="lk-sect"><Loading what={`Reading ${what}`} rows={2} /></section> : draw(r.data);
@@ -298,7 +363,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
     <>
       <div className="lk-list-head"><h2>Access</h2><span className="lk-f2 lk-sm">{who?.kind === "owner" ? "Signed in as the owner of this Hub." : `Signed in as ${who?.actor ?? who?.kind}, role ${who?.role ?? "unknown"}.`}</span></div>
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
-      <CompanySignIn org={org} mayChange={owner} />
+      <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       {load(ends, "the allowed endpoints", (d) => <Endpoints endpoints={d} onSet={async (host, allowed) => { ends.set((await setEndpoint(org, host, allowed)).endpoints); }} />)}
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null} />)}
@@ -313,6 +378,8 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
   const route = useRoute(), org = route.query?.["org"], open = route.query?.["open"] ?? null, may = mayAdminister(who);
   const filter = Object.fromEntries(AUDIT_KEYS.map((k) => [k, route.query?.[k] ?? ""]).filter(([, v]) => v)) as AuditFilter, key = JSON.stringify(filter);
   const [page, setPage] = useState<AuditPage | null>(null), [err, setErr] = useState<Err | null>(null), [loading, setLoading] = useState(true), [n, setN] = useState(0);
+  const [of, setOf] = useState(org);
+  if (of !== org) { setOf(org); setPage(null); setErr(null); }
   useEffect(() => {
     if (!may) return;
     let live = true;
@@ -327,7 +394,13 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
   }, [page, key, org]); // eslint-disable-line react-hooks/exhaustive-deps
   const { run } = useDo();
   if (!may) return <NotAdmin who={who} />;
-  const openRec: AuditRecord | null = open && page ? (page.records.find((r, i) => auditKey(r, i) === open) ?? null) : null;
+  // newer records shift the place in the key: the same record is still found when only one matches without it
+  const bare = (k: string): string => k.replace(/-\d+$/, "");
+  const alike = open && page ? page.records.filter((r, i) => bare(auditKey(r, i)) === bare(open)) : [];
+  const openRec: AuditRecord | null = open && page ? (page.records.find((r, i) => auditKey(r, i) === open) ?? (alike.length === 1 ? alike[0]! : null)) : null;
+  // run, policy and network records are named source/run: the run holds the evidence
+  const ran = openRec && ["run", "policy", "network"].includes(openRec.type) ? (openRec.id?.split("/") ?? []) : [];
+  const pr = safeHttpsHref(openRec?.pr_url);
   return (
     <>
       <PageHead title="Audit log" facts={<span>Who did what, to what, and from where.</span>} />
@@ -336,12 +409,15 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
         : <Audit page={page} loading={loading} filter={filter} onFilter={(f) => setQuery({ ...f, org, open: null })} onMore={more} openId={open}
             onOpen={(r) => setQuery({ ...(filter as Record<string, string>), org, open: auditKey(r, page.records.indexOf(r)) })}
             onExport={async (f) => { await run(async () => { await downloadAudit(f, filter, org); return "Saved to your downloads."; }); }} />}
+      {open && page && !loading && !openRec ? <Note tone="warn" icon="alert">The record you opened is not among the records loaded. Show older records, or clear the filters.</Note> : null}
       {openRec ? (
         <SidePanel held title={openRec.action ?? "A record"} onClose={() => setQuery({ ...(filter as Record<string, string>), org, open: null })} label="The open record">
           <FactList items={[["When", <Time key="t" at={openRec.ts} />], ["Who", openRec.actor ?? "Not recorded"], ["Did what", openRec.action ?? ""], ["To what", openRec.target ?? ""], ["Result", openRec.result ?? ""], ["Detail", openRec.detail ?? ""], ["Repository", openRec.repo ?? ""], ["Issue", openRec.issue ?? ""], ["Started from", openRec.started_by ?? ""], ["Session", openRec.session ?? ""], ["Set off by", openRec.trigger ?? ""], ["Signed in with", openRec.login_kind ?? ""], ["Runner", openRec.runner ?? ""], ["Provider", openRec.provider ?? ""], ["Model", openRec.model ?? ""], ["Loki", openRec.loki_version ?? ""], ["Pull request", openRec.pr_url ?? ""], ["Cost in dollars", openRec.cost_usd === null ? "" : String(openRec.cost_usd)]]} rail />
+          {ran.length >= 2 ? <Button href={href.run(ran[0]!, ran[1]!)}>Open the run and its evidence</Button> : null}
+          {pr ? <a className="lk-link lk-tap" href={pr} target="_blank" rel="noreferrer">Open the pull request</a> : null}
         </SidePanel>
       ) : null}
-      {err && page ? <Note tone="bad" icon="alert">{err.message}</Note> : null}
+      {err && page ? <Note tone="bad" icon="alert">{`Could not refresh, so these records are from the last read that worked. ${err.message}`}</Note> : null}
     </>
   );
 }

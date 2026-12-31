@@ -20,7 +20,8 @@ export interface SecretStore {
   remove(key: string): void;
 }
 
-export const lokiHome = (env: NodeJS.ProcessEnv): string => join(env["HOME"] || homedir(), ".loki");
+/** Holds secrets/ (the file store) and keys/ (the sealing key). LOKI_SECRET_HOME moves both where HOME does not outlive the process: the chart sets it to a volume. */
+export const lokiHome = (env: NodeJS.ProcessEnv): string => env["LOKI_SECRET_HOME"] || join(env["HOME"] || homedir(), ".loki");
 const TRIES = 3;
 const CALL_MS = 20_000;
 const KEY = /^[A-Za-z0-9%._~!*'()-]+\/[^/\\"\n\0]+\.[a-z]+$/;

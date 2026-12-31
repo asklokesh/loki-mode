@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the A1 Change graph checks (C1 to C10), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the Change graph (the change_id on run.started, the change event shapes, migration 0009, the changes projection and
 // GET /v1/changes). No model, no network, no server socket: every store is a file under the temp dir given, served by createApp in this process.

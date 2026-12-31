@@ -111,6 +111,8 @@ function dropRuns(sqlite: Database, keys: Key[], reviewedTeam = false): void {
   if (!reviewedTeam) for (const key of keys) requireUnprotected(sqlite, key.source_id, key.run_id);
   const ids = changeIdsOf(sqlite, keys);
   for (const k of keys) {
+    // a hold that its run's end released must not come back once the run is gone (db/caps.ts)
+    sqlite.query("delete from budget_reservations where run_id = ? and exists (select 1 from runs r where r.source_id = ? and r.run_id = ? and r.org_id = budget_reservations.org_id and r.ended_at is not null and r.ended_at <> coalesce(budget_reservations.ended_seen, '') and r.cost_usd is not null and r.measured_sessions = r.total_sessions and r.tampered = 0)").run(k.run_id, k.source_id, k.run_id);
     removeLog(sqlite, k.source_id, k.run_id);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
     dropRunSide(sqlite, k);
@@ -198,7 +200,8 @@ const OPEN_OWNER = `kind='goal.owner_attribution' and exists (
     and r.actor='owner' and r.result='ok' and r.id<actions.id and cast(r.id as text)=actions.result
     and q.state in ('queued','leased'))`;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
-const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
+// Withdrawals (db/tenancy.ts withdrawConsent) outlive every retention rule: pruning one must never give an earlier consent back.
+const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation', 'authority.boundary', 'tenancy.org.deleted', 'tenancy.history_unreadable', 'queue.goal_closed_unknown', 'delivery.merge_asked', 'delivery.merge_withdrawn', 'tenancy.history_moved') and kind not like 'retention.%' and kind not like 'learning.production%' and actor <> 'service:authority'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
 export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];

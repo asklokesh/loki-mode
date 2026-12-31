@@ -241,7 +241,7 @@ interrupted = rc in (130, 143)
 legs = {}
 reopened = {}
 decision_markers = {}
-original_writer, original_paired = {}, {}
+original_writer, original_paired, original_dependency = {}, {}, {}
 original_single, original_postgres = {}, {}
 assessor = runpy.run_path(str(scratch / "reviewer/deploy/helm/enterprise-verdict.py"))
 marker_fields = {
@@ -249,6 +249,7 @@ marker_fields = {
     "ENTERPRISE_GOAL_PATH": ("restart_committed", "roster_reviewed", "held_output_reconciled"),
     "ENTERPRISE_WRITER_REHEARSAL": (),
     "ENTERPRISE_PAIRED_REHEARSAL": (),
+    "ENTERPRISE_DEPENDENCY_REHEARSAL": (),
     "ENTERPRISE_SINGLE_REHEARSAL": ("history_reopened", "scope_withdrawn"),
     "ENTERPRISE_HUB_POSTGRES": ("complete",),
     "ENTERPRISE_SHIP_PROGRAM": ("revoked_approval_held", "closed_window_held", "workspace_delivery"),
@@ -277,7 +278,7 @@ for name in ("rebuild", *assessor["sequence"]):
             prefix = marker.encode() + b" "
             rows = [line.lstrip()[len(prefix):] for line in log.splitlines() if line.lstrip().startswith(prefix)]
             item = dict(count=len(rows))
-            if len(rows) == 1 and len(rows[0]) <= (131072 if marker == "ENTERPRISE_WRITER_REHEARSAL" else 4096 if marker == "ENTERPRISE_PAIRED_REHEARSAL" else 2048):
+            if len(rows) == 1 and len(rows[0]) <= (131072 if marker == "ENTERPRISE_WRITER_REHEARSAL" else 4096 if marker in ("ENTERPRISE_PAIRED_REHEARSAL", "ENTERPRISE_DEPENDENCY_REHEARSAL") else 2048):
                 item["sha256"] = hashlib.sha256(rows[0]).hexdigest()
                 try:
                     result = assessor["report"](rows[0])
@@ -291,9 +292,11 @@ for name in ("rebuild", *assessor["sequence"]):
                             item[field] = value
                     if marker == "ENTERPRISE_RUNNER_MATRIX" and result.get("scope") == "synthetic_sandbox":
                         item["scope"] = "synthetic_sandbox"
-                    if marker in ("ENTERPRISE_WRITER_REHEARSAL", "ENTERPRISE_PAIRED_REHEARSAL"):
+                    if marker in ("ENTERPRISE_WRITER_REHEARSAL", "ENTERPRISE_PAIRED_REHEARSAL", "ENTERPRISE_DEPENDENCY_REHEARSAL"):
                         if marker == "ENTERPRISE_WRITER_REHEARSAL":
                             original_writer = result
+                        elif marker == "ENTERPRISE_DEPENDENCY_REHEARSAL":
+                            original_dependency = result
                         else:
                             original_paired = result
                         pin = result.get("evidence_sha256")
@@ -339,7 +342,8 @@ writer_ledger_keys = ("effect", "payment", "fulfillment", "interrupted_payment",
 writer_files.update({f"two-writers.json.{role}.sqlite": read(f"two-writers.json.{role}.sqlite", 1024 * 1024, private=True)
                      for role in writer_ledger_keys})
 evidence.update({name: hashlib.sha256(raw).hexdigest() for name, raw in writer_files.items() if raw})
-for file, limit in (("paired-receiver.json", 512 * 1024), ("paired-receiver.json.sqlite", 1024 * 1024)):
+for file, limit in (("paired-receiver.json", 512 * 1024), ("paired-receiver.json.sqlite", 1024 * 1024),
+                    ("dependency-reader.json", 512 * 1024), ("dependency-reader.json.sqlite", 1024 * 1024)):
     paired_raw = read(file, limit, private=True)
     if paired_raw:
         evidence[file] = hashlib.sha256(paired_raw).hexdigest()
@@ -479,12 +483,14 @@ if raw:
             reopen_coverage_input("handoff.json"), standalone_group if group_ok else {},
             original_writer if writer_evidence_ok else {}, evidence,
             reopen_coverage_input("recheck.json"), reopen_coverage_input("learning.json"),
-            original_single if single_ok else None, original_paired, scratch) if build_reopened else None
+            original_single if single_ok else None, original_paired, scratch, original_dependency) if build_reopened else None
         paired_ok = (repository_coverage is not None and row["checks"].get("paired_rehearsal") is True and
                      repository_coverage["paths"].get("paired_rehearsal") is not None)
+        dependency_ok = (repository_coverage is not None and row["checks"].get("dependency_rehearsal") is True and
+                         repository_coverage["paths"].get("dependency_rehearsal") is not None)
         results_ok = assessor["retained_results"](row, reopened, gate_log)
         collector_ok = (results_ok and build_reopened and coverage is not None and repository_coverage is not None and row.get("passed") is True and row.get("fixtures_passed") is True and
-                  suite is not None and regional_ok and controls_ok and group_ok and single_ok and paired_ok and postgres_ok and all(row["checks"].get(k.removeprefix("ENTERPRISE_").lower()) is True
+                  suite is not None and regional_ok and controls_ok and group_ok and single_ok and paired_ok and dependency_ok and postgres_ok and all(row["checks"].get(k.removeprefix("ENTERPRISE_").lower()) is True
                       for k in marker_fields if k != "ENTERPRISE_WRITER_REHEARSAL") and
                   row["checks"].get("supplemental_roster") is True and
                   row["checks"].get("bundle_and_runtime") is True and row["checks"].get("candidate_bound") is True and
@@ -528,6 +534,8 @@ if raw:
             blockers.append("writer_evidence_unconfirmed")
         if row["checks"].get("paired_rehearsal") is True and not paired_ok:
             blockers.append("paired_evidence_unconfirmed")
+        if row["checks"].get("dependency_rehearsal") is True and not dependency_ok:
+            blockers.append("dependency_evidence_unconfirmed")
         if row["checks"].get("group") is True and not group_ok:
             blockers.append("group_evidence_unconfirmed")
         if not collector_ok and (row.get("passed") is True or not blockers):
@@ -836,6 +844,7 @@ REPORT
     run_leg release-gates env LOKI_ENTERPRISE_SIMULATION=1 LOCAL_CI_REPORT_SKIPS=1 LOKI_RELEASE_EVIDENCE_DIR="$scratch/release-evidence" \
         LOKI_ENTERPRISE_PORTFOLIO_DIR="$portfolio" LOKI_ENTERPRISE_WRITER_EVIDENCE="$scratch/two-writers.json" \
         LOKI_ENTERPRISE_PAIRED_EVIDENCE="$scratch/paired-receiver.json" \
+        LOKI_ENTERPRISE_DEPENDENCY_EVIDENCE="$scratch/dependency-reader.json" \
         LOKI_ENTERPRISE_INSTALLATION_REPORT="$scratch/installation.json" LOKI_ENTERPRISE_GROUP_REPORT="$scratch/group.json" \
         LOKI_ENTERPRISE_LINK_REPORT="$scratch/handoff.json" bash scripts/local-ci.sh --enterprise-supplement
     gate_rc=$?

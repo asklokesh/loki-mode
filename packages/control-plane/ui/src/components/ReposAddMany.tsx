@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { authToken, base, HttpError, type WorkCaps } from "../api";
 import { addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
 import { pulse } from "../lib/pulse";
+import { useLive } from "../lib/touch";
 import { href } from "../lib/router";
 import { Button, TextField } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
@@ -155,6 +156,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     }
   };
 
+  const reread = useRef<() => void>(() => {});
   // Another tab may have completed a persisted import. These events only read;
   // they cannot start an import or switch its selected ID.
   useEffect(() => {
@@ -191,15 +193,16 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     document.addEventListener("visibilitychange", refresh);
     const changed = (event: MessageEvent): void => { if (event.data === "refresh") refresh(); };
     channel?.addEventListener("message", changed);
-    const fallback = setInterval(refresh, 20_000);
+    reread.current = refresh;
     return () => {
       current = false;
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
       channel?.removeEventListener("message", changed);
-      clearInterval(fallback);
+      reread.current = () => {};
     };
   }, [caps?.act, rec, phase, opening, taken, onAdded, channel, refreshHistory, fence]);
+  useLive(() => reread.current(), 20_000, !!caps?.act && !opening && !["listing", "starting", "adding", "reconciling"].includes(phase), rec?.id);
 
   // while the Hub adds, read the list again until it ends
   useEffect(() => {

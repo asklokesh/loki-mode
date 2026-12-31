@@ -19,6 +19,8 @@ const recFile = (r: DeployRequest): string => join(base(r), `${r.target.name}.${
 const no = (note: string, more: Partial<Said> = {}): Said => ({ ok: false, ref: null, url: null, note, ...more });
 const address = (port: number): string => `http://127.0.0.1:${port}`;
 const WHERE = "this link works on this machine only";
+// This machine can say which process Loki started, and from which commit. Which process holds the port, it cannot.
+const UNREAD = "that this process is what answers there is not confirmed";
 
 function kept(r: DeployRequest): Kept | null {
   try {
@@ -87,7 +89,7 @@ async function put(r: DeployRequest, going: string): Promise<Said> {
   if (failed || !child.pid) return no(`the start command did not start: ${(failed || "no process was made").slice(0, 200)}`);
   const at = new Date().toISOString();
   writeAtomic(recFile(r), `${JSON.stringify({ pid: child.pid, commit: r.commit, port: spec.port, started_at: at, proc_start: procStart(child.pid) } satisfies Kept)}\n`);
-  return { ok: true, ref: r.id, url: address(spec.port), note: `${going} ${r.commit.slice(0, 12)} in ${r.environment} on this machine at ${address(spec.port)}${was ? `, after stopping ${before!.commit.slice(0, 12)}` : ""}; ${WHERE}` };
+  return { ok: true, ref: r.id, url: address(spec.port), note: `${going} ${r.commit.slice(0, 12)} in ${r.environment} on this machine at ${address(spec.port)}${was ? `, after stopping ${before!.commit.slice(0, 12)}` : ""}; ${UNREAD}; ${WHERE}` };
 }
 
 async function plan(r: DeployRequest): Promise<OpenPlan> {
@@ -106,12 +108,13 @@ async function health(r: DeployRequest): Promise<Said> {
   const localUrl = address(k.port), url = `${localUrl}${r.target.health_path ?? "/"}`;
   const ended = () => no(`the recorded process for ${r.target.name} in ${r.environment} is no longer running; ${WHERE}`,
     { unhealthy: true, url: localUrl });
+  if (k.commit !== r.commit) return no(`what Loki started here is ${k.commit.slice(0, 12)}, not ${r.commit.slice(0, 12)}; ${WHERE}`, { unhealthy: true, url: localUrl });
   if (!stillOurs(k)) return ended();
   try {
     const got = await fetch(url, { redirect: "manual" });
     if (!stillOurs(k)) return ended();
     if (got.status >= 400) return no(`${url} answered ${got.status}; ${WHERE}`, { unhealthy: true, url: localUrl });
-    return { ok: true, ref: null, url: localUrl, note: `${url} answered ${got.status}; ${WHERE}` };
+    return { ok: true, ref: null, url: localUrl, note: `${url} answered ${got.status} while the process started from ${k.commit.slice(0, 12)} was running; ${UNREAD}; ${WHERE}` };
   } catch {
     return no(`nothing answered at ${url}; ${WHERE}`, { unhealthy: true, url: localUrl });
   }

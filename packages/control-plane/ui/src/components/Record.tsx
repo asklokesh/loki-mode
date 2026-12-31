@@ -72,7 +72,7 @@ export function Record(props: { ids: readonly string[]; tick: number }) {
 
 function RecordRead({ ids, tick }: { ids: readonly string[]; tick: number }) {
   const [c, setC] = useState<ChangeDetail | null>(null);
-  const [err, setErr] = useState<Err | null>(null);
+  const [err, setErr] = useState<Err | null>(null), [none, setNone] = useState(false);
   const [again, retry] = useState(0);
   const onRetry = (): void => retry(n => n + 1);
   const key = JSON.stringify(ids);
@@ -81,9 +81,12 @@ function RecordRead({ ids, tick }: { ids: readonly string[]; tick: number }) {
     Promise.allSettled(ids.map(getChange)).then((rs) => {
       if (!live) return;
       const ok = rs.flatMap((x) => (x.status === "fulfilled" ? [x.value] : [])), bad = rs.find((x) => x.status === "rejected") as PromiseRejectedResult | undefined;
+      // No change row this reader may see: the runs are still theirs, so this is not a failure.
+      setNone(rs.every((x) => x.status === "rejected" && x.reason instanceof HttpError && x.reason.code === "change_not_found"));
       setC(ok.length ? mergeChanges(ok) : null); setErr(bad ? errOf(bad.reason) : null);
     });
     return () => { live = false; };
   }, [key, tick, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key is ids
+  if (none) return <Empty title="No change record to show for this work" />;
   return <><RecordView c={c} err={err} onRetry={onRetry} />{c && err ? <p className="lk-f2" role="status">{ids.length > 1 ? "Part of the record could not be read. " : ""}{accessText("the signed record", OWNER_ONLY, err)} <Button small onClick={onRetry}>Refresh record</Button></p> : null}</>;
 }

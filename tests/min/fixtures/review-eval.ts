@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // `loki review eval` on a taken back change (13.52.0): propose, confirm and the score. No stub and no model: a throwaway git repository and its note.
 // New file: the command's other rows (tests/min/engine10-e2e-stub.sh) start a stub command line; these need none.
 // Legs (a leg turns red only on its own plant):

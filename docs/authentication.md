@@ -89,8 +89,9 @@ Tokens:
 Organisation isolation: a run belongs to an organisation when its `origin_repo` (the GitHub `owner/repo` recorded at run start) is one of the
 organisation's project repositories. Only full `owner/repo` entries count; a short name such as `api` groups repositories in the UI but grants
 nothing. Every other run, one with no repository included, belongs to the owner's organisation. A person or token sees only their organisation's runs,
-work, changes, queue items, audit rows and live updates; a run of another organisation answers the same 404 as one that does not exist. A repository that
-moves to another organisation takes its runs with it.
+work, changes, queue items, audit rows and live updates; a run of another organisation answers the same 404 as one that does not exist. Runs, changes and
+figures stay with the organisation they were recorded under, yours included, when a repository is assigned, removed or moved. Only records with no
+organisation follow it, and open queue items of yours (goals aside). Open queue items left behind in another organisation are held ([authorization.md](authorization.md#when-access-is-taken-away)).
 
 Runs reach the store only through the owner token in this release. The shipper on a machine that runs Loki (the live ship, `loki control
 backfill` and the dashboard import) uses `LOKI_CONTROL_TOKEN`; `POST /v1/ingest` and `/v1/import` need the owner's `machine` scope, and an API
@@ -203,6 +204,16 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
   is left; at the cap it does not start and one line says why. Loki sets no limit of its own. The figure is what the runs' sessions cost at API prices; a run
   without a price is named, not guessed. A Hub that does not answer never stops a run. A person is held under the name their runs record: `LOKI_ACTOR`, else
   the GitHub login, else the git name; work a signed-in person starts from the Hub is recorded under the name they sign in with.
+- A run that is about to spend under a cap, or under a team's shared budget, has what it is allowed set aside, so two runs cannot each take the same
+  remainder. Each part of a goal asks for its own share, and a part kept out only by its siblings' holds waits for them. Planning a goal is set aside too,
+  and what it cost counts until the month ends. Under a person or project cap with no per-run limit (`--max-cost`), one run is set aside the whole
+  remainder, and the next waits or is refused until it ends; set a per-run limit to run several at once. A queued item that has to wait for such a cap is
+  handed back and tried again. A run that ends with no known cost, or never reports, keeps its amount set aside until the month ends or an admin releases
+  it; one still reported as running keeps it past the month. `GET /v1/org/caps` lists what is set aside, `PUT /v1/org/caps` with
+  `{"release": "<run id>"}` releases one, and the Hub's People page does the same.
+- Under a team budget, while any run of the team this month has no full cost (a run that has just started included), no other run starts against that
+  pool; releasing a held amount does not change this. Team pools count the runs whose cost is not fully known (`unpriced_runs`); the amount spent shown
+  beside them is then the least it can be.
 
 The same settings are at `/v1/org/endpoints`, `/v1/org/members/<person>/scope`, `/v1/org/retention`, `/v1/org/caps`, `/v1/org/sign-in` and `/v1/org/members/<person>`.
 
@@ -211,6 +222,15 @@ They are for admins and the Hub's owner; the server refuses everybody else, exce
 
 Allowed endpoints: with no list, a run may use any model it was given. With one, a run whose code would go to a host that is not listed, or that cannot be
 named, does not start. What is held to the list, and what holds when the Hub is away: [network-security.md](network-security.md#which-model-endpoints-code-may-go-to).
+
+## Removing an organisation
+
+`loki control tenancy org delete <org>` lists what would be deleted and changes nothing. Add `--confirm <org>` to delete it. It refuses the Hub's own
+organisation, an agent's session, and an organisation with leased, running or unconfirmed work. It also removes the logs, receipts and pictures its
+runners sent to this Hub, and names any folder it could not remove. Keep a copy first: `loki control backup <file> --org <org>`
+carries the main records, not every table. The command prints what it cannot remove: run folders and logs on the machines that did the work, knowledge
+index files, kept keys, earlier copies and database dumps, and whatever was already sent to an audit sink, a code host or a model provider. It says when
+some saved request values could not be tied to one organisation and therefore stay.
 
 ## What does not work
 

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the Hub parts of the look-after train: LookAfter, UpdateOnMain, PriceQuote and RunCost, StandIns (packages/control-plane/ui/src/components). Each leg draws a
 // view from a fixed answer and plants one fault in its own input, so a leg that cannot see it fails. Prints "PASS <leg>" or "FAIL <leg>: <why>". No server, no network.
 // Usage: HOME=<throwaway> bun control-after.ts <repo root>

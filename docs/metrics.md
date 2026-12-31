@@ -17,7 +17,8 @@ interface, code) it shows:
 - kept: merged as delivered, reviewed by somebody else (or VERIFIED with every host check green), not repaired later on the same
   lines, and still standing after 14 days; beside it the number merged and not reviewed, and the number whose reviews could not be read;
 - wrong holds: a change held below VERIFIED that somebody else reviewed, that was merged as delivered, not repaired later, and that stayed;
-- cost per kept change, questions per change and minutes to an answer;
+- cost per kept change, questions per change and minutes to an answer. For all changes, and for those whose kind could not be read, the cost includes runs
+  that delivered nothing. It is not given when one of those runs has no measured cost, or when the rows came from an older version that did not send it;
 - the revert rate with its upper 95% bound, beside the revert rate of the changes people merged in the same repository over the same time. Both
   count changes at least 14 days old and, for people, reverts within those 14 days.
 

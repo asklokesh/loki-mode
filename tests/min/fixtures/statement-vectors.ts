@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Writes the conformance set of docs/STATEMENT-SPEC.md into schemas/statement-conformance: run it only when the format changes, and raise the
 // specification's version with it. The receipt half is made here from the shipped demo receipt with a throwaway key whose private part is never
 // written; the pull request half is the forge set (attest-forge.ts --write). tests/min/receipt-roundtrip.sh runs the written set through `loki verify`.

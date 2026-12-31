@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Rows for the files that say what a repository cares about (util/reviewer_brief.ts): pure, on small repositories made here (git; no model, no network). A new
 // file because no fixture owns reviewer_brief.ts and its rows in engine10-e2e-stub.sh need a stub command line. Prints "PASS: <row>" or "FAIL: <row>: <why>",
 // then "CARES-DONE". Usage: bun review-cares.ts <repo root> <tmp dir>

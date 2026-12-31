@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The code host contract on every host Loki can run against without a real one: plain git and the stand-in forge (the whole conformance list), then GitHub through a
 // stand-in gh. New file: tests/min/adapters.sh is the test that owns the adapters; this is its code host leg. Prints one "OK ..." or "NO ..." line per check.
 import { strict as assert } from "node:assert";
@@ -484,8 +485,11 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
 // GitHub's merge calls: the exact argument lists, and no call ever passes --admin or a force flag
 {
   const sent: string[][] = [];
+  let inMerge: unknown = false; // what GitHub says about the merge queue
+  const inQueue = (v: unknown) => ({ code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: v } } } }) });
   const merger = githubAdapter({ gh: async (argv) => {
     sent.push(argv);
+    if (argv[1] === "graphql") return inQueue(inMerge);
     const out = argv[1] === "repos/o/r" ? { allow_auto_merge: true } : argv[1] === "repos/o/r/rules/branches/main" ? [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "loki/merge", integration_id: 314159 }] } }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "lint" }] } }] : {};
     return { code: 0, stdout: JSON.stringify(out), stderr: "" };
   } });
@@ -684,7 +688,14 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     say(!result.ok && result.unsure === true, "github: a potentially partial rule page or missing repository setting is inconclusive");
   say((await took(() => merger.branchRules({ ...ask, branch: "main" }))) === want(["api", "repos/o/r/rules/branches/main"], ["api", "repos/o/r"]), "github: the two reads of branch rules");
   say((await took(() => merger.armMerge({ ...ask, change: "7", head }))) === want(["pr", "merge", "7", "--repo", "o/r", "--auto", "--merge", "--match-head-commit", head]), "github: arming is gh's own auto-merge held to the head");
-  say((await took(() => merger.disarmMerge({ ...ask, change: "7" }))) === want(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"]), "github: disarming turns auto-merge off");
+  const off = await took(() => merger.disarmMerge({ ...ask, change: "7" }));
+  say(off.startsWith(`true [${JSON.stringify(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"])},["api","graphql",`) && sent.length === 2, "github: disarming turns auto-merge off and then asks whether the change is in the merge queue");
+  inMerge = true;
+  const stuck = await merger.disarmMerge({ ...ask, change: "7" });
+  inMerge = null;
+  const unread = await merger.disarmMerge({ ...ask, change: "7" });
+  inMerge = false;
+  say(!stuck.ok && /merge queue/.test(stuck.reason) && !unread.ok && unread.unsure === true, "github: a queued change or an unread queue is never reported as disarmed");
   say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "Loki merge policy" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=Loki merge policy", "-f", "description=ok"]), "github: a named status is posted on the commit");
   sent.length = 0;
   const no = [await merger.armMerge({ ...ask, change: "7", head: "main" }), await merger.armMerge({ ...ask, change: "7 --admin", head }), await merger.branchRules({ ...ask, branch: "../x" })];
@@ -698,7 +709,7 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     say(!got.ok && got.unsure === true, "github: an incomplete branch rule is never a permissive one");
   }
   // plant: drop the ignore filter, isCrossRepository, baseRefName or the 5xx from CUT
-  const facts = githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "loki/receipt", bucket: "fail" }, { name: "build", bucket: "pass" }]
+  const facts = githubAdapter({ gh: async (argv) => argv[1] === "graphql" ? inQueue(false) : ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "loki/receipt", bucket: "fail" }, { name: "build", bucket: "pass" }]
     : argv[1] === "list" ? [{ number: 9, url: "https://github.com/o/r/pull/9", title: "t", headRefName: "loki/a", isDraft: false, isCrossRepository: true }] : { state: "OPEN", headRefOid: head, baseRefName: "release", isDraft: true, isCrossRepository: false, autoMergeRequest: null }) }) });
   const [own, all, listed, state] = [await facts.checks({ ...ask, change: "9", ignore: ["Loki merge policy", "loki/receipt"] }), await facts.checks({ ...ask, change: "9" }), await facts.listChanges({ ...ask, branchPrefix: "loki/" }), await facts.mergeState({ ...ask, change: "9" })];
   say(own.ok && own.value.state === "green" && all.ok && all.value.state === "red", "github: Loki's own statuses can be left out of the checks");

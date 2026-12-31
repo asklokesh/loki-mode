@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/mcp-server.sh: the language-server proxy (`loki mcp lsp`, loki-ts/src/mcp/lsp.ts) against a stand-in language server
 // (tests/min/fixtures/fake-lsp.js, started through a stub `typescript-language-server` on PATH). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // The legs cover what mcp/lsp_proxy.py did: the seven tools and their arguments, the error answers, document sync (an edited file is re-analyzed), concurrent

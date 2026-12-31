@@ -19,8 +19,8 @@ import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
 import { Waiting } from "./Waiting";
-import { goalLine, goalTitle, untitled, workHref, type GoalRow } from "../lib/model";
-import { inFolder, readGoals, useKept, useNeeds, useWorkIndex, type GoalsState } from "../lib/data";
+import { goalLine, goalTitle, untitled, workHref, sigUnchecked, type GoalRow } from "../lib/model";
+import { inFolder, readGoals, useKept, useNeeds, useWorkIndex, actionFailure, type GoalsState } from "../lib/data";
 import { viewLink, withWorkReturn } from "../lib/nav";
 import { pulse } from "../lib/pulse";
 import { requestedGoalHref } from "../lib/started";
@@ -362,7 +362,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     { key: "title", label: "Title", cell: (r) => {
       if (r.goal) { const g = r.goal; return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={goalHref(g)}>{goalTitle(g.goal)}</a><Tag>Long goal</Tag></span>; }
       const i = r.item!, t = titleOf(i), why = i.closed_because ? CLOSED_WORD[i.closed_because] : "", n = issueNo(i);
-      return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={detailHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}</span>;
+      return <span className="lk-line"><a className="lk-name lk-cut lk-long" href={detailHref(i)}>{t}</a>{i.goal_id ? <Tag>Long goal</Tag> : null}{i.latest.job ? <Tag>Recurring</Tag> : null}{i.latest.started?.self ? <Tag>Started by Loki</Tag> : null}{n ? <span className="lk-f3">{n}</span> : null}{why ? <span className="lk-f3 lk-cut">{why}</span> : null}{sigUnchecked(i.proof) ? <span className="lk-f3">signature not checked</span> : null}</span>;
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo ?? r.item!.folder ?? null} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: 160, from: from(1280), cell: (r: Row) => (r.item ? <span title={proofSay(r.item.proof) || undefined}>{labelOf(r.item)}</span> : null) }] : []),
@@ -409,7 +409,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     for (const i of waiting) {
       if (!mounted.current) break;
       try { await ackWork(i.id, i.latest.run_id, i.latest.source_id); n++; }
-      catch (e) { bad = said(e); if (e instanceof HttpError && (e.status === 401 || e.status === 403)) break; }
+      catch (e) { bad = actionFailure(e); if (e instanceof HttpError && (e.status === 401 || e.status === 403)) break; }
     }
     markingNow.current = false;
     if (!mounted.current) return;
@@ -463,13 +463,14 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const stateTabs = <Tabs label="State" current={recurring ? "all" : tab} tabs={tabs} />;
 
   const notAllowed = !readable;
-  const reading = !complete && !kept && list.length === 0;
+  const reading = !complete && list.length === 0; // an empty list this browser kept is no claim that nothing is there now
+  const readAt = kept ? asOf : w.readAt;
   const empty = filtered
     ? <Empty title="Nothing matches." action={<Button onClick={() => put({ repo: null, person: null, proof: null, age: null, q: null, hidden: null, state: null })}>Clear filters</Button>} />
     : <Empty title={EMPTY[tab]} action={tab === "all" && canStart && onStart ? <Button onClick={onStart}>New work</Button> : undefined} />;
   const error = !failed ? null : notAllowed && list.length === 0
     ? <div className="lk-pad"><NotAllowed>Your sign-in may not read the work of this Hub. Ask the person who runs it.</NotAllowed></div>
-    : <div className="lk-pad"><Quiet action={<Button small onClick={retry}>Try again</Button>}>{list.length ? "Could not refresh the work list." : "The work list could not be read."}</Quiet></div>;
+    : <div className="lk-pad"><Quiet action={<Button small onClick={retry}>Try again</Button>}>{list.length ? <>Could not refresh the work list.{readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</> : "The work list could not be read."}</Quiet></div>;
   const sentinel = useRef<HTMLDivElement>(null), more = useRef(nextPage); more.current = nextPage;
   useEffect(() => {
     const el = sentinel.current;
@@ -514,6 +515,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           {beside ? tools ? <div data-workstream-tools="">{stateTabs}{bar}</div>
             : filtered || tab !== "all" ? <Button kind="plain" small onClick={() => setTools(true)}>{TAB_WORD[tab]}{filtered ? " · Filtered" : ""}</Button> : null : bar}
           <GoalsNotes g={goalsState} />
+          {w.data?.goal_overlaps ? <Overlaps o={w.data.goal_overlaps} /> : null}
           {!beside ? <WideRows /> : null}
           {!beside && tab === "all" ? <Waiting repo={query["repo"]} /> : null}
           <StillReading what="the work list" on={loading && !complete} />
@@ -556,6 +558,16 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
         <Fragment key={itemKey}>{beside}</Fragment>
       </div>
     </div>
+  );
+}
+
+/** Which open goals change the same repository. A goal that could not be compared is said, never counted as no overlap. */
+export function Overlaps({ o }: { o: NonNullable<WorkIndexResponse["goal_overlaps"]> }) {
+  return (
+    <div className="lk-note" role="status" data-testid="goal-overlaps"><span className="lk-long">
+      {o.shared.map((s) => <p key={s.repo}>More than one open goal changes {s.repo}: {s.goals.map((g, i) => <Fragment key={g.program_id}>{i ? ", " : ""}<a className="lk-link lk-tap" href={href.goal(g.program_id)}>{goalTitle(g.goal)}</a></Fragment>)}.</p>)}
+      {o.unread > 0 ? <p>{o.unread} {o.unread === 1 ? "open goal" : "open goals"} could not be compared, so there may be more overlap.</p> : null}
+    </span></div>
   );
 }
 

@@ -159,6 +159,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/orgs", "machine"],
   ["POST", "/v1/orgs/:id/repos", "machine"],
   ["GET", "/v1/caps/check", "runs:ingest"], // asked before a run spends anything: the owner, or the run token of a queue worker's run, as /v1/cost/usage
+  ["POST", "/v1/caps/hold", "runs:ingest"], // the same callers, once the run is about to spend: what it is granted under a limit of its own is set aside for its run
   ["GET", "/v1/org/retention", "org:admin"], // #992
   ["PUT", "/v1/org/retention", "org:admin"],
   ["PUT", "/v1/org/sign-in", "machine"], ["POST", "/v1/org/sign-in/test", "machine"], ["POST", "/v1/org/sign-in/on", "machine"], ["POST", "/v1/setup/admin", "machine"],
@@ -314,6 +315,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/items/:id/complete", "queue:work"],
   ["POST", "/v1/queue/items/:id/fail", "queue:work"],
   ["POST", "/v1/queue/items/:id/cancel", "work:start"], // #860: of its own organisation
+  ["POST", "/v1/queue/items/:id/priority", "org:admin"],
+  ["POST", "/v1/queue/items/:id/handover", "org:admin"], // to another member; the old approval ends
   ["POST", "/v1/queue/items/:id/release", "queue:work"],
   ["POST", "/v1/queue/items/:id/hold", "queue:work"], // the ending held, as the release row
   ["POST", "/v1/queue/items/:id/unhold", "work:start"], // a person puts a held item back, as the cancel row; an agent's credential cannot
@@ -517,7 +520,7 @@ export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, 
  *  organisation, so it refuses them: a route that is not here is closed to them until someone makes it filter. */
 const HELD_ROUTES = [/^\/v1\/ship\/incidents(\/(ack|escalate))?$/, /^\/v1\/runs(\/.*)?$/, /^\/v1\/preview(\/points)?$/, /^\/v1\/work(\/.*)?$/, /^\/v1\/montrics(\.csv|\/(split|rows|rows\.csv|check|levels|stages))?$/, /^\/v1\/expected$/, /^\/v1\/needs(\/(seen|accept-group))?$/, /^\/v1\/wide(\/.*)?$/, /^\/v1\/changes(\/.*)?$/, /^\/v1\/stream$/, /^\/v1\/stats(\/(cost|outcomes|accuracy))?$/, /^\/v1\/cost\/(repos|metering|run)$/, /^\/v1\/fleet\/(runs|summary)$/, /^\/v1\/queue\/items(\/[^/]+(\/(cancel|unhold))?)?$/, /^\/v1\/start$/, /^\/v1\/start-receipts\/[^/]+$/, /^\/v1\/learning\/rehearsals$/, /^\/v1\/repos\/start-issues$/, /^\/v1\/knowledge(\/(find|facts|drift|report|mcp))?$/, /^\/v1\/whoami$/, /^\/v1\/me$/, /^\/v1\/views(\/[^/]+)?$/, /^\/v1\/sessions(\/[^/]+)?$/, /^\/v1\/push(\/(test|subs(\/[^/]+)?))?$/, /^\/v1\/open\/asks(\/[^/]+)?$/, /^\/v1\/org\/endpoints$/, /^\/v1\/holes(\/(groups|report|scans|scan|fix|[^/]+\/decide))?$/];
 // Read only for a held person: these answers name repositories and are filtered to theirs; the writes on the same paths stay with the whole organisation.
-const HELD_READS = [/^\/v1\/(envs(\/of)?|footprints|backlog|estate|numbers|edge)$/];
+const HELD_READS = [/^\/v1\/(envs(\/of)?|footprints|backlog|estate|numbers|edge|goal-options)$/];
 
 /** An unavailable store cannot establish that the Hub has no API tokens. */
 export const anyToken = (db: Db): boolean | null => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return null; } };

@@ -121,7 +121,7 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
     const field = noteField(internal);
     if (!state) return patch(ref, { [field]: text }, "ServiceNow note");
     const row = await lookup(ref, "ServiceNow note and state change");
-    if (!row.ok) return row;
+    if (!row.ok) return { ...row, unwritten: true };
     const id = row.value["sys_id"] as string, r = await patchRow(ref, { [field]: text, state }, "ServiceNow note and state change", id);
     if (r.ok) return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the note was saved; the record reports state ${shown(r.value["state"])})`, retryable: false };
     const st = (r as { status?: number }).status;

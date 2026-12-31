@@ -316,7 +316,7 @@ async function health(r: DeployRequest): Promise<Said> {
   try {
     const got = await fetch(at, { redirect: "manual" });
     if (got.status >= 400) return no(`${at} answered ${got.status}`, { unhealthy: true, url });
-    return { ok: true, ref: null, url, note: `${at} answered ${got.status}` };
+    return { ok: true, ref: null, url, note: `${at} answered ${got.status}; which build answered is not confirmed. ${NOTE}` };
   } catch {
     return no(`nothing answered at ${at}`, { unhealthy: true, url });
   }

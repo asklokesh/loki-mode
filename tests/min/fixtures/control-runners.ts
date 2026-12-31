@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the runner registry (Loki Hub). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-queue.ts owns the work queue and control-tenancy.ts auth; no fixture owns runner identity, its report route or GET /v1/runners.
 // Route legs use createApp in-process (routes/index.ts registers registerRunners in routeModules; RN15 checks that and the scopes); the

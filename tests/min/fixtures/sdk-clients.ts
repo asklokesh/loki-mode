@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/sdk-clients.sh: the Python SDK (sdk/python) and the TypeScript SDK (sdk/typescript/dist) against the real Control Plane
 // app (createApp, in-memory DB, a bearer token, loopbackOnly false as in a published container: no SDK call may need a loopback-only route)
 // served on a free loopback port. Runs go in through the real /v1/ingest route. Every request the
@@ -95,8 +96,18 @@ def runs():
     ids = [r.id for r in c.list_runs()]
     return None if "q:r1" in ids else "ids %s" % ids
 leg("py: list_runs returns the ingested run as source:run", runs)
+def list_holds():
+    asked, get = [], c._get
+    c._get = lambda path, params=None: asked.append(params) or get(path, params=params)
+    try:
+        c.list_runs()
+    finally:
+        c._get = get
+    return None if asked and all(p.get("full") == 1 for p in asked) else "list_runs did not ask for holds: %s" % asked
+leg("py: list_runs asks for what holds each run", list_holds)
 leg("py: get_run by source:run and by bare id", lambda: None if c.get_run("q:r1").id == "q:r1" and c.get_run("r1").id == "q:r1" else "wrong id")
 leg("py: a finished run's status is the Control Plane's, not the SDK default pending", lambda: None if c.get_run("q:r1").status not in ("", "pending") else "status %r" % c.get_run("q:r1").status)
+leg("py: a run carries the word it reads as, not only its status", lambda: None if c.get_run("q:r1").effective_verdict else "no effective_verdict")
 def timeline():
     ev = c.get_run_timeline("q:r1")
     return None if [e.event_type for e in ev][:2] == ["run.started", "stage.completed"] and ev[0].run_id == "q:r1" and len(ev) == 4 else "events %s" % [(e.id, e.event_type) for e in ev]

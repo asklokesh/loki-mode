@@ -124,6 +124,8 @@ export function historicalRehearsalWindow(boundary: OutcomeBoundary, expected: O
 
 export interface OutcomeRepair {
   miss: string; reference: string; by: string; from_move?: string;
+  /** Who allowed the repair, as the operator named them. Absent on rows written before it was asked. */
+  allowed_by?: string;
 }
 interface RepairNote extends OutcomeRepair {
   record: string; reported_at: string;
@@ -166,7 +168,7 @@ export interface RecoveryAuthority {
 export interface OutcomeIncident {
   miss: string; miss_sha256: string; opened_at: string;
   state: "open" | "awaiting_observation" | "target_restored";
-  repair?: Pick<RepairNote, "record" | "reference" | "reported_at" | "by">;
+  repair?: Pick<RepairNote, "record" | "reference" | "reported_at" | "by" | "allowed_by">;
   effect?: OutcomeRepairEffect;
   origin?: { record: string; sha256: string; admitted_at: string; generation: number };
   restored?: { record: string; sha256: string; admitted_at: string; started_at: string; generation: number };
@@ -184,7 +186,8 @@ export interface OutcomeReplacement {
 const validRepair = (value: OutcomeRepair) => typeof value.reference === "string" &&
   (value.from_move === undefined || id(value.from_move)) &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value.reference) && typeof value.by === "string" &&
-  !!value.by && personOf(value.by, {}) === value.by;
+  !!value.by && personOf(value.by, {}) === value.by &&
+  (value.allowed_by === undefined || (typeof value.allowed_by === "string" && !!value.allowed_by && personOf(value.allowed_by, {}) === value.allowed_by));
 
 function follows(previous: OutcomeSample | undefined, current: OutcomeSample, boundary: OutcomeBoundary, repair?: RepairNote) {
   if (repair && instant(current.admitted_at) < instant(repair.reported_at))
@@ -530,7 +533,7 @@ function timeline(root: string, boundary: OutcomeBoundary, lines = historyLines(
       if (!hold && [l.data.promotion, l.data.action_sha256, l.data.authority_id, l.data.authority_at].some(v => v !== undefined))
         throw new Error("A repair authorization has no promotion hold.");
       repair = { record: l.id, miss: issue.miss, reference: l.data.reference, by: l.by, reported_at: l.at,
-        ...(issue.from_move ? { from_move: issue.from_move } : {}) };
+        ...(issue.from_move ? { from_move: issue.from_move } : {}), ...(l.data.allowed_by !== undefined ? { allowed_by: l.data.allowed_by as string } : {}) };
       if (!validRepair(repair)) throw new Error("The reported repair is invalid.");
       if (issue.from_move) inheritedRepair = repair;
       continue;
@@ -572,6 +575,7 @@ export function historicalMeasurementView(root: string, boundary: OutcomeBoundar
     throw new Error("The archived installation has no confirmed history.");
   const repairs = notes.filter(l => l.data.act === "outcome_repair").map(l => ({
     record: l.id, reported_at: l.at, reference: l.data.reference, by: l.by, miss: l.data.miss,
+    allowed_by: l.data.allowed_by ?? "not recorded",
     miss_sha256: l.data.miss_sha256, ...(l.data.from_move ? { from_move: l.data.from_move } : {}),
   }));
   return { historical: true as const, current: false as const, boundary, history: rows, repairs };
@@ -600,7 +604,7 @@ export function reportOutcomeRepair(root: string, boundary: OutcomeBoundary, cla
         throw new Error("A different authority already recorded a repair.");
     }
     if (repair) {
-      if (repair.reference === claim.reference && repair.by === claim.by) return repair;
+      if (repair.reference === claim.reference && repair.by === claim.by && repair.allowed_by === claim.allowed_by) return repair;
       throw new Error("A different repair is already recorded for this miss.");
     }
     const at = new Date();
@@ -612,11 +616,13 @@ export function reportOutcomeRepair(root: string, boundary: OutcomeBoundary, cla
         act: "outcome_repair", boundary_sha256: boundary.boundary_sha256, scope: boundary.scope,
         expectation_sha256: boundary.expectation_sha256, move: boundary.move, installation_sha256: boundary.installation_sha256,
         owner: boundary.expectation.owner, reference: claim.reference, miss: issue.miss, miss_sha256: issue.miss_sha256,
+        ...(claim.allowed_by ? { allowed_by: claim.allowed_by } : {}),
         site: siteOf(boundary), ...(claim.from_move ? { from_move: claim.from_move } : {}),
         ...(authority ? { promotion: authority.hold, authority_id: authority.id, authority_at: authority.at,
           action_sha256: authority.action_sha256 } : {}),
       } });
-    return { record, reported_at, miss: issue.miss, reference: claim.reference, by: claim.by, ...(claim.from_move ? { from_move: claim.from_move } : {}) };
+    return { record, reported_at, miss: issue.miss, reference: claim.reference, by: claim.by, ...(claim.from_move ? { from_move: claim.from_move } : {}),
+      ...(claim.allowed_by ? { allowed_by: claim.allowed_by } : {}) };
   });
 }
 
@@ -771,7 +777,8 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
   const now = Date.now();
   if ((repair && now < instant(repair.reported_at)) || (effect && now < instant(effect.at)))
     throw new Error("The repair report or effect is in the future.");
-  const publicNote = ({ record, reported_at, reference, by }: RepairNote) => ({ record, reported_at, reference, by });
+  const publicNote = ({ record, reported_at, reference, by, allowed_by }: RepairNote) =>
+    ({ record, reported_at, reference, by, ...(allowed_by ? { allowed_by } : {}) });
   const source = boundary.predecessor;
   const replacement: OutcomeReplacement | undefined = source && {
     source, scope: "rehearsal", goal_sha256: boundary.goal_sha256, expectation_sha256: boundary.expectation_sha256,

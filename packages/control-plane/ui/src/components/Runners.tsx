@@ -238,7 +238,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
         </section>
       ) : null}
       {open === "add" ? <AddPanel origin={origin} onClose={() => onQuery({ ...query, open: null })} /> : null}
-      {one ? <RunnerPanel r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
+      {one ? <RunnerPanel key={one.id} r={one} owner={owner} busy={busy} th={th} onForget={() => onForget(one.id)} onClose={() => onQuery({ ...query, open: null })} /> : null}
       {stopping && stopAllowed ? <StopEverything key={stopping.kind === "org" ? stopping.target : "all"} scope={stopping.kind === "org" ? stopping : undefined} onClose={() => setStopping(null)} onDone={onStopped} /> : null}
       {stopping && !stopAllowed ? <Note tone="bad">Stop authority changed. Review your current runner scope before opening a new stop. <Button small kind="plain" onClick={() => setStopping(null)}>Dismiss</Button></Note> : null}
     </>

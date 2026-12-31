@@ -47,6 +47,8 @@ export interface SpoolEntry {
   result?: Record<string, string>;
   /** Set just before the outside call and cleared with its result: still set on a pending entry means a process died mid-call. */
   sending_at?: number;
+  /** Every attempt so far failed before anything was written, so the next one is still a first delivery. */
+  unsent?: true;
   /** When it was delivered: a done entry is deleted KEEP_DONE_MS later. */
   done_at?: number;
   /** When its target first refused our credentials for it (401, 403): held entries count no attempts, and one held longer than HOLD_MAX_MS goes dead. */
@@ -58,7 +60,7 @@ export const HOLD_MAX_MS = 7 * 86_400_000;
 export const KEEP_DONE_MS = 7 * 86_400_000, KEEP_DEAD_MS = 30 * 86_400_000;
 /** replay: the entry was mid-call when a process died, so the effect may already have landed (probe first where the system allows).
  *  signal: aborted at the drain's deadline; an adapter passes it to every request so the deadline holds for calls already in flight. */
-export type Deliver = (e: SpoolEntry, ctx: { replay: boolean; signal?: AbortSignal }) => Promise<AdapterResult<Record<string, string> | undefined>>;
+export type Deliver = (e: SpoolEntry, ctx: { replay: boolean; unsent?: boolean; signal?: AbortSignal }) => Promise<AdapterResult<Record<string, string> | undefined>>;
 /** The deliverer for an entry, or null when its adapter is not configured here or points at another instance: the entry waits. */
 export type DeliverFor = (e: SpoolEntry) => Deliver | null;
 export const MAX_ATTEMPTS = 8;
@@ -295,22 +297,25 @@ async function drainBody(dir: string, deliverFor: DeliverFor, o: DrainOpts, res:
     try {
       const e = readEntry(f); // re-read under the lock: another drainer may have finished it
       if (!e || e.state !== "pending") continue;
-      const replay = e.sending_at !== undefined;
+      const cut = e.sending_at, replay = cut !== undefined;
+      const unsent = !replay && e.unsent === true, first = !replay && (e.attempts === 0 || unsent);
       try { writeEntry(f, { ...e, sending_at: now() }); } catch { /* unrecorded: a crash now is replayed without the probe */ }
       delete e.sending_at;
       let r: AdapterResult<Record<string, string> | undefined>;
-      try { r = await deliver(e, { replay, signal }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
+      try { r = await deliver(e, { replay, unsent, signal }); } catch (err) { r = { ok: false, reason: `delivery threw (${(err as Error)?.name ?? "Error"})`, retryable: true }; }
       if (!r.ok && (r as { auth?: boolean }).auth === true) { // left pending, the attempt not counted: the next call with fixed credentials tries it again. A renewed
         // token is the same account only when the account is named (LOKI_SERVICENOW_ACCOUNT or the ServiceNow user, LOKI_LINEAR_ACCOUNT); a bare token's
         // fingerprint changes with it, and the entry then waits as "the credential changed" until it is cleared or expires
         e.last_error = redactSecrets(r.reason); e.held_since ??= now();
+        if (replay) { e.sending_at = cut; delete e.unsent; } // a refused login says nothing about the call that was cut off: the next try still probes
         if (now() - e.held_since > HOLD_MAX_MS) { e.state = "dead"; e.last_error = `held back for 7 days: ${e.last_error}`; res.dead++; try { writeEntry(f, e); } catch { unwritable.add(f); } continue; }
         heldBack.set(credKey, e0.target); blocked.add(ticket);
         res.held[e0.target] = { status: (r as { status?: number }).status ?? 0, count: (res.held[e0.target]?.count ?? 0) + 1 };
         try { writeEntry(f, e); } catch { unwritable.add(f); }
         continue;
       }
-      e.attempts++; delete e.held_since;
+      e.attempts++; delete e.held_since; delete e.unsent;
+      if (first && !r.ok && r.unwritten) e.unsent = true;
       if (r.ok) { e.state = "done"; e.done_at = now(); if (r.value) e.result = { ...r.value }; delete e.last_error; res.done++; }
       else {
         e.last_error = redactSecrets(r.reason);

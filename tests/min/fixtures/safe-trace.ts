@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Trace out (contract section 2). Usage: bun safe-trace.ts <repo root>. Run with a throwaway HOME. Prints ok or bad lines; exit 1 on any bad.
 // Every send here goes to a stand-in collector (otlp-stand-in.ts) or a folder: a pass says the sender behaves, not that a real collector accepts it.
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

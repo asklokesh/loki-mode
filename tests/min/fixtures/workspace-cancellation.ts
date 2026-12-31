@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // No fixture owns a runnable cancellation race across three service histories and two wire formats.
 // From a source checkout with Bun, Git and the local dependencies, run: bash tests/min/workspace.sh --cancellation
 // The script freezes local and joint checks on the base commits, then runs real code in disposable repositories.

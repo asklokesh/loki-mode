@@ -796,8 +796,19 @@ writeFileSync(saved, JSON.stringify({ ...legacy, since: "your first Loki command
 out.push(f.firstRunStep("doctor", "Z", { ...fallback, now: t0 + 7000 }),
   String(f.firstRunOpen({ ...fallback, now: t0 + 4000 })));
 console.log(out.join("|"));' "$ROOT" "$T" 2>&1)"
-[ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install.|||TESTED,552,2|||First run: 0 s since the first timed step. Z|First run: 2 s since the first timed step. Z|false" ] \
+[ "$FL" = "First run: 1 min 35 s since the install. Next: x|First run: 2 min 10 s since the install. Y.||First label: TESTED, 9 min 12 s after the install. Read its receipt: loki receipt show|||TESTED,552,2|||First run: 0 s since the first timed step. Z|First run: 2 s since the first timed step. Z|false" ] \
     && ok "first label: each step says the time so far, the first label says the total and only once; nothing in CI or on a machine that ran Loki before" || bad "first label: $FL"
+FH="$(bun -e '
+const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs"); const { join } = await import("node:path");
+const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts"), T = process.argv[2];
+const line = (gitdir) => {
+  const HOME = mkdtempSync(join(T, "fh-")), cwd = join(HOME, ".loki", "repos", "k", "worktrees", "e10-20260101T000000Z-ab12");
+  f.startFirstRunClock({ env: { HOME }, root: T }); mkdirSync(cwd, { recursive: true }); writeFileSync(join(cwd, ".git"), `gitdir: ${gitdir}\n`);
+  return String(f.firstLabelLine("TESTED", { env: { HOME }, root: T, cwd })).split(/\.(?= Read)|\.$/)[1] || "none";
+};
+console.log([line("/r/checkout/.git/worktrees/x"), line("/h/.loki/repos/k/mirror.git/worktrees/x")].join("|"));' "$ROOT" "$T" 2>&1)"
+[ "$FH" = " Read its receipt: loki receipt show e10-20260101T000000Z-ab12|none" ] \
+    && ok "first label: a run in its own worktree is named by id; one in Loki's own copy offers no command that cannot find it" || bad "first label: receipt hint: $FH"
 RD="$(bun -e '
 const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts");
 const ok = { git: true, model: "ok", host: "ok", inRepo: true, hub: null };

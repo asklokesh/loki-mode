@@ -346,7 +346,7 @@ export function SidePanel({ title, onClose, held = false, full, foot, children, 
     ref.current?.focus();
     const esc = (e: KeyboardEvent): void => { if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("dialog[open], .lk-menu")) shut(); };
     document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("keydown", esc); was?.focus?.(); };
+    return () => { document.removeEventListener("keydown", esc); if (was?.isConnected) was.focus?.(); else document.querySelector<HTMLElement>("main.main")?.focus(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const node = (
@@ -386,8 +386,8 @@ export function ToastHost({ children }: { children?: ReactNode }) {
 }
 
 /* ---------- the frame ---------- */
-export interface NavEntry { id: string; label: string; icon: IconId; href: string; count?: number }
-const Waits = ({ e }: { e: NavEntry }) => (e.count ? <Count n={e.count} say="need you" /> : null);
+export interface NavEntry { id: string; label: string; icon: IconId; href: string; count?: number | null }
+const Waits = ({ e }: { e: NavEntry }) => (e.count || e.count === null ? <Count n={e.count} say="need you" /> : null);
 /** The class names nav, w and n (and main, skip, gsearch and app below) are second names: the legs in tests/min find the frame by them. No rule but .skip is written for them. */
 export function SideBar({ quietNew = false, entries, current, onNew, recent = [], onStop, stopped, more, org, note, person, onFold }: {
   entries: readonly NavEntry[]; current: string; /** absent: this viewer cannot put work in, and the button is not drawn */ onNew?: () => void; /** the page holds the one filled button itself, so New work is an outline */ quietNew?: boolean;

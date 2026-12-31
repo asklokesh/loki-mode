@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the D3 accuracy ledger checks (D1 to D18), run by tests/min/outcome-metrics.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the accuracy ledger (pr_outcomes, migration 0013, the refresh pass in server/repos.ts, the accuracy block of
 // GET /v1/stats/outcomes, GET /v1/stats/accuracy, and LOKI_OUTCOMES_SOURCE=control in `loki outcomes`). No model and no real

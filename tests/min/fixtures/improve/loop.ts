@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for the loki improve LOOP checks (C1 to C18), run by tests/min/learn-from-runs.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no driver owns the improvement loop. No model, no network; every repository is written under the temp dir given, and HOME must be
 // a throwaway directory under it (tests/min/lib.sh sets one). Usage: bun loop.ts <temp dir>

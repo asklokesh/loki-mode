@@ -1,6 +1,8 @@
 // A host's own command line tool as a deploy target (provider "cli"): the table of which tool fits which project type, the login names those tools read,
 // the one rollback rule, and the provider that runs the tool. Every vendor name of the older `loki deploy --execute` path is meant to live in this file.
-import { commandOnPath, detectType } from "../providers.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { commandOnPath, detectType, provenanceRoot } from "../providers.ts";
 import type { DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
 import type { DeployOpts } from "../deploy.ts";
 import { NEON_CREDENTIAL_NAMES } from "./neon.ts";
@@ -172,7 +174,23 @@ async function hostPreview(r: DeployRequest): Promise<DeployResult> {
   const made = await p.createPreview(r.repoDir, p.typeAt(r.repoDir, r.commit), o, r.env, r.commit, { target: r.target.name, environment: "preview", secrets: r.secrets });
   if (!made.state || !made.state.url) return { ok: false, ref: null, url: null, note: "the preview step made none, and the reasons are above", exit: made.rc };
   const live = made.rc === 0;
-  return { ok: true, ref: made.state.id, url: made.state.url, note: live ? `it was made as preview ${made.state.id}` : `preview ${made.state.id} was made and is not usable`, exit: made.rc, ...(live ? {} : { unhealthy: true as const }) };
+  const unread = made.state.binding === "VERIFIED" ? "" : "; which build the link serves is not confirmed";
+  return { ok: true, ref: made.state.id, url: made.state.url, note: `${live ? `it was made as preview ${made.state.id}` : `preview ${made.state.id} was made and is not usable`}${unread}`, exit: made.rc, ...(live ? {} : { unhealthy: true as const }) };
+}
+/** What the target's own address says it serves. The one readback a host's tool leaves is the signed build record that execute() puts in a static root, so it is
+ *  asked at the address the target names for real requests; the link a tool prints may be one deployment's own and not that address. */
+export async function servedBuild(r: DeployRequest, type: string): Promise<{ note: string; other?: true }> {
+  const unread = (why: string) => ({ note: `what serves ${r.environment} is not confirmed: ${why}` });
+  const at = r.target.url?.[r.environment];
+  if (!at) return unread(`the target names no address for ${r.environment}`);
+  const root = provenanceRoot(r.repoDir, type);
+  if (!root || !existsSync(join(root, ".well-known", "loki-provenance.json"))) return unread("this build carries no signed record that the address could serve");
+  const { probeLiveBinding } = await import("../record.ts");
+  // The target's address can move later than the tool's own link, so it is asked as often as configured.
+  const got = await probeLiveBinding(r.repoDir, at, r.commit, r.env);
+  if (got === 0) return { note: `${at} serves the signed build record of ${r.commit.slice(0, 12)}` };
+  if (got === 1) return { note: `${at} serves a build record that is not for ${r.commit.slice(0, 12)}`, other: true };
+  return unread(`${at} returned no build record that could be checked`);
 }
 /** The provider `cli` of a target: a host's own command line tool. A preview is made of the commit in a checkout of its own (preview.ts); anything else is run by
  *  execute() in the folder that holds the build. */
@@ -181,6 +199,8 @@ export const hostTool: DeployProvider = {
   rehearsal: false,
   async deploy(r): Promise<DeployResult> {
     const no = (note: string, exit?: number): DeployResult => ({ ok: false, ref: null, url: null, note, ...(exit === undefined ? {} : { exit }) });
+    // The tool ran and nothing reads the host back, so it may have written part of its change.
+    const partial = (note: string, exit: number): DeployResult => ({ ...no(`${note}. Check what the host serves before going on`, exit), unsure: true });
     if (r.environment === "preview") return hostPreview(r);
     const { NO_FLAGS, execute, git } = await import("../deploy.ts");
     const at = git(r.repoDir, ["rev-parse", "HEAD"]);
@@ -190,10 +210,12 @@ export const hostTool: DeployProvider = {
     const o: DeployOpts = { ...NO_FLAGS, ...r.options, dir: r.repoDir, execute: true, destination: r.environment, target: r.target.name };
     const d = await execute(r.repoDir, type, o, r.env, { target: r.target.name, environment: r.environment, secrets: r.secrets });
     if (!d.ran) return no("the deploy step refused it, and the reasons are above: nothing was deployed", d.rc);
-    if (d.tookBack) return no("it was not healthy, and the host's own rollback put its previous release back", d.rc);
-    if (d.unhealthy && o.canary) return no("the canary was not healthy", d.rc);
-    if (d.rc !== 0 && ![4, 5, 6].includes(d.rc)) return no(`the host's tool ended with exit ${d.rc}`, d.rc);
-    return { ok: true, ref: null, url: d.url || null, note: d.unhealthy ? "it was deployed and is not healthy" : d.rc === 6 ? "it was deployed, and its domain or certificate is not right" : "it was deployed", exit: d.rc, ...(d.rc !== 0 ? { unhealthy: true as const } : {}) };
+    if (d.tookBack) return partial("it was not healthy, and the host's own rollback command exited 0; what the host serves now is not confirmed", d.rc);
+    if (d.unhealthy && o.canary) return partial("the canary was not healthy", d.rc);
+    if (d.rc !== 0 && ![4, 5, 6].includes(d.rc)) return partial(`the host's tool ended with exit ${d.rc}`, d.rc);
+    const read = d.unhealthy ? { note: `what serves ${r.environment} is not confirmed` } : await servedBuild(r, type);
+    const said = d.unhealthy ? "the host's tool ran and the app is not healthy" : d.rc === 6 ? "the host's tool ran, and its domain or certificate is not right" : "the host's tool ran";
+    return { ok: true, ref: null, url: d.url || null, note: `${said}; ${read.note}`, exit: d.rc, ...(d.rc !== 0 || read.other ? { unhealthy: true as const } : {}) };
   },
   // No host documents a verb that puts one named commit back, so Loki does not claim one: the build stays, held, and a person is told what to do.
   rollback: async (r) => ({ ok: false, ref: null, url: null, note: `the host's tool cannot be told to go back to ${r.commit.slice(0, 12)}: use its own rollback or dashboard, or check that build out and deploy it again` }),

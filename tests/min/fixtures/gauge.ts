@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // New file: the pure rows of util/gauge.ts need no repository (checker-rules.ts builds repositories). Run by tests/min/false-verified.sh: no model, no network.
 // Prints "PASS: <row>" or "FAIL: <row>: <why>", then "GAUGE-DONE". Usage: bun gauge.ts <repo root> <tmp dir>
 import { join } from "node:path";

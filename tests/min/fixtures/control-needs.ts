@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Comments on a waiting pull request, as the Needs you card reads them (routes/needs.ts wroteOf), with a stand-in gh. No network.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,7 +52,7 @@ console.log("PASS the Needs you card counts and shows only people with write acc
     const env = { GITHUB_EVENT_PATH: file, GITHUB_EVENT_NAME: "merge_group", GITHUB_REPOSITORY: repo, GITHUB_REF: ref, GITHUB_SHA: head,
       LOKI_MERGE_QUEUE_ROUTES: JSON.stringify({ 7: { run, change, seq, owner, review_required } }) };
     const code = await verifyGroup("github.com", { env, out: s => lines.push(s), err: () => {},
-      prMeta: () => ({ headSha: revision, baseSha: base, targetSha: base, files: ["one"], change: { logins: ["dev"] } }),
+      prMeta: () => ({ headSha: revision, baseSha: base, targetSha: base, files: ["one"], change: { logins: ["dev"], firstCommitAt: "2026-01-01T00:00:00.000Z" } }),
       pinnedCurrent: () => ({ repo, number: 7, state: "open", merged: false, head: revision, target: base, branch: "main", defaultBranch: "main" }) },
       path => path.includes("/git/ref/") ? { sha: path.endsWith("/heads/main") ? base : head }
         : path.includes("/git/commits/") ? [base, revision] : [{ number: 7, state: "open", head: revision, base: "main" }],

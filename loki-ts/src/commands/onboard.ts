@@ -8,7 +8,7 @@ import { IMAGE_PROVIDERS, protocolKeyName, PROVIDERS } from "../runner/types.ts"
 import { execFile, spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
-import { hubHeaders, namedHub } from "../util/credential_env.ts";
+import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
 const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
@@ -142,6 +142,7 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
       "Optional model setup: " + (preflight.model.setup_detected ? "detected, unverified" : "not detected"),
     ] : []),
     "Next: " + info.next,
+    ...(git && !preflight ? ['Then make a first change: loki "<what to change>" (it names anything still missing before it starts).'] : []),
     "Try a signed sample offline: loki tour",
   ].join("\n")) + "\n");
   return preflight && !preflight.ready ? 2 : 0;
@@ -232,6 +233,9 @@ export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env
 
 const ORG_USAGE = "Usage: loki onboard org <owner> [--json] [--only a,b] | --stop <owner/name>\n  Clones each repository of the owner shallow, installs its packages with only its registries reachable, then builds it\n  and starts its tests in a container with no network and no token. --stop asks the Hub to stop the scan of that repository.\n  Prints one line per repository and the counts, writes each recipe under .loki/onboard/, and sends the rows to the Hub when one is set.\n";
 const STATE_WORD: Record<OrgRow["state"], string> = { ready: "ready", not_yet: "not yet", not_read: "not read" };
+const noneListed = (owner: string, only: readonly string[]): string => only.length
+  ? `None of ${only.join(", ")} was listed for ${owner}. Check the names given to --only.`
+  : `No repository of ${owner} was listed. Check the name, and that this sign-in can see its repositories.`;
 
 export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.ProcessEnv; out?: (s: string) => void; err?: (s: string) => void } = {}): Promise<number> {
   const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
@@ -280,7 +284,8 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
       generation = reply?.generation ?? undefined;
       reporting = reply !== null;
     } else if (begin || generation) {
-      err(`loki onboard org: the Hub did not start this scan${begin ? ` (HTTP ${begin.status})` : ""}.\n`);
+      const why = ((await begin?.json().catch(() => null)) as { error?: string } | null | undefined)?.error;
+      err(`loki onboard org: the Hub did not start this scan${begin ? ` (HTTP ${begin.status}${why ? `: ${why}` : ""})${connectAgain(env, url, begin.status)}` : `: it did not answer at ${url}`}.\n`);
       return 1;
     }
   }
@@ -293,20 +298,27 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
   const mark = (repo: string, step: string | null): Promise<void> => tell({ scan: scan(repo, step) });
   let rows: OrgRow[];
   try {
-    rows = await scanOwner(owner, { env, only, onStep: mark, onRow: async (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); await tell({ rows: [r] }); } });
+    rows = await scanOwner(owner, { env, only, onListed: (listed) => tell({ listed }), onStep: mark, onRow: async (r) => { if (!json) out(`${r.repo}  ${STATE_WORD[r.state]}${r.first_error ? `  ${r.first_error}` : ""}\n`); await tell({ rows: [r] }); } });
   } catch (e) {
-    await tell({ done: true }).catch(() => undefined);
-    err(`loki onboard org: ${e instanceof Error ? e.message : String(e)}\n`);
+    const why = e instanceof Error ? e.message : String(e);
+    await tell({ done: true, error: why }).catch(() => undefined); // the Hub's Scan button has no terminal: this is the only place the reason can be read
+    err(`loki onboard org: ${why}\n`);
     return 1;
   }
   const count = (s: OrgRow["state"]): number => rows.filter((r) => r.state === s).length;
   if (json) out(`${JSON.stringify(rows.map((r) => ({ ...r, recipe_file: r.recipe ? recipeFile(r.repo) : null })), null, 2)}\n`);
-  else out(`${count("ready")} ready, ${count("not_yet")} not yet, ${count("not_read")} not read, of ${rows.length}.\n`);
+  else {
+    const ready = rows.find((r) => r.state === "ready");
+    out(`${count("ready")} ready, ${count("not_yet")} not yet, ${count("not_read")} not read, of ${rows.length}.\n`);
+    out(rows.length === 0 ? `${noneListed(name, only)}\n`
+      : ready ? `Next: in a checkout of ${ready.repo}, run: loki "<what to change>"\n`
+      : `Next: clear the error shown for a repository, then run: loki onboard org ${owner} --only <owner/name>\n`);
+  }
   if (!url) return 0;
-  if (!reporting) { err("loki onboard org: the Hub did not register the scan, so the rows are only printed here.\n"); return 1; }
+  if (!reporting) { err(`loki onboard org: the Hub at ${url} did not register the scan, so the rows are only printed here. Run this again when it answers.\n`); return 1; }
   try {
-    const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true, ...(generation ? { generation } : {}) });
-    if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status}).\n`); return 1; }
+    const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true, ...(rows.length === 0 ? { error: noneListed(name, only) } : {}), ...(generation ? { generation } : {}) });
+    if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status})${connectAgain(env, url, res.status)}.\n`); return 1; }
   } catch {
     err("loki onboard org: the Hub did not answer, so the rows are only printed here.\n");
     return 1;

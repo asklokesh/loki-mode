@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Loki verify setup card on a repository's page, the one line of Home, and the network card on Deploy
 // and connect (release 11.250.0, items 3 and 4). Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-ui.ts draws from fixed props only; these
 // legs also open the real components in a browser (switch, copy, axe-core, widths), with GitHub's answers stubbed. Nothing leaves this machine.
@@ -67,7 +68,7 @@ await leg("U1 not set up: the sentence, what it can run, the three steps in orde
   for (const x of [h, card({ fit: null })]) { has(x, 'It can run vitest, jest, pytest and bun tests. With other tests it says "No proof".', "which GitHub may charge for on private repositories"); ok(words(x).indexOf("It can run vitest") < words(x).indexOf("Add this file"), "what it can run comes after the steps"); }
   // A repository with no test it can run: init's own line, once, before step 1.
   const no = fitLines(ROOT, ["README.md"]), line = no[1]!.trim(), nh = card({ fit: no });
-  ok(/^No .* test was found/.test(line), `init's line is now: ${line}`); ok(words(nh).split(line).length === 2 && words(nh).indexOf(line) < words(nh).indexOf("Add this file"), "the line is not said once, before step 1"); hasNot(h, "test was found");
+  ok(/^No tests for a supported runner were detected\./.test(line), `init's line is now: ${line}`); ok(words(nh).split(line).length === 2 && words(nh).indexOf(line) < words(nh).indexOf("Add this file"), "the line is not said once, before step 1"); hasNot(h, "test was found");
   has(h, "Loki verify on pull requests", "This repository does not run the check yet.", "Add this file as .github/workflows/loki-verify.yml on main.", "When the file is on main, close and reopen an open pull request that has no merge conflict.", "Under Pull request checks, or on the pull request.", "Open GitHub with the file filled in");
   hasNot(h, "no cost"); ok((h.match(/<h3[^>]*>[1-3]\. /g) ?? []).length === 3 && words(h).indexOf("1. Add the file") < words(h).indexOf("2. See a result now") && words(h).indexOf("2. See a result now") < words(h).indexOf("3. Read the result"), "three numbered steps in order");
   ok(shown(h) === file, "the file differs from initWorkflow");
@@ -270,6 +271,12 @@ await leg("S3 service install writes the unit with PATH and HOME only and no tok
     }
   } finally { rmSync(h, { recursive: true, force: true }); }
 });
+await leg("S4b connect to a Hub that cannot be reached names the next step and keeps nothing", async () => {
+  const e = { HOME: home() }, q = quiet();
+  const rc = await ctl.connectCmd(["http://192.0.2.1:1"], e, { fetchImpl: (async () => { throw new Error("no route"); }) as unknown as typeof fetch, ...q });
+  ok(rc === 1 && q.e.join("").includes("loki dashboard share status") && !existsSync(join(e.HOME, ".loki", "credentials", "hub.json")), q.e.join(""));
+});
+
 await leg("S4 connect asks with the host name, shows the code, keeps hub.json 0600 under ~/.loki/credentials, connect off removes it, and hubToken prefers LOKI_CONTROL_TOKEN", async () => {
   const h = home(), e = { HOME: h, PATH: process.env.PATH } as NodeJS.ProcessEnv, st = standIn(h);
   try {
@@ -354,15 +361,15 @@ if (b) try {
     await page.waitForFunction(() => localStorage.getItem("loki-control-token") === null, null, { timeout: 5000 });
     await page.context().close();
   });
-  await leg("U3b in the browser: Refresh turns the card to on after the file is added, and a failed Refresh keeps the last answer and says so", async () => {
+  await leg("U3b in the browser: Refresh turns the card to on after the file is added, and a failed Refresh withdraws the last answer and says why", async () => {
     let n = 0;
     const { page, asked } = await open("?p=repo&repo=acme%2Fapi", { answer: () => (++n === 1 ? [200, setup()] : n === 2 ? [200, setup({ installed: { version: "11.250.0" } })] : [502, { error: "GitHub took too long to answer. Try again in a moment." }]) });
     const refresh = page.getByRole("region", { name: "Loki verify on pull requests" }).getByRole("button", { name: "Refresh" });
     ok((await text(page)).includes("This repository does not run the check yet."), "first answer");
     await refresh.click(); await page.getByText("The file is on main. It uses loki-mode 11.250.0.").waitFor({ timeout: 3000 });
     ok(!(await text(page)).includes("Add this file"), "the steps stayed");
-    await refresh.click(); await page.getByText("This is from the last time GitHub answered.").waitFor({ timeout: 3000 });
-    ok((await text(page)).includes("The file is on main."), "the last answer went away");
+    await refresh.click(); await page.getByText("GitHub took too long to answer.", { exact: false }).waitFor({ timeout: 3000 });
+    ok(!(await text(page)).includes("The file is on main."), "an answer GitHub could not confirm is still shown");
     ok(asked.filter((a) => a === "/v1/verify-pr/setup?repo=acme%2Fapi&refresh=1").length === 2, `Refresh reads the answer the server kept: ${asked.join(" ")}`);
     await page.context().close();
   });
@@ -432,7 +439,7 @@ if (b) try {
       ok(pageText.includes("/pull/28") && !pageText.includes("/pull/27") && pageText.includes("This preview records no verification result."),
         "only the current explicit PR and pinned local preflight produce a command");
       allowed = false;
-      await page.getByRole("button", { name: "Refresh" }).press("Enter");
+      await page.getByRole("region", { name: "Loki verify on pull requests" }).getByRole("button", { name: "Refresh" }).press("Enter");
       await page.getByText(vs.NOT_HERE, { exact: false }).waitFor();
       ok(await page.getByRole("button", { name: "Preview pull request" }).count() === 0 && !(await text(page)).includes("--expect-head"),
         "refused workflow read removes previous command and preview control");

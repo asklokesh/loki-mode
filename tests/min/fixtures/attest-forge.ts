@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The forge set for attested statements (#994) and the pull request half of the conformance set (#995). A stand-in GitHub (the identity token a run
 // gets) and a stand-in Sigstore (certificate authority, log, time stamps: @sigstore/mock, which maps the token's claims into the certificate as the
 // real authority does) run in this process. Honest statements are signed by the real `loki verify-pr attest`; a forger signs whatever it likes with

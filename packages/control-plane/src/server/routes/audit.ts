@@ -1,5 +1,5 @@
 // GET /v1/audit: the actions table written by src/server/audit.ts, newest first, paged. The helper never stores secrets.
-import { and, desc, eq, gte, like, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, like, lt, sql, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { actions } from "../../db/schema.ts";
 import { currentActor } from "../actor.ts";

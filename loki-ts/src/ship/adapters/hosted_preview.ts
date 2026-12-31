@@ -52,6 +52,8 @@ export interface PreviewState {
   safety: SafetyResult | null;
   /** The lines of the run's app proof on the live link; null when that run has no app proof. */
   live_lines: { shown: number; of: number; reason: string } | null;
+  /** Whether the link served this commit's signed build record when it was made. Absent in older files: not confirmed. */
+  binding?: "VERIFIED" | "FAILED" | "unchecked";
   /** What a named person must answer for before this build goes to production (holds.ts). A preview does not wait for them. */
   before_production: string[];
 }
@@ -396,6 +398,7 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   state.link_page = served ? shipped : local;
   let binding = "unchecked";
   if (bound && state.health.status === "answers") binding = ({ 0: "VERIFIED", 1: "FAILED", 2: "unchecked" } as const)[await probeLiveBinding(dir, url, head, env)];
+  state.binding = binding as NonNullable<PreviewState["binding"]>;
   writeState(dir, state, env);
   writeFileSync(local, linkPage(state, url));
   chmodSync(local, 0o644);
@@ -409,6 +412,10 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   return { rc: answers ? 0 : 4, url: answers ? url : "", proven: state.proven, state, record };
 }
 
+/** What the link itself said it serves. Answering, or passing the app's lines, does not name a build. */
+const bindingWords = (s: PreviewState): string => s.binding === "VERIFIED" ? `the link serves the signed build record of ${s.head_sha.slice(0, 12)}`
+  : s.binding === "FAILED" ? `the link serves a build record that is not for ${s.head_sha.slice(0, 12)}` : "not confirmed: the link returned no build record that was checked";
+
 /** The statement of a preview, one fact a line: what it is, where it is, whether it answers, and what it is not. */
 export function statement(s: PreviewState): string[] {
   const total = s.steps.reduce((n, x) => n + x.seconds, 0);
@@ -417,6 +424,7 @@ export function statement(s: PreviewState): string[] {
     s.state === "live" ? `${GREEN}Live preview:${NC} ${plain(s.url)}` : `${YELLOW}The preview was made but is not usable:${NC} ${plain(s.url)}`,
     `  Label: ${plain(s.label)}. ${plain(s.why)}`,
     `  Host: ${plain(s.host)}`,
+    `  Build on this link: ${bindingWords(s)}`,
     `  Health: ${HEALTH_WORDS[s.health.status]?.(plain(s.health.code)) ?? "not checked"}`,
     `  Database: ${plain(databaseWords(s.database))}`,
     `  Safety list: ${plain(safetyWords(s.safety))}${s.safety ? ` (${plain(s.safety.checked.map((c) => c.note).join("; "))})` : ""}`,

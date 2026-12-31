@@ -4,7 +4,7 @@
 // folders from the goal record. Every step is checked before the first one moves. When a step fails, those that moved are taken back. When a step stops with its new
 // build there (held for a person, or nobody knows), the steps before it stay: taken back, that build would run against an older one. The same command goes on later.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -964,7 +964,7 @@ interface Observation {
   outcome_pinned?: true; reports_verified?: true; payment_observed_through?: string;
   environment: Environment; file: string; receiver_file?: string; expected_operations_sha256?: string; source: "operator_report" | "operation_pair"; state: "waiting" | "outstanding" | "observed_clear"; reason: string;
   move_id?: string; boundary_sha256?: string; not_before?: string; max_age_s: number;
-  sha256?: string; generation?: number; observed_at?: string;
+  sha256?: string; generation?: number; observed_at?: string; differing_orders?: string[];
   totals?: Record<"expected" | "settled" | "pending" | "failed" | "duplicate" | "unknown", number>;
 }
 const PAIR_BYTES = 65536, SIGNED_RECEIVER_BYTES = 131072;
@@ -994,18 +994,58 @@ function operationDigest(expected: Map<string, string | null>, outcomes = false)
   return sha256(ids.map(id => outcomes ? id + " " + expected.get(id) : id).join("\n") + "\n");
 }
 
-/** Derive a fixed cohort from an intake export before either service supplies its report. */
-export function intakeExpectation(file: string) {
+/** An approved intake file, read in full or not at all. */
+function readIntake(file: string): { path: string; version: number; ids: Map<string, string | null> } | undefined {
   try {
     const path = resolve(file);
-    if (realpathSync(path) !== path) return null;
+    if (realpathSync(path) !== path) return;
     const text = new TextDecoder("utf-8", { fatal: true }).decode(privateReport(path, PAIR_BYTES));
     const v = JSON.parse(text);
-    if (repeatedName(text) !== null || (v?.version !== 1 && v?.version !== 2) || v.role !== "intake" || v.complete !== true || Object.keys(v).length !== 4) return null;
+    if (repeatedName(text) !== null || (v?.version !== 1 && v?.version !== 2) || v.role !== "intake" || v.complete !== true || Object.keys(v).length !== 4) return;
     const ids = operationSet(v.operations, v.version === 2);
-    return ids ? { authorized: false, count: ids.size, expected_operations_sha256: operationDigest(ids),
-      ...(v.version === 2 ? { expected_outcomes_sha256: operationDigest(ids, true) } : {}) } : null;
-  } catch { return null; }
+    return ids ? { path, version: v.version, ids } : undefined;
+  } catch { return; }
+}
+
+/** To name differing orders later, only the path of the approved intake is remembered, under its combined digest. No order
+ *  digest is copied, so naming ends when the intake file does, and a path whose file is gone is removed here. */
+const intakeDir = () => join(process.env["HOME"] || homedir(), ".loki", "intake-orders");
+function rememberIntake(path: string, digest: string): void {
+  try {
+    const dir = intakeDir();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    for (const name of readdirSync(dir)) {
+      const kept = join(dir, name);
+      if (digestField(name) && !existsSync(readFileSync(kept, "utf8"))) unlinkSync(kept);
+    }
+    writeAtomic(join(dir, digest), path);
+  } catch { /* Naming orders is an aid. The combined digest still decides. */ }
+}
+function keptOrders(digest: string): Map<string, string | null> | undefined {
+  try {
+    const found = readIntake(readFileSync(join(intakeDir(), digest), "utf8"));
+    return found && operationDigest(found.ids, true) === digest ? found.ids : undefined;
+  } catch { return undefined; }
+}
+/** Orders that are missing, extra or carry another result, by the first 12 characters of their operation ID. */
+function differingOrders(agreed: Map<string, string | null>, sent: Map<string, string | null>): string[] {
+  return [...new Set([...agreed.keys(), ...sent.keys()])].filter(id => agreed.get(id) !== sent.get(id)).sort().map(id => id.slice(0, 12));
+}
+function mismatch(digest: string, sent: Map<string, string | null>): { note: string; differing_orders?: string[] } {
+  const agreed = keptOrders(digest);
+  if (!agreed) return { note: " To name the orders, run loki deploy expectations on the approved intake file." };
+  const orders = differingOrders(agreed, sent);
+  return { note: ` Orders that differ: ${orders.slice(0, 16).join(", ")}${orders.length > 16 ? ` and ${orders.length - 16} more` : ""}.`, differing_orders: orders };
+}
+
+/** Derive a fixed cohort from an intake export before either service supplies its report. */
+export function intakeExpectation(file: string) {
+  const found = readIntake(file);
+  if (!found) return null;
+  const { path, version, ids } = found;
+  if (version === 2) rememberIntake(path, operationDigest(ids, true));
+  return { authorized: false, count: ids.size, expected_operations_sha256: operationDigest(ids),
+    ...(version === 2 ? { expected_outcomes_sha256: operationDigest(ids, true) } : {}) };
 }
 
 function matchEffects(expected: Map<string, string | null>, received: unknown, affected?: string[]): Observation["totals"] {
@@ -1077,12 +1117,14 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
   const prefix = relative(home, join(root, "journeys", "reports", boundary_sha256));
   const file = prefix + ".sender.json", receiver_file = prefix + ".receiver.json";
   const current = () => sender.current() && receiver.current();
-  return { boundary_sha256, file, receiver_file, not_before, max_age_s, read(record = feedbackBinding === undefined, expectedReport?: string) {
+  const inspect = (affected?: string[]) => readEffects(home, { environment: a.environment, source: "operation_pair", state: "waiting", reason: "",
+    file, receiver_file, boundary_sha256, not_before, max_age_s, expected_operations_sha256: orders, outcome_pinned: true },
+    [], { digest, keys }, true, affected);
+  /** Why read() answers null for signed reports that disagree with the intake: the orders, or none when that is not the reason. */
+  const differing = (): string[] => inspect().differing_orders ?? [];
+  return { boundary_sha256, file, receiver_file, not_before, max_age_s, differing, read(record = feedbackBinding === undefined, expectedReport?: string) {
     const affected: string[] = [];
-    const read = (affected?: string[]) => readEffects(home, { environment: a.environment, source: "operation_pair", state: "waiting", reason: "",
-      file, receiver_file, boundary_sha256, not_before, max_age_s, expected_operations_sha256: orders, outcome_pinned: true },
-      [], { digest, keys }, true, affected);
-    const report = read(affected);
+    const report = inspect(affected);
     const { generation, observed_at, payment_observed_through, sha256: hash, totals, state } = report;
     if (!report.reports_verified || !generation || !observed_at || !payment_observed_through || !hash || !totals ||
         (feedbackBinding && record && expectedReport !== hash)) return null;
@@ -1100,7 +1142,7 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
         isDeepStrictEqual(paymentDeployScope(journal.lines, b), incidentScope) &&
         paymentIncidentOrigin(repoDir, incidentScope.host, incidentScope.repo) && productionPolicy(repoDir).team === incidentScope.team;
     };
-    const stillCurrent = () => current() && scopeCurrent() && read().sha256 === hash && current();
+    const stillCurrent = () => current() && scopeCurrent() && inspect().sha256 === hash && current();
     const payment_expectation = { expected_operations_sha256: orders, expected_outcomes_sha256: digest,
       sender: a.target, sender_deploy: a.deploy, sender_boundary: a.boundary_sha256,
       receiver: b.target, receiver_deploy: b.deploy, receiver_boundary: b.boundary_sha256 };
@@ -1144,7 +1186,7 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
         }
         // Recheck both customer files and both signed effects under the same journal gate.
         if (![sender, receiver].every((m, i) => readJourneyReport(repoDir, m, env)?.pin.sha256 === checks[i]) ||
-            !current() || !scopeCurrent() || productionPolicy(repoDir).team !== team || read().sha256 !== hash) return;
+            !current() || !scopeCurrent() || productionPolicy(repoDir).team !== team || inspect().sha256 !== hash) return;
         const now = new Date();
         appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: a.target,
           environment: a.environment, commit: a.commit, by: null,
@@ -1222,15 +1264,20 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
       }
       const ids = operationSet(v.operations, !!policy);
       if (!ids) return invalid;
-      if (pin !== undefined && operationDigest(ids) !== pin)
-        return { ...b, reason: "The sender report differs from the operations fixed before rollout. Check for omitted or unexpected orders." };
+      if (pin !== undefined && operationDigest(ids) !== pin) {
+        const named = policy && mismatch(policy.digest, ids);
+        return { ...b, ...(named?.differing_orders ? { differing_orders: named.differing_orders } : {}),
+          reason: "The sender report differs from the operations fixed before rollout. Check for omitted or unexpected orders." + (named?.note ?? "") };
+      }
       totals = matchEffects(ids, other.operations, affected);
       if (!totals) return invalid;
       if (policy) {
         if (!signedOutcome(v, policy.keys.sender) || !signedOutcome(other, policy.keys.receiver))
           return { ...b, reason: "Both reports must be signed by their configured sources for this move." };
-        if (operationDigest(ids, true) !== policy.digest)
-          return { ...b, reason: "The sender report differs from the results fixed before rollout." };
+        if (operationDigest(ids, true) !== policy.digest) {
+          const { note, ...named } = mismatch(policy.digest, ids);
+          return { ...b, ...named, reason: "The sender report differs from the results fixed before rollout." + note };
+        }
       }
     } else {
       if (EFFECT_KEYS.some(k => !Number.isSafeInteger(v[k]) || v[k] < 0) ||

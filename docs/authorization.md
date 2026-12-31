@@ -55,6 +55,21 @@ A token's scopes are always intersected with its role's at the moment of the req
 - A team that is deleted, or a repository that leaves the organisation, takes the access away. It never widens. `--whole` gives the organisation back.
 - No fact crosses from one organisation to another, whatever a person's role in the company.
 
+## When access is taken away
+
+- Removing a member, or a SCIM deactivation, cancels the open queue work they asked for or were running. What cannot be cancelled is held, its runner is
+  refused from then on, and the removal names it. Their tokens, sessions, devices, notice channels and chat link are removed. The command line and
+  `DELETE /v1/org/members/<person>` (`remains`) also list what stays, such as standing rules and scheduled jobs they set up.
+- A lower role, removal from the organisation or a group, a narrower list of repositories, or a repository leaving a team or the organisation withdraws
+  what that person had agreed to before: queued work they asked for, approvals to repair or recover, and grants for local goals. Giving the permission back
+  does not revive it. Queued work is held until a person who has the right now asks for it again. To approve a held person's repositories again, save
+  their access under People in the Hub. That allows new goals only: a local goal submitted earlier is cancelled and submitted again.
+- A repository removed from an organisation leaves its open queue items held. A runner that had one is refused from then on; work it already started on its
+  machine is not stopped.
+- At the first start on this version, every member other than the Hub's owner counts as having had permission withdrawn, because earlier versions kept no
+  record of it. Ask again for work queued before the upgrade. Local goals and pair approvals made before the upgrade stay
+  refused. An admin saves that access again under People, then the goal is submitted again (cancel the old item).
+
 ## Two people on one run
 
 Anyone who may answer a run may also direct it, and each answer and each direction carries the name of the person who gave it.

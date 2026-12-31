@@ -21,7 +21,7 @@ export const VIEWS: Record<ListView, [string, string]> = {
   all: ["All work", "Every run Loki has recorded"],
 };
 /** The browser tab's title: how many pieces of work wait on a person, then the page, so a tab in the background says when it is needed. */
-export const tabTitle = (needs: number | null | undefined, page: string): string => `${needs ? `(${needs}) ` : ""}${page} - Loki Hub`;
+export const tabTitle = (needs: number | null | undefined, page: string, unread = false): string => `${needs ? `(${needs}) ` : unread ? "(?) " : ""}${page} - Loki Hub`;
 export const TITLES: Record<View, string> = { needs: "Needs you", running: "Running", delivered: "Delivered", history: "History", all: "All work", setup: "Settings", org: "Organisation" };
 
 export const STAGES = ["Preflight", "Contract", "Build", "Verify", "Deliver"] as const;
@@ -585,6 +585,19 @@ export interface GoalOutcomeFinish {
   state: "met" | "missed" | "rehearsal" | "pending" | "unavailable" | "stale" | "stale_missed";
   environment: "preview" | "staging" | "production" | null;
   expires_at?: string;
+  /** set once the next window is overdue: a new reading is needed, which is not a miss */ reading_due_at?: string;
+  /** the last signed reading, never a claim about now; missed_at: the original miss, kept */
+  last?: { metric: string; value: number; target: number; direction: "increase" | "decrease"; observed_at: string; missed_at?: string; /** read in a rehearsal, never from a deployment */ rehearsal?: true };
+}
+/** The last reading in words, "" without one. A miss stays beside the recovery; preview and staging are named, so neither reads as a customer result. */
+export function outcomeReading(f: GoalOutcomeFinish | null | undefined): string {
+  const l = f?.last;
+  const due = f?.reading_due_at ? `Needs a new reading since ${day(f.reading_due_at)}.` : "";
+  if (!l) return due;
+  const meets = l.direction === "increase" ? l.value >= l.target : l.value <= l.target;
+  const where = f?.environment ? ` in ${f.environment}` : "";
+  const missed = !l.missed_at ? "" : meets ? ` It missed the target on ${day(l.missed_at)}; this later reading meets it.` : ` It first missed on ${day(l.missed_at)}.`;
+  return `${l.rehearsal ? "Rehearsal only. " : ""}Last reading${where}, ${day(l.observed_at)}: ${l.metric} was ${l.value}, ${meets ? "meeting" : "missing"} the target of ${l.direction === "increase" ? "at least" : "at most"} ${l.target}.${missed}${due ? ` ${due}` : ""}`;
 }
 /** Wording for a completed build with an explicit agreement. Validity can end while a view stays open. */
 export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_required" | "outcome_finish">>, now = Date.now()) {
@@ -604,7 +617,7 @@ export function finishedGoalOutcome(g: Partial<Pick<GoalRow, "state" | "outcome_
     stale: "Code finished. A current measurement is unavailable.",
     stale_missed: "Code finished. The last measurement missed the target. Open the goal for current evidence.",
   }[state];
-  return { state, sentence };
+  return { state, sentence: f?.reading_due_at && (state === "stale" || state === "stale_missed") ? "Code finished. The outcome needs a new reading." : sentence };
 }
 /** The goal a change belongs to: its change id is program-<first 16 characters of the program id> (the id every part run is tagged with), else null. */
 export const goalIdOf = (changeId: string | null | undefined): string | null => /^program-([0-9a-f]{16})$/.exec(changeId ?? "")?.[1] ?? null;
@@ -641,7 +654,7 @@ export const goalWaitLine = (g: Waits): string => `Waiting for you: ${goalWait({
 /** The one plain sentence under a goal's row, by the list it is on. The goal's own page says the rest. */
 export function goalLine(g: Waits & Pick<GoalRow, "bucket" | "outcome_required" | "outcome_finish">): string {
   const outcome = finishedGoalOutcome(g);
-  if (outcome) return outcome.sentence;
+  if (outcome) return [outcome.sentence, outcomeReading(g.outcome_finish)].filter(Boolean).join(" ");
   if (g.bucket === "needs") return goalWaitLine(g);
   if (g.bucket === "delivered") return "Finished.";
   if (g.bucket === "history") return "Stopped.";

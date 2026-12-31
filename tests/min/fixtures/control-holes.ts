@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/workspace.sh (its last block): the Hub's known holes (packages/control-plane/src/server/routes/holes.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Its last legs hold the doors of 13.24.0 (tools, signals, other agents, chat) and the preview, numbers and events of 13.26.0 on the same two organisations. New file: no fixture drove the holes routes. Two made-up organisations (acme: acme/api, acme/web; beta: beta/app), scans made up here, no outside call.
 // Usage: bun control-holes.ts <repo root> <temp dir>
@@ -448,11 +449,11 @@ await leg("a consented payment report creates one redacted example linked to its
 
     run.run("second-claim", org, repo, "2030-01-03", `queue:${item.id}`);
     sql.query("update runs set change_id=?, trace_id=? where run_id='second-claim'").run(item.change_id, item.trace_id);
-    const ambiguous = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
-    eq([ambiguous.work_source, ambiguous.work_run, ambiguous.feedback.incident, ambiguous.feedback.can_withdraw], [null, null, incident, false],
+    const twoClaims = (await api(g, "GET", "/v1/proposals", reviewer)).json.proposals.find((x: { id: string }) => x.id === next);
+    eq([twoClaims.work_source, twoClaims.work_run, twoClaims.feedback.incident, twoClaims.feedback.can_withdraw], [null, null, incident, false],
       "two scoped claims preserve the incident and link neither run");
-    ok(ambiguous.end.includes("Multiple runs claim this regression task"), "ambiguous work has a human next action");
-    eq((await decide(next, { act: "withdraw", card: ambiguous.feedback.card_sha256 })).status, 409, "observed work cannot be withdrawn as unstarted even with a current card");
+    ok(twoClaims.end.includes("Multiple runs claim this regression task"), "ambiguous work has a human next action");
+    eq((await decide(next, { act: "withdraw", card: twoClaims.feedback.card_sha256 })).status, 409, "observed work cannot be withdrawn as unstarted even with a current card");
 
     // A local Hub launches a reviewed feedback brief without a remote lease. Capture the actual child environment.
     const localDir = join(T, "feedback-here"), begun: Record<string, string>[] = [];
@@ -663,7 +664,9 @@ await leg("a hosted feedback follow-up earns credit only through the same approv
     writeFileSync(join(runDir, "events.jsonl"), lines(), { mode: 0o600 });
     const checked = await verifyReceipt(receiptFile, { readPriorTest: true, readQueue: true });
     eq([checked.verdict, checked.priorTest, checked.queue?.item], ["VERIFIED", "calc.test.ts > prior orders", queued.id], "the production receipt reader checks the fixture's signed queue binding");
-    const ingest = await api(g, "POST", "/v1/ingest", OWNER, { source, run_id: run, events });
+    // the fixture's checkout stands under the temp directory, which ingest refuses as a source of real history
+    process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1";
+    const ingest = await api(g, "POST", "/v1/ingest", OWNER, { source, run_id: run, events }).finally(() => { delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES; });
     eq(ingest.status, 200, ingest.text);
     const completion = await api(g, "POST", `/v1/queue/items/${queued.id}/complete`, worker,
       { lease_token: lease.json.lease_token, lease_epoch: lease.json.lease_epoch, result: { run_id: run, source_id: source } });
@@ -776,7 +779,7 @@ await leg("a hosted feedback follow-up earns credit only through the same approv
     const lost = person(g, org, "revoked-outcome-reviewer", "admin", [repo]);
     company.holdTo(g.db, { org, userId: "revoked-outcome-reviewer", teams: [], repos: ["acme/web"], by: "suite" });
     const deniedHistory = await api(g, "GET", `/v1/proposals?evidence=${encodeURIComponent(id)}`, lost);
-    eq([deniedHistory.status, deniedHistory.json.prior_attachment_at], [404, undefined], "revoked scope cannot read the older attachment date");
+    eq([deniedHistory.status, deniedHistory.json.code, deniedHistory.json.prior_attachment_at], [403, "whole_organisation", undefined], "revoked scope cannot read the older attachment date");
     const journal = readFileSync(ledger.shipFile(root), "utf8");
     eq((await decide({ act: "record_outcome", seen: ready.observation_sha256 }, lost)).status, 403, "revoked reviewer cannot record evidence");
     eq(readFileSync(ledger.shipFile(root), "utf8"), journal, "denial writes no signed row");
@@ -855,7 +858,6 @@ await leg("every open sender passes its own check, and a rule is words, never a 
 await leg("an incident shows recovery only for its failed customer journey and a fresh signed pass", async () => {
   const g = hub(false), repo = "acme/profile", old = process.env.LOKI_RECEIPT_SIGNING_KEY;
   try {
-    ten.addProjectRepos(g.db, { orgId: "acme", repos: [repo] });
     const { generateKeyPairSync, sign } = await import("node:crypto");
     const key = generateKeyPairSync("ed25519");
     process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
@@ -904,7 +906,7 @@ await leg("an incident shows recovery only for its failed customer journey and a
       const pin = { boundary_sha256, generation, observed_at, sha256: hex(message) };
       const signature = sign(null, Buffer.from(message), key.privateKey).toString("hex");
       writeFileSync(path, JSON.stringify({ schema, boundary_sha256, generation, observed_at, complete: true, readings, signature }), { mode: 0o600 });
-      append(offset + 1, { act: "reported", ...pin });
+      append(offset + 1, { act: "reported", deploy, ...pin });
       return { act: "watched", id, setup, deploy, confirmation: checks[0]!.confirmation, report: pin, ok: healthy,
         seen: readings.map(([, input, status, body]: [string, string, number, string]) => ({ input, status, body })) };
     };
@@ -989,11 +991,13 @@ await leg("signals of one cause are one incident with one start", async () => {
     const { rebuildWork } = await import(join(CP, "server/work_index.ts"));
     rebuildWork(g.db);
     eq(sql.query("select state, bucket from work_index where change_id = ?").get(w.c), { state: "closed", bucket: "history" }, "the repair ended before the new signal");
+    const change0 = one[0].incident.cause.changes[0].change;
+    ok((await api(g, "POST", "/v1/ship/delivery/repair", p, { repo, change: change0 })).status === 409, "the repair ended and nothing came back yet: no second start");
     await Bun.sleep(5); // the next signal is of a later moment
     await send("paging breaks");
     const back = (await read())[0];
     eq([back.state, back.incident.again], ["proposed", true], "came back");
-    ok(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, "no second repair is offered");
+    eq(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, null, "reported again after the repair ended, so a person may start another");
     const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
     eq([joined.added, joined.proposals, joined.unplaced], [1, 1, 1], "a signal without repository or deployment does not join the scoped incident");
   } finally { deliveryIo.run = run; g.stop(); }
@@ -1162,8 +1166,12 @@ await leg("a question from chat asks the model for a short answer with no table,
 const mainOrg = () => (q.db.$client.query("select id from orgs where owner = 1").get() as { id: string }).id;
 await leg("a change pointed at in a preview starts once, for a person, with the text and the repository shown", async () => {
   await door(OWNER, "preview");
-  const S = svc(q, mainOrg(), "m-agent"), work = "w-point", sql = q.db.$client;
-  const id = (await api(q, "PUT", "/v1/preview", S, { state: "up", repo: "main/site", address: "http://127.0.0.1:4100", work })).json.id;
+  const S = svc(q, mainOrg(), "m-agent"), change = "w-point", work = `change:${change}`, sql = q.db.$client;
+  const up = { state: "up", repo: "main/site", address: "http://127.0.0.1:4100", work };
+  eq((await api(q, "PUT", "/v1/preview", S, up)).json.code, "preview_changed", "a work this Hub does not hold takes no preview");
+  q.db.insert((await import(join(CP, "db/schema.ts"))).runs).values({ sourceId: "00000000000000b2", runId: "e10-point", orgId: mainOrg(), originRepo: "main/site", changeId: change, endedAt: new Date().toISOString(), verdict: "STOPPED", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
+  (await import(join(CP, "server/work_index.ts"))).rebuildWork(q.db);
+  const id = (await api(q, "PUT", "/v1/preview", S, up)).json.id;
   const pt = (await api(q, "PUT", "/v1/preview/points", S, { preview_id: id, route: "/", element: "h1", text: "make it shorter" })).json.id, at = `/v1/preview/points/${pt}/decide`;
   const point = async () => (await api(q, "GET", `/v1/preview?work=${work}`, OWNER)).json.points[0];
   const p = await point();
@@ -1238,7 +1246,8 @@ await leg("a number watched for every change gets one new row for each later liv
 });
 // A Hub that others reach has every address of a Hub on one computer, but for those that touch the computer itself: files, folders, processes, its sign-in. Plant: events.ts put on ctx.act.
 await leg("what only writes in the Hub's own store can be set on a Hub that others reach too", () => {
-  const HERE = /^(POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?)$/;
+  // the goal routes hand a lease to a worker of this machine against its checkout; publish/reconcile reads the run folder here and asks the code host with this machine's sign-in
+  const HERE = /^(POST \/v1\/queue\/items\/:id\/goal(\/(status|continue))?|POST \/v1\/runs\/:source\/:run\/publish\/reconcile|POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?)$/;
   const routes = (loopbackOnly: boolean): string[] => { const dir = join(T, `routes-${loopbackOnly}`); mkdirSync(join(dir, "repo"), { recursive: true }); const a = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly, token: OWNER, tenancy: true, queue: true, owner: "owner" }); try { return a.app.routes.map((r) => `${r.method} ${r.path}`).filter((r) => !/^(ALL|GET) /.test(r)); } finally { a.close(); } };
   const far = new Set(routes(false)), near = routes(true);
   ok(near.length > 100, `only ${near.length} changing routes read`);

@@ -12810,7 +12810,7 @@ generate_component(
     # read them with os.environ in the python body, instead of interpolating raw
     # user input into the python -c source (a value containing triple-quotes,
     # backslashes, newlines, or $(...) would crash the script or inject code).
-    # Mirrors the LOKI_MEM_QUERY pattern in the memory-search path.
+    # Mirrors the env-var query pattern in the memory-search path.
     LOKI_MAGIC_DESC="$description" LOKI_MAGIC_TAGS="$tags" LOKI_MAGIC_PLACEMENT="$placement" \
     PYTHONPATH="$(_magic_pypath)" "$py" -c "
 import os, sys

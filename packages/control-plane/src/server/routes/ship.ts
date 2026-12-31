@@ -18,7 +18,7 @@ import type { ProgramMove } from "../../../../../loki-ts/src/ship/program_deploy
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import type { Db } from "../../db/migrate.ts";
-import { resolveToken, standingNow, startRight, tenantOf, USER_ID } from "../../db/tenancy.ts";
+import { consentWithdrawn, resolveToken, standingNow, startRight, tenantOf, USER_ID } from "../../db/tenancy.ts";
 import { audit, recordAction } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
 import { changes, localRepos, prOutcomes, runs, workIndex } from "../../db/schema.ts";
@@ -41,13 +41,13 @@ import { alive, decisionStatement, effectBytes, heldMigrationDecision, isMove, m
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
-import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goesBackTo, interruptedReversal, linesFor, moveJournal, pendingReversal, reviewedReversal, signedReconciledAcceptance, signedReversal, uncertainReversal, unfinishedAcceptance, yesTo } from "../../../../../loki-ts/src/ship/environments.ts";
+import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goesBackTo, interruptedReversal, linesFor, moveJournal, openSchemaWrite, pendingReversal, reviewedReversal, signedReconciledAcceptance, signedReversal, uncertainReversal, unfinishedAcceptance, yesTo } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
-import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { listRuns, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { projectDeliveryFacts, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
@@ -119,6 +119,12 @@ function completedRecoveryAt(db: Db, a: RecoveryDecision): number {
   return item ? recoveryTime(item.finished_at) : NaN;
 }
 
+/** The requester asked when their item was queued: a permission taken from them since ends that, even once it is given back. */
+function requestWithdrawn(db: Db, a: RecoveryDecision): boolean {
+  const item = db.$client.query("select created_at from queue_items where id = ? and org_id = ?").get(a.item, a.org) as { created_at: string } | null;
+  return !item || consentWithdrawn(db.$client, a.org, a.requester, item.created_at);
+}
+
 function recoveryRows(db: Db, a: RecoveryDecision) {
   return db.$client.query(`select id, ts, actor, detail from actions
     where org_id = ? and target = ? and kind = ? and result = 'ok' order by id`)
@@ -138,11 +144,13 @@ export function approveLocalRecovery(db: Db, bearer: string, a: RecoveryDecision
       signIn && /^signin-(?:(?:invite|link|setup)-)?[a-f0-9]{16}$/.test(signIn.name);
     const finished = allowed ? completedRecoveryAt(db, a) : NaN;
     if (!allowed || !actor?.userId || !(finished <= now.getTime()) ||
-        startRight(db, a.org, a.requester, [a.repo]) !== "ok") throw new Error("Recovery decision is unavailable");
+        startRight(db, a.org, a.requester, [a.repo]) !== "ok" || requestWithdrawn(db, a)) throw new Error("Recovery decision is unavailable");
     const matching = recoveryRows(db, a).filter(row => {
       const saved = JSON.parse(row.detail);
       return saved.hold === a.hold || saved.miss === a.miss;
     });
+    // a kept approval stands only while its admin has not lost a permission since giving it
+    if (matching.length === 1 && consentWithdrawn(db.$client, a.org, actor.userId, matching[0]!.id)) throw new Error("Recovery decision is unavailable");
     const replayAt = matching.length === 1 ? recoveryTime(matching[0]!.ts) : NaN;
     if (replayAt >= finished && replayAt <= now.getTime() && matching[0]!.detail === detail && matching[0]!.actor === actor.label) {
       return { id: `hub-recovery-${matching[0]!.id}`, actor: actor.userId, at: matching[0]!.ts, action_sha256: a.action_sha256 };
@@ -739,6 +747,7 @@ export function workDeploymentHistory(ctx: RouteCtx, c: Context, source: string,
         publicShipOrigin(recorded.dir, slug) && publicShipOrigin(folder.dir, slug))
       return { source_id: source, run_id: run, deployments };
   } catch { /* Scope or signed history could not be confirmed. */ }
+  return undefined;
 }
 
 /** Reopen the exact installation for a local authorized read. The callback
@@ -945,6 +954,10 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
       const number = numberOf(ctx, ask.change, repo, org);
       if (number === null) return no({ code: "no_pull_request", say: NO_PULL });
       row("intent", "", org);
+      // The signed record holds a name. Who pressed is kept here, so the follow pass can take the merge back if their permission goes.
+      const actor = currentActor();
+      if (org && actor?.kind === "user" && actor.userId && !audit(ctx.db, { kind: "delivery.merge_asked", target: `${repo}#${number}`, result: "ok", org, detail: JSON.stringify({ person: actor.userId, by, head: may.head }) }))
+        return no({ code: "unrecorded", say: "Who asked could not be recorded, so nothing was armed. Try again." });
       return runActs(ctx, row, [signed("deliver", by, "arm", number, "--head", may.head, "--verified-target", `${may.target.sha}:${may.target.branch}`)], at.dir, repo, org, true);
     },
   };
@@ -1066,7 +1079,8 @@ function mountDelivery(ctx: RouteCtx): void {
             join memberships u on u.org_id = m.org_id and u.user_id = m.user_id
             where m.org_id = ? and m.team_id = ? and m.user_id = ? and r.repo = ?`).get(org, team, actor.userId, repo.toLowerCase())) return deny();
         }
-        const rows = paymentIncidents(recordDir(found.key), found.key).filter(row => row.team === team);
+        const recorded = paymentIncidents(recordDir(found.key), found.key);
+        const rows = recorded.filter(row => row.team === team);
         const status = (row: typeof rows[number]) => {
           const flags = db.query("select kind, actor, ts from actions where org_id = ? and target = ? and kind in ('incident.ack','incident.escalate') and result = 'ok' order by id")
             .all(org, row.id) as { kind: string; actor: string; ts: string }[];
@@ -1077,7 +1091,9 @@ function mountDelivery(ctx: RouteCtx): void {
         if (!action) {
           const history = rows.map(status);
           if (repoId(found.dir).key !== exactKey || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
-          return c.json({ repo: requested, incidents: history }, 200, { "Cache-Control": "private, no-store" });
+          // An incident of an earlier team stays with that team. The owner is told how many there are.
+          const withheld = actor.kind === "owner" ? recorded.length - rows.length : 0;
+          return c.json({ repo: requested, incidents: history, ...(withheld ? { withheld } : {}) }, 200, { "Cache-Control": "private, no-store" });
         }
         const row = rows.find(x => x.id === id);
         if (!row || actor.kind !== "user" || !publicShipOrigin(found.dir, repo.toLowerCase())) return deny();
@@ -1369,7 +1385,10 @@ export function mount(ctx: RouteCtx): void {
             expectedSource = source;
           }
         }
-        reviewed = completed(journal, displayed);
+        const record = completed(journal, displayed);
+        if (!record)
+          return refuse(409, { code: "move_changed", error: "The displayed deployment changed or its record is incomplete. Review the current deployment." }, "displayed move changed", name);
+        reviewed = record;
         expectedDeploy = displayed;
       }
       if (kind === "accept") {
@@ -1766,7 +1785,9 @@ export function mount(ctx: RouteCtx): void {
         return interruptions.has(scope) && !unresolved.has(scope) ? { ...cell, state: "held" as const, healthy: false,
           url: null, acts: [], say: "Acceptance was interrupted. Review the signed migration records before any further decision." } : cell;
       }) }));
-      return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
+      const { complete, wellFormed } = read.get(recordDir(key))!;
+      // A torn or unsigned record is not an empty or a whole one: the page holds on it.
+      return { repo: key, journal: { complete, well_formed: wellFormed }, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
         environments: here.map(s => ({ ...s, ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
           ? { interrupted_reversal: interruptions.get(placeKey(s.target, s.environment)) }
           : reversals.has(placeKey(s.target, s.environment))
@@ -1778,11 +1799,12 @@ export function mount(ctx: RouteCtx): void {
           gitopsHistory.some(l => l.id === s.deploy) ? { gitops: true,
             controller_required: gitopsSpecs.some(t => t.name === s.target && !!t.gitops?.controller_signer),
             ...(observed.get(s.deploy) ?? { controller_verified: false }) } : {}) })),
-        matrix, door, history, programs };
+        matrix, door, history, programs,
+        schema_writes: specs.flatMap((spec) => PLACES.flatMap((environment) => { const w = openSchemaWrite(linesFor(lines, spec), spec.name, environment); return w ? [{ target: spec.name, environment, ...w }] : []; })) };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)
     const no_place = theirs.flatMap(({ key, dir }) => { const kind = noPlaceKind(dir); return kind ? [{ repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}), kind }] : []; });
-    return c.json({ repos: repos.filter((r) => r.history.length + r.programs.length + r.door.length > 0), no_place, can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
+    return c.json({ repos: repos.filter((r) => !r.journal.complete || r.history.length + r.programs.length + r.door.length > 0), no_place, can_decide: ownerHere(ctx, c), reading: { at_machine: at, say: at ? null : "Read from another machine: this is what the Hub's own machine recorded, and acts that need that machine are not offered here." } });
   });
   ctx.act.get("/v1/ship/plan", async (c) => {
     if (!ctx.peerIsLoopback(c)) return c.json({ error: "only this machine may read its own ship record" }, 403);
@@ -1824,8 +1846,9 @@ export function mount(ctx: RouteCtx): void {
     const run = identity ? runOfFiring(sqlite, { ...identity, trace_id: null, item_id: null }, org) : null;
     const scoped = run ? sqlite.query("select pr_url, origin_repo, trace_id from runs where source_id = ? and run_id = ? and org_id is ?")
       .get(run.source_id, run.run_id, org) as { pr_url: string | null; origin_repo: string | null; trace_id: string | null } | null : null;
-    const sameRepo = scoped?.origin_repo &&
-      (scoped.origin_repo === where.key || `github.com/${scoped.origin_repo}` === where.key);
+    // Only a github.com origin is recorded on a run. Without one, the run is this repository's when the repository's own record on this machine started it.
+    const startedHere = (): boolean => { try { return listRuns(recordDir(where.key)).some((x) => x.start.run_id === run!.run_id && x.start.source_id === run!.source_id); } catch { return false; } };
+    const sameRepo = !!scoped && (scoped.origin_repo ? scoped.origin_repo === where.key || `github.com/${scoped.origin_repo}` === where.key : startedHere());
     const pr = sameRepo ? scoped?.pr_url ?? null : null;
     const label = run?.verdict && sameRepo ? readResult({ verdict: run.verdict, tampered: run.tampered === 1, attested: run.attested === 1, sig_checked: run.sig_checked === 1 }).word : null;
     const work = run && sameRepo ? { source_id: run.source_id, run_id: run.run_id, pr_url: pr, label } : null;

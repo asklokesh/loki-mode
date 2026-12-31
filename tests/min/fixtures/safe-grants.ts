@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // 13.3.0 lane grants. Run with a throwaway HOME: HOME=$(mktemp -d) bun tests/min/fixtures/safe-grants.ts <repo root>
 // Prints "ok <what>" or "bad <what>: <why>"; exit 1 on any bad. The Hub table is made here with the SQL of drizzle 0030.
 import { Database } from "bun:sqlite";

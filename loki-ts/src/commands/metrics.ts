@@ -156,13 +156,15 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
       const r = await fetchImpl(`${base}/v1/montrics${o.csv ? ".csv" : ""}?${q}`, { headers: hubHeaders(env, url), signal: AbortSignal.timeout(15000) });
       if (!r.ok) { err(`loki metrics: the Hub answered ${r.status}${connectAgain(env, url, r.status)}`); return 1; }
       if (o.csv) { process.stdout.write(await r.text()); return 0; }
-      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string };
+      const page = (await r.json()) as { say: string; six: Figure[]; cost_per_delivered: string; cost_per_kept?: string; outside?: { decisions?: { wrong_approvals: { n: number; of: number }; wrong_holds: { n: number; of: number }; undecided: number } } };
       if (o.json) { out(JSON.stringify(page, null, 2)); return 0; }
       out(page.say);
       out("");
       lines(page.six).forEach(out);
       out(`Cost per delivered piece: ${page.cost_per_delivered}`);
       if (page.cost_per_kept) out(`Cost per such change: ${page.cost_per_kept}`); // an older Hub sends none
+      const d = page.outside?.decisions, share = (x: { n: number; of: number }): string => (x.of ? `${x.n} of ${x.of}` : "not known");
+      if (d) out(`Wrong approvals: ${share(d.wrong_approvals)} merged changes later taken back or repaired. Wrong holds: ${share(d.wrong_holds)} merged changes that stood as delivered. Outcome not decided: ${d.undecided}.`);
       out("");
       out(`The page, with every number's rows: ${base}/#montrics (times are UTC)`);
       return 0;

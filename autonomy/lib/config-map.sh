@@ -149,7 +149,7 @@ LOKI_CONFIG_COMMENTS=(
 # YAML/JSON are bound to LOKI_CONFIG_MAP (only mapped nested.path keys are read),
 # so a typo or unadvertised key in those formats is simply ignored. The .env
 # format reads keys directly, so without a membership check ANY LOKI_* key would
-# be accepted -- a typo (LOKI_MAX_RETRIE) or unadvertised key would silently pass
+# be accepted -- a misspelled name or unadvertised key would silently pass
 # `config validate` and (for the loader) be exported. To bring .env to parity, an
 # .env LOKI_ key is accepted only if it is either:
 #   (a) a config-map env var ("${LOKI_CONFIG_MAP[@]##*:}"), OR
@@ -808,7 +808,7 @@ loki_config_generate_example() {
     done
 }
 
-# Emit a machine-readable key -> LOKI_ENV_VAR table.
+# Emit a machine-readable key -> env var table.
 loki_config_generate_schema() {
     printf '# key\tenv_var\n'
     local mapping

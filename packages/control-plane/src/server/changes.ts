@@ -18,7 +18,7 @@ import type { Db } from "../db/migrate.ts";
 import { changes, events, runners, runs } from "../db/schema.ts";
 import type { RunnerKey } from "./routes/runners.ts";
 import { endSealSeq, pubkeysFromEnv, readResult, SEAL_TYPES, type KeyResolver, type Lowered } from "./integrity.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { ownerOrg, tenantOf } from "../db/tenancy.ts";
 import { PERFORMED_SOURCE, signatureHolds, signedBodyHash } from "../../../../loki-ts/src/integrations/delivery.ts";
 
 export const CHANGE_TYPES: readonly string[] = Object.keys(CHANGE_EVENT_REQUIRED);
@@ -126,9 +126,26 @@ export interface MemberAgg {
   input: number; output: number; cacheRead: number; cacheCreation: number; firstSeen: string | null; lastSeen: string | null;
   latest: RunRow | undefined; lastDone: RunRow | undefined; requestRef: string | null; prUrl: string | null;
 }
+/** The organisation a Change stays with: the one it has, else its first run's. Its row adds up that organisation's runs and events only, so a repository's
+ *  later holder never appears in an earlier one's figures. No organisation and the owner's tenant count as one. */
+function changeOrg(db: Db, changeId: string): { id: string | null; holds: (org: string | null) => boolean; runs: ReturnType<typeof and> } {
+  const row = db.select({ o: changes.orgId }).from(changes).where(eq(changes.changeId, changeId)).get();
+  const first = () => db.select({ o: runs.orgId }).from(runs).where(eq(runs.changeId, changeId)).orderBy(asc(sql`coalesce(${runs.startedAt}, '')`), asc(runs.runId)).limit(1).get();
+  // a store whose tenancy tables are missing has no owner to tell apart; the fold must still be written
+  let owner: string | null = null;
+  // asked only when something here is stamped: on PostgreSQL a query on a missing table aborts the ingest transaction, caught or not
+  const stamped = !!row?.o || !!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.changeId, changeId), isNotNull(runs.orgId))).limit(1).get();
+  try { owner = stamped ? ownerOrg(db) : null; } catch { /* as tenantOf */ }
+  const other = (org: string | null | undefined): string | null => (org && org !== owner ? org : null);
+  // an owner's row stays the owner's while it has a run there, however early another holder's run started
+  const ownRun = (): boolean => !!db.select({ r: runs.runId }).from(runs).where(and(eq(runs.changeId, changeId), sql`coalesce(${runs.orgId}, '') in ('', ${owner ?? ""})`)).limit(1).get();
+  const id = other(row?.o) ?? (row && ownRun() ? row.o : (first() ?? row)?.o ?? null), mine = other(id);
+  const holds = (org: string | null): boolean => (mine ? org === mine : !org || org === owner);
+  return { id, holds, runs: and(eq(runs.changeId, changeId), mine ? eq(runs.orgId, mine) : sql`coalesce(${runs.orgId}, '') in ('', ${owner ?? ""})`) };
+}
 /** The run a Change takes its word from: the last one that finished. */
 function lastDoneOf(db: Db, changeId: string): RunRow | undefined {
-  return db.select().from(runs).where(and(eq(runs.changeId, changeId), isNotNull(runs.endedAt))).orderBy(desc(runs.endedAt), desc(runs.runId)).limit(1).get();
+  return db.select().from(runs).where(and(changeOrg(db, changeId).runs, isNotNull(runs.endedAt))).orderBy(desc(runs.endedAt), desc(runs.runId)).limit(1).get();
 }
 const readRow = (r: RunRow) => readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread });
 /** Why a Change reads lower than it was sealed: the last finished run's own. The changes table holds no column for it. */
@@ -138,7 +155,7 @@ export function changeLowered(db: Db, changeId: string): Lowered | null {
 }
 
 function memberAgg(db: Db, changeId: string): MemberAgg {
-  const m = eq(runs.changeId, changeId);
+  const m = changeOrg(db, changeId).runs;
   const a = db.select({
     n: sql<number>`count(*)`, running: sql<number>`coalesce(sum(case when ${runs.endedAt} is null then 1 else 0 end), 0)`, tampered: sql<number>`coalesce(max(${runs.tampered}), 0)`,
     nullCost: sql<number>`coalesce(sum(case when ${runs.costUsd} is null then 1 else 0 end), 0)`, cost: sql<number>`coalesce(sum(${runs.costUsd}), 0)`,
@@ -193,7 +210,10 @@ export function changeFacts(db: Db, changeId: string): ChangeFact[] {
   const runMap = new Map(db.select().from(runs).where(sql`(${runs.sourceId}, ${runs.runId}) in ${holders}`).all().map((r) => [key(r.sourceId, r.runId), r]));
   const seals = db.select(evCols).from(events).where(and(inArray(events.type, SEAL_TYPES), sql`(${events.sourceId}, ${events.runId}) in ${holders}`)).all();
   const rekeyed = (id: string): string => db.select({ c: runs.changeId }).from(runs).where(and(eq(runs.runId, id), sql`${runs.changeId} != ${runs.runId}`)).limit(1).get()?.c ?? id;
-  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), hubKeys(db), rekeyed).filter((f) => f.change_id === changeId);
+  // Another organisation's events are not this Change's: by the run that holds one, and for a change stream by the run it names.
+  const org = changeOrg(db, changeId);
+  const foreign = (source: string, run: unknown): boolean => typeof run === "string" && db.select({ o: runs.orgId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).all().some((r) => !org.holds(r.o));
+  return factsOf(evs, (s, r) => runMap.get(key(s, r)), endSeals(seals), sealingRunBinds(db, evs), hubKeys(db), rekeyed).filter((f) => f.change_id === changeId && !foreign(f.source_id, f.run_id) && !foreign(f.source_id, (f.data as Obj).run_id));
 }
 
 /** M3: a stream deploy counts on a Change only through the run that sealed its commit. The runs projection holds no head sha, so the server cannot
@@ -229,7 +249,8 @@ export function rebuildChange(db: Db, changeId: string, mode?: "new-owner"): voi
     return;
   }
   if (!folded) { db.delete(changes).where(eq(changes.changeId, changeId)).run(); return; }
-  const row = { ...folded, orgId: tenantOf(db, folded.repo) };
+  const org = changeOrg(db, changeId);
+  const row = { ...folded, orgId: (members.n ? org.id : null) ?? tenantOf(db, folded.repo) };
   db.insert(changes).values(row).onConflictDoUpdate({ target: changes.changeId, set: row }).run();
 }
 

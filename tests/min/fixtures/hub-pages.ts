@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The Hub's newer pages (#925 to #1024) and its text fields (#814), as data for the browser legs of control-ui.ts: one fixed answer for each route, the
 // pages to look at, and what a person types into each field with what must be sent. New file: control-ui.ts runs the browser and holds the older pages'
 // answers inside its own block; nothing could be read from there. No test here, and no number that a real Hub showed.

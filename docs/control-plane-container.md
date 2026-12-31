@@ -114,6 +114,17 @@ together with workers from the full `loki-mode` image.
 See `deploy/ecs/README.md` and `deploy/ecs/control-plane-task.json` (Fargate,
 EFS volume, the token from Secrets Manager).
 
+## Copies, restores and upgrades
+
+- Copy the Hub before an upgrade: `loki control backup <file>`. For a Hub on a database server, take the copy with that server's own dump tool. A Hub of this
+  version or later refuses to start on a store whose layout a later version has migrated. Earlier versions do not check, so to go back, restore the copy; do not start an older version on the upgraded store.
+- `loki control restore <file>` puts a copy back with the Hub stopped. For a Hub on a database server, load the dump with that server's own tool, then run
+  `loki control restore --loaded` with every Hub stopped, before any of them starts. It ends the loaded sign-ins and tokens and holds the queue until a person
+  lifts the stop.
+- An organisation copy (`loki control backup <file> --org <id>`) carries its directory, run history, spend caps, team pools, budget amounts set aside, model
+  endpoints, stops, retention and the notes and answers given to runs. It carries no sessions, tokens, queue work or approvals. An older archive still
+  restores and prints what it does not carry.
+
 ## Point a CLI, a queue worker and CI at the Hub
 
 Everything that talks to the Hub reads two variables: `LOKI_CONTROL_URL` (the

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Group verification and private linked merge fixture extracted from verify-pr.sh for isolated post-suite use.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -703,26 +704,61 @@ const api = path => path.includes("/git/ref/") ? { sha: path.endsWith("/heads/ma
   : path.includes("/git/commits/") ? path.endsWith(first) ? [base, a] : [first, b]
   : path.includes(a) ? [{number: 1, state: "open", head: a, base: "main"}] : [{number: 2, state: "open", head: b, base: "main"}];
 const seen = [];
-async function run(head_sha, conflict = false, replay = false, host = "github.com") {
+let cause = "the check fails on the combined tree", whenJudging = (_number: number): void => {};
+async function run(head_sha, conflict = false, replay = false, host = "github.com", queued = base, forge = api) {
   env.GITHUB_SHA = head_sha;
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ action: "checks_requested", repository: { full_name: repo, default_branch: "main" },
-    merge_group: { head_sha, head_ref, base_sha: base, base_ref: "refs/heads/main" } }));
-  return vp.verifyGroup(host, deps, api, async (pr, d) => {
+    merge_group: { head_sha, head_ref, base_sha: queued, base_ref: "refs/heads/main" } }));
+  return vp.verifyGroup(host, deps, forge, async (pr, d) => {
     const meta = d.prMeta(pr), head = replay ? combined : meta.headSha;
-    assert.equal(meta.change.firstCommitAt, "2026-01-01T00:00:00.000Z");
-    assert.deepEqual(meta.change.logins, ["1", "2"]);
+    const alone = meta.baseSha === first; // the entry ahead has merged, so only #2 is left
+    assert.equal(meta.change.firstCommitAt, `2026-01-0${alone ? 2 : 1}T00:00:00.000Z`);
+    assert.deepEqual(meta.change.logins, alone ? ["2"] : ["1", "2"]);
     seen.push([pr.number, meta.headSha, meta.baseSha, meta.files]);
-    const failed = conflict && head === combined && pr.number === 2;
+    const failed = conflict && head === combined && pr.number === 2, at = meta.baseSha;
+    whenJudging(pr.number);
     const proof = { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed",
       after: failed ? "fail" : "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
-    return { pr, head, base, merge: { head, target: base, state: "same" }, blocked: false, source: "issue", proof,
-      verdict: failed ? "NOT PROVEN" : "VERIFIED" };
+    return { pr, head, base: at, merge: { head, target: at, state: "same" }, blocked: false, source: "issue", proof,
+      reasons: failed ? [cause] : [], verdict: failed ? "NOT PROVEN" : "VERIFIED" };
   });
 }
 assert.equal(await run(combined, true), 1);
 assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, base, undefined]]);
 assert.equal(await run(combined), 0);
 assert.equal(await run(rebuilt, false, true), 1);
+assert.equal(await run(rebuilt), 0);
+// An entry built on the group head ahead of it: both are members, judged from the branch tip.
+seen.length = 0;
+assert.equal(await run(combined, false, false, "github.com", first), 0);
+assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, base, undefined]]);
+const said: string[] = [], report = deps.err;
+deps.err = text => { said.push(String(text)); };
+assert.equal(await run(combined, true, false, "github.com", first), 1);
+assert.match(said.join(""), /#2 lacks independent proof on the combined revision: the check fails on the combined tree\n/);
+assert.doesNotMatch(said.join(""), /one at a time/);
+said.length = 0;
+cause = "no independent check: no check from outside the session that wrote the change enters one";
+assert.equal(await run(combined, true, false, "github.com", first), 1);
+deps.err = report;
+assert.match(said.join(""), /enters one\. This group holds 2 pull requests.*one at a time/);
+// The entry ahead merges while the group is checked: judged again from the new tip, without it.
+{
+  let tip = base;
+  const { prMeta, pinnedCurrent } = deps;
+  deps.prMeta = ref => ({ ...prMeta(ref), baseSha: tip, targetSha: tip });
+  deps.pinnedCurrent = ref => ({ ...pinnedCurrent(ref), target: tip, ...(ref.number === 1 && tip === first ? { state: "closed", merged: true } : {}) });
+  const moving = path => path.endsWith("/heads/main") ? { sha: tip } : api(path);
+  whenJudging = number => { if (number === 1) tip = first; };
+  seen.length = 0;
+  assert.equal(await run(combined, false, false, "github.com", first, moving), 0);
+  assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, first, undefined]]);
+  whenJudging = () => {};
+  deps.prMeta = prMeta;
+  deps.pinnedCurrent = pinnedCurrent;
+}
+// A base that is not between the group and the branch tip is refused.
+assert.equal(await run(combined, false, false, "github.com", a), 1);
 assert.equal(await run(rebuilt), 0);
 const validEvent = readFileSync(env.GITHUB_EVENT_PATH, "utf8");
 writeFileSync(env.GITHUB_EVENT_PATH, validEvent.replace('"action":', '"action":"other","action":'));

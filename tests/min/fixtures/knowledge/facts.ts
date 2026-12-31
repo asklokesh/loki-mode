@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for committed repository knowledge (loki-ts/src/e10ext/knowledge_facts.ts, ADR-0007 sections 3 to 5), run by tests/min/learn-from-runs.sh.
 // New file: no driver exercises the knowledge store (probe.ts drives the context pack). Prints "PASS <leg>" or "FAIL <leg>: <why>". No model, no network;
 // every repository is under the temp dir given, and HOME must be a throwaway directory beside it (tests/min/lib.sh sets one). Usage: bun facts.ts <temp dir>

@@ -654,7 +654,7 @@ helper 1 ('CONCERNS', 'pass')
 correct 0 ('VERIFIED', 'pass')" ] && ok "VC5f an edited test dependency cannot supply independent proof" || bad "VC5f launcher and expectation: $vc_oracle"
 # The regular Cargo suite passes on both changes in this check. Only an unchanged assertion
 # that was red before the fix can support it. Cargo needs neither packages nor a network.
-if command -v cargo >/dev/null && command -v rustc >/dev/null; then
+if vc_nocargo="$({ cargo --version && rustc --version; } 2>&1 >/dev/null)"; then
     vc_cargo="$(
         set -e
         VC="$T/vcargo"; mkdir -p "$VC"/{src,tests}; cd "$VC"
@@ -724,7 +724,7 @@ CONCERNS
 ('CONCERNS', 'pass')
 ('VERIFIED', 'tests/order.rs > order')
 ('CONCERNS', True)" ] && ok "VC5e unchanged Rust assertions distinguish fixes, changed inputs and one-sided limit checks" || bad "VC5e Cargo proof: $vc_cargo"
-else echo "  SKIP: VC5e needs cargo and rustc"; fi
+else echo "  SKIP: VC5e needs a cargo and rustc that start: $(head -1 <<< "$vc_nocargo")"; fi
 # An unchanged test file is not a case identity. The easy case executes the same
 # function and passes on both versions. Only the failing cart can show its repair.
 if command -v node >/dev/null; then
@@ -1855,6 +1855,8 @@ assert all(c["source"]=="go.mod" for c in r["checks"])
 ' <<<"$ob_json" && ok "onboard skips malformed manifests, links and pipes" || bad "onboard skipped files"
 ob_empty="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)" && [[ "$ob_empty" == *"No root test command"* && "$ob_empty" == *"loki tour"* ]] \
     && ok "empty folder has an offline next step" || bad "empty folder onboarding"
+ob_first="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)"; [[ "$ob_first" == *'first change: loki "<what to change>"'* ]] \
+    && ok "onboard names the way to a first change" || bad "onboard first change: $ob_first"
 ob_h="$(ob --help)" && [[ "$ob_h" == *"loki onboard org"* && "$ob_h" == *"loki onboard pr"* ]] \
     && ok "onboard help keeps host actions separate" || bad "onboard help"
 ob --run >"$T/onboard-refusal"; ob_rc=$?

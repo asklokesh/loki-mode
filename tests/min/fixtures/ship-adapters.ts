@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs for the deploy and database adapters (loki-ts/src/ship/adapters), run by tests/min/delivery.sh. Hermetic: a throwaway HOME, the rehearsal pair as the
 // stand-in with its faults, a stand-in kubectl script on PATH, and a private PostgreSQL cluster for the real adapter. Prints "PASS <leg>", "SKIP <leg>: <why>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship-adapters.ts <repo root> <tmp dir>
@@ -494,7 +495,7 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   Reflect.deleteProperty(empty.spec.template.metadata, "annotations");
   save(empty);
   const first = await provider.deploy({ ...req, target: each });
-  yes(first.ok && first.note.includes("shop-staging") && current().spec.template.metadata.annotations[marker] === req.id, "{environment} is filled in and annotations can be created");
+  yes(first.ok && first.note.includes("which bytes the pods run is not confirmed") && first.note.includes("shop-staging") && current().spec.template.metadata.annotations[marker] === req.id, "{environment} is filled in and annotations can be created");
   const absent = await adapters.DEPLOY_ADAPTERS.kubernetes.plan(request(fresh(), { target: k, env: { ...process.env, PATH: join(T, "no-programs") } }));
   yes(!absent.ok && /kubectl/.test(absent.note), `a plan with no kubectl on this machine is not a plan: ${JSON.stringify(absent)}`);
   // the policy refuses a target whose environments would all roll the same deployment, and one whose builds share an image

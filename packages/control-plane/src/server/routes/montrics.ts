@@ -187,7 +187,19 @@ function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; r
     if (r.outside === "wrong") { have.n++; have.runs.push(refs.get(r.run)!); }
   }
   const newest = (x: { version: string | null }, y: { version: string | null }): number => (y.version ?? "").localeCompare(x.version ?? "", "en", { numeric: true });
-  return { holds: [...holds.values()].sort((x, y) => newest(x, y) || y.against - x.against || x.kind.localeCompare(y.kind)), verified_taken_back: [...back.values()].sort(newest), definitions: OUTSIDE_DEFINITIONS };
+  // Each error over its own decided set. Work the outside record says nothing about is counted, never dropped.
+  const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
+  const wrong = rows.filter((r) => r.outside === "wrong"), right = rows.filter((r) => r.outside === "right");
+  const decided = new Set(rows.map((r) => r.run));
+  const undecided = a.f.pieces.filter((x) => (!s.org || x.org === s.org) && (!s.repo || x.repo === s.repo) && (!s.team || x.teams.includes(s.team)) && (!s.goal || x.goal_id === s.goal) &&
+    x.tries.some((t) => t.ended_at !== null && t.ended_at >= p.from && t.ended_at < p.to && (!s.model || t.model === s.model) && (!s.person || t.person === s.person)) &&
+    !x.tries.some((t) => decided.has(`${t.source_id}/${t.run_id}`))).length;
+  const decisions = {
+    wrong_approvals: { n: wrong.filter((r) => approved(r.label)).length, of: wrong.length },
+    wrong_holds: { n: right.filter((r) => !approved(r.label)).length, of: right.length },
+    undecided,
+  };
+  return { holds: [...holds.values()].sort((x, y) => newest(x, y) || y.against - x.against || x.kind.localeCompare(y.kind)), verified_taken_back: [...back.values()].sort(newest), decisions, definitions: OUTSIDE_DEFINITIONS };
 }
 
 /** Two Loki versions over the same work: the pieces both finished, and of those the ones whose label differs. Asked for by name, else the two newest here. */

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the check that names drift (loki-ts/src/drift/check.ts): a runs row whose cost was changed is named and mended, a Hub that holds lines 4 to 8
 // of 8 is named with "send the missing lines" and not called edited, a clean store says "Everything agrees", a run that lives on another machine is
 // "not compared". Prints "PASS <leg>" or "FAIL <leg>: <why>". Hermetic: in-process SQLite files and scratch folders under the temp directory in argv[3], no

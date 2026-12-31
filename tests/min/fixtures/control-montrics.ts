@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Montrics through the real Hub app: 25 runs made by hand in three organisations, then the page, its rows, its split and its settings asked as each person would ask.
 // What each leg holds to (a leg turns red only on its own plant):
 //   M1 every figure the page shows has n equal to the total of the rows its address lists, for the owner and for each of the three organisations
@@ -904,6 +905,19 @@ for (const [who, token] of askers) {
   say("a conflicting invoice contributes no trusted dollars and preserves the earlier attempt",
     collision === 409 && disputed.accepted === 1 && disputed.tries === 2 && disputed.known_usd === 0.5 &&
     disputed.missing === 1 && disputed.per_accepted_usd === null, [collision, disputed]);
+  {
+    // The disputed record is the earlier failed try: its money is unknown, so the Change has no full cost.
+    const { a: h, tokens: t } = hub();
+    const failed = eventsOf("first", "red/api", "failed", 10, issue);
+    await ingest(h, "src-cost", "first", failed);
+    const merged = eventsOf("later", "red/api", "merged_new", 3, issue);
+    await ingest(h, "src-cost", "later", merged);
+    h.db.insert(schema.prOutcomes).values({ prUrl: merged.find((e) => e.type === "pr.opened")!.data.url as string, repo: "red/api", state: "merged", mergedAt: at(2), checkedAt: at(1) }).run();
+    const clash = await ingest(h, "src-cost", "first", [{ ...failed[1]!, data: { title: "other", task: "other" } }]);
+    const after = (await call(h, "GET", path, t.ann!)).body;
+    say("9.5 a disputed earlier attempt stays in its Change and leaves no full cost",
+      clash === 409 && after.accepted === 1 && after.tries === 2 && after.missing === 1 && after.total_usd === null && after.per_accepted_usd === null, [clash, after]);
+  }
   const other = await read(tokens.cat!);
   say("9.5 costs stay inside the caller's organisation", other.accepted === 0 && other.known_usd === 0, other);
   const invalid = await call(a, "GET", "/v1/montrics/accepted-cost", tokens.ann!);
@@ -919,7 +933,8 @@ for (const [who, token] of askers) {
     const own = eventsOf(run, "red/api", "running", days, { issue_ref });
     own.push(
       ev(run, 2, at(days, 2), "cost", { session_id: "build", invoice_id: "exact-provider-charge", usd: 2 }, "implement"),
-      ev(run, 3, at(days, 3), "run.completed", { verdict: merge ? "VERIFIED" : "FAILED", cost_usd: 2, ...(merge ? { pr_url: pr } : {}) }),
+      ...(merge ? [ev(run, 3, at(days, 3), "receipt.sealed", { verdict: "VERIFIED", signed: false, receipt_sha256: "c".repeat(64), path: null, not_proven: [] }, "seal")] : []),
+      ev(run, merge ? 4 : 3, at(days, 4), "run.completed", { verdict: merge ? "VERIFIED" : "FAILED", cost_usd: 2, ...(merge ? { pr_url: pr } : {}) }),
     );
     await ingest(a, "src-cost", run, own);
   }

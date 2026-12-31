@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Connect many (F1) on stand-ins only: a company of 40 repositories as bare repositories and one JSON file (git_plain.ts standInCompany), a folder of checkouts, a
 // file of addresses, a stub git on PATH for the sign-in and no-space cases, and a throwaway HOME for every store. No network, no account, no real code host.
 // New file: no existing test owns the connect-many cases. Prints one "OK ..." or "NO ..." line per check. Run: HOME=<throwaway> bun connect-many.ts <work dir> [scenario]

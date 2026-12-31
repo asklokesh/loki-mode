@@ -221,7 +221,7 @@ class AutonomiClient {
         return named(await this._request('GET', `/v1/runs/${encodeURIComponent(String(runId))}`));
     }
     async cancelRun(_runId) {
-        return unavailable('cancelRun', 'run `loki stop` in the run\'s repository (or POST /v1/control/stop on a loopback Control Plane)');
+        return unavailable('cancelRun', 'POST /v1/control/stop with {"run_id":"<run ID>"} on a loopback Control Plane, or run `loki stop` in the repository');
     }
     async replayRun(_runId) {
         return unavailable('replayRun', 'start a new run with `loki start` (or POST /v1/start on a loopback Control Plane)');

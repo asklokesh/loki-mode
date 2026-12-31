@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the label version 2 rows of tests/min/false-verified.sh (#935 to #938): the blind test writer, the revert, two writers and the three runs through
 // the real modules, on small node repositories made here. The writer sessions are played by a function; no model, no network. New file: checker-rules.ts drives
 // version 1's rules, and a version 2 row must never be able to change one of them.

@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // The implement briefs this lane pins (tests/min/context-pack.sh THIN-BRIEF cell 3). The .txt files beside this one were written from the 11.185.0 tree
 // (origin/main 05ba77321) with `bun tests/min/fixtures/thin-wrap/gen-briefs.ts <out dir>`; the cell imports `briefs` and compares byte for byte. Every
 // LOKI_ variable is cleared first (written again for 13.76.0: the loki_measure lines of 13.71.0 and the .loki-knowledge line of 13.76.0), so the text does not depend on the caller's environment.

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs of the stored risk reading (server/risk_reading.ts, POST /v1/needs/wrong-call) and of opening an app (GET /v1/ship/plan, POST /v1/ship/to).
 // Hermetic: a throwaway HOME, a throwaway database and repository, a stand-in `loki` that prints a plan. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun look-and-app.ts <repo root> <tmp dir>

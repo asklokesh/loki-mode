@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // What Loki may do alone (13.22.0, loki-ts/src/ship/merge_policy.ts). New file: the night rows run one fixture per lane. Hermetic: a throwaway HOME, throwaway
 // repositories, no network. Usage: HOME=<tmp>/home bun --no-env-file learning-earn.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";

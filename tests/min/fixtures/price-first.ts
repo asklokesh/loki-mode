@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The price first, on stored records only (no model, no Hub process, no network). Run as: HOME=<throwaway> bun tests/min/fixtures/price-first.ts <repo root> <scratch dir>
 // What each leg holds to:
 //   PF1 five or more past quotes here, four of the last five real costs inside their quote: the number is shown

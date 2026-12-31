@@ -113,6 +113,8 @@ interface MigrationWriteGuard {
   /** Consumes a move approval only when the adapter reaches its live write. */
   authorize?: () => string | null;
   witness?: (index: number) => void;
+  /** Records that a live write is about to start, so a process that dies in it is not read as one that wrote nothing. */
+  intent?: (step: DataStep) => void;
 }
 
 async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], guard?: MigrationWriteGuard):
@@ -230,6 +232,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
   if (drain) {
     if ((refresh && await refresh()) || check()) return { ...step, blocked: true, note: refusal! };
     if (!proof.after || !proof.catalog?.after || !localRetirement(db, p, id, m)) return { ...step, note: DRAIN_HOLD };
+    guard?.intent?.(step);
     let applied: boolean;
     try {
       applied = await db.drain!.retire({ ...p, targetCurrent: () => p.targetCurrent?.() === true && !check(),
@@ -255,6 +258,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
       if (live && live.data_sha256 === snapshotState.data_sha256 && live.catalog_sha256 === snapshotState.catalog_sha256)
         proof.reversal_preimage = live;
     } : undefined;
+  guard?.intent?.(step);
   const failed = await runAll(db, p, id, forward(m), guard || witness ? { refresh, check, authorize, witness } : undefined);
   if (!failed && proof.reversal_preimage && db.reversalState?.(p, id)?.database_sha256 !== proof.reversal_preimage.database_sha256)
     delete proof.reversal_preimage;
@@ -306,7 +310,7 @@ export function readReversalPreimage(db: DatabaseProvider, p: DatabasePlace,
 }
 
 /** A snapshot fallback requires a current match against recorded facts. Concurrent writers must be paused separately. */
-export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep, check?: () => string | null): Promise<DataBack> {
+export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep, check?: () => string | null, intent?: () => void): Promise<DataBack> {
   if (!step.applied) return { ok: true, how: "none", note: NO_MIGRATION };
   const drain = step.proof.drain;
   if ((!!drain !== !!p.target.database?.drain) || (drain && (!db.drain || !p.targetCurrent?.())))
@@ -329,6 +333,7 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
         if (!guarded.targetCurrent!()) throw new DatabaseRunFailure("aborted", DRAIN_HOLD);
         entered = true;
       } };
+    intent?.();
     try {
       const ok = await db.drain!.reverse(guarded, step.database, step.migrations[0]!.down, drain, { data: after, catalog, legacyFence });
       if (ok && entered) return { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." };
@@ -339,15 +344,24 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     }
     return { ok: false, how: "none", write_unconfirmed: true, note: "The guarded reversal could not be confirmed. Do not retry the write." };
   }
-  const before = await db.facts(p, step.snapshot);
-  if (digest(before) !== step.proof.before || (db.catalog && await db.catalog(p, step.snapshot) !== step.proof.catalog?.before))
-    return { ok: false, how: "none", note: "The snapshot differs from the signed proof or lacks its catalog. No data reversal ran." };
-  if (db.catalog && await db.catalog(p, step.database) !== step.proof.catalog?.after)
-    return { ok: false, how: "none", note: "The database catalog differs from the signed proof. No data reversal ran." };
-  const had = await db.facts(p, step.database);
-  const untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
+  let before: DatabaseFacts, had: DatabaseFacts, untouched: boolean, copy: string;
+  // Nothing is written yet. A database that cannot be read, such as one a stopped restore left gone, is a hold a person can read.
+  try {
+    before = await db.facts(p, step.snapshot);
+    if (digest(before) !== step.proof.before || (db.catalog && await db.catalog(p, step.snapshot) !== step.proof.catalog?.before))
+      return { ok: false, how: "none", note: "The snapshot differs from the signed proof or lacks its catalog. No data reversal ran." };
+    if (db.catalog && await db.catalog(p, step.database) !== step.proof.catalog?.after)
+      return { ok: false, how: "none", note: "The database catalog differs from the signed proof. No data reversal ran." };
+    had = await db.facts(p, step.database);
+    untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
+    copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
+  } catch (error) {
+    return { ok: false, how: "none", note: why(error) };
+  }
   const catalogRestored = async (): Promise<boolean> => !db.catalog || step.proof.catalog?.before === await db.catalog(p, step.database);
-  const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
+  intent?.();
+  // From here a write may have landed. An error leaves its outcome unknown, so it is recorded and never thrown for a caller to try again.
+  try {
   const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations), check ? { check } : undefined) : null;
   // A refused reversal cannot grant permission to overwrite the database from the snapshot.
   if (failed?.aborted && check) return { ok: false, how: "none", note: failed.note,
@@ -372,10 +386,23 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     return { ok: false, how: "none", note: `${reason}. The snapshot or database changed during rollback. Review them before recovery.` };
   const refusal = check?.();
   if (refusal) return { ok: false, how: "none", note: refusal };
-  await db.restore(check ? { ...p, beforeForwardWrite() {
-    const why = check();
-    if (why) throw new DatabaseRunFailure("aborted", why);
-  } } : p, step.database, step.snapshot);
+  let lost = "";
+  try {
+    await db.restore(check ? { ...p, beforeForwardWrite() {
+      const why = check();
+      if (why) throw new DatabaseRunFailure("aborted", why);
+    } } : p, step.database, step.snapshot);
+  } catch (error) {
+    if (error instanceof DatabaseRunFailure && error.outcome === "aborted") return { ok: false, how: "none", note: `${reason}. ${why(error)}` };
+    lost = ` The restore did not confirm (${why(error)}).`;
+  }
+  // Reconcile by reading back, whether or not the restore answered.
   const same = digest(await db.facts(p, step.database)) === digest(before) && await catalogRestored();
+  if (!same && lost) return { ok: false, how: "none", write_unconfirmed: true,
+    note: `${reason}.${lost} Do not retry the write. Review the database and snapshot ${step.snapshot}.` };
   return { ok: same, how: "snapshot", note: same ? `${reason}. The snapshot was restored and matched the recorded checks` : `${reason}. Loki could not verify the database after attempting to restore the snapshot. Check it before resuming` };
+  } catch (error) {
+    return { ok: false, how: "none", write_unconfirmed: true,
+      note: `The reversal outcome is unconfirmed (${why(error)}). Do not retry the write. Review the database and snapshot ${step.snapshot}${copy}` };
+  }
 }

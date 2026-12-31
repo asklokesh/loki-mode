@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Recurring jobs (lines in the code): the trigger conformance list on both triggers with a local stand-in sender, the refusals of parseLine,
 // and the move of a schedules.json (a run entry, a status entry, a disabled entry). Everything is local; no network.
 // Usage: HOME=<throwaway> bun tests/min/fixtures/lines.ts <repo root> <work dir> [--write-results]

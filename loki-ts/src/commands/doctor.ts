@@ -2191,6 +2191,8 @@ async function runText(deps: DoctorDeps = {}, fixes?: FixResult): Promise<number
     bump(tally, "fail");
     tally.blockers.push(problem);
   }
+  const limits = (await import("../ship/adapters/index.ts")).providerLimits(process.cwd());
+  if (limits.length) process.stdout.write(`${CYAN}Deployment targets of this repository:${NC}\n${limits.map((l) => `  ${l}\n`).join("")}\n`);
   // Summary
   process.stdout.write(
     `${BOLD}Summary:${NC} ${GREEN}${tally.pass} passed${NC}, ${RED}${tally.fail} failed${NC}, ${YELLOW}${tally.warn} warnings${NC}\n\n`,

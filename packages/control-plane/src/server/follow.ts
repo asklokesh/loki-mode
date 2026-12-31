@@ -1,13 +1,13 @@
 // What became of the pull requests of every repository on this machine, read on a clock with no run and no command (13.22.0). New file: no Hub module reads
 // outcomes on a clock for the repositories of its own machine, and repos.ts holds the older ledger this is to replace. Reads the forge only, no model.
 // The reader is the record follower (loki-ts util/receipt_record.ts refreshOutcomes); the rows go where Montrics already reads them (routes/company.ts).
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { deliveryJournal, deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, stateSay, type DeliverStep, type DeliveryRecord } from "../../../../loki-ts/src/ship/deliver.ts";
-import { confirmedFailure, personArms, repairClues } from "../../../../loki-ts/src/ship/deliver_local.ts";
+import { confirmedFailure, pendingArms, personArms, repairClues } from "../../../../loki-ts/src/ship/deliver_local.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
 import { deliverState, lastSwitch, recoveryPause } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import type { WorkerReceipt } from "../../../../loki-ts/src/ship/environments.ts";
@@ -18,7 +18,7 @@ import { repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { safeGit } from "../../../../loki-ts/src/util/safe_git.ts";
 import type { Db } from "../db/migrate.ts";
 import { runs, scorecards } from "../db/schema.ts";
-import { startRight, tenantOf } from "../db/tenancy.ts";
+import { consentWithdrawn, startRight, tenantOf } from "../db/tenancy.ts";
 import { audit, recordAction } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
 import { tellDelivery } from "./notices.ts";
@@ -26,7 +26,7 @@ import { sourceId } from "../shipper/ship.ts";
 import { listedRepos, sentRun } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
 import { noteLive } from "./routes/numbers.ts";
-import { HERE_OWNER, heldHere, hereWork, startBrief, startsHere } from "./routes/start.ts";
+import { HERE_OWNER, heldHere, hereWork, startBrief, startsHere, workEndSay } from "./routes/start.ts";
 import { switchOn } from "./routes/switches.ts";
 import { commandFailed } from "./error_words.ts";
 import { runCollect } from "./spawn.ts";
@@ -44,7 +44,8 @@ const failedSaid = new WeakMap<Db, Set<string>>();
 /** A card with nothing of Loki's never takes the place of one with rows, which another machine may have sent. */
 function wouldEmpty(db: Db, p: CardParts): boolean {
   if (p.rows.length || p.unread || p.open) return false;
-  const have = db.select({ body: scorecards.body }).from(scorecards).where(eq(scorecards.repo, p.repo)).get();
+  // an organisation that held the repository before keeps its own card, which says nothing about this one's
+  const have = db.select({ body: scorecards.body }).from(scorecards).where(and(eq(scorecards.repo, p.repo), eq(scorecards.orgId, tenantOf(db, p.repo) ?? ""))).get();
   if (!have) return false;
   try { return ((JSON.parse(have.body) as CardParts).rows?.length ?? 0) > 0; } catch { return false; }
 }
@@ -164,6 +165,43 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
   return { ok: false, say: no.error, ...(no.command_said ? { command_said: no.command_said } : {}) };
 }
 
+/** A Merge press the code host still holds is that person's permission in use. Once it is taken from them Loki takes the merge back, on every pass
+ *  until its record shows the host let go. Judged from when the held arm was written, so a permission given back does not revive it. */
+async function withdrawPressed(db: Db, env: NodeJS.ProcessEnv, run: typeof runCollect, bin: string): Promise<void> {
+  const sqlite = db.$client;
+  const asked = sqlite.query("select distinct target, org_id org, detail from actions where kind = 'delivery.merge_asked' and org_id is not null").all() as { target: string; org: string; detail: string }[];
+  let folders: ListedDelivery[] | undefined;
+  for (const row of asked) {
+    try {
+      const d = JSON.parse(row.detail) as { person: string; by: string; head: string };
+      const [repo = "", change = ""] = row.target.split("#");
+      const may = startRight(db, row.org, d.person, [repo]) === "ok";
+      if (may && !consentWithdrawn(sqlite, row.org, d.person, 0)) continue;
+      folders ??= deliveryFolders(db, env);
+      const here = folders.filter(f => f.repo === repo).map(f => ({ ...f, record: shipRecordDir(f.dir, env) }));
+      // A journal that cannot be read whole neither shows an arm nor shows it gone.
+      if (!here.length || here.some(f => !deliveryJournal(f.record).complete)) continue;
+      const held = here.find(f => { const arm = pendingArms(f.record).get(change); return arm?.head === d.head && arm.by === d.by; });
+      const last = sqlite.query("select result from actions where kind = 'delivery.merge_withdrawn' and org_id = ? and target = ? order by id desc limit 1")
+        .get(row.org, row.target) as { result: string } | null;
+      const note = (result: "intent" | "ok", say: string): void => void recordAction(sqlite, { actor: BY, kind: "delivery.merge_withdrawn", target: row.target, result, org: row.org, detail: JSON.stringify({ say }) });
+      const gone = "The code host no longer holds this merge request.";
+      if (!held) {
+        if (last?.result === "intent") note("ok", gone); // the take-back was confirmed and this Hub stopped before it wrote so
+        continue;
+      }
+      if (may && !consentWithdrawn(sqlite, row.org, d.person, pendingArms(held.record).get(change)!.at)) continue;
+      if (repoId(held.dir).key !== held.key) continue;
+      if (last?.result !== "intent") note("intent", "The person who pressed Merge may no longer do so, so Loki is taking the request back.");
+      const got = cliAnswer(await run([bin, "deliver", "disarm", change, "--by", BY, "--json"], held.dir, 60_000));
+      if (deliveryJournal(held.record).complete && !pendingArms(held.record).has(change)) note("ok", got.say);
+      else process.stderr.write(`loki-control: the merge of ${row.target} is not taken back yet: ${got.command_said ?? got.say}\n`);
+    } catch (e) {
+      process.stderr.write(`loki-control: the merge of ${row.target} was not checked: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }
+}
+
 /** One audit row for each step a `loki deliver step --json` answer names, and the time a change went live for the numbers that wait for it, whether the pass or a person's yes took the step. Returns those steps. */
 export function auditSteps(db: Db, repo: string, org: string | null, got: Record<string, unknown>): (DeliverStep & { change: string })[] {
   const steps = (Array.isArray(got["steps"]) ? got["steps"] : []) as (DeliverStep & { change: string })[];
@@ -199,11 +237,38 @@ const repairPerson = (db: Db, org: string): string | null =>
 const notTrusted = (db: Db, org: string, run: string | null): boolean =>
   !!run && !!db.$client.query("select 1 x from run_trust where run_id = ? and state = 'not_trusted' and org_id = ?").get(run, org);
 
-/** Why no repair of this change may be started now, whoever asks, or null. The newest try counts: a start that failed may be pressed again. */
-export function repairHeld(db: Db, org: string, repo: string, change: string, run: string | null): string | null {
+/** Whether the work of a repair ended and its incident was reported again after that end. Unreadable or unended work is never read as over. */
+function cameBackAfter(db: Db, org: string, repo: string, change: string, item: string): boolean {
+  const sqlite = db.$client;
+  try {
+    const at = sqlite.query("select coalesce((select change_id from queue_items where id = ?), (select change_id from runs where started_by = ? order by started_at desc limit 1)) c").get(item, `queue:${item}`) as { c: string | null } | null;
+    const end = workEndSay(sqlite, org, at?.c ?? item);
+    if (!end?.over || !end.ended) return false;
+    const rows = sqlite.query("select id, cause from proposals where org_id = ? and kind = 'incident' and lower(repo) = lower(?)").all(org, repo) as { id: string; cause: string | null }[];
+    return rows.some((p) => {
+      const changes = (JSON.parse(p.cause ?? "null") as { changes?: { change: string }[] } | null)?.changes;
+      if (changes?.length !== 1 || changes[0]!.change !== change) return false;
+      const sent = sqlite.query("select at, last_at from signals where proposal_id = ? and org_id = ? and coalesce(state, 'firing') != 'resolved'").all(p.id, org) as { at: string; last_at: string | null }[];
+      return sent.some((x) => Date.parse(x.last_at && x.last_at > x.at ? x.last_at : x.at) > Date.parse(end.ended!));
+    });
+  } catch {
+    return false;
+  }
+}
+
+/** Why no repair of this change may be started now, or null. The newest try counts: a start that failed may be pressed again, and a person may press again
+ *  once the repair ended and the incident came back. Loki by itself (byPerson false) tries once: a repair that ran is never followed by another of its own. */
+export function repairHeld(db: Db, org: string, repo: string, change: string, run: string | null, byPerson = true): string | null {
   const sqlite = db.$client, target = `${repo}#${change}`;
   if (stoppedFor(sqlite, { org, run: run ?? undefined })) return REPAIR_STOPPED;
   const last = sqlite.query("select result from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? and result in ('intent', 'ok', 'failed') order by id desc limit 1").get(target, org) as { result: string } | null;
+  if (!byPerson && sqlite.query("select 1 x from actions a join runs r on r.started_by = 'queue:' || json_extract(case when json_valid(a.detail) then a.detail end, '$.item') where a.kind = 'delivery.repair' and lower(a.target) = lower(?) and a.org_id = ? and a.result = 'ok' limit 1").get(target, org)) return REPAIR_ALREADY;
+  if (last?.result === "ok" && byPerson) {
+    const row = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? and result = 'ok' order by id desc limit 1").get(target, org) as { detail: string | null } | null;
+    let item: unknown = null;
+    try { item = (JSON.parse(row?.detail ?? "null") as { item?: unknown } | null)?.item; } catch { /* no item: held */ }
+    if (typeof item === "string" && cameBackAfter(db, org, repo, change, item)) return null;
+  }
   if (last && last.result !== "failed") return REPAIR_ALREADY;
   // after a failed try, an item cancelled before it started holds nothing
   return sqlite.query(`select 1 x from queue_items where lower(json_extract(case when json_valid(request) then request end, '$.via')) = lower(?)${last ? " and state != 'cancelled'" : ""}`).get(`repair:${target}`) ? REPAIR_ALREADY : null;
@@ -278,7 +343,7 @@ export function startRepair(db: Db, a: { dir: string; org: string; repo: string;
   };
   const brief = repairBrief(repo, change, rec.title, a.say ?? stateSay(rec), !!a.live, a.extra ?? incidentExtra(db, org, repo, change), { dir: a.dir, env: a.env, rec });
   const reserve = (): string | null => {
-    const no = repairHeld(db, org, repo, change, rec.run_id);
+    const no = repairHeld(db, org, repo, change, rec.run_id, !!a.by);
     if (no === null) row("intent", REPAIR_BEGUN);
     return no;
   };
@@ -307,6 +372,10 @@ function repairWasOn(db: Db, org: string, at: string | undefined): boolean {
   return !!row && !!at && Date.parse(row.at) <= Date.parse(at);
 }
 
+const REPAIR_WITHDRAWN = "Permission to start this repair was withdrawn since it was asked for.";
+/** What a lease says when the permission behind a repair was withdrawn, by what allows it again. */
+export const REPAIR_ASK_AGAIN = { switch: `${REPAIR_WITHDRAWN} Turn automatic repair on again to allow it.`, repair: `${REPAIR_WITHDRAWN} Ask for the repair again.` } as const;
+
 /** A repair can spend hours in the queue. Recheck its authority on every lease, including retries.
  * An unsettled delivery waits for the next poll. A revoked permission requires attention. */
 export function repairLeaseReview(db: Db, env = process.env) {
@@ -317,8 +386,8 @@ export function repairLeaseReview(db: Db, env = process.env) {
     const org = item.org_id ?? "", repo = item.repo;
     if (!repo || !target.toLowerCase().startsWith(repo + "#") || (tenantOf(db, repo) ?? "") !== org)
       return "The repair no longer belongs to this repository and organisation.";
-    const claim = sql.query("select actor, detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? and result = 'ok' order by id desc limit 1")
-      .get(target, org) as { actor: string; detail: string } | null;
+    const claim = sql.query("select id, actor, detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? and result = 'ok' order by id desc limit 1")
+      .get(target, org) as { id: number; actor: string; detail: string } | null;
     const d = claim && JSON.parse(claim.detail);
     if (!claim || d?.item !== item.id || typeof d.automatic !== "boolean") return "The repair request could not be confirmed.";
     if (d.automatic) {
@@ -328,6 +397,10 @@ export function repairLeaseReview(db: Db, env = process.env) {
     } else if (by !== claim.actor || startRight(db, org, claim.actor, [repo]) !== "ok") {
       return "The person who requested the repair may no longer start it.";
     }
+    // An automatic repair rests on the switch its person turned on, a manual one on their own request. No organisation has no membership to lose.
+    const asked = d.automatic ? (sql.query("select at from org_switches where org_id = ? and name = 'repair'").get(org) as { at: string } | null)?.at : claim.id;
+    if (org && (asked === undefined || consentWithdrawn(sql, org, String(by), asked)))
+      return d.automatic ? REPAIR_ASK_AGAIN.switch : REPAIR_ASK_AGAIN.repair;
     if (stoppedFor(sql, { org, run: d.run ?? undefined }) || notTrusted(db, org, d.run))
       return "The original run was stopped or marked untrusted.";
     folders ??= new Map(deliveryFolders(db, env).map(r => [r.repo, r]));
@@ -572,6 +645,7 @@ export function workerReceipts(db: Db, r: Pick<Delivering, "repo" | "dir" | "key
 async function stepRepos(db: Db, o: PassOptions, notices: Promise<void>[]): Promise<{ repos: number; steps: number }> {
   const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
   const env = o.env ?? process.env;
+  await withdrawPressed(db, env, run, o.bin ?? "loki");
   resumePauses(db, env, o.queue, notices);
   for (const r of reposToStep(db, env)) {
     // Another repository's command can outlive a stop or a lift. Check again at dispatch.

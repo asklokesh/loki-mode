@@ -630,6 +630,13 @@ export function mount(ctx: RouteCtx): void {
     return (elsewhere ? null : have) ?? byId(wordsId(org, s, repo), org);
   };
 
+  /** The open proposal, not yet an incident, that holds the same words about another repository, when no deployment tells the two apart. */
+  const saidElsewhere = (org: string, key: string): PRow | null => sqlite.query(`select p.* from signals s join proposals p on p.id = s.proposal_id and p.org_id = s.org_id
+    where s.org_id = ? and p.state = 'proposed' and coalesce(p.kind, '') != 'incident'
+    and case when json_valid(s.key) then json_extract(s.key, '$[4]') end = json_extract(?, '$[4]')
+    and case when json_valid(s.key) then coalesce(json_extract(s.key, '$[1]'), json_extract(s.key, '$[2]')) end is null
+    order by s.at desc limit 1`).get(org, key) as PRow | null;
+
   /** The cause of each new incident signal whose repository has a folder here, once for each problem. Git runs, so this is read before the write lock. */
   const causesOf = (org: string, read: readonly Signal[], place: ReadonlyMap<Signal, string | null>): Map<Signal, Cause> => {
     const out = new Map<Signal, Cause>(), seen = new Map<string, Cause>(), asked = new Set<string>();
@@ -704,6 +711,9 @@ export function mount(ctx: RouteCtx): void {
           if (!have && cause?.deploy_id && cause.target && cause.environment && repo) {
             pid = hashed(org, "incident", repo.toLowerCase(), cause.environment, cause.target, cause.deploy_id);
             have = byId(pid, org);
+          } else if (!have && repo && isIncident(s) && !s.deployment) {
+            have = saidElsewhere(org, key);
+            if (have) pid = have.id;
           }
           if (!have) {
             sqlite.query("insert into proposals (id, org_id, repo, title, why, state, decided_by, decided_at, item_id, at, updated_at, kind, cause) values (?, ?, ?, ?, '', 'proposed', null, null, null, ?, ?, ?, ?)")

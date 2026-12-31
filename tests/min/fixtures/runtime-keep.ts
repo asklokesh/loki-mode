@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Fixture for the 13.4.0 keep lane: full flush, torn-tail repair, parent watch and Slack dedup confirm. Usage: bun runtime-keep.ts <repo root>
 // New file: no fixture owns these. Uses its own HOME and temp folder; no network, no model.
 import { appendFileSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";

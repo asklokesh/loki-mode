@@ -262,7 +262,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
       )}
       {r.error && r.items.length ? <Note tone="bad">{r.error}</Note> : null}
       {r.next ? <div className="lk-acts"><Button busy={r.busy} onClick={r.more}>{r.busy ? "Reading" : "Show more repositories"}</Button></div> : null}
-      {openItem ? <SidePanel title={openItem.repo} onClose={() => setOpen(null)}><Evidence id={id} v={v} item={openItem} done={done} /></SidePanel> : null}
+      {openItem ? <SidePanel title={openItem.repo} onClose={() => setOpen(null)}><Evidence key={openItem.repo} id={id} v={v} item={openItem} done={done} /></SidePanel> : null}
     </Sect>
   );
 }

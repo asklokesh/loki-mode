@@ -6,6 +6,7 @@ import { sevMark } from "./Holes";
 import { LookFirst } from "./Proposals";
 import { Empty, ErrorNote, Loading, Note, Tag, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
+import { actionFailure } from "../lib/data";
 
 type Sev = Parameters<typeof sevMark>[0];
 
@@ -24,7 +25,7 @@ function CurrentFindingsImported({ repo }: { repo?: string }) {
     pending.current = true;
     setBusy(true); setSaid(null);
     start().then((r) => { setSaid({ t: r.say, bad: false }); setIds(new Set()); setQuote(null); load(); })
-      .catch((e: unknown) => { setQuote(null); setSaid({ t: (e as Error).message, bad: true }); load(); })
+      .catch((e: unknown) => { setQuote(null); setSaid({ t: actionFailure(e), bad: true }); load(); })
       .finally(() => { pending.current = false; setBusy(false); });
   };
 

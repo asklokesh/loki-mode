@@ -20,6 +20,9 @@ import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { canWrite, openPrItems, openReviewComments, seenOnThisMachine } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { defaultGh, type GhRunner } from "../repos.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { paymentIncidents } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
+import { folderOf } from "../lines_keeper.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
@@ -135,7 +138,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host";
+  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
   label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -196,6 +199,13 @@ export function hostAsk(db: RouteCtx["db"], lines: ResultLines | null, org: stri
 }
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const runPath = (r: { source_id: string; run_id: string }): string => `/v1/runs/${encodeURIComponent(r.source_id)}/${encodeURIComponent(r.run_id)}`;
+/** Why this viewer cannot ask again for work whose permission was withdrawn, or null when they can. */
+const askInstead = (kind: "work" | "repair" | "switch"): string | null => {
+  const a = currentActor();
+  if (!a || a.kind === "owner") return null;
+  if (kind === "switch") return a.kind !== "service" && a.scopes.includes("org:admin") ? null : "An admin of the organisation turns automatic repair on again.";
+  return a.kind !== "service" && a.scopes.includes("work:start") ? null : "A person who may start work can ask for this again.";
+};
 /** The buttons for one need, by the case it is in. instead is set on every button this viewer cannot press: stop, retry and resume are the owner's on this machine (canAct),
  *  while any person who may write runs marks one as not trusted (canDistrust, routes/trust.ts). */
 export function actionsOf(a: { run: { source_id: string; run_id: string } | null; on: string | null; lines: ResultLines | null; odd: Odd | null; prUrl: string | null; canAct: boolean; canDistrust?: boolean; /** the page Open it leads to when it is not the run's own */ link?: string; /** the work and the attempt Mark as seen is for */ seen?: SeenWork; /** a person marked this run as not trusted */ distrusted?: boolean; /** its queue item, when the queue holds it or comes back to it */ queue?: QueueEnd | null; /** why this viewer cannot use the queue here, null when they can */ noQueue?: string | null; /** a new start would open a second pull request (noNewStart) */ noStart?: boolean; /** why nobody can start it again from this Hub (work.ts cannotStartAgain), null when it can */ gone?: string | null; /** a new host waits for a yes, which is then the main button */ asking?: boolean }): NeedAction[] {
@@ -214,7 +224,8 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     else if (a.queue?.item) { // no item: a live run that waits for its provider, which has nothing in the queue to take out
       // a held item is a person's to put back or take out; one that is not now needs nobody, so it only offers the way out
       const at = `/v1/queue/items/${encodeURIComponent(a.queue.item)}`, off = a.noQueue ?? null;
-      if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
+      if (a.queue.ask_again) out.push({ id: "ask_again", label: "Ask for it again", primary: true, method: "LINK", path: "", body: { kind: a.queue.ask_again }, ask: [], confirm: null, instead: askInstead(a.queue.ask_again) });
+      else if (a.queue.ending !== "not_now") out.push({ ...post("put_back", "Put it back in the queue", true, `${at}/unhold`), instead: off, confirm: a.queue.ending === "unknown" ? "Look first whether what Loki sent arrived. Put back, Loki goes on from where it stopped." : null });
       out.push({ ...post("stop", "Take it out of the queue", false, `${at}/cancel`), instead: off, confirm: "Loki will not go on with this work. What it did so far stays." });
     }
     else if (stoppedBy("cost limit: ")) out.push(post("start_again", "Start it again with a new limit", true, `${base}/retry`, [{ name: "budget", label: "New cost limit, in USD", required: true }]));
@@ -310,7 +321,7 @@ export function needsOfAlone(repo: string, kinds: readonly AloneKind[]): Need[] 
 const alones = new WeakMap<RouteCtx["db"], { repo: string; kinds: AloneKind[] }[]>();
 function aloneNeeds(ctx: RouteCtx): Need[] {
   const a = currentActor();
-  if (!mayAllowAlone()) return [];
+  if (!mayAllowAlone() || (a && a.kind !== "owner" && a.repos !== null)) return [];
   return (alones.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => needsOfAlone(x.repo, x.kinds));
 }
 /** The record of what may merge alone reads every run of a repository and its git log, so it is read again only when a person or Loki wrote about it, or after this long. */
@@ -385,7 +396,7 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   const may = deliveryRole(), a = currentActor(), alone = [...aloneNeeds(ctx), ...noteNeeds(ctx)];
   if (!may.act) return alone;
   const as = signsAs();
-  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || tenantOf(ctx.db, d.repo) === a!.orgId).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as))];
+  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || (tenantOf(ctx.db, d.repo) === a!.orgId && (a!.repos === null || a!.repos.includes(d.repo.toLowerCase())))).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as))];
 }
 
 /** The repository of each delivery card, for the counts, as jobRepos gives them. */
@@ -547,6 +558,57 @@ function queueReviews(ctx: RouteCtx, view: ReturnType<typeof ownView>) {
 /** What waits on this person, in the one order, over the whole queue: the server decides it, never a page. The badge, the six groups and the count that Montrics reads all come from here.
  *  Groups in order: harm, questions, waiting for a yes, ready to review, stopped, and what waited more than 14 days (folded shut). Inside a group: oldest first for the first two; for a yes, what
  *  goes on by itself soonest, then oldest; for a change, riskiest then oldest; newest first for the last two. Pieces of work with the same cause in one repository stand in one row with a count. */
+/** One card for each incident that waits for a person, scoped as GET /v1/proposals is: the caller's organisation, the signals switch, and a person held to
+ *  some repositories sees only those. An incident that came back gets a new id, so it is told of again. The choices stay on its own card below the list. */
+function proposalNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>): Need[] {
+  const sqlite = ctx.sqlite;
+  if (!sqlite) return [];
+  const org = orgNow(ctx), only = actor && actor.kind !== "owner" ? actor.repos : null;
+  if (!switchOn(sqlite, org || null, "signals")) return [];
+  const rows = sqlite.query("select id, repo, title, why, updated_at from proposals where org_id = ? and state = 'proposed' and kind = 'incident'")
+    .all(org) as { id: string; repo: string | null; title: string; why: string; updated_at: string }[];
+  return rows.filter((p) => !only || (!!p.repo && only.includes(p.repo.toLowerCase()))).map((p) => {
+    const again = (sqlite.query("select count(*) n from actions where kind = 'proposal.again' and target = ? and org_id is ?").get(p.id, org || null) as { n: number }).n;
+    return { id: `proposal:${p.id}${again ? `:${again}` : ""}`, kind: "approval" as const, title: p.title, repo: p.repo, why: p.why, at: p.updated_at,
+      link: `#needs?proposal=${encodeURIComponent(p.id)}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
+  });
+}
+
+/** A payment incident past its acknowledgment deadline, for the members of its team. The buttons call the incident routes, which check the person again. */
+function incidentNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, here: boolean, now: number): Need[] {
+  const sqlite = ctx.sqlite;
+  if (!sqlite || actor?.kind !== "user" || !actor.userId || !actor.scopes.includes("runs:write")) return [];
+  const mine = sqlite.query(`select r.repo, m.team_id team from team_members m
+    join team_repos r on r.org_id = m.org_id and r.team_id = m.team_id
+    join memberships u on u.org_id = m.org_id and u.user_id = m.user_id
+    where m.org_id = ? and m.user_id = ?`).all(actor.orgId, actor.userId) as { repo: string; team: string }[];
+  const out: Need[] = [];
+  for (const repo of new Set(mine.map((x) => x.repo.toLowerCase()))) {
+    if ((actor.repos !== null && !actor.repos.includes(repo)) || tenantOf(ctx.db, repo) !== actor.orgId) continue;
+    const key = `github.com/${repo}`;
+    try {
+      const dir = folderOf(ctx, repo);
+      if (!dir) continue;
+      const team = productionPolicy(dir).team;
+      if (!mine.some((x) => x.repo.toLowerCase() === repo && x.team === team)) continue;
+      for (const row of paymentIncidents(recordDir(key), key)) {
+        if (row.team !== team || row.recovered_at || now < Date.parse(row.deadline)) continue;
+        const flags = (sqlite.query("select kind from actions where org_id = ? and target = ? and kind in ('incident.ack','incident.escalate') and result = 'ok'")
+          .all(actor.orgId, row.id) as { kind: string }[]).map((f) => f.kind);
+        if (flags.includes("incident.ack")) continue;
+        const act = (id: "ack_incident" | "escalate_incident", label: string, path: string, primary: boolean): NeedAction => ({ id, label, primary, method: "POST",
+          path, body: { repo, id: row.id }, ask: [], confirm: null, instead: here ? null : "Open the Hub on its own machine to do this." });
+        out.push({ id: `incident:${row.id}`, kind: "hold", title: "A payment incident is not acknowledged", repo, at: row.deadline,
+          why: `Team ${team} had until ${row.deadline.slice(0, 16).replace("T", " ")} UTC to acknowledge it.${flags.includes("incident.escalate") ? " It was escalated." : ""}`,
+          link: `#needs?open=${encodeURIComponent(`incident:${row.id}`)}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
+          actions: [act("ack_incident", "Acknowledge", "/v1/ship/incidents/ack", true),
+            ...(flags.includes("incident.escalate") ? [] : [act("escalate_incident", "Escalate", "/v1/ship/incidents/escalate", false)])] });
+      }
+    } catch { /* an unreadable history or policy: the incident route says why when it is opened */ }
+  }
+  return out;
+}
+
 export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0], f: NeedsFilter = {}, now = Date.now()): NeedsQueue {
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
@@ -596,6 +658,8 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
       ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
       ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
+      ...proposalNeeds(ctx, actor).map((n) => ({ n, due: null })),
+      ...incidentNeeds(ctx, actor, ctx.peerIsLoopback(c), now).map((n) => ({ n, due: null })),
     ];
     for (const { n, due } of cards) {
       if (f.repo && !sameRepo(n.repo, f.repo) && !(n.jobs ?? n.left_out ?? []).some((x) => sameRepo(x.repo, f.repo!))) continue;
@@ -630,7 +694,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
 function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string> {
   const out = new Map<string, string>(), { db } = ctx, sqlite = db.$client;
   type Take = { org_id: string; repo: string; per_day: number; by: string; last_day: string | null; taken_today: number; last_say: string | null };
-  const takes = new Map((sqlite.query("select org_id, repo, per_day, by, last_day, taken_today, last_say from backlog_take where on_now = 1 and answer_comments & 2").all() as Take[]).map((t) => [`${t.org_id}\0${t.repo}`, t]));
+  const takes = new Map((sqlite.query("select org_id, repo, per_day, by, last_day, taken_today, last_say from backlog_take where on_now = 1 and (answer_comments & 2) <> 0").all() as Take[]).map((t) => [`${t.org_id}\0${t.repo}`, t]));
   if (!takes.size) return out;
   // a row that stands for several says nothing about any one of them
   const rows = slots.flatMap((s) => (s.row && s.repeats === 1 && s.row.waitingOn === "start_again" && !s.row.harm && s.row.originRepo ? [s.row] : []));

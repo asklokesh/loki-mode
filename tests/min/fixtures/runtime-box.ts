@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Checks of the box driver contract (loki-ts/src/runner/box) over a stand-in Docker: containers and volumes kept in memory, exec'd commands run in a
 // temp folder per box. Usage: bun runtime-box.ts <repo root>. Prints "ok <name>" / "bad <name>" lines and exits 1 on any bad.
 // New file: the lane's own fixture; no existing fixture owns the box driver. Every pass here is a stand-in pass: no Docker daemon, no real wall.

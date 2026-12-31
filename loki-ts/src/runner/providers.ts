@@ -839,7 +839,7 @@ export async function claudeTurn(call: AdapterTurn): Promise<AdapterTurnResult> 
   let cavemanEnv: Record<string, string> | undefined;
   if (call.mainLoop) {
     // #593: pass the RARV tier so the level is inferred from the work (the
-    // same signal the former bash route read from LOKI_CURRENT_TIER); an
+    // same signal the former bash route read); an
     // explicit LOKI_CAVEMAN_LEVEL overrides.
     const lvl = cavemanActivateEnv(call.tier);
     if (lvl) cavemanEnv = { CAVEMAN_DEFAULT_MODE: lvl };

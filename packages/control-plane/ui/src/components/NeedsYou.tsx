@@ -1,14 +1,14 @@
 // What waits on a person, the first list of Home. It is the server's answer (GET /v1/needs): its order, its six groups, its count and its buttons. Nothing here is counted,
 // ordered or worded by the browser. A row's button opens it in the side panel (the question card with its answers, or the result, what to do now, the promises, how
 // closely to read a change, and the buttons the server said exist for this viewer, run through doAction).
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { actOnGoal, deploymentReview, doAction, sendJson, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
 import { DeploymentReview } from "./AppDoor";
-import { useAct } from "../lib/data";
+import { actionFailure, useAct } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { safeHttpsHref, resultSay, sigUnchecked } from "../lib/model";
 import { labelText } from "../lib/pages";
-import { questionOf, setQuery, useRoute } from "../lib/router";
+import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { ListGroup, ListRow, ListRows, type Group } from "./Table";
 import { Field, Button, Dialog, MenuButton, SidePanel, Chip, TextArea, TextField, toast, Select } from "./Controls";
 import { useTouch } from "../lib/touch";
@@ -95,7 +95,15 @@ const formKey = (a: NeedAction): string => a.id === "merge_one" ? JSON.stringify
 
 /** A button is drawn only for an action the server listed. One that needs words (ask) or a sentence first (confirm) opens its small form; one the viewer cannot do here
  *  shows the server's sentence in place of the button. main: the server's first action is the one filled button of the screen. */
-export function ActionButtons({ actions, onDone, main = false, need }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean; need?: Pick<Need, "id" | "repo"> }) {
+/** A permission taken back after the request: putting it back cannot help, so the next step is to ask again. kind: what the server says allows it. */
+function askAgain(kind: unknown, link: string | undefined): ReactNode {
+  if (kind === "switch") return <Button kind="main" href={withQuery(href.settings("hub"), { part: "repair" })}>Open the automatic repair setting</Button>;
+  if (kind === "repair") return link ? <Button kind="main" href={link}>Open the change to ask for the repair</Button> : null;
+  return kind === "work" ? <Button kind="main" onClick={() => dispatchEvent(new Event("loki-new-work"))}>Ask for it again</Button> : null;
+}
+
+export function ActionButtons({ actions, onDone, main = false, need }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean; need?: Pick<Need, "id" | "repo"> & Partial<Pick<Need, "why" | "link">> }) {
+  const [refused, setRefused] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
@@ -104,7 +112,9 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
   const [armed, setArmed] = useState<NeedAction | null>(null);
   // Start it again while another run works in the same repository: the Hub says so with start_busy; the panel tries again by itself while it is on screen
   const [wait, setWait] = useState<{ a: NeedAction; since: number; n: number } | null>(null);
-  const [gaveUp, setGaveUp] = useState(false);
+  const [gaveUp, setGaveUp] = useState(false), [withdrawn, setWithdrawn] = useState(false);
+  const offered = useRef(actions);
+  offered.current = actions;
   const merges = (a: NeedAction): boolean => a.id === "merge_one";
   const takeBack = (a: NeedAction): void => void merge.act(() => doAction({ ...a, path: "/v1/ship/delivery/unmerge", body: { repo: a.body?.repo, change: a.body?.change } }, {})).then((ok) => { if (ok) setArmed(null); });
   const confirmMerge = (a: NeedAction): void => {
@@ -114,7 +124,9 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
     void merge.act(() => doAction({ ...a, body: { repo, change, head, receipt } }, {})).then((ok) => { if (ok) { setArmed(a); setOpen(null); } });
   };
   const go = (a: NeedAction): void => merges(a) ? confirmMerge(a) : void act(async () => {
+    setWithdrawn(false);
     try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {
+      if (e instanceof HttpError && e.code === "request_again") setRefused(e.message);
       if (a.id === "start_again" && e instanceof HttpError && e.code === "start_busy") { setGaveUp(false); setWait((w) => ({ a, since: w?.since ?? Date.now(), n: (w?.n ?? 0) + 1 })); throw new Error(BUSY_SAY); }
       setWait(null);
       throw e;
@@ -123,7 +135,11 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
   useEffect(() => {
     if (!wait) return;
     if (Date.now() - wait.since > BUSY_FOR_MS) { setWait(null); setGaveUp(true); return; }
-    const t = setTimeout(() => go(wait.a), BUSY_EVERY_S * 1000);
+    const t = setTimeout(() => {
+      // the press is repeated only while the Hub still offers that same action; a refresh that withdrew or changed it ends the wait
+      const still = offered.current.find((x) => x.id === wait.a.id && x.path === wait.a.path && !x.instead && JSON.stringify(x.body) === JSON.stringify(wait.a.body));
+      if (still) go(still); else { setWait(null); setWithdrawn(true); }
+    }, BUSY_EVERY_S * 1000);
     return () => clearTimeout(t);
   }, [wait]); // eslint-disable-line react-hooks/exhaustive-deps
   const reviews = actions.map(a => a.instead ? undefined : deploymentReview(a));
@@ -134,10 +150,13 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
     (!need || (need.repo === review.repo && need.id === `deploy:${review.repo}:${review.target}:${review.environment}`));
   const cur = actions.find((a, i) => reviews[i] === undefined && formKey(a) === open && !a.instead) ?? null;
   const ready = (a: NeedAction): boolean => (a.id !== "put_batch_live" || asked["confirm"] === "production") && a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
+  const why = refused ?? need?.why ?? "", again = askAgain(refused !== null ? "work" : actions.find((a) => a.id === "ask_again" && !a.instead)?.body?.["kind"], need?.link);
   return (
     <div className="lk-field" data-testid="actions">
+      {again ? <><p>{why}</p><div className="lk-door">{again}</div></> : null}
       <div className="lk-door">
         {actions.map((a, i) => {
+          if ((a.id === "ask_again" && !a.instead) || (again && a.id === "put_back")) return null;
           if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id}>{a.instead}</Note> : null; // said once for all it stands for
           if (reviews[i] !== undefined) return i === first ? <DeploymentReview key={a.id} review={agreed ? review : null} /> : null;
           if (merges(a) && !mergeOffer(a)) return null;
@@ -164,7 +183,7 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
       ) : null}
       <Said said={merge.said} />
       {armed && !actions.some((a) => a.id === "unmerge_one") ? <div className="lk-line"><Button kind="quiet" busy={merge.busy} onClick={() => takeBack(armed)}>Take it back</Button></div> : null}
-      {wait ? <Note>{BUSY_SAY}</Note> : gaveUp ? <Note tone="bad">Another run is still working in this repository. Press Start it again to try once more.</Note> : <Said said={msg} />}
+      {wait ? <Note>{BUSY_SAY}</Note> : withdrawn ? <Note>The Hub no longer offers that action. Check the item.</Note> : gaveUp ? <Note tone="bad">Another run is still working in this repository. Press Start it again to try once more.</Note> : <Said said={msg} />}
     </div>
   );
 }
@@ -189,7 +208,7 @@ function Jobs({ n, onDone }: { n: Need; onDone: () => void }) {
 // ---- How closely to read a finished change: drawn from the server's reading; it never approves or merges, and what a person says about a wrong reading is recorded without changing it. ----
 /** The record of a kind of change, in one sentence: how often people said Loki read it wrongly. */
 export const recordSay = (r: RiskView["record"]): string => (r.calls === 0 ? "Nobody has said Loki read a change of this kind wrongly." : `People said Loki read ${r.calls} change${s(r.calls)} of this kind wrongly.`);
-export const NOTHING_LEFT_OUT = "Nothing was left out.";
+export const NOTHING_LEFT_OUT = "The record names no check that was skipped.";
 const SAID_WORD: Record<NonNullable<RiskView["mine"]>, string> = { too_high: "You said Loki read this too high.", too_low: "You said Loki read this too low." };
 const TIER_WORD: Record<RiskView["tier"], string> = { high: "High risk", medium: "Medium risk", low: "Low risk" };
 
@@ -252,6 +271,7 @@ function stoppedStep(n: Need): string {
   if (n.id.startsWith("delivery:")) return "Review delivery";
   if (n.jobs?.length || n.id.startsWith("job:")) return "Review recurring work";
   const actions = n.actions ?? [];
+  if (actions.some((a) => a.id === "ask_again")) return "Ask for it again";
   if (actions.some((a) => a.id === "put_back")) return "Review queued retry";
   if (actions.some((a) => a.id === "start_again" && a.ask.some((field) => field.name === "budget"))) return "Review cost limit";
   if (actions.some((a) => a.id === "start_again" && a.ask.some((field) => field.name === "stronger"))) return "Review model choice";
@@ -288,6 +308,8 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
   // A spec conflict already shows the question and its choices. Keep any other open promises.
   const promises = (l?.left_items ?? []).filter((i) => !asked || bare(i.what) !== bare("one question for you: " + n.question!.summary));
   const result = l ? resultSay(l) : n.why;
+  // a queued item is held for its own reason, which the run's result does not say
+  const heldWhy = l && n.why && actions.some((a) => a.id === "put_back") && bare(n.why) !== bare(result) ? n.why : null;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
   const batch = actions.find((a) => a.id === "put_batch_live");
   return (
@@ -303,6 +325,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
           {l?.next ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{l.next}</p></section> : null}
         </>
       )}
+      {heldWhy ? <section className="lk-field"><h3 className="lk-label">Why it is held</h3><p>{heldWhy}</p></section> : null}
       {n.stand_in ? <NewHost ask={n.stand_in} onDone={again} /> : null}
       {n.jobs ? <Jobs n={n} onDone={again} /> : null}
       {n.items.length > 0 && n.run ? <section className="lk-field"><h3 className="lk-label">Waiting for your yes</h3><Items n={n} onDone={finish} /></section> : null}
@@ -376,7 +399,7 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
         setLeft((had) => ({ ...had, ...Object.fromEntries(r.left.map((x) => [`${repo} ${x.change}`, x.say])) }));
       } catch (e) {
         const none = e instanceof HttpError && Array.isArray(e.body?.["left"]) ? (e.body["left"] as ManyAnswer["left"]) : [];
-        setSaid((had) => [...had, { repo, t: (e as Error).message, bad: true }]);
+        setSaid((had) => [...had, { repo, t: actionFailure(e), bad: true }]);
         setLeft((had) => ({ ...had, ...Object.fromEntries(none.map((x) => [`${repo} ${x.change}`, x.say])) }));
       }
     }
@@ -407,10 +430,10 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
   );
 }
 
-export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn in the list's head: the age of a kept answer */ top?: ReactNode; /** the person's own name, for the Mine chip; null: the chip is not drawn */ me?: string | null; /** rows from this browser's memory: they open their page and carry no button */ stale?: boolean }
+export interface NeedsViewProps { denied?: boolean; /** when the answer shown was read, said when a refresh fails */ readAt?: number | null; a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn in the list's head: the age of a kept answer */ top?: ReactNode; /** the person's own name, for the Mine chip; null: the chip is not drawn */ me?: string | null; /** rows from this browser's memory: they open their page and carry no button */ stale?: boolean }
 
 /** The first list of Home, pure in its props. The count is a.count, else a.total: the server's. */
-export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale: cached = false }: NeedsViewProps) {
+export function NeedsView({ readAt = null, denied = false, a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale: cached = false }: NeedsViewProps) {
   const stale = cached || !!error;
   const route = useRoute(), q = route.query ?? {}, openKey = q["open"] ?? null, person = q["person"] ?? null, repo = q["repo"] ?? null, kind = q["kind"] ?? null;
   const [oldOpen, setOldOpen] = useState(false);
@@ -430,7 +453,7 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
       const n = r.marked.length;
       toast({ text: n > 0 ? `Marked ${n} as seen.${r.skipped.length ? ` ${r.skipped.length} could not be marked: ${r.skipped[0]!.why}` : ""}` : `Nothing was marked: ${r.skipped[0]?.why ?? "none of them could be"}.`, error: n === 0, ...(n > 0 ? { undo: () => void undoSeen(r.marked, r.at).then(({ back }) => { if (back.length < n) toast({ text: "Some marks changed. Review the current list.", error: true }); pulse(); onDone(); }, (e: Error) => toast({ text: e.message, error: true })) } : {}) });
       pulse(); onDone();
-    }, (e: Error) => toast({ text: e.message, error: true }));
+    }, (e: Error) => toast({ text: actionFailure(e), error: true }));
   };
   // alike changes stand under one head of their own; a row there still opens and is decided alone
   const alike = new Map<string, Alike[]>();
@@ -475,9 +498,10 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
             {(repo || kind) && !stale ? <Button small kind="plain" onClick={() => setQuery({ repo: null, kind: null, open: null })}>Clear filters</Button> : null}
           </div>
         ) : null}
-        {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}</Quiet> : null}
+        {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>{denied ? `This sign-in may not read these decisions. Ask an admin of your organisation for access. The Hub said: ${error}` : a ? `Could not refresh: ${error}` : `Decisions could not be read: ${error}`}{a && readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</Quiet> : null}
         {!a && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
         {gone ? <p className="lk-f2">{gone}</p> : null}
+        {openKey && a && !stale && !byKey.has(openKey) && !named ? <Quiet action={<Button small kind="plain" href={href.view("all")}>Look in All work</Button>}>The item you had open is no longer in this list. It may be resolved.</Quiet> : null}
         {a && shown.length === 0 ? <p className="lk-f2" role="status">{a.next_cursor && (kind ? !counts || counts[kind as NeedGroup] > 0 : list) ? "No matching decisions are loaded yet. Show more to keep looking." : stale ? "No decisions in the last available list." : filtered ? "No decisions match these filters." : `Nothing needs you.${elsewhere}`}</p> : null}
         {a && !stale ? <MergeGroup cards={mergeCards(shown)} onDone={onDone} /> : null}
         {groups.length > 0 ? <ListRows label="Needs you">{groups.map((g) => <Fragment key={g.id}>

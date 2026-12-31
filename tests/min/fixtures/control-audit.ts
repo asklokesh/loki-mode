@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the audit export (#850), its stream to a security team's system (#861) and spend caps (#862). Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: control-tenancy.ts owns who may read the audit list; nothing drove what leaves the Hub.
 // Usage: bun control-audit.ts <repo root> <temp dir>
@@ -163,6 +164,18 @@ if (!process.env.LOKI_TEST_PG) await leg("local outbound comparison preserves sc
   } finally { t.close(); }
 });
 
+await leg("an outbound comparison counts a tampered run as missing evidence, on either store", async () => {
+  const t = mk(); orgs(t); const scope = { org: "acme", since: "2025-01-01T00:00:00.000Z", until: "2025-01-02T00:00:00.000Z" };
+  try {
+    eq((await call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: "bad", events: [ev("bad", 0, "run.started", scope.since, { origin_repo: "acme/api" })] } })).status, 200, "run");
+    t.db.$client.query("update runs set tampered = 1 where run_id = 'bad'").run();
+    let text = "";
+    const code = exp.compareOutbound(t.db.$client, "acme", scope.since, scope.until, { ...scope, records: [] }, { ...scope, authorities: [] }, (l: string) => { text += l; });
+    const said = lines(text)[0]!;
+    eq([code, said.tampered_runs, said.outcome], [1, 1, "incomplete"], "counted and left out");
+  } finally { t.close(); }
+});
+
 await leg("a run records whether a person at a terminal, a job or CI started it, what set it off, and the kind of login, never a value", () => {
   const f = (env: Record<string, string>, tty = false, provider = "claude") => { const x = RR.startFacts(env, provider, tty); return [x.session, x.trigger, x.login_kind]; };
   eq([f({}, true), f({}), f({ GITHUB_ACTIONS: "true", GITHUB_EVENT_NAME: "pull_request" }, true), f({ CI: "1" }), f({ LOKI_STARTED_BY: "hub:ana" }), f({ LOKI_STARTED_BY: "queue:q-1", CI: "true" })],
@@ -190,14 +203,15 @@ await leg("a stream sends each record once to a webhook, signed; what is not tak
   const t = mk(), sq = t.db.$client, got: { sig: string; body: string }[] = []; orgs(t); let up = true; process.env.AUDIT_SUITE_KEY = "made-for-this-run";
   const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { if (!up) return new Response("no", { status: 503 }); got.push({ sig: r.headers.get("x-loki-signature") ?? "", body: await r.text() }); return new Response("ok"); } });
   eq((await call(t, "PUT", "/v1/audit/streams/siem", { body: { url: `http://127.0.0.1:${hook.port}/in`, secret: "env:AUDIT_SUITE_KEY", since: "2026-01-01" } })).status, 200, "set");
-  const soon = (s = 10) => new Date(Date.now() + s * 1000), ids = () => got.flatMap((g) => (JSON.parse(g.body) as { records: { action: string; id: string }[] }).records).filter((r) => r.action !== "audit.stream.set").map((r) => `${r.action} ${r.id}`);
+  const soon = (s = 10) => new Date(Date.now() + s * 1000), sent = () => got.flatMap((g) => (JSON.parse(g.body) as { records: { action: string; id: string; org: string }[] }).records), ids = () => sent().filter((r) => r.action !== "audit.stream.set").map((r) => `${r.action} ${r.id}`);
   await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z"); await stream.streamTick(sq, { now: soon() }); const first = ids();
-  eq(first, ["run.start s/r1", "run.end s/r1", "deploy s/r1/1"], "sent"); eq(got.every((g) => g.sig === `sha256=${createHmac("sha256", "made-for-this-run").update(g.body).digest("hex")}`), true, "signed");
+  eq(first, ["run.start s/r1", "run.end s/r1", "authority.boundary 1", "repo.scope_changed 2", "deploy s/r1/1"], "sent");
+  eq(sent().filter((r) => r.action === "authority.boundary" || r.action === "repo.scope_changed").map((r) => `${r.org} ${r.action}`), ["main authority.boundary", "acme repo.scope_changed"], "each access change under its own organisation"); eq(got.every((g) => g.sig === `sha256=${createHmac("sha256", "made-for-this-run").update(g.body).digest("hex")}`), true, "signed");
   await stream.streamTick(sq, { now: soon(20) }); eq(ids(), first, "nothing twice");
   up = false; await ship(t, "late", "acme/api", "2026-11-01T00:00:00.000Z"); const later = Date.now(); await stream.streamTick(sq, { now: new Date(later + 30_000) }); // its own clock is weeks behind what was already sent
-  const state = (await call(t, "GET", "/v1/audit/streams")).json.streams[0]; eq([state.failures, state.last_error, ids().length], [1, "answered 503", 3], "not taken");
+  const state = (await call(t, "GET", "/v1/audit/streams")).json.streams[0]; eq([state.failures, state.last_error, ids().length], [1, "answered 503", 5], "not taken");
   await stream.streamTick(sq, { now: new Date(later + 31_000) }); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 1, "not tried again before its pause is over");
-  up = true; await stream.streamTick(sq, { now: new Date(later + 60_000) }); eq(ids().slice(3), ["run.start s/late", "run.end s/late", "deploy s/late/1"], "taken after the pause, whole"); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 0, "well again");
+  up = true; await stream.streamTick(sq, { now: new Date(later + 60_000) }); eq(ids().slice(5), ["run.start s/late", "run.end s/late", "deploy s/late/1"], "taken after the pause, whole"); eq((await call(t, "GET", "/v1/audit/streams")).json.streams[0].failures, 0, "well again");
   ok(!JSON.stringify([sq.query("select * from audit_sinks").all(), got]).includes("made-for-this-run"), "the key is in no row and no message"); hook.stop(true); t.close();
 });
 await leg("a stream whose place cannot be read says so, sends nothing, and holds no other stream back; adding it again sends from the day it was added", async () => {
@@ -220,15 +234,18 @@ await leg("a stream whose place cannot be read says so, sends nothing, and holds
 await leg("a stream of one organisation sends only its records; two Hubs on one store send a batch once; the key can go in a header a collector asks for", async () => {
   const t = mk(), sq = t.db.$client, seen: string[] = []; orgs(t); process.env.AUDIT_SUITE_KEY = "Splunk made-for-this-run"; let header = "";
   const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(r) { header = r.headers.get("authorization") ?? ""; await Bun.sleep(50); for (const x of (await r.json() as { records: { id: string; org: string; action: string }[] }).records) seen.push(`${x.org} ${x.action}`); return new Response("ok"); } });
+  ten.createOrg(t.db, { id: "other" }); ten.addProjectRepos(t.db, { orgId: "other", repos: ["other/x"] });
+  eq(sq.query("select org_id o, kind k, count(*) n from actions where kind in ('authority.boundary', 'repo.scope_changed') group by 1, 2 order by 1, 2").all(), [{ o: "acme", k: "repo.scope_changed", n: 1 }, { o: "main", k: "authority.boundary", n: 1 }, { o: "other", k: "repo.scope_changed", n: 1 }], "other organisations have such rows too");
   stream.putSink(sq, "acme-only", { url: `http://127.0.0.1:${hook.port}`, org: "acme", since: "2026-01-01", secret: "env:AUDIT_SUITE_KEY", auth_header: "Authorization" });
   await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z"); await ship(t, "r2", "ana/own", "2026-12-20T00:00:00.000Z"); const other = openDb(t.file).sqlite, now = new Date(Date.now() + 10_000);
-  await Promise.all([stream.streamTick(sq, { now }), stream.streamTick(other, { now })]); eq([seen.sort(), header], [["acme deploy", "acme run.end", "acme run.start"], "Splunk made-for-this-run"], "one organisation, once"); other.close(); hook.stop(true); t.close();
+  await Promise.all([stream.streamTick(sq, { now }), stream.streamTick(other, { now })]); eq([seen.sort(), header], [["acme deploy", "acme repo.scope_changed", "acme run.end", "acme run.start"], "Splunk made-for-this-run"], "one organisation, once"); other.close(); hook.stop(true); t.close();
 });
 await leg("syslog: each record is one RFC 5424 message with its length, over one connection; a collector that is not there is tried again", async () => {
   const t = mk(), sq = t.db.$client; orgs(t); let text = ""; const srv = createServer((s) => { s.on("data", (d) => { text += d.toString(); }); }); await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r)); const port = (srv.address() as { port: number }).port;
   stream.putSink(sq, "collector", { url: `syslog://127.0.0.1:${port}`, since: "2026-01-01" }); await ship(t, "r1", "acme/api", "2026-12-20T00:00:00.000Z", { model: "caf\u00e9" }); await stream.streamTick(sq, { now: new Date(Date.now() + 10_000) }); await Bun.sleep(200);
   const msgs: string[] = []; for (let b = Buffer.from(text); b.length;) { const sp = b.indexOf(" "), len = Number(b.subarray(0, sp)); msgs.push(b.subarray(sp + 1, sp + 1 + len).toString()); b = b.subarray(sp + 1 + len); }
-  eq([msgs.length, /^<110>1 2026-12-20T00:00:00\.000Z \S+ loki-hub - run\.start - \{/.test(msgs[0]!), (JSON.parse(msgs[0]!.slice(msgs[0]!.indexOf("{"))) as { model: string }).model], [3, true, "caf\u00e9"], `messages: ${text.slice(0, 200)}`);
+  eq(msgs.map((m) => { const r = JSON.parse(m.slice(m.indexOf("{"))) as { org: string; action: string }; return `${r.org} ${r.action}`; }).sort(), ["acme deploy", "acme repo.scope_changed", "acme run.end", "acme run.start", "main authority.boundary"], "each record once");
+  eq([msgs.length, /^<110>1 2026-12-20T00:00:00\.000Z \S+ loki-hub - run\.start - \{/.test(msgs[0]!), (JSON.parse(msgs[0]!.slice(msgs[0]!.indexOf("{"))) as { model: string }).model], [5, true, "caf\u00e9"], `messages: ${text.slice(0, 200)}`);
   await new Promise((r) => srv.close(r)); await ship(t, "r2", "acme/api", "2026-12-20T00:00:00.000Z"); await stream.streamTick(sq, { now: new Date(Date.now() + 20_000) }); eq(stream.listSinks(sq)[0].failures, 1, "nobody there"); t.close();
 });
 await leg("a stream's address and key are the owner's to set, and are refused when they would carry a secret or go out unencrypted", async () => {
@@ -269,10 +286,109 @@ await leg("a start asks first: a reached cap stops it before anything is spent, 
   await cost(t, "b", "acme/api", "mia", 1, today); const full = await start(); eq([full.slice(0, 3), /^loki: run not started: mia has spent \$10\.00 of the \$10\.00 a month an admin of acme allows\. It can start again on .*\n$/.test(String(full[3]))], [[3, 0, "default"], true], `reached: ${full[3]}`);
   eq([(await start({ LOKI_ACTOR: "bo" }))[0], await start({ LOKI_CONTROL: "0" }), (await start({}, { fetchImpl: (async () => new Response("{}", { status: 404 })) as unknown as typeof fetch })).slice(0, 1), await start({}, { fetchImpl: (async () => { throw new Error("down"); }) as unknown as typeof fetch })], [null, [null, 0, "default", ""], [null], [null, 0, "default", "loki: the Hub did not answer, or refused this token, so an admin's spend cap and endpoint list were not checked\n"]], "someone else; the Hub off; an older Hub; no answer"); t.close();
 });
+await leg("what a run is granted is set aside: a second run with a limit cannot be promised it, an ended run gives it back, one with no cost or no report keeps it until an admin releases it", async () => {
+  const t = mk(), ada = orgs(t), grant = (run: string, usd: number | null = null) => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run, usd });
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  eq([grant("r1", 4).left_usd, grant("r2", 20).left_usd, grant("r2", 20).left_usd], [4, 6, 6], "its own limit, then the rest, and asking again replaces");
+  const third = grant("r3"); eq([third.left_usd, /set aside for runs that have not reported/.test(third.stop ?? "")], [0, true], "nothing left to promise");
+  await cost(t, "r1", "acme/api", "mia", 1); eq(grant("r3", 20).left_usd, 3, "r1 ended at $1: its other $3 is free");
+  eq(caps.listCaps(t.db, "acme", NOW).reserved.map((h: { run_id: string; usd: number }) => [h.run_id, h.usd]).sort(), [["r2", 6], ["r3", 3]], "r2 never reported");
+  eq((await call(t, "PUT", "/v1/org/caps", { tok: ada, body: { release: "r2" } })).status, 200, "an admin gives it back"); eq(grant("r4").left_usd, 6, "the released money is free again"); t.close();
+});
+await leg("a run whose sessions were not all priced is counted as unknown spend: a team's figure says so and its reservation is kept", async () => {
+  const t = mk(); orgs(t);
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana"); caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run: "u", usd: 4 });
+  await cost(t, "u", "acme/api", "mia", 1); t.db.$client.query("update runs set total_sessions = 2 where run_id = 'u'").run();
+  eq(caps.listCaps(t.db, "acme", NOW).reserved.map((h: { usd: number }) => h.usd), [3], "the grant still stands");
+  ten.createTeam(t.db, { orgId: "acme", id: "t" }); ten.addTeamRepos(t.db, { orgId: "acme", teamId: "t", repos: ["acme/api"] });
+  eq(caps.teamSpent(t.db, "acme", "t", NOW).unpriced, 1, "unknown"); t.close();
+});
+await leg("the Hub alone grants: parts of one goal with a limit are never promised the same dollars, a part kept out only by its running siblings waits, and no cap refuses nothing", async () => {
+  const t = mk(); orgs(t); const part = (run: string, usd: number | null = 8) => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run, usd, group: "prog-a" });
+  eq([part("p0", null).stop, caps.listCaps(t.db, "acme", NOW).reserved], [null, []], "no cap, nothing held");
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  eq([part("p1").left_usd, part("p2").left_usd], [8, 2], "together they stay inside the cap");
+  eq([part("p3").wait, caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW).wait], [true, undefined], "a sibling waits; anyone else is stopped");
+  await cost(t, "p1", "acme/api", "mia", 1); eq([part("p3").wait, part("p3").left_usd], [undefined, 7], "a sibling reported: it goes on"); t.close();
+});
+await leg("goal planning is held before it spends and settled to what it cost, which then counts for everyone", async () => {
+  const t = mk(); orgs(t); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const repo = join(t.dir, "checkout"); mkdirSync(repo, { recursive: true }); for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const { planHold } = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts")), fetchImpl = ((u: string, i: RequestInit) => t.app.fetch(new Request(u, i))) as unknown as typeof fetch;
+  const held = () => caps.listCaps(t.db, "acme").reserved.map((h: { usd: number }) => h.usd);
+  const h = await planHold(repo, "k", { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER }, Infinity, { fetchImpl });
+  eq(["limit" in h && h.limit, held()], [10, []], "no limit of its own: held to what is left, nothing set aside");
+  if ("settle" in h) await h.settle(1.5);
+  eq([held(), caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date(), undefined, { group: "prog-k" }).left_usd], [[1.5], 8.5], "what it cost stays counted, for the goal's own parts too"); t.close();
+});
+await leg("the start check sets nothing aside, so a dispatch, a practice or a refused start holds nothing; the hold is taken for the run that spends and lowers its limit", async () => {
+  const t = mk(); orgs(t); const repo = join(t.dir, "checkout"); mkdirSync(repo, { recursive: true }); for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  const { budgetStart, holdSpend } = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts")), fetchImpl = ((u: string, i: RequestInit) => t.app.fetch(new Request(u, i))) as unknown as typeof fetch;
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const env: Record<string, string> = { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER, LOKI_E10_MAX_COST_USD: "25" };
+  eq([await budgetStart(repo, "prog-x", { usd: 0, source: "default" }, env, { fetchImpl }), caps.listCaps(t.db, "acme").reserved], [null, []], "a check only");
+  eq([await holdSpend(repo, "e10-a", env, { fetchImpl }), env.LOKI_E10_MAX_COST_USD, caps.listCaps(t.db, "acme").reserved.map((h: { run_id: string; usd: number }) => [h.run_id, h.usd])], [null, "10", [["e10-a", 10]]], "the run that spends");
+  eq(/^run not started: mia has spent .*set aside.*release/.test(String(await holdSpend(repo, "e10-b", { ...env }, { fetchImpl }))), true, "a second run is told why, and who can release"); t.close();
+});
+await leg("a resumed run is not promised its spend twice: what it had reported when granted does not come off the new grant", async () => {
+  const t = mk(); orgs(t); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const grant = () => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run: "r", usd: 10 }), held = () => caps.listCaps(t.db, "acme", NOW).reserved.map((h: { usd: number }) => h.usd);
+  grant(); await cost(t, "r", "acme/api", "mia", 5); eq(held(), [], "ended at a known cost");
+  eq([grant().left_usd, held()], [5, [5]], "resumed: the $5 it may still spend is held"); t.close();
+});
+await leg("a run or planning session with no limit sets nothing aside, and a planning settlement by a run token stops at what it was granted", async () => {
+  const t = mk(); orgs(t); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const grant = (run: string, caller = "owner") => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date(), { run, usd: null, caller }), held = () => caps.listCaps(t.db, "acme").reserved.map((h: { usd: number }) => h.usd);
+  eq([grant("a").left_usd, grant("b").left_usd, grant("plan-k", "run:i1").left_usd, held()], [10, 10, 10, []], "nobody stops anybody");
+  caps.settlePlanning(t.db, "plan-k", "run:i1", 1_000_000); eq(held(), [10], "no more than granted"); t.close();
+});
+await leg("a run token cannot shrink or replace a hold another caller made", async () => {
+  const t = mk(); orgs(t); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run: "mine", usd: 4, caller: "run:i1" }); caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run: "owners", usd: 4 });
+  eq([caps.mayHold(t.db, "run:i1", "i1", "mine"), caps.mayHold(t.db, "run:i2", "i2", "mine"), caps.mayHold(t.db, "run:i2", "i2", "owners"), caps.mayHold(t.db, "run:i2", "i2", "new")], [true, false, false, true], "its own and unheld ids only");
+  eq([caps.mayHold(t.db, "service:ci", null, "mine"), caps.mayHold(t.db, "service:ci", null, "new")], [false, true], "a token with no item replaces no other caller's hold"); t.close();
+});
 await leg("the queue hands out no work of a project that has reached its cap: it waits, other work goes on, and it is handed out once the cap is raised", async () => {
   const t = mk(), sq = t.db.$client, Q = await import(join(CP, "server/routes/queue.ts")); orgs(t); await cost(t, "a", "acme/api", "mia", 5, new Date().toISOString()); caps.setCap(t.db, "acme", { scope: "project", subject: "acme/api", usd: 5 }, "ana");
   for (const [ref, repo] of [["acme/api#1", "acme/api"], ["ana/own#1", "ana/own"]] as const) Q.enqueue(sq, { kind: "start", ref, repo }); const take = () => { const r = Q.lease(sq, { owner: "w" }).body; return r.item?.ref ?? r.reason; };
   eq([take(), take()], ["ana/own#1", "spend_cap"], "the other work, then the reason"); caps.setCap(t.db, "acme", { scope: "project", subject: "acme/api", usd: 6 }, "ana"); eq(take(), "acme/api#1", "raised"); t.close();
+});
+// The five legs below come from a review of the budget holds by reading. Written, not run.
+const holder = async (t: App) => {
+  orgs(t); const repo = join(t.dir, "checkout"); mkdirSync(repo, { recursive: true }); for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  const budget = await import(join(ROOT, "loki-ts/src/e10ext/budget_cap.ts")), fetchImpl = ((u: string, i: RequestInit) => t.app.fetch(new Request(u, i))) as unknown as typeof fetch;
+  return { ...budget, repo, fetchImpl, env: { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER } as Record<string, string> };
+};
+await leg("a resumed run's lowered limit still counts its own earlier spend once: the limit is that spend plus what is left", async () => {
+  const t = mk(), h = await holder(t); await cost(t, "e10-r", "acme/api", "mia", 6, new Date().toISOString());
+  const env = { ...h.env, LOKI_E10_MAX_COST_USD: "25", LOKI_E10_SPENT_USD: "6" };
+  eq([await h.holdSpend(h.repo, "e10-r", env, { fetchImpl: h.fetchImpl }), Number(env.LOKI_E10_MAX_COST_USD)], [null, 10], "6 spent, 4 left"); t.close();
+});
+await leg("two runs with no shared ledger are not one goal: the second is not granted what the first already holds", async () => {
+  const t = mk(), h = await holder(t), child = h.groupEnv({ ...h.env, LOKI_E10_MAX_COST_USD: "25" }, 0, h.repo);
+  eq(await h.holdSpend(h.repo, "e10-a", { ...child }, { fetchImpl: h.fetchImpl }), null, "the first");
+  ok(await h.holdSpend(h.repo, "e10-b", { ...child }, { fetchImpl: h.fetchImpl }), "the second was granted the same money"); t.close();
+});
+await leg("a hold open over a month end stays set aside while its run has not ended", async () => {
+  const t = mk(); orgs(t); caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date("2027-03-31T23:00:00.000Z"), { run: "over", usd: 8 });
+  await call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: "over", events: [ev("over", 0, "run.started", "2027-03-31T23:00:00.000Z", { origin_repo: "acme/api", actor: "mia" })] } });
+  eq(caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date("2027-04-01T00:30:00.000Z")).left_usd, 2, "still running"); t.close();
+});
+await leg("a Hub that does not answer the hold is said, not passed over", async () => {
+  const t = mk(), h = await holder(t), real = process.stderr.write.bind(process.stderr); let text = "";
+  process.stderr.write = ((x: string) => { text += x; return true; }) as typeof process.stderr.write;
+  try { await h.holdSpend(h.repo, "e10-s", { ...h.env }, { fetchImpl: (async () => new Response("{}", { status: 500 })) as unknown as typeof fetch }); } finally { process.stderr.write = real; }
+  ok(/Hub did not answer/.test(text), `nothing was said: ${JSON.stringify(text)}`); t.close();
+});
+await leg("a hold released by its run's end stays released when retention removes the run", async () => {
+  const t = mk(); orgs(t); const P = await import(join(CP, "db/prune.ts")), at = new Date(), month = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1));
+  caps.setCap(t.db, "acme", { scope: "person", subject: "mia", usd: 10 }, "ana");
+  caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, month, { run: "old", usd: 8 }); await cost(t, "old", "acme/api", "mia", 1, month.toISOString());
+  eq([P.setRetention(t.db.$client, "acme", { runs: 1 }, "ana"), caps.listCaps(t.db, "acme", at).reserved], [null, []], "ended at a known cost");
+  P.applyRetention(t.db.$client, new Date(at.getTime() + 2 * 86_400_000));
+  eq(caps.listCaps(t.db, "acme", at).reserved, [], "removing the run gave the hold back to nobody"); t.close();
 });
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");

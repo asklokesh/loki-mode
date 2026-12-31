@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Update and check again (loki address <pr> --update, util/pr_lessons.ts respondToReview with update true): a pull request behind its target gets one
 // run that merges the target into the branch, the existing VERIFIED gate, a fast-forward and a plain push. Everything here is a local bare repository
 // (the stand-in host) and a stub run that writes its own receipt; no model, no network, no real pull request.

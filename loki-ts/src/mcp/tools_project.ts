@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { repoRuns } from "../util/repo_record.ts";
 import { LokiToolError, projectRoot, safePathJoin, validatePath, type ResourceDef, type ToolDef } from "./contract.ts";
+import { asRead } from "./tools_run.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Rec = Record<string, any>;
@@ -161,6 +162,8 @@ const stateGet: ToolDef = {
           run["verdict"] = (e["data"] ?? {})["verdict"] ?? null;
         }
       }
+      if (run["ended_at"] !== null || run["verdict"] !== null)
+        Object.assign(run, asRead(dir, id, run["verdict"]));
       state["latest_run"] = run;
     }
     return state;

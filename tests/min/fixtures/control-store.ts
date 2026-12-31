@@ -1,26 +1,32 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Hub's store on Postgres (#1000, #835). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: the other control-*.ts drivers prove the routes on whichever store they are given (on-postgres.ts gives them this one); none owns the store.
 // Usage: bun control-store.ts <repo root> <temp dir> <postgres://user@host:port of a server this suite started>
+// With "" for the server only the cases that need none run (upgrade, fileLeg), on a file: a machine without Postgres is the usual one-person install.
 //
 // Plants (each alone, its leg red, then restored): pg.ts transaction without the advisory lock (two servers); pg.ts toPg without the desc rule (SQL);
 // migrate.ts storeRefusal always null (refusal); pg_worker.ts without its error listener's reset (lost connection); pg.ts copyStore without setval (copy);
 // pg.ts PG_LOCAL_REPOS without the where clause (machines); work.ts refusedRuns with json_each in its SQL again, pg.ts PG_TIME as a plain sql cast,
 // unreadable.ts look without `age >= 0` (damaged records and dates).
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
 const CP = join(ROOT, "packages/control-plane/src");
-const { openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
+const { hasColumn, openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
 const { PgDatabase, toPg, copyStore } = await import(join(CP, "db/pg.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
-const { goalPlanCandidate } = await import(join(CP, "server/routes/queue.ts"));
+const { goalPlanCandidate, lease } = await import(join(CP, "server/routes/queue.ts"));
 const { refusedRuns } = await import(join(CP, "server/routes/work.ts"));
 const { damagedRuns } = await import(join(CP, "db/unreadable.ts"));
+const { ensureOwnerTenant } = await import(join(CP, "db/tenancy.ts"));
 
+mkdirSync(T, { recursive: true });
 const out: string[] = [];
-const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const upgrade = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+const leg = (name: string, f: () => void | Promise<void>) => (PG ? upgrade(name, f) : Promise.resolve());
+const fileLeg = upgrade;
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 let n = 0;
@@ -97,7 +103,7 @@ await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case,
 });
 // Plants: pg.ts toPg without its ifnull line (13.39.1 to 13.64.0 a Hub on Postgres with its queue off did not start); runners.ts waitRows asking "?1 is null or" again (13.54.0 to 13.64.0 no runner could report there).
 await leg("no Hub statement holds a function only SQLite has that toPg leaves in: refused requests are counted on both stores, past a damaged record", () => {
-  const only = /\b(?:ifnull|iif|instr|json_(?:set|valid|type|each|insert|remove|replace|patch|array_length|group_array|group_object)|strftime|datetime|unixepoch|julianday|group_concat|typeof|randomblob|last_insert_rowid)\s*\(/i;
+  const only = /\b(?:ifnull|iif|instr|json_(?:extract|set|valid|type|each|insert|remove|replace|patch|array_length|group_array|group_object)|strftime|datetime|unixepoch|julianday|group_concat|typeof|randomblob|last_insert_rowid)\s*\(/i;
   const left = (q: string): boolean => only.test(toPg(q)) || /\$\d+ is (?:not )?null\b/i.test(toPg(q)) /* a parameter with no type */, sent: string[] = [];
   refusedRuns({ $client: { query: (q: string) => { sent.push(q); return { all: () => [] }; } } } as never);
   const files = (readdirSync(CP, { recursive: true }) as string[]).filter((f) => f.endsWith(".ts") && f !== "db/unreadable.ts"); // that one writes each query for the store it reads
@@ -313,12 +319,25 @@ await leg("loki control copy moves a file store into an empty database: every ro
   for (const r of ["c1", "c2"]) eq((await app.app.request("http://hub/v1/ingest", { method: "POST", headers: J, body: JSON.stringify({ source: "s", run_id: r, events: [ev(r, 0), ev(r, 1)] }) })).status, 200, "ingest");
   await app.app.request("http://hub/v1/runs/s/c1/answer", { method: "POST", headers: J, body: JSON.stringify({ answer: "x" }) }); app.close();
   const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
-  const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 1 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
+  const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 2 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
   const a = openReadOnly(file), { sqlite: b, db } = openDb(url);
   for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
   const { audit } = await import(join(CP, "server/audit.ts")); eq(audit(db, { kind: "after.copy", result: "ok" }), true, "a new action is numbered after the copied ones");
   a.close(); b.close(); const again = run(); eq([again.exitCode, /already holds runs/.test(String(again.stderr))], [1, true], "a second copy"); ok(existsSync(file), "the file stays");
 });
+await leg("a store changed by a newer Loki is refused at start and left as it was, on a file and on Postgres", async () => {
+  for (const store of [join(T, "newer.db"), ...(PG ? [database()] : [])]) {
+    const { sqlite } = openDb(store), when = 9_999_999_999_999;
+    sqlite.query("insert into __drizzle_migrations (hash, created_at) values ('later', ?)").run(when);
+    sqlite.close();
+    let said = "";
+    try { openDb(store).sqlite.close(); } catch (e) { said = (e as Error).message; }
+    ok(said.includes("newer version of Loki"), "refused with what to do");
+    const db = openReadOnly(store);
+    try { eq((db.query("select max(created_at) m from __drizzle_migrations").get() as { m: number }).m, when, "unchanged"); } finally { db.close(); }
+  }
+});
+
 await leg("an offline organisation restore checks references and audit links, preserves the other tenant and rolls back collisions", () => {
   const src = join(T, "both.db"), dst = join(T, "only-b.db"), file = join(T, "a.json");
   for (const path of [src, dst]) {
@@ -333,21 +352,31 @@ await leg("an offline organisation restore checks references and audit links, pr
       // Hub removal leaves the stop action after the run and its source are gone.
       if (org === "a") sqlite.exec("insert into actions (id,org_id,ts,actor,kind,target,result) values (3,'a','2','service','run.stopped','s/r','ok')");
       sqlite.query("insert into audit (id,org_id,ts,actor,action,detail) values (?,?,'3','me','prune','{}')").run(id, org);
+      sqlite.query("insert into spend_caps (org_id,scope,subject,usd_micros,warn_pct,set_by,set_at) values (?,'person','*',1,80,'me','1')").run(org);
+      sqlite.query("insert into model_endpoints (org_id,host,set_by,set_at) values (?,'llm.example.com','me','1')").run(org);
+      sqlite.query("insert into teams (id,org_id,name,created_at) values (?,?,'t','1')").run(`t-${org}`, org);
+      sqlite.query("insert into team_pools (org_id,team,usd,owner,by,at) values (?,?,100,'me','me','1')").run(org, `t-${org}`);
+      sqlite.query("insert into stops (id,kind,target,org_id,stopped_by,stopped_at) values (?,'org',?,?,'me','1')").run(`s-${org}`, org, org);
+      sqlite.query("insert into retention (org_id,kind,days,set_by,set_at) values (?,'events',30,'me','1')").run(org);
+      sqlite.query("insert into run_notes (id,org_id,source_id,run_id,actor,body,sha256,created_at) values (?,?,?,'same','me','go left','h','1')").run(`n-${org}`, org, org);
+      sqlite.query("insert into run_answers (id,org_id,source_id,run_id,question_sha256,answer,actor,created_at,state) values (?,?,?,'same','q','yes','me','1','taken')").run(id, org, org);
     }
     sqlite.close();
   }
   const rows = (path: string, org: string) => {
     const db = openReadOnly(path);
-    try { return ["orgs", "sources", "runs", "events", "actions", "audit"].map(t =>
+    try { return ["orgs", "sources", "runs", "events", "actions", "audit", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers"].map(t =>
       db.query(`select * from ${t} where ${t === "events" ? "source_id" : ["orgs", "sources"].includes(t) ? "id" : "org_id"}=?`).all(org)); }
     finally { db.close(); }
   };
   const call = (code: number, ...args: string[]) => {
     const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { env: { HOME: T, PATH: process.env.PATH ?? "", LOKI_CONTROL_DB: src, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
     eq(p.exitCode, code, `${args[0]} ${p.stderr}`);
+    return String(p.stderr);
   };
+  call(1, "restore", "--loaded"); // a file store is restored from a file, never stopped in place
   const restore = ["restore", file, "--org", "a", "--into", dst], before = rows(dst, "b"), empty = rows(dst, "a");
-  call(0, "backup", file, "--org", "a");
+  ok(/carries its queue items .* does not carry campaigns/.test(call(0, "backup", file, "--org", "a")), "the copy says what it leaves out when it is made");
   const original = readFileSync(file, "utf8"), copy = JSON.parse(original);
   eq([copy.rows.events.map((e: { source_id: string }) => e.source_id), copy.audit.count], [["a"], 5], "only A and its audit");
   const replace = (data: string) => {
@@ -374,6 +403,281 @@ await leg("an offline organisation restore checks references and audit links, pr
   call(0, ...restore);
   call(1, ...restore);
   eq([rows(dst, "a"), rows(dst, "b")], [rows(src, "a"), before], "all rows and original audit ids");
+});
+// Plants: migrate.ts migrateFile reading what is pending only outside the immediate transaction (start together); without the transaction (dies halfway); toWal without its
+// retry (restored copy); openDb without either second refuseNewer (newer version arrives).
+const { drizzle } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite", CP));
+const { migrate } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite/migrator", CP));
+const applied = (h: { query: (q: string) => { get: () => unknown } }) => (h.query("select count(*) n from __drizzle_migrations").get() as { n: number }).n;
+const all = JSON.parse(readFileSync(join(ROOT, "packages/control-plane/drizzle/meta/_journal.json"), "utf8")).entries as { idx: number; tag: string; when: number }[];
+/** A store as the release whose last migration was `last` left it, with one queued item. 60 is 13.121.1. */
+const older = (path: string, last = 60): string => {
+  const mig = join(T, `mig-older-${++n}`); cpSync(join(ROOT, "packages/control-plane/drizzle"), mig, { recursive: true });
+  const j = JSON.parse(readFileSync(join(mig, "meta/_journal.json"), "utf8")); j.entries = j.entries.filter((e: { idx: number }) => e.idx <= last);
+  writeFileSync(join(mig, "meta/_journal.json"), JSON.stringify(j));
+  const put = "insert into queue_items (id, kind, repo, ref, request, state, created_at, updated_at) values ('q1', 'start', 'acme/api', 'acme/api#1', '{}', 'queued', '1', '1')";
+  if (path.startsWith("postgres")) {
+    const pg = new PgDatabase(path);
+    pg.migrate(all.filter((e) => e.idx <= last).map((e) => ({ ...e, sql: readFileSync(join(mig, `${e.tag}.sql`), "utf8") }))); pg.exec(put); pg.close();
+    // WAL, as openDb of that release left it
+  } else { const s = new Database(path, { create: true }); s.exec("PRAGMA journal_mode = WAL"); migrate(drizzle(s), { migrationsFolder: mig }); s.exec(put); s.close(); }
+  return path;
+};
+/** The stores a case runs on: the file, and Postgres when this machine has one. */
+const stores = (file: string, last = 60): string[] => [older(join(T, file), last), ...(PG ? [older(database(), last)] : [])];
+const opening = (store: string) => Bun.spawn(["bun", "-e", "const { openDb } = await import(process.argv[1]); openDb(process.argv[2]).sqlite.close();", join(CP, "db/migrate.ts"), store], { stdout: "ignore", stderr: "pipe" });
+await upgrade("a 13.121.1 store opens with this source on a file and on Postgres: every later migration applied once, the old queue item read as it was", () => {
+  for (const store of stores("up-13121.db")) {
+    for (const time of ["first", "second"]) {
+      const { sqlite } = openDb(store);
+      eq([applied(sqlite), sqlite.query("select id, state, held_reason from queue_items").all(), sqlite.query("select count(*) n from budget_reservations").get()], [all.length, [{ id: "q1", state: "queued", held_reason: null }], { n: 0 }], `${time} open of ${storeLabel(store).slice(0, 12)}`);
+      sqlite.close();
+    }
+  }
+});
+await upgrade("processes that start together on a 13.121.1 store all open it, and each migration is applied once", async () => {
+  const code = `const { openDb } = await import(process.argv[1]); await Bun.sleep(Math.max(0, Number(process.argv[3]) - Date.now())); openDb(process.argv[2]).sqlite.close();`;
+  // thirty-one migrations pending, so the first holds the lock while the others arrive
+  for (const store of stores("together.db", 30)) {
+    const at = String(Date.now() + 3000);
+    const procs = [1, 2, 3, 4].map(() => Bun.spawn(["bun", "-e", code, join(CP, "db/migrate.ts"), store, at], { stdout: "ignore", stderr: "pipe" }));
+    const ends = await Promise.all(procs.map(async (p) => [await p.exited, (await new Response(p.stderr).text()).slice(0, 300)]));
+    eq(ends, [[0, ""], [0, ""], [0, ""], [0, ""]], storeLabel(store).slice(0, 12));
+    const { sqlite } = openDb(store); eq(applied(sqlite), all.length, "applied once"); sqlite.close();
+  }
+});
+await upgrade("a migration that fails halfway leaves a file and a Postgres store as they were, and the next start finishes the upgrade", () => {
+  for (const store of stores("halfway.db", 30)) {
+    const block = (sql: string) => { const h = store.startsWith("postgres") ? new PgDatabase(store) : new Database(store); h.exec(sql); h.close(); };
+    block("create table budget_reservations (x text)"); // the last migration fails after thirty earlier ones ran
+    let failed = false;
+    try { openDb(store).sqlite.close(); } catch { failed = true; }
+    const h = openReadOnly(store);
+    try { eq([failed, applied(h), hasColumn(h, "queue_items", "lease_actor")], [true, 31, false], "nothing of it stayed"); } finally { h.close(); }
+    block("drop table budget_reservations");
+    const { sqlite } = openDb(store); eq([applied(sqlite), hasColumn(sqlite, "queue_items", "lease_actor")], [all.length, true], "finished"); sqlite.close();
+  }
+});
+
+await upgrade("a restored copy, not yet in WAL, opens while another opener holds its write lock", async () => {
+  const store = join(T, "restored.db"); openDb(store).sqlite.close();
+  const holder = new Database(store); holder.exec("PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE");
+  const p = opening(store);
+  await Bun.sleep(2000); holder.exec("COMMIT"); holder.close();
+  eq([await p.exited, (await new Response(p.stderr).text()).slice(0, 300)], [0, ""], "opened after the lock was let go");
+});
+await upgrade("a newer version that commits while this one waits to migrate is refused", async () => {
+  for (const store of stores("overtaken.db", 30)) {
+    const holder = store.startsWith("postgres") ? new PgDatabase(store) : new Database(store);
+    let p!: ReturnType<typeof opening>;
+    holder.transaction(() => {
+      holder.exec("insert into __drizzle_migrations (hash, created_at) values ('newer', 9999999999999)");
+      p = opening(store); Bun.sleepSync(2000);
+    }).immediate();
+    holder.close();
+    eq([await p.exited !== 0, /changed by a newer version of Loki/.test(await new Response(p.stderr).text())], [true, true], storeLabel(store).slice(0, 12));
+  }
+});
+// Only that the item is held and not leased: the sentence it is held with says a permission was withdrawn, and queue.ts owns it.
+await upgrade("after the upgrade of a team Hub a member's waiting item is held at lease time, not leased, and the owner's is leased", () => {
+  for (const store of stores("team.db")) {
+    const h = store.startsWith("postgres") ? new PgDatabase(store) : new Database(store);
+    h.exec("insert into orgs (id, name, created_at, owner) values ('main', 'This Hub', '1', 1)");
+    h.exec("insert into users (id, created_at) values ('alice', '1')");
+    h.exec("insert into memberships (org_id, user_id, role, created_at) values ('main', 'alice', 'member', '1')");
+    h.exec(`update queue_items set org_id = 'main', request = '{"by":"alice"}' where id = 'q1'`);
+    h.exec(`insert into queue_items (id, kind, repo, ref, request, state, created_at, updated_at, org_id) values ('q2', 'start', 'acme/api', 'acme/api#2', '{"by":"owner"}', 'queued', '2', '2', 'main')`);
+    h.close();
+    const { db, sqlite } = openDb(store);
+    try {
+      ensureOwnerTenant(db, "owner");
+      const got = lease(sqlite, { owner: "w" }).body.item as { id: string } | null;
+      const held = sqlite.query("select state, held_cause, held_reason is not null as said from queue_items where id = 'q1'").get() as Record<string, unknown>;
+      eq([got?.id, held.state, held.held_cause, !!held.said], ["q2", "queued", "access_refused", true], storeLabel(store).slice(0, 12));
+    } finally { sqlite.close(); }
+  }
+});
+
+// Assigning a repository moved the owner's history before this version wrote down what it moved, so nothing says which rows to give back.
+await upgrade("a 13.121.1 store with an assigned repository and moved history opens with every row kept, and taking the repository out later moves nothing and holds its open work", async () => {
+  const ten = await import(join(CP, "db/tenancy.ts"));
+  for (const store of stores("assigned.db")) {
+    const h = store.startsWith("postgres") ? new PgDatabase(store) : new Database(store);
+    h.exec("insert into orgs (id, name, created_at, owner) values ('main', 'This Hub', '1', 1)");
+    h.exec("insert into orgs (id, name, created_at, owner) values ('beta', 'beta', '1', 0)");
+    h.exec("insert into projects (org_id, id, name, created_at) values ('beta', 'default', 'default', '1')");
+    h.exec("insert into project_repos (org_id, project_id, repo) values ('beta', 'default', 'me/solo')");
+    h.exec("insert into sources (id, first_seen, last_seen) values ('s', '1', '1')");
+    h.exec("insert into runs (source_id, run_id, org_id, origin_repo, change_id, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'o1', 'beta', 'me/solo', 'c1', 0, 0, 0, 0, 0, 0, 0)");
+    h.exec("insert into changes (change_id, org_id, repo, status, run_count, tampered, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, decision_count, approval_count) values ('c1', 'beta', 'me/solo', 'running', 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)");
+    h.exec("insert into queue_items (id, kind, repo, ref, request, state, created_at, updated_at, org_id) values ('q-s', 'start', 'me/solo', 'me/solo#4', '{}', 'queued', '2', '2', 'beta')");
+    h.close();
+    const { db, sqlite } = openDb(store);
+    try {
+      ensureOwnerTenant(db, "owner");
+      const rows = () => ["select run_id as id, org_id from runs", "select change_id as id, org_id from changes", "select id, org_id from queue_items where id = 'q-s'"].map((q) => sqlite.query(q).all());
+      const before = [[{ id: "o1", org_id: "beta" }], [{ id: "c1", org_id: "beta" }], [{ id: "q-s", org_id: "beta" }]];
+      eq(rows(), before, "no row lost or moved by the upgrade");
+      eq(ten.runTenancyCommand(db, ["org", "repos", "beta", "--remove", "me/solo"], { out: () => {}, err: () => {} }), 0, "taken out");
+      eq(rows(), before, "no record says what was moved, so the history stays with its holder");
+      eq(sqlite.query("select count(*) as n from actions where kind = 'tenancy.history_moved'").get(), { n: 0 }, "no record is made up");
+      eq(sqlite.query("select state, held_cause from queue_items where id = 'q-s'").get(), { state: "queued", held_cause: "access_refused" }, "its open work is held");
+      eq(ten.deleteOrg(db, { org: "beta", by: "suite" }).tables.find((t: { table: string }) => t.table === "runs")?.rows, 1, "a deletion's dry run counts that history before anything is deleted");
+    } finally { sqlite.close(); }
+  }
+});
+
+await upgrade("the marker that a pull request's checks hold Loki back is written twice and stays one row with the later time, on either store", async () => {
+  const text = readFileSync(join(CP, "server/routes/backlog.ts"), "utf8");
+  const put = /"(insert into comment_acts [^"]*'held'[^"]*)"/.exec(text)?.[1];
+  ok(put, "the statement was found");
+  for (const store of [join(T, "held.db"), ...(PG ? [database()] : [])]) {
+    const { sqlite } = openDb(store);
+    try {
+      for (const at of ["1", "2"]) sqlite.query(put!).run("main", "https://github.com/acme/api/pull/1", at);
+      eq(sqlite.query("select words_sha, at from comment_acts").all(), [{ words_sha: "held", at: "2" }], storeLabel(store).slice(0, 12));
+    } finally { sqlite.close(); }
+  }
+});
+
+// The statements the estate, preview, chat and book routes read with, run as written: each answers and keeps its order on either store.
+await upgrade("the estate, preview, chat and book reads answer on either store and give the newest, or the book's sections, in order", async () => {
+  const { rowTie } = await import(join(CP, "db/pg.ts"));
+  const read = (route: string, has: string) => {
+    const text = readFileSync(join(CP, `server/routes/${route}.ts`), "utf8");
+    const got = [...text.matchAll(/\.query\((`(?:[^`])*`|"(?:[^"\\]|\\.)*")\)/g)].map((m) => m[1]!).filter((q) => q.includes(has));
+    ok(got.length >= 1, `${route}: the statement was found`);
+    return (client: unknown) => got[got.length - 1]!.slice(1, -1).replace(/\$\{rowTie\([^}]*\)\}/g, rowTie(client)).replace(/\\\\/g, "\\");
+  };
+  const estate = read("estate", "select wide_id, state, at, by, note, repos from estate_starts"), previews = read("preview", "select * from previews where org_id = ? order by at"),
+    chat = read("chat", "lower(rtrim(text, '.!')) != 'yes'"), book = read("book", "select id, title, text, sources, made_at from book_sections");
+  for (const store of [join(T, "reads.db"), ...(PG ? [database()] : [])]) {
+    const { sqlite } = openDb(store), where = storeLabel(store).slice(0, 12);
+    try {
+      for (const [id, at] of [["1", "2026-01-01"], ["2", "2026-01-02"]]) {
+        sqlite.query("insert into estate_starts (id, org_id, rule_id, repos, by, at, state) values (?, 'o', 'r', '[]', 'ada', ?, 'started')").run(`es-${id}`, at);
+        sqlite.query("insert into previews (id, org_id, repo, address, state, by, at) values (?, 'o', 'a/b', '', 'up', 'ada', ?)").run(`p-${id}`, at);
+        sqlite.query("insert into chat_lines (id, org_id, adapter, channel, thread, chat_user, kind, text, trace_id, at) values (?, 'o', 'a', 'c', 't', 'u', 'ask', ?, 'x', ?)").run(`l-${id}`, `line ${id}`, at);
+        sqlite.query("insert into book_sections (org_id, repo, id, title, text, sources, made_at) values ('o', 'a/b', ?, '', '', '[]', '1')").run(`what-${id}`);
+      }
+      eq((sqlite.query(estate(sqlite)).get("o", "r") as { at: string }).at, "2026-01-02", `estate ${where}`);
+      eq((sqlite.query(previews(sqlite)).all("o") as { id: string }[]).map((r) => r.id), ["p-2", "p-1"], `preview ${where}`);
+      eq((sqlite.query(chat(sqlite)).get("o", "a", "c", "t", "u", "2027") as { id: string }).id, "l-2", `chat ${where}`);
+      eq((sqlite.query(book(sqlite)).all("o", "a/b") as { id: string }[]).map((r) => r.id), ["what-1", "what-2"], `book ${where}`);
+    } finally { sqlite.close(); }
+  }
+});
+
+await upgrade("an alert with the same words as one of another repository is found on either store, unless a deployment tells them apart or it is another organisation's", async () => {
+  const text = readFileSync(join(CP, "server/routes/signals.ts"), "utf8"), q = /const saidElsewhere = [^`]*`([^`]+)`/.exec(text)?.[1];
+  ok(q, "the statement was found");
+  for (const store of [join(T, "said.db"), ...(PG ? [database()] : [])]) {
+    const { sqlite } = openDb(store), where = storeLabel(store).slice(0, 12);
+    const key = (repo: string, words: string, dep: string | null = null, target: string | null = null) => JSON.stringify([repo, dep, target, null, words]);
+    let k = 0;
+    const put = (org: string, id: string, stored: string, kind: string | null = null) => {
+      sqlite.query("insert into proposals (id, org_id, repo, title, why, state, at, updated_at, kind) values (?, ?, 'a/b', 't', '', 'proposed', '1', '1', ?)").run(id, org, kind);
+      sqlite.query("insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 's', 't', 1, ?, 0, ?, ?)").run(`s-${++k}`, org, id, `2026-01-0${k}`, stored);
+    };
+    const found = (org: string, words: string) => (sqlite.query(q!).get(org, key("c/d", words)) as { id: string } | null)?.id ?? null;
+    try {
+      put("o", "p-same", key("a/b", "disk full"));
+      put("o", "p-deployed", key("a/b", "slow", "dep-1"));
+      put("o", "p-target", key("a/b", "down", null, "prod"));
+      put("o", "p-plain", "words:not json");
+      put("o", "p-incident", key("a/b", "gone"), "incident");
+      put("other", "p-theirs", key("a/b", "theirs"));
+      eq([found("o", "disk full"), found("o", "slow"), found("o", "down"), found("o", "gone"), found("o", "theirs"), found("o", "nothing")], ["p-same", null, null, null, null, null], where);
+    } finally { sqlite.close(); }
+  }
+});
+
+await fileLeg("an organisation copy carries its queue, grants and knowledge, revives nothing, leaves every held item an exit and campaigns out, and adds nothing twice", async () => {
+  const { unhold, cancel, closeWithoutReplay } = await import(join(CP, "server/routes/queue.ts"));
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  mkdirSync(T, { recursive: true });
+  const src = join(T, "work-both.db"), dst = join(T, "work-new.db"), old = join(T, "work-old.db"), file = join(T, "work.json"), key = "hub-retry:one";
+  const { sqlite } = openDb(src);
+  const add = (table: string, row: Record<string, string | number | null>) =>
+    sqlite.query(`insert into ${table} (${Object.keys(row).join(",")}) values (${Object.keys(row).map(() => "?")})`).run(...Object.values(row));
+  add("orgs", { id: "hub", name: "hub", created_at: "1", owner: 1 });
+  for (const org of ["a", "b"]) {
+    add("orgs", { id: org, name: org, created_at: "1" });
+    const item = (id: string, more: Record<string, string | number | null>) => add("queue_items",
+      { id: `${org}-${id}`, kind: "start", ref: `acme/${org}#${id}`, request: "{}", state: "queued", priority: 0, attempts: 0, max_attempts: 3, created_at: "1", updated_at: "1", org_id: org, ...more });
+    const leased = { state: "leased", lease_owner: "w1", lease_token_sha256: "c".repeat(64), lease_expires_at: "2999-01-01T00:00:00.000Z", lease_epoch: 1 };
+    const drove = (id: string) => add("actions", { ts: "2", actor: "service:loki-hub", org_id: org, kind: "goal.drive", target: `${org}-${id}`, result: "ok", detail: JSON.stringify({ assignment_sha256: "a".repeat(64) }) });
+    item("waits", {});
+    item("runs", leased);
+    item("unknown", { held_reason: "nobody knows if it arrived", held_cause: "unknown_act", held_at: "2" });
+    item("done", { state: "done", finished_at: "3", dedupe_key: `${key}:${org}` });
+    item("goal", { kind: "goal" });
+    item("plan", { ...leased, kind: "goal" });
+    drove("plan");
+    item("drove", leased);
+    drove("drove");
+    item("op", { dedupe_key: `provider-op:${org}-1`, max_attempts: 1 });
+    item("oprun", { ...leased, dedupe_key: `provider-op:${org}-2`, max_attempts: 1, attempts: 1 });
+    item("part", { kind: "part", request: '{"origin":"/somewhere/repo"}' });
+    // campaigns as createCampaign writes them: the owner's, whatever repositories their items name
+    add("campaigns", { id: `c-${org}`, name: `camp-${org}`, spec_sha256: "s", state: "running", items_expected: 1, concurrency: 1, created_at: "1", updated_at: "1", org_id: "hub" });
+    item("task", { kind: "task", request: JSON.stringify({ campaign: `c-${org}`, path: "/somewhere/checkout" }) });
+    add("queue_operation_keys", { digest: createHash("sha256").update(`${key}:${org}`).digest("hex"), start_receipt: org === "a" ? '["saved request value"]' : null });
+    add("grants", { id: `g-${org}`, org_id: org, goal: "goal", actions: "[]", repos: "[]", targets: "[]", until: "2999-01-01T00:00:00.000Z", limit_count: 5, given_by: "ana", given_at: "1" });
+    add("knowledge_sources", { tenant: org, id: "s", kind: "code", name: org, location: "/somewhere/checkout", config: '{"shared":["org"],"branch":"main"}', added_at: "1" });
+    add("knowledge_items", { tenant: org, id: "r", source_id: "s", kind: "rule", title: `rule of ${org}`, body: "holds", at: "1", check_cmd: "true", state: "current", access_key: "source" });
+  }
+  sqlite.close();
+  openDb(dst).sqlite.close();
+  const call = (code: number, ...args: string[]) => {
+    const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { env: { HOME: T, PATH: process.env.PATH ?? "", LOKI_CONTROL_DB: src, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+    eq(p.exitCode, code, `${args[0]} ${p.stderr}`);
+    return String(p.stdout);
+  };
+  const read = (path: string) => {
+    const db = openReadOnly(path);
+    try {
+      const all = (q: string) => db.query(q).all() as Record<string, any>[];
+      return { items: all("select id,state,held_cause,held_reason why,lease_token_sha256 t from queue_items order by id"), fences: all("select start_receipt r from queue_operation_keys"),
+        campaigns: all("select id from campaigns"), grants: all("select id,taken_back_at is not null ended,given_by from grants"),
+        sources: all("select tenant,location,config from knowledge_sources"), rules: all("select tenant,state,check_cmd from knowledge_items"),
+        found: all("select i.tenant from knowledge_fts f join knowledge_items i on i.n=f.rowid where knowledge_fts match 'holds'"),
+        access: all("select 1 from knowledge_snapshots union all select 1 from knowledge_identities") };
+    } finally { db.close(); }
+  };
+  call(0, "backup", file, "--org", "a");
+  const data = readFileSync(file, "utf8");
+  ok(!data.includes("saved request value") && !data.includes("c".repeat(64)) && !data.includes("/somewhere/"), "no saved value, lease token or local folder in the file");
+  ok(call(0, "restore", file, "--org", "a", "--into", dst).includes("Campaigns are not in"), "the restore says what it did not bring");
+  const got = read(dst);
+  eq(got.items.map((i) => [i.id, i.state, i.held_cause, i.t]), [["a-done", "done", null, null], ["a-drove", "cancelled", null, null], ["a-goal", "queued", null, null],
+    ["a-op", "queued", null, null], ["a-oprun", "queued", "unknown_act", null], ["a-part", "cancelled", null, null], ["a-plan", "queued", "unknown_act", null],
+    ["a-runs", "queued", "unknown_act", null], ["a-task", "cancelled", null, null], ["a-unknown", "queued", "unknown_act", null], ["a-waits", "queued", null, null]],
+    "held or ended, never running, this organisation only");
+  const why = (id: string) => String(got.items.find((i) => i.id === id)!.why);
+  ok(why("a-goal").includes("cancel it and ask again") && why("a-op").includes("cancel it and ask again"), "advice the Hub accepts");
+  ok(why("a-oprun").includes("provider receipt"), "a sent operation waits for its receipt");
+  eq([got.fences, got.campaigns, got.grants], [[{ r: null }], [], [{ id: "g-a", ended: 1, given_by: "ana" }]], "fence, campaign and grant");
+  eq([got.sources, got.rules, got.found, got.access], [[{ tenant: "a", location: "/dev/null/restored-from-a-copy", config: '{"branch":"main"}' }], [{ tenant: "a", state: "retired", check_cmd: null }], [{ tenant: "a" }], []], "knowledge");
+  call(1, "restore", file, "--org", "a", "--into", dst);
+  eq(read(dst), got, "the same copy twice adds nothing");
+  // every held item can leave the queue of the receiving Hub; a sent provider operation alone waits for its receipt
+  const exits = openDb(join(T, "work-new.db")).sqlite;
+  try {
+    const stuck = actorStore.run({ kind: "owner", label: "owner" }, () => got.items.filter((i) => i.state === "queued").map((i) => i.id as string).filter((id) => {
+      if (unhold(exits, id).status === 200 || cancel(exits, id).status === 200) return false;
+      const review = closeWithoutReplay(exits, id, {}).body.close_without_replay as Record<string, unknown> | undefined;
+      return !review || closeWithoutReplay(exits, id, { ...review, reason: "checked by hand" }).status !== 200;
+    }));
+    eq(stuck, ["a-oprun"], "only the operation that needs its receipt stays");
+  } finally { exits.close(); }
+  // a copy made before work was carried
+  const older = JSON.parse(data);
+  for (const t of ["queue_items", "queue_operation_keys", "grants", "knowledge_sources", "knowledge_items"]) { delete older.rows[t]; delete older.counts[t]; }
+  const bytes = JSON.stringify(older);
+  writeFileSync(file, bytes); writeFileSync(`${file}.sha256`, createHash("sha256").update(bytes).digest("hex"));
+  openDb(old).sqlite.close();
+  ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
 });
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");

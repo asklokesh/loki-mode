@@ -127,11 +127,12 @@ export function showsNot(c: Candidate): string {
   if (kept.length > 0 || (c.kept_lines_ran ?? []).length > 0) return "";
   return c.kept_lines_ran === null ? "it names nothing of the change, and the lines it runs were not measured" : "it names nothing of the change and runs no changed line that was asked for";
 }
+export const UNENTERED_LEAD = "no check from outside the session that wrote the change enters ";
 /** The reason for what no check that stands enters, or asks: a function one of them runs without asking it is named with what shows that. */
 function openWhy(open: readonly string[], standing: readonly Candidate[]): string {
   const rows = open.map((fn) => { const own = standing.flatMap((c) => (Array.isArray(c.left) ? c.left.filter((x) => x.fn === fn).map((x) => ({ id: c.id, why: x.why })) : [])); return { fn, own, run: own.find((x) => x.why !== "") }; }), list = (l: string[], by: string): string => `${l.slice(0, 3).join(by)}${l.length > 3 ? ` and ${l.length - 3} more` : ""}`;
   const unrun = rows.filter((r) => !r.run).map((r) => (r.own.length > 0 ? `${r.fn} in a step that fails without the change` : r.fn)), blind = rows.flatMap((r) => (r.run ? [`${r.fn} was run, but its result was not looked at (${r.run.id}: ${r.run.why})`] : []));
-  return [unrun.length > 0 ? `no check from outside the session that wrote the change enters ${list(unrun, ", ")}` : "", blind.length > 0 ? list(blind, "; ") : ""].filter(Boolean).join("; ");
+  return [unrun.length > 0 ? `${UNENTERED_LEAD}${list(unrun, ", ")}` : "", blind.length > 0 ? list(blind, "; ") : ""].filter(Boolean).join("; ");
 }
 /** The rule: the first check that stands, or why none does. Pure. */
 export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string | null; why: string } {

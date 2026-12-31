@@ -47,6 +47,8 @@ persistence:
   size: 1Gi
   storageClass: ""
   existingClaim: ""
+  # Keep the claim (the Hub's record) when the release is uninstalled.
+  retainOnUninstall: true
 
 # tenancy: true sets LOKI_TENANCY=1, which is the Hub's own default: organisations, roles and scoped API tokens are on (turn them off with
 # extraEnv LOKI_TENANCY=0). queue: the work queue that `loki queue work` workers lease from (LOKI_QUEUE=control), off unless set.

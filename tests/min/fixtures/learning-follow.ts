@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the Hub's follower (packages/control-plane/src/server/follow.ts, 13.22.0), run by tests/min/outcome-metrics.sh with a HOME of its own.
 // No network: gh is a stub, the clock is passed in. Prints "ok <row>" or "bad <row>: why". Usage: bun learning-follow.ts <repo root> <workdir>
 import { spawnSync } from "node:child_process";
@@ -683,6 +684,52 @@ await leg("F11b a signed recovery interrupted at pause can hand off exactly one 
   }
 });
 
+await leg("F11c a repair is refused at lease once its person's permission was withdrawn after they asked, and never where there is no organisation", async () => {
+  const { deliveryPass, startRepair, repairLeaseReview, REPAIR_ASK_AGAIN } = await import(cp("server/follow.ts"));
+  const { recordAction } = await import(cp("server/audit.ts"));
+  const ten = await import(cp("db/tenancy.ts"));
+  const q = await import(cp("server/routes/queue.ts"));
+  const { newRecord, writeRecord } = await import(src("ship/deliver.ts"));
+  const { shipRecordDir } = await import(src("ship/ledger.ts"));
+  const ids = { goal: null, work: null, run: null, session: null };
+  for (const inOrg of [true, false]) for (const automatic of [true, false]) {
+    const name = `asked-${inOrg ? "org" : "none"}-${automatic ? "auto" : "manual"}`, { dir } = checkout(name), h = hub([dir]), sql = h.db.$client;
+    const repo = "acme/" + name, org = inOrg ? "acme" : "", person = inOrg ? "dana" : "owner";
+    try {
+      if (inOrg) {
+        ten.createOrg(h.db, { id: org });
+        ten.addProjectRepos(h.db, { orgId: org, repos: [repo] });
+        ten.createUser(h.db, { id: person });
+        ten.setMembership(h.db, { orgId: org, userId: person, role: "operator" });
+      }
+      sql.query("insert into org_switches (org_id, name, state, by, at) values (?, 'repair', 'on', ?, ?)").run(org, person, new Date(Date.now() - 2000).toISOString());
+      recordAction(sql, { actor: person, kind: "switch.repair_by", target: "repair", result: "ok", org, detail: person });
+      // Taken away and given back after the switch was turned on, before any repair was queued.
+      const lose = () => ten.withdrawConsent(h.db, org, person, "held to less", new Date(Date.now() - 1000));
+      if (automatic) lose();
+      on.add(dir);
+      const at = new Date(NOW).toISOString();
+      const taken = { n: 1, at, state: "watching", act: "take_back", by: null, say: "It was taken back.", ok: true, undo: null, undone: false, ids, trace_id: null };
+      const rec = newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: "aaa", run_id: "r7", ids, trace_id: null, targets: [], now: new Date(NOW) });
+      writeRecord(shipRecordDir(dir), { ...rec, state: "taken_back", steps: [taken] });
+      if (automatic) await deliveryPass(h.db, { run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [{ ...taken, n: 2, state: "taken_back", act: "pause", change: "7" }] })}\n`, stderr: "" }) });
+      else eq(startRepair(h.db, { dir, org, repo, change: "7", by: { key: person, label: "Dana" }, env: process.env }).ok, true, name + " asked");
+      const item = sql.query("select * from queue_items").get();
+      eq(!!item, true, name + " queued");
+      const review = () => repairLeaseReview(h.db)(item, `${repo}#7`, automatic ? person : JSON.parse(item.request).by);
+      if (!automatic) {
+        eq(review(), null, name + " permitted as asked");
+        lose(); // earlier by the clock, later than the claim: a manual repair is compared by the claim's action id
+      }
+      eq(review(), inOrg ? REPAIR_ASK_AGAIN[automatic ? "switch" : "repair"] : null, name);
+      const leased = q.lease(sql, { owner: "worker", kinds: ["start"] }).body.item;
+      const held = sql.query("select held_reason from queue_items where id = ?").get(item.id).held_reason;
+      if (!inOrg) eq([leased?.id, held], [item.id, null], name + " leased");
+      else eq([leased, held], [null, REPAIR_ASK_AGAIN[automatic ? "switch" : "repair"]], name + " held until allowed again");
+    } finally { on.delete(dir); h.close(); }
+  }
+});
+
 await leg("F12 a note a person dropped stays dropped when its pull request is read again", async () => { // plant: learnFromPr without the `gone` test; save without the carried list
   const { learnFromPr, loadLessons, removeLesson, approveLesson, proposeFromTakenBack, lessonsPath } = await import(src("util/pr_lessons.ts"));
   const dir = checkout("dropped").dir;
@@ -757,6 +804,42 @@ await leg("F13 a dropped note comes back held, never approved", async () => { //
   eq([loadDroppedNotes(dir).length, restoreLesson(dir, id)], [1, null], "a receipt fact");
   write({ dropped: [id], dropped_notes: [{ note: { ...held, approval: { state: "approved", text_sha256: textSha(held.text), by: "engineer" } }, dropped_at: new Date(NOW).toISOString() }] });
   eq(restoreLesson(dir, id)?.approval?.state, "proposed", "a hand-written yes");
+});
+
+await leg("F9m a Merge press is taken back once its person's permission goes, retried until the host lets go, and recorded once", async () => {
+  const { deliveryPass } = await import(cp("server/follow.ts"));
+  const { recordAction } = await import(cp("server/audit.ts"));
+  const ten = await import(cp("db/tenancy.ts"));
+  const { deliverLine } = await import(src("ship/merge_policy.ts"));
+  const { dir, head } = checkout("pressed"), h = hub([dir]), sql = h.db.$client;
+  try {
+    ten.createOrg(h.db, { id: "acme" });
+    ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/pressed"] });
+    ten.createUser(h.db, { id: "dana" });
+    ten.setMembership(h.db, { orgId: "acme", userId: "dana", role: "operator" });
+    deliverLine(dir, "dana", { act: "arm", change: "7", head, about: "by_person" });
+    recordAction(sql, { kind: "delivery.merge_asked", target: "acme/pressed#7", result: "ok", org: "acme", detail: JSON.stringify({ person: "dana", by: "dana", head }) });
+    let lets = false;
+    const asked: string[] = [];
+    const run = async (argv: string[]) => {
+      if (argv[2] !== "disarm") return { exit: 0, stdout: `{"ok":true,"say":"done","steps":[]}\n`, stderr: "" };
+      asked.push(argv.slice(1, 6).join(" "));
+      if (lets) deliverLine(dir, "loki-control", { act: "disarm", change: "7", about: "by_person" });
+      return { exit: lets ? 0 : 1, stdout: `{"ok":${lets},"say":"answered"}\n`, stderr: "" };
+    };
+    const rows = () => (sql.query("select result from actions where kind = 'delivery.merge_withdrawn' order by id").all() as { result: string }[]).map(r => r.result);
+    await deliveryPass(h.db, { run });
+    eq([asked, rows()], [[], []], "a person who may still merge keeps the request");
+    // Taken away and given back: the request made before it stays withdrawn.
+    ten.withdrawConsent(h.db, "acme", "dana", "held to less", new Date(Date.now() + 1000));
+    await deliveryPass(h.db, { run });
+    await deliveryPass(h.db, { run });
+    eq([asked.length, rows()], [2, ["intent"]], "retried while the host still holds it");
+    lets = true;
+    await deliveryPass(h.db, { run });
+    await deliveryPass(h.db, { run });
+    eq([asked, rows()], [Array(3).fill("deliver disarm 7 --by loki-control"), ["intent", "ok"]], "confirmed and recorded once");
+  } finally { h.close(); }
 });
 
 process.exit(bad ? 1 : 0);

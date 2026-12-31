@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Hub's Pull request checks page (#checks, release 11.250.0 item 2). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts owns the shell and the run views, control-verify-routes.ts the route; no fixture owns this page.
 // K1 to K5 draw ChecksView from fixed data. K4 feeds it what checkRunFor (loki-ts) really writes for every kind, so a change of that text breaks it.
@@ -159,12 +160,14 @@ await leg("K1 one row per pull request, each chip with its word and the check's 
   eq(chip, { "acme/web#13": "A test fails", "acme/api#4": "Blocked", "acme/web#14": "Not proven", "acme/api#6": "Not proven", "acme/api#5": "Nothing to run", "acme/web#15": "No check yet", "acme/web#11": "Tested", "acme/web#12": "Verified" }, "chips");
   for (const k of ["TESTED", "VERIFIED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED"]) ok(rows.some((r) => r.text.includes(runOf(k).output.title)), `no row says: ${runOf(k).output.title}`);
   ok(rows.find((r) => r.key === "acme/web#12")!.text.includes("2m ago"), "the row says how long ago");
-  eq([["success", "VERIFIED"], ["failure", "OLDER"], ["neutral", "OLDER"], ["timed_out", "BLOCKED"], [null, "NONE"]].map(([c]) => ck.stateOf({ kind: null, conclusion: c, title: "", summary: "", url: null, completed_at: null })), ["VERIFIED", "OLDER", "OLDER", "BLOCKED", "NONE"], "a check without a kind or a title is read from its conclusion alone, and red alone does not say a test fails");
+  eq([["success", "VERIFIED"], ["failure", "OLDER"], ["neutral", "OLDER"], ["timed_out", "BLOCKED"], [null, "NONE"]].map(([c]) => ck.stateOf({ kind: null, conclusion: c, title: "", summary: "", url: null, completed_at: null })), ["OLDER", "OLDER", "OLDER", "BLOCKED", "NONE"], "a check without a kind or a title is read from its conclusion alone, and red alone does not say a test fails");
   const titled: [string, string, string][] = [["failure", OLD_NOT_PROVEN, "NOT_PROVEN"], ["failure", "Not proven: a test fails on this pull request", "FAILED"], ["neutral", "Not proven: the tests that ran do not show that the change works", "NOT_PROVEN"],
     ["neutral", "Blocked: Loki could not run the checks (this says nothing about the code)", "BLOCKED"], ["neutral", "No proof: there was nothing Loki could run", "NO_PROOF"], ["neutral", "Tested: the pull request's own tests fail on the base commit and pass here", "TESTED"],
     ["success", "Verified: the linked issue's check fails on the base commit and passes here", "VERIFIED"], ["neutral", "Verified, but not against the default branch: the linked issue's check fails on the base commit and passes here", "OTHER_BRANCH"], ["neutral", "No result for this commit", "NONE"]];
   for (const [c, title, want] of titled) eq(ck.stateOf(old(c, title)), want, `an earlier Loki wrote "${title}" (${c})`);
   for (const k of Object.keys(RES)) eq(ck.stateOf(check(k, 1)), k, "the state of what checkRunFor writes"), eq(ck.stateOf({ ...check(k, 1), kind: null }), k, "the same result without its kind");
+  // a green check that only borrows the name, or only begins like a title, is not Verified
+  eq([["success", "Loki verify"], ["success", "Verified"], ["success", "Verified: all good"], ["neutral", "Verified: the linked issue's check fails on the base commit and passes here"]].map(([c, t]) => ck.stateOf(old(c!, t!))), ["OLDER", "OLDER", "OLDER", "OLDER"], "borrowed name");
   eq([ck.sentenceOf({ kind: null, conclusion: "timed_out", title: "" }), ck.sentenceOf({ kind: null, conclusion: null, title: "" })], ["The check did not finish (timed out).", "Loki verify is still running on the latest commit."], "a check with no title still gets a sentence");
 });
 
@@ -230,11 +233,13 @@ await leg("K4 the detail splits what checkRunFor really writes, for every kind, 
     const detail = panel(html), outside = words(detail.replace(/<details[\s\S]*?<\/details>/g, "")), full = plain(words(detail));
     ok(outside.includes(title), `${k}: the title is the first sentence`);
     // every line of the check is on the page, apart from its Markdown marks
-    for (const l of summary.split("\n")) { const w = plain(l.replace(/^- |^ {4}/, "").replace(/^\*\*([^*]+)\*\*/, "$1")); if (!w || /^`{3,}/.test(l) || /^\*\*[A-Z ]+\*\*$/.test(l)) continue; const want = w.replace(/^Whatran\((.+)\)$/, "$1").replace(/^Howtomakeitprovable$/, "Whattodonext").replace(/ThereasonisunderWhy\.$/, ""); ok(full.includes(want), `${k}: lost "${want.slice(0, 120)}"`); }
+    for (const l of summary.split("\n")) { const w = plain(l.replace(/^- |^ {4}/, "").replace(/^\*\*([^*]+)\*\*/, "$1")); if (!w || /^`{3,}/.test(l) || /^\*\*[A-Z ]+\*\*$/.test(l)) continue; const want = w.replace(/^(?:Whatran|Checksconsidered)\(from(.+)\)$/, "From$1").replace(/^Howtomakeitprovable$/, "Whattodonext").replace(/ThereasonisunderWhy\.$/, ""); ok(full.includes(want), `${k}: lost "${want.slice(0, 120)}"`); }
     if (k === "OTHER_COMMIT") { ok(outside.includes("Re-run the check."), "another commit's result says what to do"); continue; }
-    ok(names.every((n: string) => ["What ran", "Why", "What this does not show", "Notes"].includes(n)), `${k}: a heading this page does not know: ${names.join(", ")}`);
+    ok(names.every((n: string) => ["What ran", "Checks considered", "Why", "What this does not show", "Notes"].includes(n)), `${k}: a heading this page does not know: ${names.join(", ")}`);
     ok(t.commits?.startsWith("Base `aaaaaaa` against head `bbbbbbb`"), `${k}: the commits line`);
-    eq(names.includes("What ran"), (res!["checks"] as string[]).length > 0, `${k}: What ran`);
+    // Nothing is said to have run unless the result is Verified or Tested; otherwise the same commands are listed as considered.
+    const ran = k === "VERIFIED" || k === "OTHER_BRANCH" || k === "TESTED" ? "What ran" : "Checks considered";
+    eq(names.filter((n: string) => n === "What ran" || n === "Checks considered"), (res!["checks"] as string[]).length > 0 ? [ran] : [], `${k}: the commands`);
     eq(names.includes("What this does not show"), k === "VERIFIED" || k === "OTHER_BRANCH" || k === "TESTED", `${k}: What this does not show`);
     eq(t.next.length > 0, k !== "VERIFIED" && k !== "OTHER_BRANCH", `${k}: how to make it provable`);
     ok(outside.includes("What to do next"), `${k}: what to do next is not behind a click`);

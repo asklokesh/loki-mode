@@ -13,11 +13,11 @@ import * as oidc from "openid-client";
 import type { Db } from "../../db/migrate.ts";
 import { checkProvider, companies, discover, domainsOf, draftOf, draftProvider, dropMember, endSessions, getProvider, GIVEN_ROLES, giveRole, inviterStill, isProvisioned, isRequired, lastTest, mayTakeIn, newToHub, openSession, orgName, printOf, providerOrgs, readSecret, removeProvider, requireRefusal, roleFor, saveDraft, saveTest, setDomains, setProvider, setRequired, signIn, SETTINGS_UNREADABLE, turnOn, unreadableSettings, type Assertion, type Provider, type ProviderIn, type Tested } from "../../db/people.ts";
 import { apiTokens, hubBrowsers, memberships, orgInvites, orgs, ssoRequests, teams, users } from "../../db/schema.ts";
-import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID } from "../../db/tenancy.ts";
+import { addProjectRepos, createOrg, createUser, digestEqual, listMembers, listOrgs, outsideItem, ownerOrg, setMembership, tenantOf, TenancyError, tokenScopesNow, USER_ID, leftByPerson } from "../../db/tenancy.ts";
 import { getRetention, setRetention } from "../../db/prune.ts";
 import { audit, recordAction } from "../audit.ts";
 import { cameTo, hubAddress, mayMakeSignIn } from "./door.ts";
-import { checkCaps, listCaps, memberNames, ownerMember, setCap, spent, unmatchedSpent } from "../../db/caps.ts";
+import { checkCaps, itemRun, mayHold, settlePlanning, listCaps, memberNames, ownerMember, releaseReservation, setCap, spent, unmatchedSpent } from "../../db/caps.ts";
 import { heldTo, holdTo } from "../../db/company.ts";
 import { listEndpoints, policyFor, setCheckerCount, setEndpoint } from "../../db/endpoints.ts";
 import { actorLabel, currentActor, signedInPage } from "../auth.ts";
@@ -234,7 +234,8 @@ export function mount(ctx: RouteCtx): void {
         giveRole(db, { orgId: org, userId: user, role, add: b?.add === true });
         const current_role = membershipRole(org, user);
         if (current_role !== role) throw new Error("The updated membership could not be confirmed.");
-        recordAction(db.$client, { kind: "member.set", target: user, result: "ok", org,
+        // the role they already had: a row here would end what was agreed since their access was last set
+        if (previous_role !== current_role) recordAction(db.$client, { kind: "member.set", target: user, result: "ok", org,
           detail: JSON.stringify({ previous_role, current_role }) });
       }).immediate();
       return c.json({ ok: true, org, user, role });
@@ -246,26 +247,48 @@ export function mount(ctx: RouteCtx): void {
   });
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");
-    return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); if (!dropMember(db, { orgId: org, userId: user })) throw new TenancyError(`${user} is not a member of ${org}`); });
+    return change(c, "member.remove", org, user, () => { ownersOnly(org, user, null); const held = dropMember(db, { orgId: org, userId: user }); if (!held) throw new TenancyError(`${user} is not a member of ${org}`); return { remains: leftByPerson(db, org, user, held) }; });
   });
   // ---- a member held to teams or repositories (#1028) ----
   app.put("/v1/org/members/:user/scope", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    return b ? change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel() }); return { user, held_to: heldTo(db, org, user) }; }) : c.json({ error: "a JSON object is required" }, 400);
+    return b ? change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel(), approve: true }); return { user, held_to: heldTo(db, org, user) }; }) : c.json({ error: "a JSON object is required" }, 400);
   });
   // ---- spend caps (#862) ----
   app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });
   app.put("/v1/org/caps", async (c) => {
     const b = await json(c), org = orgAsked(c);
+    if (b && typeof b.release === "string") return change(c, "cap.release", org, b.release.slice(0, 300), () => { releaseReservation(db, org, b.release as string); return listCaps(db, org); });
     return b ? change(c, "cap.set", org, `${String(b.scope)} ${String(b.subject)}`.slice(0, 300), () => { setCap(db, org, b, actorLabel()); return listCaps(db, org); }) : c.json({ error: "a JSON object is required" }, 400);
   });
-  app.get("/v1/caps/check", (c) => {
-    const repo = c.req.query("repo") || null, a = currentActor();
+  // What a run may spend. GET only reads. POST /v1/caps/hold is asked once the run is about to spend and sets the grant aside: it is keyed on the run,
+  // so a repeated request replaces the hold and adds none.
+  const capsAsked = (c: Context, asked: { person?: unknown; repo?: unknown; run?: unknown; goal?: unknown; usd?: unknown; spent?: unknown }, holds: boolean) => {
+    const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null), id = (v: unknown): string | undefined => (typeof v === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(v) ? v : undefined);
+    const repo = text(asked.repo), a = currentActor(), item = a && a.kind !== "owner" && a.item ? a.item : null;
     // a run token asks for the run of its own item; what another organisation spent is not its to read
-    if (repo && a && a.kind !== "owner" && a.item && outsideItem(db, a.item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
-    const caps = checkCaps(db, { person: c.req.query("person") || null, repo });
+    if (repo && item && outsideItem(db, item, tenantOf(db, repo))) return c.json({ error: "this run token is for another organisation's work", code: "repo_not_in_org" }, 403);
+    // any other token sets money aside in its own organisation only
+    if (holds && a && a.kind !== "owner" && !item && tenantOf(db, repo) !== a.orgId) return c.json({ error: "this token is for another organisation", code: "repo_not_in_org" }, 403);
+    const caller = !a || a.kind === "owner" ? "owner" : item ? `run:${item}` : a.label;
+    // a run token speaks for its item alone: organisation, repository and person come from it (an item that names no person leaves the one asked)
+    const own = item ? itemRun(db, item) : null, who = own ? { person: own.by ?? text(asked.person), repo: own.repo, org: own.org } : { person: text(asked.person), repo };
+    const notItsRepo = !!own?.repo && (repo?.toLowerCase() !== own.repo.toLowerCase() || (!!own.org && tenantOf(db, own.repo) !== own.org));
+    const run = id(asked.run), group = own ? own.group : id(asked.goal) ?? run;
+    if (holds && !run) return c.json({ error: "name the run the money is set aside for", code: "run_required" }, 400);
+    if (holds && typeof asked.spent === "number" && asked.spent >= 0) { settlePlanning(db, run!, caller, asked.spent); return c.json({ ok: true }); }
+    const usd = Number(asked.usd);
+    let caps: ReturnType<typeof checkCaps>;
+    // answered as a stop, not an error: a run goes on past a refused request, and this one must not spend
+    if (holds && caller !== "owner" && !mayHold(db, caller, item, run!)) caps = { org: tenantOf(db, repo), left_usd: 0, warnings: [], stop: `run ${run} belongs to other work than this token's, so nothing was set aside for it` };
+    else caps = holds ? checkCaps(db, who, new Date(), { run: run!, usd: usd > 0 && Number.isFinite(usd) ? usd : null, group, caller })
+      : checkCaps(db, who, new Date(), undefined, { run, group });
+    // where a cap applies, a request that does not name the item's repository, or whose repository left the item's organisation, spends nothing
+    if (notItsRepo && caps.left_usd !== null) caps = { org: caps.org, left_usd: 0, warnings: [], stop: "this run token's work is for another repository than the one asked about, so nothing may be spent for it" };
     return c.json({ ...caps, policy: policyFor(db, caps.org) });
-  });
+  };
+  app.get("/v1/caps/check", (c) => capsAsked(c, c.req.query(), false));
+  app.post("/v1/caps/hold", async (c) => capsAsked(c, (await json(c)) ?? {}, true));
   // ---- the model endpoints code may be sent to, and the counts of an organisation's own checker models (#997) ----
   app.get("/v1/org/endpoints", (c) => { const org = orgAsked(c); return c.json({ org, ...listEndpoints(db, org), policy: policyFor(db, org) }); });
   app.put("/v1/org/endpoints", async (c) => {
@@ -405,7 +428,8 @@ export function mount(ctx: RouteCtx): void {
     const make = (tx: Db, at: Date) => {
       if (!org) throw new TenancyError("this Hub has no organisation of its own to give an administrator");
       if (!USER_ID.test(email) || !email.includes("@") || !name) throw new TenancyError("give a name and an email address");
-      if (isRequired(tx, org)) throw new TenancyError("Company sign-in is required here, so the administrator signs in through it.");
+      // asked through db: it reads the client, which a transaction handle does not carry (the same connection, so the same view)
+      if (isRequired(db, org)) throw new TenancyError("Company sign-in is required here, so the administrator signs in through it.");
       const now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
       if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
       if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });

@@ -505,6 +505,47 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       p.rec.constraints = { provider: o.provider, no_pr: o.noPr, cap_usd: o.capUsd ?? 0, model_sha256: modelHash, ledger_sha256: delegated ? ledgerId() : ledgerHash };
       rg.writeProgram(p.path, p.rec);
     }
+    /** Waits up to 60 seconds for what a stop signalled; true when something is still running. */
+    const outlived = async (alive: () => boolean): Promise<boolean> => { for (let t = 0; t < 600 && alive(); t++) await new Promise((r) => setTimeout(r, 100)); return alive(); };
+    /** Why a cancelled item's worker may still be running, as the Hub judges it by its own clock, or null. */
+    const stillHeld = (item: unknown): string | null => { const i = item as { id?: string; worker_may_run?: boolean; worker_may_run_until?: string } | undefined; return i?.worker_may_run ? `the worker that held its cancelled item ${i.id} may run until ${i.worker_may_run_until}` : null; };
+    /** Cancels a part's Hub item, by its id or else by the dedupe key that was written before it was sent. A leased item's worker goes on until its next
+     *  heartbeat, or cuts itself off when its lease ends. Returns why the part may still run, or null. */
+    const cancelPart = async (cp: import("../commands/queue.ts").Cp, x: R.ProgramPart, id: string | null): Promise<string | null> => {
+      const none = { status: 0, body: {} as Record<string, unknown> }, http = (n: number): string => n === 0 ? "no answer" : `HTTP ${n}`;
+      const found = await cp.call("GET", id ? `/v1/queue/items/${encodeURIComponent(id)}` : `/v1/queue/items?${new URLSearchParams({ dedupe_key: x.remote!.key, limit: "1" })}`).catch(() => none);
+      if (found.status !== 200) return `the Hub did not answer for its item (${http(found.status)})`;
+      const item = (id ? found.body.item : (found.body.items as unknown[] | undefined)?.[0]) as { id: string; state: string } | undefined;
+      if (!item || ["done", "failed", "cancelled"].includes(item.state)) return stillHeld(item);
+      const r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/cancel`, {}).catch(() => none);
+      if (r.status === 409 && r.body.code === "item_finished") return r.body.state === "cancelled" ? `its Hub item ${item.id} was cancelled by someone else just now; its worker may still be running` : null;
+      if (r.status !== 200) return `its Hub item ${item.id} could not be cancelled (${http(r.status)})`;
+      d.out(`loki: program ${progId}: part ${x.id}: its Hub item ${item.id} was cancelled${item.state === "leased" ? " (its worker stops at its next heartbeat)" : ""}\n`);
+      return stillHeld(r.body.item);
+    };
+    /** Ends what a recorded stop was still to end: each unfinished part's run on this machine and its item on the Hub. Safe to repeat.
+     *  Returns a line for each part that may still be running, so that nothing is started beside it. */
+    const finishStop = async (rec: R.ProgramRecord): Promise<string[]> => {
+      const open = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => x.state !== "done"), left: string[] = [];
+      const rc = await import("../util/run_control.ts");
+      const local = open.flatMap((x) => x.remote || !x.worktree || !x.run_id ? [] : [{ x, dir: join(x.worktree, ".loki", "runs", x.run_id), run: x.run_id }]);
+      // Over: no run.pid, or a readable one whose process is gone or is now another. One that cannot be read or verified counts as running.
+      const running = (dir: string): boolean => existsSync(pid.runPidPath(dir)) && (!pid.readRunPid(dir) || pid.runOwnerAlive(dir));
+      for (const l of local) {
+        const r = rc.stopRunNow(l.dir, l.run);
+        if (r.ok) d.out(`loki: program ${progId}: part ${l.x.id}: sent SIGTERM to pid ${r.pid}, left running by the stopped program\n`);
+      }
+      await outlived(() => local.some((l) => running(l.dir)));
+      for (const l of local) if (running(l.dir)) left.push(`part ${l.x.id}: run ${l.run} has not ended, or its process cannot be verified`);
+      const sent = open.filter((x) => x.remote);
+      if (!sent.length) return left;
+      const rs = rec.remote ? await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch, { hub: rec.remote.hub, part: sent[0]!.id }) : { error: "the record names no Hub" };
+      for (const x of sent) {
+        const why = "error" in rs ? `its Hub item could not be checked (${rs.error})` : await cancelPart(rs.hub, x, null);
+        if (why) left.push(`part ${x.id}: ${why}`);
+      }
+      return left;
+    };
     const checkWorkspace = (): void => {
       if (receiver && !assignmentCurrent()) throw new AssignmentLost();
       if (ws && workspaceOf(o.repoDir, env, ws.name)?.revision !== ws.revision) throw new Error("workspace configuration, origin or checkout changed during the run. Restore the original or use --fresh");
@@ -567,6 +608,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     for (const f0 of p.rec.repo_folders ?? []) { const c0 = ownCheckout(f0); if ("dir" in c0 && !named.includes(c0.dir)) named.push(c0.dir); }
     p.rec.first_opened ??= p.rec.opened_by.at;
     if (p.rec.wanted === "stopped" && !p.rec.complete) { // a stopped program is restarted only by an explicit `loki start --program`
+      const left = await finishStop(p.rec); // a driver that died after recording the stop left its parts running
+      for (const line of left) d.out(`loki: program ${progId}: ${line}\n`);
+      if (o.explicit && left.length) { d.out(`loki: program ${progId} was not restarted: a part of the stopped program may still be running. Run this again once it has ended\n`); return EXIT_WAIT; }
       if (!o.explicit) { d.out(`loki: program ${progId} is stopped (${p.rec.stop_reason ?? "no reason recorded"}); start it again with: loki start --program ${shq(goal)}\n`); return 0; }
       d.out(`loki: program ${progId} was stopped (${p.rec.stop_reason ?? "no reason recorded"}); --program restarts it with the no-progress counts at zero\n`);
       Object.assign(p.rec, { no_progress_rounds: 0, resumes_without_progress: 0 });
@@ -786,14 +830,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const remoteLive = new Map<string, string>(); // fleet lane 5: part id -> Hub item id while the driver waits on it; a stop cancels these
     const stopParts = async (): Promise<void> => {
       const rc = await import("../util/run_control.ts"), sent: number[] = [], alive = (n: number): boolean => { try { process.kill(n, 0); return true; } catch { return false; } };
-      for (const [id, item] of remoteLive) { const r = await hub!.call("POST", `/v1/queue/items/${encodeURIComponent(item)}/cancel`, {}).catch(() => ({ status: 0, body: {} })); d.out(`loki: program ${progId}: part ${id}: ${r.status === 200 ? `its Hub item ${item} was cancelled (its worker stops at its next heartbeat)` : `its Hub item ${item} could not be cancelled (${r.status === 0 ? "no answer" : `HTTP ${r.status}`})`}\n`); }
+      for (const [id, item] of remoteLive) { const why = await cancelPart(hub!, rg.findPart(p!.rec, id)!, item); if (why) d.out(`loki: program ${progId}: part ${id}: ${why}. It may still run\n`); }
       for (const [id, x] of liveParts) {
         const r = rc.stopRunNow(join(x.wt, ".loki", "runs", x.runId), x.runId);
         if (r.ok) sent.push(r.pid); else x.controller.abort();
         d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `sent SIGTERM to pid ${r.pid}` : `requested runner cancellation (${r.reason})`}\n`);
       }
-      for (let t = 0; t < 600 && (activeAttempts.size || sent.some(alive)); t++) await new Promise((r) => setTimeout(r, 100));
-      if (activeAttempts.size || sent.some(alive)) d.out(`loki: program ${progId}: could not confirm all parts stopped after 60 seconds. Check the recorded runs before resuming.\n`);
+      if (await outlived(() => activeAttempts.size > 0 || sent.some(alive))) d.out(`loki: program ${progId}: could not confirm all parts stopped after 60 seconds. Check the recorded runs before resuming.\n`);
     };
     const ownDir = join(o.repoDir, ".loki", "runs", progId); mkdirSync(ownDir, { recursive: true }); const dropPid = pid.writeRunPid(ownDir, progId);
     const cleanPid = () => { dropPid(); try { rmdirSync(ownDir); } catch { /* gone or another file remains */ } };
@@ -1195,12 +1238,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const c = cOf(x), place = c.name ? places.get(c.name) ?? await remotePlace(c.dir) : { origin: rm.origin, repo: rm.repo }; // the part's own repository: everything below is read, pushed and fetched there
       if ("error" in place) return notRun(x, x.run_id ?? freshRunId(), `repository ${c.name}: ${place.error}`);
       if (c.name) places.set(c.name, place);
-      type Item = { id: string; state: string; last_error: string | null; result: { cost_usd?: unknown } | null };
+      type Item = { id: string; state: string; last_error: string | null; result: { cost_usd?: unknown } | null; held_reason?: string | null };
       let item: Item | null = null, adopt = x.state === "started" && !!x.remote && x.remote.attempt === x.attempt && !!x.run_id && !!x.base_sha && !!x.branch;
       if (adopt) {
         const l = await call("GET", `/v1/queue/items?${new URLSearchParams({ dedupe_key: x.remote!.key, limit: "1" })}`).catch(() => ({ status: 0, body: {} as Record<string, unknown> }));
         if (l.status !== 200) return hubWait(x, `waiting for the Hub, which did not answer (${l.status === 0 ? "no answer" : `HTTP ${l.status}`}); run loki start to continue`);
         item = ((l.body.items as Item[] | undefined) ?? [])[0] ?? null;
+        const busy = stillHeld(item); if (busy) return hubWait(x, `waiting: ${busy}; run loki start to continue after that`); // never a second attempt beside it
         if (item && (item.state === "cancelled" || item.state === "failed")) { history(x, `remote attempt ${x.attempt} ended ${item.state} on the Hub${item.last_error ? ` (${item.last_error})` : ""}; a new attempt is sent`); adopt = false; item = null; }
       }
       const left = capLeft();
@@ -1238,11 +1282,18 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) is on the Hub as ${item.id}, branch ${names.branch} from ${tip.slice(0, 12)}\n`);
       if (c.name) { x.note = `part ${x.id} changes ${place.repo}: it is on the Hub for a runner that holds ${place.repo}`; d.out(`loki: program ${progId}: ${x.note}\n`); rg.writeProgram(p!.path, p!.rec); }
       remoteLive.set(x.id, item.id);
+      let heldSaid: string | null = null;
       try {
         while (item.state === "queued" || item.state === "leased") {
+          const heldWhy: string | null = item.state === "queued" ? item.held_reason ?? null : null;
+          if (heldWhy && heldWhy !== heldSaid) { // no worker takes a held item, so the person is told rather than left waiting in silence
+            const line = `its Hub item ${item.id} is held for a person: ${heldWhy.replace(/\.$/, "")}. Release or cancel it in the Hub`;
+            history(x, line); d.out(`loki: program ${progId}: part ${x.id}: ${line}\n`); rg.writeProgram(p!.path, p!.rec);
+          }
+          heldSaid = heldWhy;
           const bn = boundary(x.id);
           if (bn && bn.kind === "cancel" && c.name) x.note = null;
-          if (bn) { if (bn.kind === "cancel") await call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/cancel`, {}).catch(() => null); history(x, bn.kind === "cancel" ? `its Hub item ${item.id} was cancelled: the program was stopped` : `its Hub item ${item.id} stays on the Hub while the program is held`); rg.writeProgram(p!.path, p!.rec); return bn; }
+          if (bn) { const why = bn.kind === "cancel" ? await cancelPart(hub!, x, item.id) : null; history(x, bn.kind === "cancel" ? why ?? `its Hub item ${item.id} was cancelled: the program was stopped` : `its Hub item ${item.id} stays on the Hub while the program is held`); rg.writeProgram(p!.path, p!.rec); return bn; }
           await new Promise((res) => setTimeout(res, pollMs));
           const r = await call("GET", `/v1/queue/items/${encodeURIComponent(item.id)}`).catch(() => null);
           if (r?.status === 200) item = r.body.item as Item; else if (r?.status === 404) item = { ...item, state: "failed", last_error: "the item is gone from the Hub" };
@@ -1250,6 +1301,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       } finally { remoteLive.delete(x.id); }
       if (c.name) x.note = null; // it came back or ended, so "on the Hub" no longer describes it
       chargeRemote(runId, item.result?.cost_usd);
+      if (item.state === "cancelled") { const bn = boundary(x.id); if (bn) return bn; } // cancelled by this stop: not an attempt that failed
       if (item.state !== "done") return notRun(x, runId, `the remote attempt ended ${item.state} on the Hub${item.last_error ? `: ${item.last_error}` : ""}`);
       const fa = await gi.fetchAttempt(c.dir, place.origin, names, runId, join(c.mb.record, "remote", runId), env, withheldKey(hubToken(env, hub!.url), runId));
       if ("why" in fa) return notRun(x, runId, fa.why);

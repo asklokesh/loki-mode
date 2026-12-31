@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // KNOWLEDGE probe (tests/min/context-pack.sh): prints one "name=value" line per cell. argv: loki-ts src dir, scratch dir. No model, no network.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";

@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -85,7 +85,9 @@ const HELP = `loki deploy: moving a proven build to production
       For an interrupted acceptance, reopen all signed migration step receipts. No database, health or controller checks run.
       Use --automatic with the held deployment ID when it is also the migration ID. Add --acceptance only for a separate interrupted acceptance named in history.
       Direct and automatic SQLite reviews compare the original pre-migration state. Neither form retries SQL or accepts the application.
-  loki deploy incident --commit C --link URL --by NAME [--target T --deploy ID]    Record an incident and its exact deployment when known
+  loki deploy reconcile-data --target T --environment E --intent ID [--preview-sha256 D --observed unchanged|complete|partial --by NAME --reason TEXT]
+      A schema write with no recorded result. Without a digest it previews and changes nothing. With one, a named approver records what they saw. No SQL runs.
+  loki deploy reconcile-data --target T --environment E --move ID [--observed deployed|not-deployed --by NAME --reason TEXT]\n      A pipeline or command with no recorded result. Reads the original run, then records what a person found. Nothing is run.\n  loki deploy incident --commit C --link URL --by NAME [--target T --deploy ID]    Record an incident and its exact deployment when known
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
   loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
 
@@ -281,7 +283,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         const there = now?.commit === c && now.state === "live" && now.healthy && atSetup(p.lines, t, now) && rehearsalMatches(p, row, now) &&
           (t.provider !== "gitops" || !!controllerObservation(p, t, now)) &&
           (!pinned || now.image_digest === pinned.image_digest) &&
-          ((t.provider !== "kubernetes" && !pinned) || (got.ok && await providerMatches(p, t, e, c, now.provider_id ?? now.deploy, now)));
+          ((t.provider !== "kubernetes" && !pinned) || (got.ok && (!canObserveOwner(t) || await providerMatches(p, t, e, c, now.provider_id ?? now.deploy, now))));
         const gate = pinned ?? (there && !phaseRefusal(p, t, row, c) ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }));
         const lost = gate?.refused.includes(REHEARSAL_CHANGED);
         rows.push({ ...row, ok: got.ok, changes: lost ? [] : got.changes, note: lost ? REHEARSAL_CHANGED : got.note, ...(got.unsupported ? { unsupported: true as const } : {}), ...(got.unlisted ? { unlisted: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
@@ -595,6 +597,11 @@ function gitopsHistorySay(l: ReadLine, read: ReturnType<typeof gitopsReadback>) 
   return { say: "GitOps configuration revision unconfirmed", matched: false };
 }
 
+const agreedSay = (l: ReadLine): string => {
+  const digest = (l.data["ids"] as { expectation?: unknown } | undefined)?.expectation;
+  return typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest) ? `agreed outcome ${digest.slice(0, 12)}` : "no agreed outcome recorded";
+};
+
 function historyCmd(place: Place, a: Args): number {
   const only = a.get("--target");
   const json = a.has("--json");
@@ -661,7 +668,7 @@ function historyCmd(place: Place, a: Args): number {
     const said = gitops ? "" : [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
     const dataNote = gitops?.matched ? d.data_back?.note ?? d.rolled_back?.data?.note ?? d.data?.note : undefined;
     const detail = gitops ? [gitops.matched && l.id, gitops.say, dataNote && `data: ${dataNote}`].filter(Boolean).join("; ") : said;
-    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
+    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}${l.kind === "deploy" ? `  ${agreedSay(l)}` : ""}`);
   }
   return 0;
 }
@@ -807,8 +814,71 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
   }
 }
 
+/** What a person compares before closing: table names, row counts and whether schema and rows differ. No row is printed. */
+function previewText(x: WritePreview, target: string, environment: Environment): string {
+  const tables = [...new Set([...Object.keys(x.current), ...Object.keys(x.at_snapshot)])].sort().map(name => {
+    const now = x.current[name], was = x.at_snapshot[name];
+    return `  ${name}: ${now ? `${now.rows} rows now` : "not there now"}, ${was ? `${was.rows} in the snapshot` : "not in the snapshot"}${now && was ?
+      `, schema ${now.schema === was.schema ? "same" : "differs"}, rows ${now.data === was.data ? "same" : "differ"}` : ""}`;
+  });
+  const match = x.current_matches === "before" ? "the recorded state before the forward write" : x.current_matches === "after" ? "the recorded state after the forward write" :
+    x.current_matches === "both" ? "both recorded states, so they cannot tell the two apart" : "neither recorded state";
+  return [`Schema write ${x.intent} of move ${x.move} (${x.direction}).`, `Migrations: ${x.migrations.join(", ")}`, `Snapshot: ${x.snapshot}`,
+    ...tables, `The current facts match ${match}.`, ...(x.readback ? [readbackSay(x.readback)] : []), "Nothing was changed. To record what you observed:",
+    `${reconcileWriteCommand(target, environment, x.intent)} --preview-sha256 ${x.preview_sha256} --observed unchanged|complete|partial --by NAME --reason TEXT`].join("\n");
+}
+
+async function reconcileWriteCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const flags = ["--target", "--environment", "--intent", "--preview-sha256", "--observed", "--by", "--reason", "--dir"];
+  const a = argsOf(options, flags);
+  const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
+  const target = a.get("--target"), where = a.get("--environment"), intent = a.get("--intent"), previewSha256 = a.get("--preview-sha256");
+  const closing = ["--observed", "--by", "--reason"].map(f => a.get(f));
+  if (a.bad || a.words.length || names.some(n => !a.has(n) || (n !== "--json" && !flags.includes(n))) || new Set(names).size !== names.length ||
+      !target || !isEnvironment(where) || !intent || !SHIP_ID.test(intent) || (previewSha256 === null ? closing.some(v => v !== null) : closing.some(v => !v)))
+    return usage("use reconcile-data --target T --environment E --intent ID to preview, then add --preview-sha256 DIGEST --observed unchanged|complete|partial --by NAME --reason TEXT");
+  try {
+    const repoDir = realpathSync(a.get("--dir") ?? process.cwd()), record = recordDir(repoId(repoDir), env);
+    const p: Place = { repoDir, recordDir: record, policy: productionPolicy(repoDir), lines: readShipJournal(record).lines, env,
+      now: () => new Date(), tell: () => undefined };
+    const [observed, by, reason] = closing;
+    const ask: WriteClose = { target, environment: where, intent, ...(previewSha256 === null ? {} :
+      { previewSha256, observed: observed!, by: by!, reason: redactSecrets(reason!.trim()) }) };
+    const got = await reconcileWrite(p, ask);
+    if ("refused" in got) return answerWith(a, false, got.refused, { refused: [got.refused] });
+    if ("preview" in got) return answerWith(a, true, previewText(got.preview, target, where), got.preview);
+    return answerWith(a, true, got.hold === "kept" ? `Recorded ${got.id}: partial. The hold stays. Repair the database, then preview again.` :
+      `Recorded ${got.id}: ${got.observed}. The hold is closed. No SQL ran and the environment is not marked healthy; the next deploy goes through every check.`,
+      { id: got.id, observed: got.observed, hold: got.hold });
+  } catch {
+    return answerWith(a, false, "Could not confirm the review. Check the signed history before any further action.");
+  }
+}
+
+async function reconcileRunCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+  const flags = ["--target", "--environment", "--move", "--observed", "--by", "--reason", "--dir"];
+  const a = argsOf(options, flags);
+  const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
+  const target = a.get("--target"), where = a.get("--environment"), move = a.get("--move");
+  const [observed, by, reason] = ["--observed", "--by", "--reason"].map(f => a.get(f));
+  if (a.bad || a.words.length || names.some(n => !a.has(n) || (n !== "--json" && !flags.includes(n))) || new Set(names).size !== names.length ||
+      !target || !isEnvironment(where) || !move || !SHIP_ID.test(move) || (observed === null ? by !== null || reason !== null : !by || !reason))
+    return usage("use reconcile-data --target T --environment E --move ID to read, then add --observed deployed|not-deployed --by NAME --reason TEXT");
+  try {
+    const repoDir = realpathSync(a.get("--dir") ?? process.cwd()), record = recordDir(repoId(repoDir), env);
+    const got = await reconcileRun({ repoDir, recordDir: record, policy: productionPolicy(repoDir), lines: readShipJournal(record).lines, env, now: () => new Date(), tell: () => undefined },
+      { target, environment: where, move, ...(observed === null ? {} : { observed: observed!, by: by!, reason: redactSecrets(reason!.trim()) }) });
+    if ("refused" in got) return answerWith(a, false, got.refused, { refused: [got.refused] });
+    return answerWith(a, true, got.say, { run: got.run, ...(got.id ? { id: got.id } : {}) });
+  } catch {
+    return answerWith(a, false, "Could not confirm the review. Check the signed history before any further action.");
+  }
+}
+
 async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
+  if (options.some(x => x === "--intent" || x.startsWith("--intent="))) return reconcileWriteCmd(options, env);
+  if (options.some(x => x === "--move" || x.startsWith("--move="))) return reconcileRunCmd(options, env);
   const flags = ["--target", "--environment", "--expected-deploy", "--acceptance", "--migration-deploy", "--automatic", "--by", "--reason", "--dir"];
   const a = argsOf(options, flags);
   const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
@@ -936,7 +1006,12 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       if (a.has("--plan")) return answerWith(a, true, JSON.stringify(request, null, 2), { request });
       if (pin !== pair.boundary_sha256) return answerWith(a, false, "The installation or intake changed. Review the payment plan again.");
       const result = pair.read();
-      if (!result) return answerWith(a, false, "Supply fresh, complete signed reports for this payment boundary.");
+      if (!result) {
+        const orders = pair.differing();
+        if (!orders.length) return answerWith(a, false, "Supply fresh, complete signed reports for this payment boundary.");
+        return answerWith(a, false, `These orders differ from the intake: ${orders.join(", ")}. Reconcile them, then capture fresh reports.`,
+          { boundary_sha256: pin, ...intakeScope, differing_orders: orders });
+      }
       const ok = result.state === "observed_clear";
       const message = !ok ? "Reconcile the outstanding payments." : expected
         ? "Each payment in the supplied intake digest matched."
@@ -1343,9 +1418,9 @@ async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Prom
   for (const r of records.filter(needsCancellation)) {
     try {
       const after = await step(r, deps); // off: its first rule disarms
-      if (!ended(after)) failed.push(`${r.pr_url} could not be disarmed: ${after.waits ?? "the code host gave no reason"}`);
+      if (!ended(after)) failed.push(`${r.pr_url} is not fully cancelled: ${after.waits ?? "the code host gave no reason"}`);
     } catch (e) {
-      failed.push(`${r.pr_url} could not be disarmed: ${(e as Error).message}`);
+      failed.push(`${r.pr_url} is not fully cancelled: ${(e as Error).message}`);
     }
   }
   failed.push(...(await disarmAllByPerson(dir, by, env)));

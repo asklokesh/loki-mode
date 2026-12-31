@@ -21,7 +21,9 @@ export interface DeliverStep { n: number; at: string; state: DeliverStateName; a
 export interface DeliverIntent { attempt?: string; key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
 export const DELIVERY_ATTEMPT = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export interface ProductionAttempt { target: string; attempt: string; deploy: string; commit: string }
-export interface DeliveryRecord { v: 1; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+/** A deploy that waits for a person's yes to the build. The record stays open until the signed record says how it ended. */
+export interface HeldDeploy { environment: Environment; target: string; commit: string; deploy: string; attempt?: string; by?: string | null }
+export interface DeliveryRecord { v: 1; held?: HeldDeploy; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -80,6 +82,8 @@ export interface DeliverDeps {
   withdrawStatus?(head: string): Promise<R>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
+  /** accepted: a person took this deployment; carried: a later live build holds the change; gone: it was taken back. Absent: a held deploy ends the record. */
+  held?(held: HeldDeploy): "accepted" | "carried" | "gone" | "waiting";
   deploy(environment: Environment, target: string, commit: string, record?: DeliveryRecord, live?: JourneysAsked["deployments"]): Promise<R<{ end: "accepted" | "held" | "rolled back" | "failed"; say: string; deploy?: string }>>;
   /** Only the signed installation for this attempt can finish an interrupted deployment. */
   installed?(environment: Environment, target: string, commit: string, attempt: string): Promise<{ by: string | null; deploy?: string } | null>;
@@ -162,7 +166,9 @@ export function stateSay(r: DeliveryRecord): string {
 export const mayBeArmed = (r: DeliveryRecord): boolean => !ended(r) && (r.armed_head !== null || r.state === "armed" || r.intent?.act === "arm");
 export const pendingGitHubQueue = (r: DeliveryRecord): boolean => !!r.queue_request?.github && !r.queue_request.final && !ended(r);
 export const needsCancellation = (r: DeliveryRecord): boolean =>
-  pendingGitHubQueue(r) || mayBeArmed(r) || (!ended(r) && (r.withdraw_status === true || r.intent?.act === "post_answer"));
+  pendingGitHubQueue(r) || mayBeArmed(r) || (!ended(r) && (r.withdraw_status === true || r.intent?.act === "post_answer" || postedYes(r)));
+/** A yes of Loki's still on the commit of an unmerged change. It is a permission of its own: a person could merge on it with no reviewer. */
+const postedYes = (r: DeliveryRecord): boolean => r.merge_commit === null && r.done.includes(mayKey(r));
 export const ended = (r: DeliveryRecord): boolean => r.state === "stayed" || r.state === "taken_back" || r.state === "stopped";
 
 export function undoOf(r: DeliveryRecord, n: number): DeliverUndo | null {
@@ -664,7 +670,22 @@ async function toldWhenOff(r: DeliveryRecord, deps: DeliverDeps, before: string,
   return `${tail}${pressSay(r)}`;
 }
 
-/** Delivery reads as off: an act that was cut off is told as it ended, an armed merge is disarmed (the one act done while off), then the record stops. */
+/** Puts a no over a posted yes. Null when there was none or the host took the no; else why not, and the record keeps the withdrawal to try again. */
+async function takeBackYes(r: DeliveryRecord, deps: DeliverDeps): Promise<string | null> {
+  const head = r.armed_head ?? r.head;
+  if (!deps.withdrawStatus || head === null || !postedYes(r)) return null;
+  r.withdraw_status = true;
+  r.withdraw_reason ??= OFF;
+  r.done = r.done.filter(k => k !== mayKey(r));
+  deps.save(r);
+  const status = await hostRead(() => deps.withdrawStatus!(head));
+  if (!status.ok) return status.reason;
+  delete r.withdraw_status;
+  delete r.withdraw_reason;
+  return null;
+}
+
+/** Delivery reads as off: an act that was cut off is told as it ended, an armed merge is disarmed and a posted yes taken back (the acts done while off), then the record stops. */
 async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   if (r.intent?.act === "pause") {
     r.intent = null;
@@ -673,7 +694,10 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
   }
   const open = r.intent;
   const tail = open && !open.press && open.act !== "arm" && open.act !== "disarm" ? await toldWhenOff(r, deps, before, open) : "";
-  if (!mayBeArmed(r)) return move(r, deps, before, "stopped", { waits: `${OFF}${tail}` });
+  if (!mayBeArmed(r)) {
+    const kept = await takeBackYes(r, deps);
+    return kept === null ? move(r, deps, before, "stopped", { waits: `${OFF}${tail}` }) : hold(r, deps, before, kept);
+  }
   r.armed_head ??= r.head; // an arm whose end is not known counts as armed until the host says otherwise
   const key = `off:disarm:${r.armed_head}:${r.steps.length}`;
   const res = await outside(r, deps, "disarm", key, () => deps.disarm(r), true);
@@ -687,7 +711,9 @@ async function switchedOff(r: DeliveryRecord, deps: DeliverDeps, before: string)
   r.intent = null;
   if (seen.value.state === "merged")
     return merged(r, deps, before, seen.value, `${OFF}${tail} The code host had already merged this change.`);
+  const kept = await takeBackYes(r, deps);
   r.armed_head = null;
+  if (kept !== null) return hold(r, deps, before, kept);
   return move(r, deps, before, "stopped", { act: "disarm", waits: `${OFF}${tail}` });
 }
 
@@ -1080,6 +1106,26 @@ function placed(r: DeliveryRecord, deps: DeliverDeps, before: string, environmen
   return move(r, deps, before, last ? environment : r.state, { act, undo: `take_back_${environment}` });
 }
 
+/** The deploy is held for a person. Its key is not done until they accept the build. */
+function awaitAccept(r: DeliveryRecord, deps: DeliverDeps, before: string, held: HeldDeploy, say: string): Promise<DeliveryRecord> {
+  r.done = r.done.filter(k => k !== `deploy_${held.environment}:${held.target}:${held.commit}`);
+  r.held = held;
+  return move(r, deps, before, r.state, { act: `deploy_${held.environment}`, by: held.by, ok: false, waits: say });
+}
+
+async function afterAccept(r: DeliveryRecord, deps: DeliverDeps, before: string, held: HeldDeploy): Promise<DeliveryRecord> {
+  const end = held.commit === r.merge_commit ? deps.held?.(held) ?? "waiting" : "waiting";
+  if (end === "waiting") return hold(r, deps, before, r.waits);
+  delete r.held;
+  const { environment, target, commit } = held, act = `deploy_${environment}` as const;
+  if (end === "gone") return move(r, deps, before, "stopped", { act, ok: false, waits: `The held build was taken back from ${environment} of ${target}, so delivery stopped.` });
+  r.done.push(`${act}:${target}:${commit}`);
+  markRehearsal(r, deps, { target, environment });
+  if (environment !== "production") return placed(r, deps, before, environment, `deploy_${environment}`);
+  if (end === "accepted") retainProductionAttempt(r, target, held.attempt, held.deploy);
+  return productionArrived(r, deps, before, held.by ?? null);
+}
+
 /** One place per call: preview after the merge, then staging. */
 async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, environment: "preview" | "staging"): Promise<DeliveryRecord> {
   const commit = r.merge_commit;
@@ -1102,6 +1148,8 @@ async function deployTo(r: DeliveryRecord, deps: DeliverDeps, before: string, en
     r.done.push(keyOf(target), `no_${environment}:${target}`);
     return placed(r, deps, before, environment, act, res.reason);
   }
+  if (res.value.end === "held" && res.value.deploy && deps.held)
+    return awaitAccept(r, deps, before, { environment, target, commit, deploy: res.value.deploy }, res.value.say);
   if (res.value.end !== "accepted") return move(r, deps, before, "stopped", { act, ok: false, waits: res.value.say });
   markRehearsal(r, deps, { target, environment });
   return placed(r, deps, before, environment, act);
@@ -1204,6 +1252,9 @@ async function promote(r: DeliveryRecord, deps: DeliverDeps, before: string, che
       // The provider answered, but this target did not accept the build. Do not retry it or stop watching its siblings.
       r.done = r.done.filter(k => k !== `deploy_production:${target}:${commit}`);
       const partial = placedOn(r, "production").length > 0;
+      // With siblings already installed, watching them comes first, as before.
+      if (!partial && res.value.end === "held" && res.value.deploy && deps.held)
+        return awaitAccept(r, deps, before, { environment: "production", target, commit, deploy: res.value.deploy, attempt, by }, res.value.say);
       const waits = partial ? `Delivery stopped on ${target}. Loki is still watching the installed targets. ${res.value.say}` : res.value.say;
       return move(r, deps, before, partial ? "watching" : "stopped", { act: "deploy_production", by, ok: false, waits });
     }
@@ -1464,6 +1515,7 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
     }
   }
   if (r.intent !== null) return afterKill(r, deps, before, r.intent);
+  if (r.held) return afterAccept(r, deps, before, r.held);
   switch (r.state) {
     case "opened":
     case "answering":

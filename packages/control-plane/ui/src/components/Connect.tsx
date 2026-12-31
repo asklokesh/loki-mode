@@ -148,7 +148,7 @@ export function PartPanel({ r, says, busy, on }: PartPanelProps) {
       {r.cannot.length ? <ul>{r.cannot.map((c) => <li key={c.call}>{c.call}: {c.why}</li>)}</ul> : null}
       {r.stand_in ? <Note tone="warn" icon="alert">This is a test copy, not the real system.</Note> : r.mark === "stand-in" ? <Note tone="warn" icon="alert">So far it was tried on a test copy, not on the real system.</Note> : null}
       <FactList rail items={[["Where the key goes", r.key_where ?? "It needs no key"], ["Tried before release", r.mark_words || (r.mark === "real" ? "passed on the real system" : r.mark === "stand-in" ? "passed on a test copy" : "not run")], ["Ran against", r.against ?? "Nothing yet"], ["Checked", r.checked_at ? <Time key="c" at={r.checked_at} /> : "Not checked in this build"], ["Address", <code key="a">{r.id}</code>]]} />
-      {r.kind === "model" ? <p className="lk-f2">To test one from a terminal, by its address: <code>loki doctor --model http://localhost:11434</code></p> : null}
+      {r.kind === "model" ? <p className="lk-f2">To test one by its address, run: <code>loki doctor --model http://localhost:11434</code></p> : null}
       {r.remove_instead && !can.includes("remove") && !r.off ? <p className="lk-f2">{r.remove_instead}</p> : null}
       <div className="lk-acts">
         {can.includes("test") ? <Button kind="main" busy={busy} aria-label={`Test ${r.title}`} onClick={on.test}>Test</Button> : null}

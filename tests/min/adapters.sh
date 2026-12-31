@@ -195,6 +195,20 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   const early = await ob.drain(T + "/spool", wb.ticketDeliverer({ ...base, ...SPOOL }));
   const late = await ob.drain(T + "/spool", wb.ticketDeliverer({ ...base, ...SPOOL }), { now: () => Date.now() + 120_000 });
   say(early.done === 0 && late.done === 1 && ob.listSpool(T + "/spool")[0]!.state === "done" && reqs.filter((q) => q.method === "PATCH").length === 1, "spool: not sent before next_at, sent once after it");
+  fs.rmSync(T + "/spool", { recursive: true, force: true }); mode = { sn: 503 }; await run(SPOOL, { phase: "done" }); mode = {}; // nothing written yet
+  let turn = 0; const later = (n: number) => ({ now: () => Date.now() + n * 3_600_000 });
+  const lossy = () => async () => ({ ok: false as const, reason: "x", retryable: true, ...(turn++ ? { unwritten: true as const } : {}) });
+  const before = ob.listSpool(T + "/spool")[0]!.unsent;
+  await ob.drain(T + "/spool", lossy, later(1)); await ob.drain(T + "/spool", lossy, later(2));
+  say(before === true && turn === 2 && ob.listSpool(T + "/spool")[0]!.unsent === undefined, "spool: an entry that may have been written is never taken as unsent again");
+  fs.rmSync(T + "/spool", { recursive: true, force: true }); mode = { sn: 503 }; await run(SPOOL, { phase: "done" }); mode = {}; // 1: nothing written
+  const real = ob.listSpool(T + "/spool")[0]!, file = T + "/spool/" + fs.readdirSync(T + "/spool").find((f) => f.endsWith(".json"))!;
+  const send = wb.ticketDeliverer({ ...base, ...SPOOL });
+  await send(real)!(real, { replay: false, unsent: true }); // 2: the note lands and the process dies before the result is written
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), sending_at: Date.now() }));
+  mode = { sn: 401 }; await ob.drain(T + "/spool", send, later(1)); mode = {}; reqs = []; // 3: the login is refused
+  await ob.drain(T + "/spool", send, later(2)); // 4: a good login
+  say(reqs.length > 0 && reqs.every((q) => q.method === "GET") && /the note was saved earlier/.test(ob.listSpool(T + "/spool")[0]!.last_error ?? ""), "spool: a refused login after a cut-off call still probes, and the note is not posted twice");
   fs.rmSync(T + "/spool", { recursive: true, force: true }); mode = { sn: 400 };
   await run(SPOOL, { phase: "done" }); mode = {};
   say(ob.listSpool(T + "/spool")[0]?.state === "dead", "spool: a 400 is dead at once"); }
@@ -620,7 +634,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$out"
-[ "$n" -eq 64 ] || bad "expected 64 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
+[ "$n" -eq 66 ] || bad "expected 66 assertions, saw $n: $(tail -3 <<< "$out" | tr '\n' ' ')"
 # The secret check above covers the script's own capture; the bash-visible output is checked too.
 case "$out" in *JIRATOKEN_canary*|*lin_api_canary*|*SNPASS_canary*|*SNBEARER_canary*) bad "a credential reached the test output" ;; *) ok "no credential in the test process output" ;; esac
 
@@ -1026,7 +1040,7 @@ n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$ch"
-[ "$n" -eq 210 ] || bad "expected 210 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+[ "$n" -eq 238 ] || bad "expected 238 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
 # The list of files that start the gh program, by themselves or with ghSync (util/repo_record.ts). A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'

@@ -118,6 +118,8 @@ function readerChange(what: "source" | "item", id: string, was: string[][], is: 
 /** The state an item is served with: a current item of a source in the list given is stale. Takes that list as one parameter. */
 const STATE_NOW = "case when i.state = 'current' and i.source_id in (select value from json_each(?)) then 'stale' else i.state end";
 
+const REMOVED = "removed:source";
+
 export class KnowledgeStore {
   constructor(
     readonly db: Database,
@@ -182,6 +184,23 @@ export class KnowledgeStore {
       }
       this.db.query("delete from knowledge_sources where tenant = ? and id = ?").run(this.tenant, id);
     })();
+  }
+
+  // ---- what a person disconnected ----
+  // Kept in knowledge_identities under a name no person or account has, with no source: removeSource leaves it and no access read ever looks at it.
+  noteRemoved(keys: readonly string[]): void {
+    this.db.transaction(() => {
+      this.forgetRemoved(keys);
+      for (const k of new Set(keys)) this.db.query("insert into knowledge_identities (tenant, person, principal, source_id) values (?, ?, ?, '')").run(this.tenant, REMOVED, k);
+    })();
+  }
+
+  forgetRemoved(keys: readonly string[]): void {
+    for (const k of keys) this.db.query("delete from knowledge_identities where tenant = ? and person = ? and principal = ? and source_id = ''").run(this.tenant, REMOVED, k);
+  }
+
+  wasRemoved(keys: readonly string[]): boolean {
+    return keys.some((k) => this.db.query("select 1 x from knowledge_identities where tenant = ? and person = ? and principal = ? and source_id = ''").get(this.tenant, REMOVED, k) !== null);
   }
 
   // ---- who a person is in each system ----

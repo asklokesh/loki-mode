@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the dashboard legs of tests/min/cli-entrypoints.sh: which running Control Plane `loki dashboard`,
 // `loki control open` and the console's `o` key may reuse, and what replaces one that is stale.
 // Every leg runs against a throwaway HOME (the caller's, tests/min/lib.sh), LOKI_CONTROL_PORT=0 or a free test port as

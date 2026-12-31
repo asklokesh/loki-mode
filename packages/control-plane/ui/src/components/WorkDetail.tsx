@@ -12,7 +12,7 @@ import { copyText, useLive } from "../lib/touch";
 import { applyUndo, deliveryHold, deliveryLine, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, engineNote, pieceTab, type RunEvent } from "../lib/detail";
 import { Decisions, DisputeHistory, HoldList, ItemSections, type FixAction } from "./CheckItems";
-import { keep, kept, useAct, useStartWatch, type StartWatch } from "../lib/data";
+import { actionFailure, keep, kept, useAct, useStartWatch, type StartWatch } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { useStarted } from "../lib/started";
 import { Steer } from "./Steer";
@@ -525,7 +525,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const distrusted = work?.trust === "not_trusted"; // a person marked it not trusted: no merge advice
   const actions = (canActHere ? result?.actions ?? [] : []).filter((a) => a.id !== "open" && actionForRun(a, r.source_id, r.run_id) &&
     (!edited || a.id === "not_trusted") && (!distrusted || !["open_pr", "accept", "not_trusted"].includes(a.id)) &&
-    (!publishHeld || a.id !== "open_pr")); // "open" leads to this page
+    (!publishHeld || a.id !== "open_pr")).map((a) => a.id !== "ask_again" ? a // "open" leads to this page
+    : a.body?.["kind"] === "switch" ? { ...a, label: "Open the automatic repair setting", path: withQuery(href.settings("hub"), { part: "repair" }) }
+    : a.body?.["kind"] === "repair" ? { ...a, label: "Open Live for this repository", path: href.repo(repoName(r).replace(/^github\.com\//, ""), "live") } : a)
+    .filter((a, _, all) => a.id !== "put_back" || !all.some((x) => x.id === "ask_again")); // a withdrawn permission: putting it back cannot help
   const returnToken = useRoute().query?.back;
   const to = (s: RunSection): string => withWorkReturn(base ? base(s) : href.run(r.source_id, r.run_id, s), returnToken);
   const label = String(labelOf(r) ?? "").toUpperCase().replace(/_/g, " ");
@@ -995,7 +998,7 @@ export function StopRun({ source, run, small, button = true, open, onOpen, onCha
   const go = (): void => {
     setBusy(true);
     void stopRun(source, run)
-      .then(() => setAfter({ t: "Stopping.", bad: false }), (e: Error) => setAfter({ t: e.message, bad: true }))
+      .then(() => setAfter({ t: "Stopping.", bad: false }), (e: unknown) => setAfter({ t: actionFailure(e), bad: true }))
       .then(() => { setBusy(false); show(false); onChanged?.(); });
   };
   const stopped = !!after && !after.bad;
@@ -1194,6 +1197,7 @@ function ActionBtn({ a, primary, onChanged, openHref, sw, onRetry }: { a: NeedAc
   const { busy, said, act } = useAct(onChanged);
   if (a.instead) return <p className="lk-f2">{a.instead}</p>;
   const kind = primary && a.id !== "stop" ? "main" : a.id === "stop" ? "harm" : "quiet";
+  if (a.id === "ask_again" && a.body?.["kind"] === "work") return <Button kind={kind} onClick={() => dispatchEvent(new Event("loki-new-work"))}>{a.label}</Button>;
   if (a.method === "LINK") {
     const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path.startsWith("#") ? a.path : openHref;
     return h ? <Button kind={kind} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</Button> : null;
@@ -1228,7 +1232,7 @@ function UndoThis({ source, run }: { source: string; run: string }) {
   type Plan = { files: number | null; lines: string[]; can_apply: boolean; why_not: string | null; command: string };
   const [plan, setPlan] = useState<Plan | null>(null), [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null), [busy, setBusy] = useState(false);
   useEffect(() => { setPlan(null); setMsg(null); }, [source, run]);
-  const go = async (f: () => Promise<void>): Promise<void> => { setBusy(true); setMsg(null); try { await f(); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); } };
+  const go = async (f: () => Promise<void>): Promise<void> => { setBusy(true); setMsg(null); try { await f(); } catch (e) { setMsg({ t: actionFailure(e), bad: true }); } finally { setBusy(false); } };
   return (
     <div className="lk-sect">
       {!plan ? <div className="lk-line"><Button busy={busy} onClick={() => void go(async () => { setPlan((await planUndo(source, run)).plan as Plan); })}>Show what undoing would do</Button></div> : (
@@ -1363,7 +1367,7 @@ export function Seen({ work, told = false, newer = false, onChange }: { work: Wo
   const [busy, setBusy] = useState(false), [bad, setBad] = useState<string | null>(null);
   const act = async (f: () => Promise<unknown>): Promise<void> => {
     setBusy(true); setBad(null);
-    try { await f(); pulse(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad((e as Error).message); } finally { setBusy(false); }
+    try { await f(); pulse(); onChange(false); } catch (e) { if (e instanceof HttpError && e.code === "newer_attempt") onChange(true); else setBad(actionFailure(e)); } finally { setBusy(false); }
   };
   const later = work.queue?.ending === "not_now" && work.queue.item !== "" ? work.queue.why : null;
   const mark = work.ack;

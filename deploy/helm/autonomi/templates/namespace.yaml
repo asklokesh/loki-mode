@@ -5,4 +5,8 @@ metadata:
   name: {{ .Release.Namespace }}
   labels:
     {{- include "autonomi.labels" . | nindent 4 }}
+  annotations:
+    # Deleting a namespace deletes every object in it, the Hub's kept claim and token Secret included, so an uninstall leaves it.
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false
 {{- end }}

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs for the three open deploy targets (loki-ts/src/ship/adapters/command.ts, gitops.ts, local.ts), run by tests/min/delivery.sh. Hermetic: a throwaway HOME
 // with a git identity, a small script as the team's command, a bare repository on this machine as the configuration repository (no cluster), and a tiny HTTP
 // server as the app, its PID recorded and stopped here. Every pass is a stand-in pass and says so. Prints "PASS <leg>" or "FAIL <leg>: <why>".
@@ -85,6 +86,54 @@ await leg("O2 the command target fills in the three names, runs no shell, and sa
   const rm = await commandDeploy.remove(lone);
   yes(h.unsupported && !h.ok && rm.unsupported && h.note.includes("names no health command"), `unsupported verbs say so: ${h.note}`);
   yes(pl.ok && pl.unlisted === true && !pl.unsupported, `a target with no plan command is planned, and says that nothing is listed (13.18.0): ${JSON.stringify(pl)}`);
+});
+await leg("O12 a command target is confirmed only by its serving command naming the exact commit; an exit code alone says not confirmed", async () => {
+  const env = { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "2", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };
+  const served = (serving?: string[]) => request(fresh(), { command: { deploy: cmd.command.deploy, rollback: cmd.command.rollback, ...(serving ? { serving } : {}) } }, { env });
+  const none = await commandDeploy.deploy(served());
+  yes(none.ok && !none.unhealthy && none.note.includes("is not confirmed: the target names no serving command"), `exit 0 is no confirmation: ${none.note}`);
+  for (const verb of ["deploy", "rollback"] as const) {
+    const good = await commandDeploy[verb](served(["echo", "{commit}"]));
+    yes(good.ok && !good.unhealthy && good.note.includes("the approved build"), `${verb} read back: ${good.note}`);
+    for (const wrong of [["echo", B], ["echo", A.slice(0, 12)], ["echo", `not ${A}`], ["false"]]) {
+      const bad = await commandDeploy[verb](served(wrong));
+      yes(bad.unhealthy === true && bad.note.includes("is not confirmed as") && (verb === "deploy" ? bad.ok : !bad.ok && bad.unsure === true), `${verb} with ${wrong.join(" ")} is held: ${JSON.stringify(bad)}`);
+    }
+  }
+  const sick = await commandDeploy.rollback(request(fresh(), { command: { deploy: cmd.command.deploy, rollback: cmd.command.rollback, health: ["false"], serving: ["echo", B] } }, { env }));
+  yes(!sick.ok && sick.unsure === true && sick.note.includes("is not confirmed as"), `a failing health command does not skip the read back of a rollback: ${JSON.stringify(sick)}`);
+});
+await leg("O20 a serving command in the policy file is read, not refused as an unknown key", async () => {
+  const { productionPolicy } = await import(src("ship/targets.ts"));
+  const dir = fresh();
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  const command = { deploy: ["true"], rollback: ["true"], serving: ["echo", "{commit}"] };
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{ name: "web", provider: "command", environments: ["preview"], command }] } }));
+  eq((productionPolicy(dir).targets[0] as { command?: unknown }).command, command, "the block is kept");
+});
+await leg("O21 the target's address is asked for the build record as often as configured", async () => {
+  const { servedBuild } = await import(src("ship/adapters/host_cli.ts"));
+  const { writeProvenance } = await import(src("ship/record.ts"));
+  const dir = fresh();
+  mkdirSync(join(dir, "dist"), { recursive: true });
+  writeFileSync(join(dir, "dist", "index.html"), "app\n");
+  yes(writeProvenance(dir, join(dir, "dist"), A, "c".repeat(40), "d".repeat(64), "run-1"), "a signed record was written");
+  // its own process, because the read is a blocking child process: the first request finds no record, as a slow alias would
+  const server = Bun.spawn([process.execPath, "-e", 'let n = 0; const s = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => ++n === 1 ? new Response("not yet", { status: 404 }) : new Response(Bun.file(process.env.DOC)) }); console.log(s.port);'],
+    { env: { ...process.env, DOC: join(dir, "dist", ".well-known", "loki-provenance.json") }, stdout: "pipe" });
+  const entry = process.argv[1]!;
+  try {
+    const port = new TextDecoder().decode((await server.stdout.getReader().read()).value).trim();
+    process.argv[1] = src("cli.ts"); // the read runs the product's entry again, not this fixture
+    const env = { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "3", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };
+    const ask = (commit: string) => servedBuild(request(dir, { url: { staging: `http://127.0.0.1:${port}` } }, { repoDir: dir, commit, env }), "static");
+    const got = await ask(A);
+    yes(!got.other && got.note.includes("serves the signed build record"), `a later read counts: ${JSON.stringify(got)}`);
+    eq((await ask(B)).other, true, "another build's record is still refused");
+  } finally {
+    process.argv[1] = entry;
+    server.kill();
+  }
 });
 await leg("O11 the health command a target names runs after a deploy and after a rollback, and one that fails is said and holds the build", async () => {
   const env = { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "2", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };
@@ -549,7 +598,10 @@ try {
     recorded.push(p2);
     yes(d2.ok && p2 !== p1 && !alive(p1), "the recorded process was stopped and a new one started");
     eq(await waitUp(`http://127.0.0.1:${port}/`), "up two", "the second commit answers");
-    yes((await localDeploy.health(request(dir, lspec, { repoDir: app }))).ok, "health reads the address");
+    const read = await localDeploy.health(request(dir, lspec, { repoDir: app, commit: two }));
+    yes(read.ok && read.note.includes("not confirmed") && d1.note.includes("not confirmed"), `health reads the address and claims no more: ${read.note}`);
+    const other = await localDeploy.health(request(dir, lspec, { repoDir: app, commit: one }));
+    yes(!other.ok && other.unhealthy === true && other.note.includes(two.slice(0, 12)), `another build is running than the one asked about: ${other.note}`);
     const back = await localDeploy.rollback(request(dir, lspec, { repoDir: app, commit: one }));
     recorded.push(keptPid(dir)!);
     yes(back.ok && existsSync(join(dir, "local", "web.staging", one.slice(0, 12))), "rollback is a deploy of the earlier commit");

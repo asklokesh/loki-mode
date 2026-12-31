@@ -96,7 +96,8 @@ res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.
 if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     runner_results=('roster|  PASS: runner matrix includes all released PR compatibility entries' 'finished|VPR-DONE')
     for runner in bun jest pytest vitest; do
-        runner_results+=("${runner}_blocked|  PASS: $runner missing base installation blocks before testing")
+        runner_results+=("${runner}_blocked|  PASS: $runner missing base installation blocks before testing"
+            "${runner}_empty|  PASS: $runner cannot count zero collected tests as a pass")
         for scenario in correct wrong missing; do
             runner_results+=("${runner}_${scenario}_base|  PASS: $runner compares base and head with the same base dependency snapshot for $scenario"
                 "${runner}_${scenario}|  PASS: $runner distinguishes proof, a wrong fix, and missing baseline evidence for $scenario")

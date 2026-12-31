@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Parts fixture: the list from a folder of made-up result files, a broken file read as "not run", off and on in a
 // throwaway HOME, a default part refused, and stand-in endpoints (no tool calls: cannot build; both: can build).
 // Every endpoint here is a stand-in served from this process. Usage: HOME=<throwaway> bun tests/min/fixtures/parts.ts <repo root> <work dir>

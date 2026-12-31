@@ -370,6 +370,8 @@ that choice plainly so you can decide whether to opt out.
 - The optional profile form requires a separate submission.
 - Delete local crash reports by removing the files under `.loki/crash/`.
   Removing local data does not delete reports already sent to a service.
+- Payment intake files you supply stay where you put them. `~/.loki/intake-orders/` holds only
+  their paths and may be deleted at any time; delete the intake files themselves to remove order digests.
 
 ## Not verified
 

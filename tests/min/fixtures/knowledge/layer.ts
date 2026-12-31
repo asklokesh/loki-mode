@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // KNOWLEDGE LAYER probe (tests/min/context-pack.sh): prints one "name=true" or "name=false <what was seen>" line per cell. argv: loki-ts src dir, scratch dir.
 // No model and no network: gh and fetch are stubs, and the symbol indexes are api.scip and web.scip, which scip-typescript 0.6.2 wrote for the two
 // repositories below; a stub scip-typescript on the PATH hands them over, as the real one would.

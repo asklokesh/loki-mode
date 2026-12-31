@@ -150,7 +150,7 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id, r.image_digest) ||
       current.generation < admitted.generation || !isDeepStrictEqual(current.template, admitted.template))
     return no("The active Deployment does not confirm this rollout. Check the installation and replica health.", { unsure: true, ...evidence });
-  return { ok: true, ref: r.id, ...evidence, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}`, exit: 0 };
+  return { ok: true, read_back: true, ref: r.id, ...evidence, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}${r.image_digest ? "" : "; the image is named by a tag, so which bytes the pods run is not confirmed"}`, exit: 0 };
 }
 
 /** Read only. A new installation ID rolls the Pod template even if the image is unchanged. */

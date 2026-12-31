@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A change across several repositories, deployed in its order and taken back in reverse (loki-ts/src/ship/program_deploy.ts, `loki deploy program`,
 // `loki deploy yes --via`). Every leg runs on rehearsal targets: a stand-in pass, nothing leaves this machine. Hermetic: throwaway HOME and repositories,
 // loopback servers for the live app. Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: tests/min/fixtures/ship.ts has one owner and six lanes write legs at once.
@@ -3296,6 +3297,11 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(put([a, b]), null, "cannot rewrite the same generation");
   generation++;
   eq(put(swapped, swapped), null, "both sources still answer to intake");
+  const approved = join(T, "approved-charges.json");
+  writeFileSync(approved, JSON.stringify({ version: 2, role: "intake", complete: true,
+    operations: [a, b].map(r => ({ id: r.id, outcome_sha256: outcome(r) })) }), { mode: 0o600 });
+  (await import(src("ship/program_deploy.ts"))).intakeExpectation(approved);
+  eq(pair.differing(), [a.id.slice(0, 12), b.id.slice(0, 12)], "swapped amounts in both reports name the orders");
   eq(put([a, b], [a]), null, "partial sender");
   eq(put([a, b], [a, b], at(61)), null, "expired");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("P51_CHECK expired_refused");

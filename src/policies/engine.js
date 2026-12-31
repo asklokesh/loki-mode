@@ -792,9 +792,9 @@ function gitopsErrors(g, environments, at) {
 
 function commandErrors(c, at) {
   if (!isMap(c)) return [at + ' must be a map'];
-  const errors = unknownKeys(c, ['deploy', 'rollback', 'plan', 'health', 'remove'], at);
+  const errors = unknownKeys(c, ['deploy', 'rollback', 'plan', 'health', 'remove', 'serving'], at);
   ['deploy', 'rollback'].forEach(function (f) { if (c[f] === undefined) errors.push(at + '.' + f + ' is required'); });
-  ['deploy', 'rollback', 'plan', 'health', 'remove'].forEach(function (f) { if (c[f] !== undefined && !(isTextList(c[f]) && c[f].length > 0)) errors.push(at + '.' + f + ' must be a list of text: the program, then its arguments (no shell)'); });
+  ['deploy', 'rollback', 'plan', 'health', 'remove', 'serving'].forEach(function (f) { if (c[f] !== undefined && !(isTextList(c[f]) && c[f].length > 0)) errors.push(at + '.' + f + ' must be a list of text: the program, then its arguments (no shell)'); });
   return errors;
 }
 

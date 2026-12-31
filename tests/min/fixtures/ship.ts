@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the production release (loki-ts/src/ship), run by tests/min/delivery.sh. Hermetic: a throwaway HOME, throwaway repositories, the rehearsal
 // provider, a loopback server standing in for the live app and for the company's error count, a stub gh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship.ts <repo root> <tmp dir> [built CLI path]
@@ -34,6 +35,7 @@ const prov = await import(src("ship/providers.ts"));
 const after = await import(src("ship/after_deploy.ts"));
 const db = await import(src("ship/database.ts"));
 const neonAdapter = await import(src("ship/adapters/neon.ts"));
+const pgAdapter = await import(src("ship/adapters/postgres.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
@@ -80,6 +82,7 @@ case "$1 $2" in
       fi
     fi
     exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
+  "run view") cat "$HOME/gh.jobs" 2>/dev/null ;;
   "run list")
     if [ -f "$HOME/gh.runs" ]; then cat "$HOME/gh.runs"; exit 0; fi
     printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$GH_CONFIG_DIR/result" 2>/dev/null || cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
@@ -87,6 +90,10 @@ case "$1 $2" in
   "pr view") cat "$HOME/gh.pr" 2>/dev/null || true ;;
   "pr checks") cat "$HOME/gh.checks" 2>/dev/null || echo "[]" ;;
   "pr merge") if [ -f "$HOME/gh.after-arm" ]; then mv "$HOME/gh.after-arm" "$HOME/gh.pr"; fi; exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
+  # the repositories a person arms in: no merge queue, unless a leg writes other branch rules to gh.rules
+  "api graphql") echo '{"data":{"repository":{"pullRequest":{"isInMergeQueue":false}}}}' ;;
+  "api repos/acme/wall/rules/"*|"api repos/acme/offers/rules/"*|"api repos/acme/manual-arm/rules/"*) cat "$HOME/gh.rules" 2>/dev/null || echo '[]' ;;
+  "api repos/acme/wall"|"api repos/acme/offers"|"api repos/acme/manual-arm") echo '{"allow_auto_merge":true}' ;;
 esac
 `);
 chmodSync(join(STUB, "gh"), 0o755);
@@ -556,6 +563,19 @@ await leg("E13 a yes is to the commands the target had then: when they change, p
     eq((await move(dir, from)).end, "accepted", from);
   }
   eq((await move(dir, "production")).end, "accepted", "and it goes on");
+});
+await leg("E13b an adapter that cannot read its target back never confirms an installation", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"] } })] });
+  const p = place(dir);
+  eq(await envs.providerMatches(p, p.policy.targets[0], "preview", head(dir), "ship-20260101T000000Z-abcdef"), false, "unconfirmed is not a match");
+  const { shipPartTest } = await import(src("ship/adapters/index.ts"));
+  const piped = mkRepo({ targets: [target({ provider: "pipeline", pipeline: { workflow: "ship.yml" } })] });
+  mkdirSync(join(piped, ".github", "workflows"), { recursive: true });
+  const workflow = join(piped, ".github", "workflows", "ship.yml");
+  writeFileSync(workflow, "jobs:\n  deploy:\n    steps:\n      - name: push\n");
+  has([(await shipPartTest("deploy/pipeline", piped)).note], "names no job or step loki-deploy", "said before any run fails");
+  writeFileSync(workflow, "jobs:\n  deploy:\n    steps:\n      - name: loki-deploy\n");
+  yes(!(await shipPartTest("deploy/pipeline", piped)).note.includes("names no job"), "a named step needs no warning");
 });
 await leg("E14 staging that changed after a plan invalidates the prepared promotion", async () => {
   const dir = mkRepo();
@@ -1386,6 +1406,143 @@ await leg("M8 a build whose first move was cut off before the data step still ge
   const r = await move(dir, "preview");
   eq([r.end, JSON.parse(readFileSync(r.statement, "utf8")).data?.applied], ["accepted", true], JSON.stringify(r.say));
 });
+await leg("M8b a move that died inside a schema write is held, and its migration never runs again", async () => {
+  for (const direction of ["forward", "reversal"]) {
+    const dir = mkRepo(withData);
+    await makeDb(dir, "preview");
+    put(dir, M1);
+    eq((await move(dir, "preview")).end, "accepted", "first change");
+    put(dir, M2);
+    const p = place(dir), id = ledger.newShipId(p.now()), at = p.now().toISOString(), commit = head(dir);
+    // what a killed process leaves: its start with no data result, and the record written before the live statement
+    ledger.appendShip(p.recordDir, { id, kind: "deploy", at, target: "web", environment: "preview", commit, by: null, data: { end: "started", pid: 999_999, rehearsal: true, data: null, now: { commit, state: "unknown", healthy: false, url: null } } });
+    ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "migration_intent", at, target: "web", environment: "preview", commit, by: null, data: { move: id, direction, database: "db", snapshot: "snap-1" } });
+    has((await move(dir, "preview")).refused, "recorded no result", direction);
+    eq(ledger.settled(place(dir).lines).some((l: { kind: string }) => l.kind === "migration_intent"), false, "not a move of its own");
+  }
+});
+await leg("M8c a named approver closes an unrecorded write only when the facts agree, and nothing runs again", async () => {
+  const data = (extra: Target = {}) => ({ targets: [target({ database: { provider: "rehearsal" }, ...extra })], approvers });
+  const died = async (spec: Record<string, unknown>, pid = 999_999) => {
+    const dir = mkRepo(spec);
+    await makeDb(dir, "preview");
+    put(dir, M1);
+    sayYes(dir, head(dir), "preview");
+    await move(dir, "preview");
+    put(dir, M2);
+    sayYes(dir, head(dir), "preview");
+    const p = place(dir), id = ledger.newShipId(p.now()), intent = ledger.newShipId(p.now()), at = p.now().toISOString(), commit = head(dir);
+    let step: { database: string; snapshot: string } | null = null;
+    // the real proof, stopped where the live write would start
+    await mig.applyMigrations(prov.rehearsalDatabase, dbOf(dir, "preview"), "web-preview",
+      [{ name: "migrations/002_email.up.sql", up: M2["migrations/002_email.up.sql"], down: M2["migrations/002_email.down.sql"] }],
+      { check: () => null, intent: (x: typeof step) => { step = x; throw new Error("died"); } }).catch(() => undefined);
+    ledger.appendShip(p.recordDir, { id, kind: "deploy", at, target: "web", environment: "preview", commit, by: null, data: { end: "started", pid, rehearsal: true, data: null, now: { commit, state: "unknown", healthy: false, url: null } } });
+    ledger.appendShip(p.recordDir, { id: intent, kind: "migration_intent", at, target: "web", environment: "preview", commit, by: null,
+      data: { move: id, direction: "forward", database: step!.database, snapshot: step!.snapshot, step } });
+    return { dir, intent };
+  };
+  const ask = (dir: string, intent: string, more: Record<string, unknown> = {}, env: NodeJS.ProcessEnv = process.env) =>
+    envs.reconcileWrite({ ...place(dir), env }, { target: "web", environment: "preview", intent, ...more });
+  const stated = (digest: string, observed: string, by = "Dana") => ({ previewSha256: digest, observed, by, reason: "compared the tables" });
+  const refused = (r: { refused?: string }, part: string) => yes(!!r.refused?.includes(part), `${part}: ${JSON.stringify(r)}`);
+
+  const unnamed = await died(data());
+  const first = (await ask(unnamed.dir, unnamed.intent)).preview;
+  eq(first.current_matches, "before", "nothing was written yet");
+  refused(await ask(unnamed.dir, unnamed.intent, stated(first.preview_sha256, "unchanged")), "names no approver");
+  refused(await ask(unnamed.dir, ledger.newShipId(new Date())), "intent ID");
+  refused(await ask(unnamed.dir, unnamed.intent, {}, { ...process.env, LOKI_E10_STAGE: "1" }), "agent session");
+
+  const running = await died(data({ approvers: ["Dana"] }), process.ppid);
+  refused(await ask(running.dir, running.intent), "still running");
+
+  const { dir, intent } = await died(data({ approvers: ["Dana"] }));
+  const before = (await ask(dir, intent)).preview;
+  refused(await ask(dir, intent, stated(before.preview_sha256, "unchanged", "Sam")), "may not close");
+  refused(await ask(dir, intent, stated(before.preview_sha256, "done")), "what you observed");
+  refused(await ask(dir, intent, { ...stated(before.preview_sha256, "unchanged"), reason: " " }), "reason");
+  refused(await ask(dir, intent, stated(before.preview_sha256, "complete")), "do not agree");
+  eq((await ask(dir, intent, stated(before.preview_sha256, "partial"))).hold, "kept", "partial");
+  has((await move(dir, "preview")).refused, "recorded no result", "partial keeps the hold");
+
+  await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", M2["migrations/002_email.up.sql"]);
+  refused(await ask(dir, intent, stated(before.preview_sha256, "unchanged")), "Preview again");
+  const after = (await ask(dir, intent)).preview;
+  eq(after.current_matches, "after", "the write completed");
+  refused(await ask(dir, intent, stated(after.preview_sha256, "unchanged")), "do not agree");
+  const closed = await ask(dir, intent, stated(after.preview_sha256, "complete"));
+  eq(closed.hold, "closed", JSON.stringify(closed));
+  eq((await ask(dir, intent, stated(after.preview_sha256, "complete"))).id, closed.id, "a lost reply returns the same record");
+  refused(await ask(dir, intent, stated(after.preview_sha256, "unchanged")), "already closed");
+  eq(now(dir, "preview").healthy, false, "not marked healthy");
+  const applied = await facts(dir, "preview");
+  const next = await move(dir, "preview");
+  yes(!next.refused.some((x: string) => x.includes("recorded no result")), JSON.stringify(next));
+  eq(await facts(dir, "preview"), applied, "the migration did not run again");
+});
+await leg("M8d the doctor names what each configured provider cannot do", async () => {
+  const { providerLimits } = await import(src("ship/adapters/index.ts"));
+  const [line] = providerLimits(mkRepo(withData));
+  yes(!!line?.startsWith("web (rehearsal, database rehearsal): ") && line.includes("it is a simulation") && !line.includes("not taken back"), line);
+});
+await leg("M8e a deploy carries the agreed expectation its sealed run stated, and none is invented", async () => {
+  const dir = mkRepo(), commit = head(dir), digest = "a".repeat(64), runs = join(dir, ".loki", "runs");
+  const act = () => ledger.actOf([runs], { commit, tree: "" }, {}).ids.expectation;
+  eq(act(), undefined, "no sealed run");
+  mkdirSync(join(runs, "pg-1"), { recursive: true }); // written, not committed: HEAD stays the sealed commit
+  writeFileSync(join(runs, "pg-1", "composite.json"), JSON.stringify({ expectation_sha256: digest, steps: [{ head: commit }] }));
+  eq(act(), digest, "the digest of the run that sealed this commit");
+  await move(dir, "preview");
+  yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes(`agreed outcome ${digest.slice(0, 12)}`), "history shows it");
+});
+await leg("M8f a cut-off command deploy is not run over until a named person confirms that move", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"] } })] });
+  const p = place(dir), id = ledger.newShipId(p.now()), commit = head(dir);
+  ledger.appendShip(p.recordDir, { id, kind: "deploy", at: p.now().toISOString(), target: "web", environment: "preview", commit, by: null, data: { end: "started", pid: 999_999, data: null, now: { commit, state: "unknown", healthy: false, url: null } } });
+  has((await move(dir, "preview")).refused, `--move ${id}`, "not deployed over silently");
+  const ask = (more: Record<string, unknown> = {}) => envs.reconcileRun(place(dir), { target: "web", environment: "preview", move: id, ...more });
+  const stated = { observed: "not-deployed", by: "Dana", reason: "nothing changed there" };
+  yes((await ask({ ...stated, observed: "maybe" })).refused?.includes("--observed"), "what was found");
+  yes((await ask({ ...stated, reason: " " })).refused?.includes("--reason"), "why");
+  yes(!!(await ask()).say?.includes("Nothing was changed"), "reading changes nothing");
+  const closed = await ask(stated);
+  eq([!!closed.id, (await ask(stated)).id], [true, closed.id], "a lost reply returns the same record");
+  yes((await ask({ ...stated, observed: "deployed" })).refused?.includes("different statement"), "one statement");
+  yes(!(await move(dir, "preview")).refused.some((x: string) => x.includes("no recorded result")), "the confirmation lets the next move be checked");
+});
+await leg("M8g a pending pipeline move is closed by a named person, and both refusals name the command", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "o/r" } })] });
+  const p = place(dir), id = ledger.newShipId(p.now()), commit = head(dir);
+  ledger.appendShip(p.recordDir, { id, kind: "deploy", at: p.now().toISOString(), target: "web", environment: "preview", commit, by: null,
+    data: { end: "held", pipeline_pending: id, now: { commit, state: "unknown", healthy: false, url: null } } });
+  has((await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" })).refused, `--move ${id}`, "rollback");
+  const ask = (more: Record<string, unknown> = {}) => envs.reconcileRun(place(dir), { target: "web", environment: "preview", move: id, ...more });
+  yes(!!(await ask()).say?.includes("could not be read"), "no token, so the run is not read");
+  yes(!!(await ask({ observed: "deployed", by: "Dana", reason: "the run page shows it" })).id, "recorded");
+  eq([now(dir, "preview").state, now(dir, "preview").healthy, now(dir, "preview").verified], ["unknown", false, false], "a statement accepts nothing");
+  has((await move(dir, "staging")).refused, "unknown state", "and promotes nothing");
+  yes(!(await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" })).refused.some((x: string) => x.includes("pending pipeline")), "no longer pending");
+});
+await leg("M8h a rollback by a command nothing reads back is not said to be back", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"] } })] });
+  await move(dir, "preview");
+  put(dir, { "next.txt": "next\n" });
+  await move(dir, "preview");
+  const said2 = (await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "wrong" })).say.join(" | ");
+  yes(said2.includes("not confirmed") && !said2.includes("is back at"), said2);
+});
+await leg("M9b a reversal that cannot read the database holds with the reason and writes nothing", async () => {
+  const p = dbOf(mkRepo(withData), "preview"), provider = prov.rehearsalDatabase;
+  const { id } = await provider.create(p);
+  await provider.run(p, id, M1["migrations/001_users.up.sql"]);
+  const changed = await mig.applyMigrations(provider, p, id, [{ name: "002", up: M2["migrations/002_email.up.sql"], down: M2["migrations/002_email.down.sql"] }]);
+  let wrote = 0;
+  const gone = { ...provider, facts: async () => { throw new Error("restores stopped, choose one copy"); }, run: async () => { wrote++; }, restore: async () => { wrote++; } };
+  const r = await mig.reverseData(gone, p, changed);
+  eq([r.ok, r.how, r.write_unconfirmed, wrote], [false, "none", undefined, 0], "a hold, not an unknown write");
+  yes(r.note.includes("restores stopped"), r.note);
+});
 await leg("M9 a reversal must restore the catalog and cannot act on a different schema", async () => {
   const p = dbOf(mkRepo(withData), "preview"), provider = prov.rehearsalDatabase;
   const { id } = await provider.create(p);
@@ -1492,8 +1649,9 @@ await leg("R1a a lost automatic SQLite reversal reply needs readback and separat
       "the earlier app and data returned but acceptance is unknown");
     yes((await accept()).refused.length && (await move(dir, environment)).refused.length &&
       (await envs.rollBack(place(dir), operator)).refused.length, "no fresh action bypasses the hold");
-    eq([(await review("--acceptance", previous.id)).code, (await review("--migration-deploy", expectedDeploy)).code],
-      [2, 2], "automatic review cannot borrow manual reversal pins");
+    // --acceptance is well formed beside --automatic, so this deploy passed off as one is refused by the review, not by usage
+    eq([(await review("--acceptance", previous.id)).code, (await review("--migration-deploy", expectedDeploy)).code,
+      journal().filter((l: { kind: string }) => l.kind === "migration_review").length], [1, 2, 0], "automatic review cannot borrow manual reversal pins");
     const site = readFileSync(pointer);
     writeFileSync(pointer, JSON.stringify({ id: previous.id, commit: before }));
     try {
@@ -1571,6 +1729,25 @@ await leg("R3 when the reversal fails the snapshot is put back only while nobody
   const back = await mig.reverseData(stuck, p, quiet);
   eq([quiet.applied, back.ok, back.how, await real.facts(p, id)], [true, true, "snapshot", before], back.note);
   yes(back.note.includes("snapshot was restored") && back.note.includes("matched") && !back.note.includes("nothing had been written since"), back.note);
+  const noReply = async () => { throw new Error("no restore reply"); };
+  const pending = await mig.applyMigrations(real, p, id, m);
+  const silent = await mig.reverseData({ ...stuck, restore: noReply }, p, pending);
+  eq([silent.ok, silent.how, silent.write_unconfirmed], [false, "none", true], "a restore with no reply and no matching readback stays unconfirmed: " + silent.note);
+  const landed = await mig.reverseData({ ...stuck, restore: async (q: unknown, on: string, snapshot: string) => {
+    await real.restore(q, on, snapshot);
+    throw new Error("restore reply lost");
+  } }, p, pending);
+  eq([landed.ok, landed.how, await real.facts(p, id)], [true, "snapshot", before], "a lost restore reply is settled by readback: " + landed.note);
+  const unread = await mig.applyMigrations(real, p, id, m);
+  let reversed = false;
+  const deaf = await mig.reverseData({ ...real, run: async (q: unknown, on: string, sql: string) => {
+    await real.run(q, on, sql);
+    if (sql === m[0]!.down) reversed = true;
+  }, facts: async (q: unknown, on: string) => {
+    if (reversed) throw new Error("readback lost");
+    return real.facts(q, on);
+  } }, p, unread);
+  eq([deaf.ok, deaf.write_unconfirmed], [false, true], "a lost readback after the reversal is recorded, not thrown: " + deaf.note);
   const busy = await mig.applyMigrations(real, p, id, m);
   await real.run(p, id, "insert into users (id, name) values (3, 'since')");
   const left = await mig.reverseData(stuck, p, busy);
@@ -1590,6 +1767,25 @@ await leg("R10 a write during a failed reversal prevents automatic snapshot rest
   } };
   const result = await mig.reverseData(changed, p, step);
   eq([result.ok, result.how, (await real.facts(p, id)).users.rows], [false, "none", 3], "a write during rollback survives");
+});
+await leg("R7b a command rollback its serving command does not confirm reverses no schema change", async () => {
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const { commandDeploy } = await import(src("ship/adapters/command.ts"));
+  const dir = mkRepo(withData);
+  await makeDb(dir, "preview");
+  eq((await move(dir, "preview")).end, "accepted", "the earlier build");
+  put(dir, M1);
+  eq((await move(dir, "preview")).end, "accepted", "the build with a schema change");
+  const applied = await facts(dir, "preview");
+  const real = DEPLOY_ADAPTERS.rehearsal;
+  // only the code step is the command target's: its command exits 0 and its serving command still names another build
+  DEPLOY_ADAPTERS.rehearsal = { ...real, rollback: (r: any) => commandDeploy.rollback({ ...r, target: { ...r.target, command: { deploy: ["true"], rollback: ["true"], serving: ["echo", "{target}"] } } }) };
+  try {
+    const got = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    eq([got.ok, got.unsure, now(dir, "preview").state, await facts(dir, "preview")], [false, true, "unknown", applied], got.say.join(" "));
+  } finally {
+    DEPLOY_ADAPTERS.rehearsal = real;
+  }
 });
 await leg("R7 a reversal that drops what was written into a new table says so, and a copy of the data from before it is kept", async () => {
   const p = dbOf(mkRepo(withData), "staging");
@@ -2003,6 +2199,23 @@ await leg("P2 a pipeline that fails, or whose run cannot be found, is never read
   writeFileSync(join(HOME, "gh.title"), request.id + "-other");
   const raw = await pipelineDeploy.deploy(request);
   eq([raw.ok, raw.unsure], [false, true], "it says that nobody knows");
+  writeFileSync(join(HOME, "gh.title"), request.id);
+  writeFileSync(join(HOME, "gh.end"), "cancelled");
+  const stopped = await pipelineDeploy.deploy(request);
+  eq([stopped.ok, stopped.unsure, stopped.ended], [false, true, true], "a cancelled run may have written part of its change");
+  has([stopped.note], "check in that run", "the hold says what to check");
+  const record = join(HOME, "gh.jobs");
+  try {
+    const jobs = (attempt: number, conclusion: string) => writeFileSync(record, JSON.stringify({ attempt,
+      jobs: [{ name: "build", conclusion: "failure", steps: [{ name: "compile", conclusion: "failure" }, { name: "loki-deploy", conclusion }] }] }));
+    jobs(1, "skipped");
+    const early = await pipelineDeploy.deploy(request);
+    eq([early.ok, early.unsure], [false, undefined], "a deploy step that never started makes the failure definite: " + early.note);
+    jobs(1, "failure");
+    eq((await pipelineDeploy.deploy(request)).unsure, true, "a deploy step that ran stays unsure");
+    jobs(2, "skipped");
+    eq((await pipelineDeploy.deploy(request)).unsure, true, "an earlier attempt may have written");
+  } finally { rmSync(record, { force: true }); }
   spawnSync("rm", ["-f", join(HOME, "gh.title"), join(HOME, "gh.end")]);
   const runs = join(HOME, "gh.runs");
   try {
@@ -2147,6 +2360,7 @@ await leg("P4 a target with the cli provider and loki deploy --execute --target 
   sayYes(dir);
   const prod = await deploy("--execute", "--target", "web");
   eq([prod.status, log().length, log()[3]!.startsWith("--prod")], [0, 4, true], `production: ${prod.stdout}${prod.stderr}`);
+  yes(`${prod.stdout}${prod.stderr}`.includes("what serves production is not confirmed"), `the tool's exit code confirms nothing: ${prod.stdout}${prod.stderr}`);
   eq(ledger.standings(place(dir).lines).map((x: { environment: string; state: string }) => [x.environment, x.state]), [["preview", "live"], ["staging", "live"], ["production", "live"]], "one record of what is where");
   app.status = 500;
   const bad = await deploy("--execute", "--target", "web");
@@ -2327,6 +2541,8 @@ await leg("B9 a signed migration proof without the catalog remains visible but c
 await leg("B3 the adopted provider is asked with the calls its reference documents, and a refusal of its is an error", async () => {
   const calls: string[] = [];
   let status = 201;
+  let operation = "finished";
+  let refuse = 0;
   const neon = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -2334,6 +2550,9 @@ await leg("B3 the adopted provider is asked with the calls its reference documen
       const u = new URL(req.url);
       calls.push(`${req.method} ${u.pathname}${u.search} ${req.headers.get("authorization")} ${await req.text()}`);
       if (u.pathname.endsWith("/connection_uri")) return Response.json({ uri: "postgresql://u:p@host/db" });
+      if (u.pathname.endsWith("/restore") && refuse) return Response.json({ message: "no" }, { status: refuse });
+      if (u.pathname.endsWith("/restore")) return Response.json({ operations: [{ id: "op-1" }] });
+      if (u.pathname.endsWith("/operations/op-1")) return Response.json({ operation: { status: operation } });
       return Response.json(status === 201 ? { branch: { id: "br-1" } } : { message: "no such project" }, { status });
     },
   });
@@ -2342,13 +2561,164 @@ await leg("B3 the adopted provider is asked with the calls its reference documen
   eq(await provider.create(p), { id: "br-1", secrets: { DATABASE_URL: "postgresql://u:p@host/db" } }, "create");
   await provider.restore(p, "br-1", "br-0");
   await provider.drop(p, "br-2");
+  operation = "failed";
+  has([await provider.restore(p, "br-1", "br-0").then(() => "", (e: Error) => e.message)], "reads as failed", "an accepted restore that fails is not a restore");
   eq(calls.slice(0, 2), ['POST /projects/prj/branches Bearer k {"branch":{"name":"loki-web-staging"},"endpoints":[{"type":"read_write"}]}', "GET /projects/prj/connection_uri?branch_id=br-1&database_name=shop&role_name=owner Bearer k "], "calls");
-  yes(calls[2]!.startsWith('POST /projects/prj/branches/br-1/restore Bearer k {"source_branch_id":"br-0","preserve_under_name":"loki-web-staging-before-restore-') && calls[3]!.startsWith("DELETE /projects/prj/branches/br-2 "), calls.slice(2).join(" ; "));
+  yes(calls[2]!.startsWith('POST /projects/prj/branches/br-1/restore Bearer k {"source_branch_id":"br-0","preserve_under_name":"loki-web-staging-before-restore-') && calls[3]!.startsWith("GET /projects/prj/operations/op-1 ") && calls[4]!.startsWith("DELETE /projects/prj/branches/br-2 "), calls.slice(2).join(" ; "));
   status = 404;
+  refuse = 422;
+  eq(await provider.restore(p, "br-1", "br-0").then(() => "", (e: { outcome?: string }) => e.outcome), "aborted", "a refused restore is proof that nothing was restored");
+  refuse = 503;
+  const lost = await provider.restore(p, "br-1", "br-0").then(() => "", (e: Error) => e.message);
+  yes(lost.includes("Do not repeat it: look for branch loki-web-staging-before-restore-"), lost);
   const why = await provider.create(p).catch((e: Error) => e.message);
   void neon.stop(true);
   eq(why, "the database provider answered 404: no such project", "refusal");
   eq(await provider.create({ ...p, secrets: {} }).catch((e: Error) => e.message.split(":")[0]), "no NEON_API_KEY is stored for staging", "no key");
+});
+
+// A stand-in for one Postgres server: its databases and their tables and catalog rows, the state of the last transaction, and a switch that cuts every connection.
+function pgServer() {
+  const s = { dbs: new Map<string, string>([["shop", "shop"], ["shop_s000001", "shop"]]), invalid: new Set<string>(), tables: new Map<string, string>(), catalog: new Map<string, string>(),
+    sent: [] as string[], status: "committed", xid: 7, free: true, cutCommit: false, cutAfterDrop: false, dead: false };
+  const name = (q: string, i = 0): string => [...q.matchAll(/['"]([^'"]+)['"]/g)][i]![1]!;
+  const on = (db: string) => async (q: string): Promise<unknown[]> => {
+    if (s.dead) throw new Error("connection closed");
+    if (db !== "postgres" && (!s.dbs.has(db) || s.invalid.has(db))) throw new Error(`database "${db}" does not exist`);
+    s.sent.push(q);
+    if (q.startsWith("select pg_get_userbyid")) return s.dbs.has(name(q)) ? [{ o: s.dbs.get(name(q)) }] : [];
+    if (q.startsWith("select datconnlimit")) return s.dbs.has(name(q)) ? [{ c: s.invalid.has(name(q)) ? -2 : -1 }] : [];
+    if (q.startsWith("select datname")) return [...s.dbs.keys()].filter((d) => d.startsWith(name(q)) && !s.invalid.has(d)).map((d) => ({ d }));
+    if (q.startsWith("select pg_try_advisory_lock")) return [{ l: s.free }];
+    if (q.startsWith("select txid_current")) return [{ x: String(s.xid) }];
+    if (q.startsWith("select txid_status")) return [{ s: s.status }];
+    if (q.startsWith("select c.table_schema")) return s.tables.has(db) ? [{ t: "public.a", s: s.tables.get(db) }] : [];
+    if (q.startsWith("select count(*)")) return [{ n: 1, d: "d" }];
+    if (q.startsWith("select to_jsonb")) return s.catalog.has(db) ? [{ s: s.catalog.get(db) }] : [];
+    if (/\bcommit\b|^call /i.test(q)) s.xid++; // the script ended the transaction it was sent in
+    if (q.startsWith("DROP DATABASE") && s.dbs.delete(name(q))) { s.invalid.delete(name(q)); s.dead = s.cutAfterDrop; }
+    if (q.startsWith("CREATE DATABASE")) s.dbs.set(name(q), name(q, 1));
+    if (q.startsWith("ALTER DATABASE")) { s.dbs.set(name(q, 1), s.dbs.get(name(q))!); s.dbs.delete(name(q)); }
+    return [];
+  };
+  const connect = (address: string) => {
+    const unsafe = on(new URL(address).pathname.slice(1));
+    return { unsafe, close: async () => {}, begin: async (f: (tx: unknown) => Promise<unknown>) => { await f({ unsafe }); if (s.cutCommit) throw new Error("connection closed"); } };
+  };
+  const place = { recordDir: T, target: { ...target(), database: { provider: "postgres" } }, environment: "staging", secrets: { POSTGRES_ADMIN_URL: "postgresql://a:b@host/postgres" } };
+  return { s, place, db: pgAdapter.postgresDatabase(connect as never) };
+}
+const outcomeOf = (run: Promise<void>): Promise<string> => run.then(() => "applied", (e: { outcome?: string }) => e.outcome ?? "thrown");
+const saidBy = (run: Promise<unknown>): Promise<string> => run.then(() => "", (e: Error) => e.message);
+/** A restore that dies after it dropped the database, leaving the copy. */
+const stopped = async (): Promise<ReturnType<typeof pgServer>> => {
+  const server = pgServer();
+  server.s.cutAfterDrop = true;
+  const held = await saidBy(server.db.restore(server.place, "shop", "shop_s000001"));
+  yes(held.startsWith('restore stopped. Run as admin: ALTER DATABASE "shop_r'), held);
+  server.s.dead = false;
+  server.s.cutAfterDrop = false;
+  return server;
+};
+await leg("B10 a lost commit reply is answered by the server's state of that transaction, and the script is sent once", async () => {
+  const { s, place, db: pg } = pgServer();
+  s.cutCommit = true;
+  for (const [status, want] of [["committed", "applied"], ["aborted", "aborted"], ["in progress", "unknown"]] as const) {
+    s.status = status;
+    s.sent.length = 0;
+    eq(await outcomeOf(pg.run(place, "shop", "alter table t add column c int")), want, status);
+    eq(s.sent.filter((q) => q.startsWith("alter table")).length, 1, "sent once");
+  }
+  // a script that ended its own transaction is never answered from the first one, whether or not its text says so
+  for (const script of ["insert into t values (1); commit; insert into t values (2)", "call moves_in_steps()"])
+    for (const status of ["committed", "aborted"]) {
+      s.status = status;
+      const got = await outcomeOf(pg.run(place, "shop", script));
+      if (script.startsWith("call ") && status === "aborted") continue; // Postgres does not let a procedure commit inside our transaction
+      eq(got, "unknown", `${script}: ${status}`);
+    }
+});
+await leg("B11 a restore that stops between the drop and the rename is held with the statement to run, and finishes by the rename alone", async () => {
+  const { s, place, db: pg } = await stopped();
+  const read = await pg.readback(place, "shop", "shop_s000001");
+  eq(read.effect, "not applied", "read back from the list of databases");
+  yes(read.next.startsWith('ALTER DATABASE "shop_r') && read.next.includes('REVOKE CONNECT, TEMPORARY ON DATABASE "shop" FROM PUBLIC;'), read.next);
+  s.sent.length = 0;
+  await pg.restore(place, "shop", "shop_s000001");
+  yes(s.dbs.has("shop") && !s.sent.some((q) => q.startsWith("CREATE") || q.startsWith("DROP")), s.sent.join(" ; "));
+});
+await leg("B12 a rollback run again after a stopped restore says the statement, from the catalog read it makes first", async () => {
+  const before = pgServer();
+  const facts = prov.digest(await before.db.facts(before.place, "shop_s000001")), catalog = await before.db.catalog!(before.place, "shop_s000001");
+  const { s, place, db: pg } = await stopped();
+  const step = { database: "shop", snapshot: "shop_s000001", applied: true, migrations: [], proof: { proven: true, before: facts, after: facts, catalog: { before: catalog, after: catalog } } };
+  s.sent.length = 0;
+  const back = await mig.reverseData(pg, place, step as never), said = back.note;
+  eq([back.ok, back.how, back.write_unconfirmed], [false, "none", undefined], "a hold a person can read, and nothing was written");
+  yes(said.startsWith('restore stopped. Run as admin: ALTER DATABASE "shop_r'), said);
+  yes((await saidBy(pg.catalog!(place, "shop"))) === said && (await saidBy(pg.facts(place, "shop"))) === said, "one sentence for both reads");
+  yes(!s.sent.some((q) => q.startsWith("CREATE") || q.startsWith("DROP") || q.startsWith("ALTER")), s.sent.join(" ; "));
+});
+await leg("B13 a database that is still listed keeps the restore's copy, and a half dropped one is treated as gone", async () => {
+  const { s, place, db: pg } = await stopped();
+  const copy = [...s.dbs.keys()].find((d) => d.startsWith("shop_r"))!;
+  s.dbs.set("shop", "shop");
+  const listed = await pg.readback(place, "shop", "shop_s000001");
+  eq(listed.effect, "unknown", "both listed");
+  yes(listed.next.startsWith(`keep ${copy} until shop has been checked`) && !listed.next.includes("unused"), listed.next);
+  s.invalid.add("shop");
+  const half = await pg.readback(place, "shop", "shop_s000001");
+  eq(half.effect, "not applied", "half dropped");
+  yes(half.next.startsWith('DROP DATABASE "shop"; ALTER DATABASE "shop_r'), half.next);
+  const said = await saidBy(pg.facts(place, "shop"));
+  eq(said, `Run as admin: DROP DATABASE shop; ALTER DATABASE ${copy} RENAME TO shop`, "the statement");
+  s.sent.length = 0;
+  await pg.restore(place, "shop", "shop_s000001");
+  yes(s.dbs.has("shop") && !s.invalid.has("shop") && !s.sent.some((q) => q.startsWith("CREATE")), "the ready copy took the name");
+});
+await leg("B14 with the database and its copy both gone, the printed statements close the new one to the public", async () => {
+  const { s, place, db: pg } = pgServer();
+  s.dbs.delete("shop");
+  const read = await pg.readback(place, "shop", "shop_s000001");
+  eq([read.effect, read.next], ["unknown", 'CREATE DATABASE "shop" OWNER "shop" TEMPLATE "shop_s000001"; REVOKE CONNECT, TEMPORARY ON DATABASE "shop" FROM PUBLIC;'], "both statements");
+});
+await leg("B15 a second restore of one database is refused while the first holds it, and nothing is dropped", async () => {
+  const { s, place, db: pg } = pgServer();
+  s.free = false;
+  eq(await outcomeOf(pg.restore(place, "shop", "shop_s000001")), "aborted", "refused");
+  yes(!s.sent.some((q) => q.startsWith("CREATE") || q.startsWith("DROP") || q.startsWith("ALTER")), s.sent.join(" ; "));
+});
+await leg("B16 a restore is confirmed only when the tables and the catalog of the snapshot are there, on Postgres and on Neon", async () => {
+  const { s, place, db: pg } = pgServer();
+  for (const db of ["shop", "shop_s000001"]) { s.tables.set(db, "id integer"); s.catalog.set(db, "view v"); }
+  eq((await pg.readback(place, "shop", "shop_s000001")).effect, "confirmed", "same tables and catalog");
+  s.catalog.set("shop", "view w");
+  eq(await pgAdapter.holdsSnapshot(pg, place, "shop", "shop_s000001"), false, "the catalog alone differs");
+  eq((await pg.readback(place, "shop", "shop_s000001")).effect, "unknown", "catalog");
+  s.catalog.set("shop", "view v");
+  s.tables.set("shop", "id text");
+  eq((await pg.readback(place, "shop", "shop_s000001")).effect, "unknown", "tables");
+
+  let live = "id integer", branches: { name: string }[] = [];
+  const neon = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const u = new URL(req.url);
+    return Response.json(u.pathname.endsWith("/connection_uri") ? { uri: `postgresql://u:p@host/${u.searchParams.get("branch_id")}` } : { branches });
+  } });
+  const connect = (address: string) => {
+    const unsafe = async (q: string): Promise<unknown[]> => q.startsWith("select c.table_schema") ? [{ t: "public.a", s: address.endsWith("/br-1") ? live : "id integer" }] : q.startsWith("select count(*)") ? [{ n: 1, d: "d" }] : [];
+    return { unsafe, close: async () => {}, begin: async (f: (tx: unknown) => Promise<unknown>) => { await f({ unsafe }); } };
+  };
+  const p = { recordDir: T, target: { ...target(), database: { provider: "neon", project: "prj", database: "shop", role: "owner" } }, environment: "staging", secrets: { NEON_API_KEY: "k" } };
+  const hosted = neonAdapter.neonDatabase(`http://127.0.0.1:${neon.port}`, connect as never);
+  const same = await hosted.readback(p, "br-1", "br-0");
+  live = "id text";
+  const none = await hosted.readback(p, "br-1", "br-0");
+  const kept = `loki-web-staging-before-restore-${createHash("sha256").update("br-0").digest("hex").slice(0, 6)}-abc123`;
+  branches = [{ name: kept }];
+  const accepted = await hosted.readback(p, "br-1", "br-0");
+  void neon.stop(true);
+  eq([same.effect, none.effect, accepted.effect], ["confirmed", "unknown", "unknown"], "effects");
+  yes(none.next.startsWith("no branch loki-web-staging-before-restore-") && accepted.next.includes(kept), `${none.next} ; ${accepted.next}`);
 });
 
 // ---------- G: the merge policy (#1011) ----------
@@ -6568,6 +6938,13 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     writeFileSync(checks, JSON.stringify([{ name: "build", bucket: "fail" }])); // plant: armByPerson without headChecks
     eq([(await armByPerson(dir, "7", sha, "Dana")).say, armed(), readFileSync(log, "utf8").includes("pr merge")], ["A check is red: build. Do not merge yet.", [], false], "a red check");
     rmSync(checks);
+    const rules = join(HOME, "gh.rules");
+    for (const [text, why] of [['[{"type":"merge_queue"}]', "This branch requires a merge queue"], ["not rules", "The rules of this branch could not be read"]] as const) {
+      writeFileSync(rules, text); // plant: armByPerson without branchRules
+      const reply = await armByPerson(dir, "7", sha, "Dana");
+      eq([reply.ok, reply.say.startsWith(why), armed(), readFileSync(log, "utf8").includes("pr merge")], [false, true, [], false], why);
+    }
+    rmSync(rules);
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
     eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
     await armByPerson(dir, "7", sha, "Dana");
@@ -6579,7 +6956,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     const late = await disarmByPerson(dir, "7", "Dana");
     eq([late.ok, late.say.includes("merged already"), armed()], [false, true, []], "too late");
   } finally {
-    for (const f of [pr, merge, checks]) rmSync(f, { force: true });
+    for (const f of [pr, merge, checks, join(HOME, "gh.rules")]) rmSync(f, { force: true });
   }
 });
 
@@ -6984,6 +7361,26 @@ await leg("Payment command pins two current hosted installations and the private
   eq([checked.code, JSON.parse(checked.out).totals?.settled, JSON.parse(checked.out).intake_scope],
     [0, 1, "selected_file"], "matching reports apply to the selected file only");
   yes(!checked.out.includes(row.id) && !checked.out.includes(row.event_id), "private identifiers stay local");
+  const altered = { ...row, amount_minor: row.amount_minor + 1 };
+  const alteredSha = hash(JSON.stringify([altered.event_id, altered.currency, altered.amount_minor]));
+  for (const [i, role] of ["sender", "receiver"].entries()) {
+    const fields = ["loki-payments-v3", role, req.boundary_sha256, 2, observed_at, true, [[row.id, i ? "settled" : null, alteredSha]]];
+    const signature = sign(null, Buffer.from(JSON.stringify(fields)), keys[i]!.privateKey).toString("hex");
+    writeFileSync(join(HOME, req[role + "_file"]), JSON.stringify({ version: 3, role, boundary_sha256: req.boundary_sha256,
+      generation: 2, observed_at, complete: true, operations: [i ? { ...altered, status: "settled" } : altered], signature }), { mode: 0o600 });
+  }
+  const differs = await check();
+  eq([differs.code, JSON.parse(differs.out).differing_orders], [1, [row.id.slice(0, 12)]], "matching reports with another amount name the order");
+  const approvedIntake = readFileSync(file, "utf8");
+  rmSync(file);
+  const { intakeExpectation } = await import(src("ship/program_deploy.ts"));
+  const remembered = join(HOME, ".loki", "intake-orders", requested);
+  eq(readFileSync(remembered, "utf8"), file, "only the path of the intake is remembered");
+  const other = join(T, "other-intake.json");
+  writeFileSync(other, JSON.stringify({ version: 2, role: "intake", complete: true, operations: [{ id: hash("next"), outcome_sha256 }] }), { mode: 0o600 });
+  yes(!!intakeExpectation(other), "the next intake is read");
+  yes(!existsSync(remembered), "a path whose intake is gone is removed");
+  writeFileSync(file, approvedIntake, { mode: 0o600 });
   install(p.policy.targets[1]);
   eq((await check()).code, 1, "another installation invalidates the pin");
 });

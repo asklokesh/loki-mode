@@ -3,7 +3,7 @@
 // nothing owned a machine's first run. Kept on this machine only (~/.loki/first-label.json); it is never sent anywhere.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { installRoot } from "./paths.ts";
 
 export interface FirstLabel { started_at: string; since: "the install" | "the first timed step" | "your first Loki command"; steps: { step: string; at: string }[]; label?: string; seconds?: number }
@@ -98,14 +98,24 @@ export function firstRunStep(step: string, next: string, o: ClockEnv = {}): stri
   } catch { return null; }
 }
 
+/** How to read this run's receipt from the folder the person typed in. A run in a worktree of its own is named by its run id (the folder's name), so
+ *  another repository's newest run is never shown. One in Loki's own copy of a repository has no checkout to ask from: no command is offered. */
+function receiptHint(cwd: string): string {
+  const id = basename(cwd);
+  if (basename(dirname(cwd)) !== "worktrees" || !/^e10-[A-Za-z0-9-]+$/.test(id)) return " Read its receipt: loki receipt show";
+  try { if (readFileSync(join(cwd, ".git"), "utf8").includes("/mirror.git/worktrees/")) return ""; } catch { return ""; }
+  return ` Read its receipt: loki receipt show ${id}`;
+}
+
 /** The run ended with `label`: the total, once. Null when this is not the first label, or the run ended without one (stopped, blocked, out of budget). */
-export function firstLabelLine(label: string, o: ClockEnv = {}): string | null {
+export function firstLabelLine(label: string, o: ClockEnv & { cwd?: string } = {}): string | null {
   if (!LABELS.has(label)) return null;
   try {
     const at = open(o);
     if (!at) return null;
     const ms = at.now - Date.parse(at.clock.started_at);
     save(at.file, { ...at.clock, label, seconds: Math.round(ms / 1000) });
-    return `First label: ${label.replace("_", " ")}, ${words(ms)} after ${at.clock.since}.`;
+    // FAILED can end without a sealed receipt (supervisor backstop), so only the other labels point at one
+    return `First label: ${label.replace("_", " ")}, ${words(ms)} after ${at.clock.since}.${label === "FAILED" ? "" : receiptHint(o.cwd ?? process.cwd())}`;
   } catch { return null; }
 }

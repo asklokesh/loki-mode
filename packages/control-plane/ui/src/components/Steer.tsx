@@ -7,6 +7,7 @@ import { Note } from "./Status";
 import { useEffect, useRef, useState } from "react";
 import { getSteer, notServed, postSteer, sendJson, steerLength, stopAfterStep, STEER_MAX, type SteerState } from "../api";
 import { clock, type RunEvent } from "../lib/detail";
+import { actionFailure } from "../lib/data";
 
 const LATE = "The run is past the point where it reads a direction. Write it anyway: Loki keeps it and offers it as the next change when this run ends.";
 const KEPT = "Kept. It is offered here when this run ends.";
@@ -121,7 +122,7 @@ function CurrentSteer({ source, run, events }: SteerProps) {
     pending.current = true;
     revision.current++;
     setBusy(true);
-    try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); }
+    try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: actionFailure(e), bad: true }); }
     try { setSt(await getSteer(source, run)); setReadError(null); }
     catch (e) { setSt(null); setReadError((e as Error).message); }
     pending.current = false;

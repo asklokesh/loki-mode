@@ -940,7 +940,7 @@ loki enterprise [SUBCOMMAND]
 | Command | Description |
 |---------|-------------|
 | `status` | Show enterprise status |
-| `org`, `user`, `member`, `team`, `token` | Organisations, users, memberships and scoped Control Plane tokens (see `docs/authentication.md`) |
+| `org`, `user`, `member`, `team`, `token` | Organisations, users, memberships and scoped Control Plane tokens; `org delete ORG` removes one organisation after a dry run (see `docs/authentication.md`) |
 | `sign-in set\|show\|remove ORG` | Sign-in through an identity provider, OIDC or SAML |
 | `retention ORG` | For how many days runs, logs, audit rows and facts are kept |
 | `cap ORG` | What a person or a project may spend in a month |

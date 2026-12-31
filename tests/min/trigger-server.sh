@@ -772,7 +772,8 @@ c3="$(pdpost -H "X-PagerDuty-Signature: v1=$(printf '0%.0s' $(seq 1 64))" --data
 [ "$c3" = 401 ] && ok "D2 sig-bad: a wrong signature is 401" || bad "D2 sig-bad: got $c3"
 c4="$(pdpost --data-binary "@$T/pd/body.json")"
 [ "$c4" = 401 ] && ok "D2 sig-missing: no signature header is 401" || bad "D2 sig-missing: got $c4"
-c5="$(pdpost -H "X-PagerDuty-Signature: $SIGBIG" --data-binary "@$T/pd/big.json")"
+# Twenty sends: a close over unread bytes loses the answer only some of the time.
+c5="$(for _ in $(seq 1 20); do pdpost -H "X-PagerDuty-Signature: $SIGBIG" --data-binary "@$T/pd/big.json"; echo; done | sort -u | tr -d '\n')"
 [ "$c5" = 413 ] && ok "D2 oversize: a signed body over 256 KiB is 413 before it is read" || bad "D2 oversize: got $c5"
 sleep 0.3; [ "$(grep -c '|start --brief Incident first response' "$T/calls.log")" = 1 ] && ok "D2 http: refused deliveries started nothing" || bad "D2 http: refused deliveries started a run"
 kill "$PD_PID" 2>/dev/null; wait "$PD_PID" 2>/dev/null

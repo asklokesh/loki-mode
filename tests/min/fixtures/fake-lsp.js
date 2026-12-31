@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A stand-in language server for tests/min/mcp-lsp.ts: speaks LSP over stdio (Content-Length framing) and answers from a fixed table.
 // Flags: --stdio is accepted and ignored. A file whose text contains BAD gets one error diagnostic; the server republishes on didChange.
 const out = (m) => {

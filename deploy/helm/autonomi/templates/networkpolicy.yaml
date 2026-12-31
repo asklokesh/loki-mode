@@ -140,4 +140,53 @@ spec:
           protocol: TCP
     {{- end }}
 {{- end }}
+{{- if and .Values.receiver.enabled (not (include "autonomi.workerOnly" .)) }}
+---
+# Webhook receiver: deliveries on its own port in; out only to DNS and the Hub queue. Notification or comment hosts need
+# security.networkPolicy.receiverEgress, which replaces these rules.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "autonomi.fullname" . }}-receiver
+  labels:
+    {{- include "autonomi.labels" . | nindent 4 }}
+    app.kubernetes.io/component: receiver
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "autonomi.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: receiver
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - ports:
+        - port: {{ .Values.receiver.port }}
+          protocol: TCP
+      {{- $from := .Values.security.networkPolicy.ingressFrom }}
+      {{- if and (kindIs "slice" $from) $from }}
+      from:
+        {{- toYaml $from | nindent 8 }}
+      {{- end }}
+  egress:
+    {{- $re := .Values.security.networkPolicy.receiverEgress }}
+    {{- if and (kindIs "slice" $re) $re }}
+    {{- toYaml $re | nindent 4 }}
+    {{- else }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "autonomi.controlplane.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: {{ include "autonomi.controlPort" . }}
+          protocol: TCP
+    {{- end }}
+{{- end }}
 {{- end }}

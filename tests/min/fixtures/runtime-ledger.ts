@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Fixture for the action ledger (engine10/publisher.ts) and the push script's find-pr mode and closed-by-a-person exit.
 // Run: HOME=<throwaway> bun tests/min/fixtures/runtime-ledger.ts <repo root>. Fake send and look, a stub gh on PATH, no network, no model.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

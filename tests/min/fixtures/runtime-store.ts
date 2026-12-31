@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The store lane of 13.4.0: storeConformance on the folder back end, on the Hub tables over SQLite (opened with the Hub's own openDb, so the real
 // migration made them), and on Postgres when LOKI_TEST_PG names a server the way fixtures/on-postgres.ts does. Run: bun runtime-store.ts <repo root>
 import { spawn } from "node:child_process";

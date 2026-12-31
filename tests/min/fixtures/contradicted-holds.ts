@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Outside results against hold kinds (metrics/improve_causes.ts), run by tests/min/learn-from-runs.sh. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no fixture seeds outside results against hold kinds. No model, no network. HOME must be a throwaway directory. Usage: bun contradicted-holds.ts <temp dir>
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

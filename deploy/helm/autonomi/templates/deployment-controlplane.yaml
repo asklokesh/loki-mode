@@ -6,6 +6,7 @@
 {{- /* With a database no pod mounts the SQLite claim; above one replica none mounts the audit claim (a claim serves one node). */}}
 {{- $claim := and .Values.persistence.controlDb.enabled (not $db) }}
 {{- $audit := and .Values.persistence.auditLogs.enabled (not $many) }}
+{{- $files := include "autonomi.hubFilesClaim" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -124,6 +125,15 @@ spec:
             - name: LOKI_QUEUE
               value: "control"
             {{- end }}
+            {{- /* Keys handed to the Hub, and their sealing key, go on a volume that outlives the pod; HOME does not. */}}
+            {{- $keys := "" }}
+            {{- /* Always below ~/.loki/control, which agent sessions are denied, whatever config.controlDb says. */}}
+            {{- if $claim }}{{ $keys = "/home/loki/.loki/control/secret-home" }}{{ else if $files }}{{ $keys = "/home/loki/.loki/control/seen/.secret-home" }}{{ end }}
+            {{- range $e := .Values.controlplane.extraEnv }}{{ if and (kindIs "map" $e) (eq (toString (get $e "name")) "LOKI_SECRET_HOME") }}{{ $keys = "" }}{{ end }}{{ end }}
+            {{- if $keys }}
+            - name: LOKI_SECRET_HOME
+              value: {{ $keys | quote }}
+            {{- end }}
             {{- with .Values.controlplane.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -152,6 +162,22 @@ spec:
             - name: control-db
               mountPath: {{ dir .Values.config.controlDb }}
             {{- end }}
+            {{- /* A config.controlDb outside ~/.loki: the same claim also serves the key folder below it. */}}
+            {{- $apart := and $claim $keys (not (hasPrefix (printf "%s/" (dir .Values.config.controlDb)) "/home/loki/.loki/control/")) }}
+            {{- if $apart }}
+            {{- if not (has "/home/loki/.loki/control" (ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs))) }}
+            - name: control-home
+              mountPath: /home/loki/.loki/control
+            {{- end }}
+            - name: control-db
+              mountPath: /home/loki/.loki/control/secret-home
+              subPath: secret-home
+            {{- end }}
+            {{- if $files }}
+            # Where a Hub on a database keeps what runners send ($HOME/.loki/control/seen), the same files on every replica.
+            - name: hub-files
+              mountPath: /home/loki/.loki/control/seen
+            {{- end }}
       volumes:
         {{- if $claim }}
         - name: control-db
@@ -160,6 +186,15 @@ spec:
         {{- else if $db }}
         - name: control-db
           emptyDir: {}
+        {{- end }}
+        {{- if and $claim $keys (not (hasPrefix (printf "%s/" (dir .Values.config.controlDb)) "/home/loki/.loki/control/")) (not (has "/home/loki/.loki/control" (ternary .Values.controlplane.writableDirs (list) (kindIs "slice" .Values.controlplane.writableDirs)))) }}
+        - name: control-home
+          emptyDir: {}
+        {{- end }}
+        {{- if $files }}
+        - name: hub-files
+          persistentVolumeClaim:
+            claimName: {{ $files | quote }}
         {{- end }}
         {{- if $audit }}
         - name: audit-logs

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard rows of the receipt card (loki-ts/src/util/receipt_card.ts). New file: no fixture owns a card.
 // Hermetic: pure functions, no network, no model. Prints "PASS <row>" or "FAIL <row>: expected .. got ..".
 // Usage: bun receipt-card.ts <repo root>

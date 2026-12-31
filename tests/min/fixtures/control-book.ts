@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the night round: the Hub's product book (packages/control-plane/src/server/routes/book.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no fixture calls /v1/book. A stand-in takes the model's place through __setBookAskForTests, so no model is called.
 // Usage: bun control-book.ts <repo root> <temp dir>

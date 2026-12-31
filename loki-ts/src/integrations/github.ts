@@ -227,6 +227,16 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
   };
+  /** A queued change has no auto-merge request and merges all the same, so this is asked for on its own. No answer is never "not queued". */
+  const queued = async (t: { slug: string; env: NodeJS.ProcessEnv }, change: string): Promise<{ ok: true; value: boolean } | { ok: false; reason: string; retryable: boolean; unsure?: true }> => {
+    const [owner, name] = t.slug.split("/");
+    const r = await gh(["api", "graphql", "-f", "query=query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){isInMergeQueue}}}",
+      "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${change}`], t.env);
+    if (r.code !== 0 && /isInMergeQueue.{0,20}doesn't exist/.test(r.stderr + r.stdout)) return { ok: true, value: false }; // a server with no merge queues
+    let value: unknown;
+    try { value = r.code === 0 ? JSON.parse(r.stdout)?.data?.repository?.pullRequest?.isInMergeQueue : undefined; } catch { value = undefined; }
+    return typeof value === "boolean" ? { ok: true, value } : { ok: false, reason: "GitHub did not say whether this change is in a merge queue", retryable: true, unsure: true };
+  };
   const queueState: NonNullable<SourceControlAdapter["queueState"]> = async (a) => {
     const t = target(a);
     if ("err" in t) return fail(t.err);
@@ -399,10 +409,16 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
       if (st === "OPEN" && j.autoMergeRequest !== null && (typeof j.autoMergeRequest !== "object" || Array.isArray(j.autoMergeRequest)))
         return { ok: false, reason: "gh pr view did not confirm the auto-merge state", retryable: true, unsure: true };
+      let armed = j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object";
+      if (st === "OPEN" && !armed) {
+        const q = await queued(t, a.change);
+        if (!q.ok) return q;
+        armed = q.value;
+      }
       return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
         merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
         ...(typeof j.isDraft === "boolean" ? { draft: j.isDraft } : {}), ...(typeof j.isCrossRepository === "boolean" ? { fork: j.isCrossRepository } : {}),
-        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object", base: typeof j.baseRefName === "string" && BRANCH.test(j.baseRefName) ? j.baseRefName : null } };
+        merged_by: text(j.mergedBy?.login, 100) || null, armed, base: typeof j.baseRefName === "string" && BRANCH.test(j.baseRefName) ? j.baseRefName : null } };
     },
     /** The rules GitHub applies to the branch, and whether the repository allows auto-merge. Anything that cannot be read is unsure, never "no rules". */
     async branchRules(a) {
@@ -556,6 +572,9 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await act(["pr", "merge", a.change, "--repo", t.slug, "--disable-auto"], t.env, "disarming the merge with gh");
+      const q = await queued(t, a.change);
+      if (!q.ok) return q;
+      if (q.value) return { ok: false, reason: "this change is in the merge queue, which Loki cannot take it out of. Remove it from the queue on GitHub", retryable: true };
       if (r.ok) return { ok: true, value: { armed: false } };
       // An open change with no auto-merge request is already what was asked for.
       const seen = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,autoMergeRequest"], t.env, "gh pr view");

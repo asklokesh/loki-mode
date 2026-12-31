@@ -190,11 +190,11 @@ export function App() {
   }
   if (d.signedOut || d.forbidden || d.accessChanged) previousList.current = null;
   else if (!route.run && !route.work && !route.goal) {
-    previousList.current = route.hub === "home" || (!route.hub && route.state && !route.query?.["open"])
+    previousList.current = route.hub === "home" || (route.hub === "settings" && route.tab === "audit") || (!route.hub && route.state && !route.query?.["open"])
       ? { scope: viewerScope, address: location.hash || href.home() } : null;
   }
   const backHref = previousList.current?.scope === viewerScope ? previousList.current.address : detailReturn ?? href.view(last);
-  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : TITLES[backRoute.view];
+  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : backRoute.hub === "settings" ? "Audit log" : TITLES[backRoute.view];
   const lastRef = useRef(backHref); lastRef.current = backHref;
   // the palette's part is asked when it is first wanted; a press before it arrived stays in palOpen (or keysOpen) and opens it then
   const [pal, setPal] = useState<Awaited<ReturnType<typeof palette>> | null>(null), newSeen = useRef(false);
@@ -241,7 +241,7 @@ export function App() {
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
   // the menu badge and the tab title: the server's one count of the queue; red only when its first group, what could cause harm, holds something
-  const queue = useNeeds(tick).a, needs = queue?.count ?? queue?.total ?? 0, side = useSide(tick, later);
+  const owed = useNeeds(tick), queue = owed.a, needs = queue?.count ?? queue?.total ?? 0, unread = !queue && !!owed.error, side = useSide(tick, later);
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   // Stop everything: with a stop in force the button goes to where it is lifted, else it opens the dialog
@@ -259,6 +259,14 @@ export function App() {
 
   // under 1024 px a new page starts at the top, and going back to a page keeps where it was
   const narrow = useMedia(MEDIA.narrow), tops = useRef(new Map<string, number>()), path = typeof location === "undefined" ? "" : location.hash.split("?")[0]!;
+  // the link that was pressed left with its page: the keyboard goes to the new one. A page that places its own focus keeps it.
+  const shownPath = useRef(path);
+  useEffect(() => {
+    if (shownPath.current === path) return;
+    shownPath.current = path;
+    const f = requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) document.querySelector<HTMLElement>("main.main")?.focus({ preventScroll: true }); });
+    return () => cancelAnimationFrame(f);
+  }, [path]);
   useEffect(() => {
     if (!narrow) return;
     const on = (e: Event): void => { const t = e.target as HTMLElement; if (t.classList?.contains("lk-scroll")) tops.current.set(location.hash.split("?")[0]!, t.scrollTop); };
@@ -281,7 +289,7 @@ export function App() {
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
   const assignmentPage = route.goal === "assignments";
   const page = d.signedOut ? "Sign in" : assignmentPage ? "Goal assignments" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
-  useEffect(() => { document.title = d.signedOut ? tabTitle(0, "Sign in") : d.accessChanged || d.forbidden ? "Loki Hub" : tabTitle(needs, page); }, [needs, page, d.accessChanged, d.signedOut, d.forbidden]);
+  useEffect(() => { document.title = d.signedOut ? tabTitle(0, "Sign in") : d.accessChanged || d.forbidden ? "Loki Hub" : tabTitle(needs, page, unread); }, [needs, unread, page, d.accessChanged, d.signedOut, d.forbidden]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
   const asks = useAsks(!d.loading && !d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);
@@ -290,6 +298,11 @@ export function App() {
   const why = q["why"] && !(!d.signedOut && ["link_used", "ended", "setup"].includes(q["why"])) ? q["why"] : null;
   useEffect(() => { if (route.hub === "signin" && !d.signedOut && !d.loading && !d.restarting && !why) signIn().then((m) => { location.hash = m.afterSignIn(q["to"]); }, () => undefined); }, [route.hub, d.signedOut, d.loading, d.restarting, why, q["to"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => { // a card that says "ask again" opens the same New work
+    const on = (): void => { if (canStartRef.current) setNewOpen(true); else toast({ text: "Start permission is unavailable. Check your connection and access with the Hub owner.", error: true }); };
+    addEventListener("loki-new-work", on);
+    return () => removeEventListener("loki-new-work", on);
+  });
   if (route.hub === "join" && route.code) return alone(<Join token={route.code} />);
   if (route.hub === "link" && route.code) return alone(<LinkIn token={route.code} />);
   if (d.accessChanged && !d.signedOut) return alone(<NoRights changed />);
@@ -312,7 +325,7 @@ export function App() {
   else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown limited={limited} onHandIn={() => handIn(limited ? "" : route.repo ?? "")}>{!limited && route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as RepoTab} part={(route.part ?? null) as AboutPart | null} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
   else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} folders={d.folders} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
-  else if (hub === "home") main = <div className="lk-view"><Home tick={tick} repos={repos} folders={d.folders} canStart={canStart} me={me?.name ?? null} onStarted={d.reload} onMore={openNew} /></div>;
+  else if (hub === "home") main = <div className="lk-view"><Home tick={tick} repos={repos} folders={d.folders} canStart={canStart} me={me?.name ?? null} user={tenancy.who?.kind === "user" && tenancy.who.scopes?.includes("work:start") ? tenancy.who.user ?? null : null} onStarted={d.reload} onMore={openNew} /></div>;
   else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} denied={asks.denied} onAnswer={asks.answer} /></div>;
   else if (hub === "setup") main = <div className="lk-view">{door.door ? <Setup door={door.door} /> : <div className="lk-scroll"><div className="lk-pad"><Loading what="Reading set-up" /></div></div>}</div>;
   else if (hub === "knowledge") main = <div className="lk-view"><Knowledge /></div>;
@@ -357,7 +370,7 @@ export function App() {
   const browserAsk = asks.asks.find((a) => a.kind === "browser");
   const actions = pal?.paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme, onStop }).filter((x) => canStart || x.go !== openNew) ?? [];
   return (
-    <Shell key={viewerScope} menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} release={release} down={d.down} needs={needs} harm={(queue?.groups?.harm ?? 0) > 0}
+    <Shell key={viewerScope} menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} release={release} down={d.down} needs={unread ? null : needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       <Suspense fallback={<div className="lk-scroll"><div className="lk-pad"><Loading what={`Reading ${page}`} /></div></div>}>{main}</Suspense>

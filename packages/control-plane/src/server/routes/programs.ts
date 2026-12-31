@@ -37,25 +37,25 @@ import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
-import { actIds, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { actIds, personOf, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
-import { historicalRehearsalWindow, measurementView, outcomeHistory, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample, type OutcomeIncident, type AppliedOutcomeEffect, type LocalOutcomeAdapter, type OutcomeRepairEffect, type RehearsalAdjustment } from "../../../../../loki-ts/src/ship/business_outcome.ts";
+import { historicalRehearsalWindow, measurementView, outcomeHistory, outcomePredecessor, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample, type OutcomeIncident, type AppliedOutcomeEffect, type LocalOutcomeAdapter, type OutcomeRepairEffect, type RehearsalAdjustment } from "../../../../../loki-ts/src/ship/business_outcome.ts";
 import { writerTerminalDigest, type PairedReceiverRead, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
-import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { parseRemote, recordDir, registeredCheckouts, repoId, withGate } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
-import { startRight, tenantOf } from "../../db/tenancy.ts";
+import { consentWithdrawn, startRight, tenantOf } from "../../db/tenancy.ts";
 import { stoppedFor } from "../stopper.ts";
 import type { Db } from "../../db/migrate.ts";
 import { localRepos, queueItems, runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
-import { audit, recordGoalOwnerAction } from "../audit.ts";
+import { audit, recordAction, recordGoalOwnerAction } from "../audit.ts";
 import { managedWorktree, ownCheckout } from "../repos.ts";
 import { displayFor, parseRun } from "../runs.ts";
 import { childEnv, registryRepos } from "../spawn.ts";
@@ -76,7 +76,7 @@ export interface Checkout { dir: string; name: string; own: string }
 export type Answer = { program: Rec | null } | { why: string };
 
 /** What every list needs of a goal: its id, the list it is on, and the words and places a search or a repository pick goes by. The route sends the rest of `loki status` too. */
-export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null; /** since when it waits for each thing (askedAt) */ asked_at?: Record<string, string> }
+export interface GoalView extends Rec { program_id: string; goal: string; bucket: GoalBucket; repo: string; origin: string | null; /** since when it waits for each thing (askedAt) */ asked_at?: Record<string, string>; /** a signed miss with no later passing window */ outcome_breach?: GoalFinishInput["outcome_breach"] }
 const digest = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v) && !/^0+$/.test(v);
 const object = (v: unknown): Rec | null => v && typeof v === "object" && !Array.isArray(v) ? v as Rec : null;
 
@@ -234,9 +234,9 @@ function assignmentWork(sqlite: Database | null | undefined, db: Db, dir: string
       const saved = retainedOwnerGoal(sqlite, request.request_ref);
       const a = saved?.goal_assignment;
       if (!saved || !a || !isDeepStrictEqual(request, saved.goal_request) || tenantOf(db, a.repo) !== a.org) return;
-      const row = sqlite.query(`select state, change_id, held_reason, lease_expires_at from queue_items
+      const row = sqlite.query(`select state, change_id, held_reason, lease_expires_at, created_at from queue_items
         where id=? and org_id=? and repo=? and ref=? and trace_id=? and kind in ('start','goal')`)
-        .get(a.item, a.org, a.repo, a.change, a.trace_id) as { state: string; change_id: string | null; held_reason: string | null; lease_expires_at: string | null } | null;
+        .get(a.item, a.org, a.repo, a.change, a.trace_id) as { state: string; change_id: string | null; held_reason: string | null; lease_expires_at: string | null; created_at: string } | null;
       if (!row) return;
       const paired = !!a.receiver_sha256 && normalReceiver(sqlite, a);
       const receiver = paired ? receiverScope(sqlite, dir, rec, a) : undefined;
@@ -247,7 +247,8 @@ function assignmentWork(sqlite: Database | null | undefined, db: Db, dir: string
           ? { program_id: a.goal_sha256.slice(0, 16), workspace_sha256: a.workspace_sha256 } : {}),
         assignment_sha256: request.assignment!.assignment_sha256, ...(agreement ? { agreement } : {}),
         ...(row.change_id && /^[A-Za-z0-9._:-]{1,128}$/.test(row.change_id) ? { change_id: row.change_id } : {}) };
-      const state = (paired && !receiver) || startRight(db, a.org, a.requester, [a.repo]) !== "ok" ? "access_unavailable"
+      const state = (paired && !receiver) || startRight(db, a.org, a.requester, [a.repo]) !== "ok" ||
+          consentWithdrawn(sqlite, a.org, a.requester, row.created_at) ? "access_unavailable"
         : row.state === "done" || row.state === "failed" || row.state === "cancelled" ? row.state
         : stoppedFor(sqlite, { org: a.org, goal: a.goal_sha256.slice(0, 16) }) || queueSettings(sqlite).halted ? "paused"
         : row.state === "queued" ? row.held_reason ? "held" : "waiting"
@@ -290,7 +291,8 @@ function outcomeRepair(raw: unknown, opened: number, now: number): Rec | null {
   if (!r || !shipId(r.record) || typeof r.reference !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(r.reference) ||
       !isoTime(r.reported_at) || Date.parse(r.reported_at) < opened || Date.parse(r.reported_at) > now) return null;
   const by = typeof r.by === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$/.test(r.by) && r.by.trim() === r.by ? r.by : undefined;
-  return { record: r.record, reference: r.reference, reported_at: r.reported_at, ...(by ? { by } : {}) };
+  const allowed_by = typeof r.allowed_by === "string" && /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,79}$/.test(r.allowed_by) ? r.allowed_by : undefined;
+  return { record: r.record, reference: r.reference, reported_at: r.reported_at, ...(by ? { by } : {}), ...(allowed_by ? { allowed_by } : {}) };
 }
 
 function outcomeReplacement(raw: unknown, goal: string, expectation: string, service: string, where: string, now: number): Rec | null {
@@ -471,7 +473,7 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
 }
 
 export type GoalBucket = "needs" | "running" | "delivered" | "history";
-type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown };
+type GoalFinishInput = { state?: unknown; outcome_required?: unknown; ledger?: unknown; outcome_breach?: { miss: unknown; opened_at: string; environment: string } };
 export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   const outcome = object(object(g.ledger)?.outcome);
   if (g.state !== "finished" || (!g.outcome_required && !outcome)) return null;
@@ -485,10 +487,20 @@ export function goalOutcomeFinish(g: GoalFinishInput, now = Date.now()) {
   if (!valid) return { state: outcome?.observation === "pending" ? "pending" as const : "unavailable" as const, environment: null };
   const meet = outcome!.direction === "increase" ? Number(m.value) >= Number(outcome!.target) : Number(m.value) <= Number(outcome!.target);
   const expires_at = String(m.expires_at);
+  // A reading, never a statement about now. A retained miss travels with it, so a recovery cannot hide it.
+  const missed_at = object(m.incident)?.opened_at;
+  const read = isoTime(m.observed_at) ? { last: { metric: String(outcome!.metric), value: Number(m.value), target: Number(outcome!.target),
+    direction: outcome!.direction as "increase" | "decrease", observed_at: m.observed_at, ...(isoTime(missed_at) ? { missed_at } : {}),
+    ...(m.scope === "rehearsal" ? { rehearsal: true as const } : {}) } } : {};
+  // The next window cannot end sooner than one agreed length after the last, and the last reading counts until it expires.
+  const window = outcome!.window_seconds;
+  const due = m.scope === "deployment" && typeof window === "number" && window >= 1 && isoTime(m.ended_at)
+    ? Math.max(Date.parse(expires_at), Date.parse(m.ended_at) + window * 1000) : null;
+  const overdue: { reading_due_at?: string } = due !== null && due <= now ? { reading_due_at: new Date(due).toISOString() } : {};
   if (outcome!.observation === "stale" || Date.parse(expires_at) <= now)
-    return { state: meet ? "stale" as const : "stale_missed" as const, environment, expires_at };
-  if (!meet && outcome!.observation === "missed") return { state: "missed" as const, environment, expires_at };
-  if (meet && outcome!.observation === "met") return { state: m.scope === "rehearsal" ? "rehearsal" as const : "met" as const, environment, expires_at };
+    return { state: meet ? "stale" as const : "stale_missed" as const, environment, expires_at, ...read, ...overdue };
+  if (!meet && outcome!.observation === "missed") return { state: "missed" as const, environment, expires_at, ...read };
+  if (meet && outcome!.observation === "met") return { state: m.scope === "rehearsal" ? "rehearsal" as const : "met" as const, environment, expires_at, ...read };
   return { state: "unavailable" as const, environment: null };
 }
 /** The one rule for which list a goal is on, by the same names as a piece of work (work.ts waitingOf). It waits on a person whether or not its process is still alive:
@@ -498,8 +510,9 @@ export function goalBucket(g: GoalFinishInput & { wanted?: unknown; questions?: 
   const asks = (g.ledger as { asks?: { open?: unknown } } | null | undefined)?.asks?.open, asked = Array.isArray(asks) && asks.some((a: { kind?: unknown } | null) => a?.kind === "question" || a?.kind === "drop");
   const why = (g.waiting_for as { reason?: unknown } | null | undefined)?.reason;
   if (g.state === "finished") {
+    if (g.outcome_breach) return "needs";
     const outcome = goalOutcomeFinish(g);
-    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" ? "needs" : "history";
+    return !outcome || outcome.state === "met" ? "delivered" : outcome.state === "missed" || ("reading_due_at" in outcome && outcome.reading_due_at) ? "needs" : "history";
   }
   if (g.wanted === "stopped") return "history";
   if ((Array.isArray(g.questions) && g.questions.length > 0) || asked || g.wanted === "held" || why === "login" || why === "an answer") return "needs";
@@ -840,6 +853,21 @@ function bucketedGoal(goal: GoalFinishInput & { program_id: string; goal: string
   return { ...goal, outcome_finish: finish, bucket: goalBucket(goal) } as GoalView;
 }
 
+/** A signed deployment miss with no later passing window is still open, whether the last
+ * reading is old or a rollback or new install has taken that reading off the page. */
+function openBreach(dir: string, path: string, rec: ProgramRecord) {
+  try {
+    const state = planOutcomeState({ path, rec });
+    if (state.state !== "confirmed" || !state.outcome.observer) return;
+    const { id, observation: _state, measurement: _reading, ...agreement } = state.outcome, observer = state.outcome.observer;
+    const repo = repoId(dir);
+    const open = outcomePredecessor(recordDir(repo, childEnv()), { scope: "deployment", repository: repo.key,
+      target: observer.target, environment: observer.environment, goal_sha256: agreement.goal_sha256,
+      expectation_sha256: id, observer: observer.public_key, agreement });
+    return open && { miss: open.miss, opened_at: open.opened_at, environment: observer.environment };
+  } catch { return; }
+}
+
 function withoutCurrentOutcome(goal: GoalView): GoalView {
   const ledger = object(goal.ledger), outcome = object(ledger?.outcome);
   if (!ledger || (!outcome?.measurement && !outcome?.replacement)) return goal;
@@ -889,11 +917,13 @@ function observationReservation(sqlite: Database, org: string, item: string, key
     and kind='goal.observation_reserved' order by id desc limit 1`).get(org, item, key) as ObservationEvent | null;
   if (row && !sqlite.query(`select 1 from actions where org_id=? and target=? and result=?
     and kind='goal.observation_reserved' and detail=? and id<>? limit 1`).get(org, item, key, row.detail, row.id)) return row;
+  return undefined;
 }
 function confirmedReservation(sqlite: Database, org: string, item: string, pin: ObservationPin, event: ObservationEvent) {
   const reserved = observationReservation(sqlite, org, item, event.result);
   if (reserved && reserved.id < event.id && reserved.detail === historyHash(pin) &&
       observationTime(reserved, pin.admitted_at) && reserved.ts <= event.ts) return reserved;
+  return undefined;
 }
 
 function unappendedWindow(sqlite: Database, org: string, item: string, assignment: string,
@@ -1055,6 +1085,7 @@ function reopenedObservation(sqlite: Database, context: Pick<RequestObservation,
   const reserved = confirmedReservation(sqlite, org, item, { generation, boundary_sha256: boundary.boundary_sha256,
     sha256: sample.evidence_sha256, record: snapshot.record, admitted_at: snapshot.admitted_at }, event);
   if (reserved && sample.generation === generation) return { sample, event, snapshot, reserved };
+  return undefined;
 }
 
 function requestIncident(sqlite: Database, row: RequestObservation, state: "missed" | "met", generation: number) {
@@ -1627,6 +1658,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const row = object(JSON.parse(raw));
     if (row && digest(row.review_sha256) && retainedReview(sqlite, key, row.binding, row.review_sha256) === host)
       return row.review_sha256;
+    return undefined;
   };
   const reviews: Partial<Record<"preview" | "staging", string>> = {};
   if (previewSaved) {
@@ -1680,7 +1712,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   if (paired && (!receiver || !receiver.current())) return { plan: { ...summary, steps, ready: false,
     held: "Confirm the pinned receiver installation in this environment and any earlier stage. The Hub can change only the primary." } };
   const scopeFor = (stage: "preview" | "staging") => ({ target, environment: stage, assignment_sha256: pin.assignment_sha256,
-    ...(single ? singleScope : { workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256 }),
+    // The entry guard allows an unscoped pin only for a workspace roster.
+    ...(pin.scope_kind === undefined ? { workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256 } : singleScope),
     composite_sha256: canonical, protected_sha256 });
   const bindingFor = (stage: "preview" | "staging") =>
     hash([operationFor(stage), scopeFor(stage), pin.composite_sha256, result_sha256, configuration, steps,
@@ -2008,6 +2041,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
             .run(example_sha256, entry).changes) return;
         recordGoalOwnerAction(sqlite, { org, ts: recorded_at, kind: "learning.rehearsal_example", target: item,
           result: example_sha256, detail: historyHash(entry) });
+        proposeRegression(sqlite, org, authority.repo, example_sha256, { metric: state.outcome.metric, environment: "rehearsal " + environment,
+          miss: String(incident.miss), missed_at: incident.opened_at });
         return { scope: "rehearsal", state: "retained", evidence_sha256, example_sha256, recorded_at } as const;
       });
       return consent ? access.immediate() : access();
@@ -2087,6 +2122,181 @@ export async function retainedWriterObservationCurrent(sqlite: Database, root: s
       !(row.environment === "preview" && row.scope_kind === "paired_receiver" && digest(row.receiver_sha256)))) return;
   const review = await writerPlan(sqlite, root, program, row.environment, target);
   return review?.currentAdjustment?.(receipt);
+}
+
+// Learning from a recovered production outcome. These are Hub records only: nothing
+// here starts work, changes policy or writes to production, and reading them never
+// opens a writer plan, so a later installation cannot hide what was saved.
+type ProductionLearning = { authorized: Rec[]; examples: Rec[] };
+const productionKey = (org: string, repo: string, program: string) =>
+  historyHash(["loki.production.learning/1", org, repo, program]);
+function productionScope(db: Db, dir: string) {
+  const repo = originSlug(dir), org = repo ? tenantOf(db, repo) : null;
+  return repo && org ? { repo, org } : undefined;
+}
+function productionStore(sqlite: Database, key: string) {
+  const raw = retainedText(sqlite, key);
+  if (raw === undefined) return { raw, value: { authorized: [], examples: [] } as ProductionLearning };
+  if (!raw || repeatedName(raw) !== null) return undefined;
+  try {
+    const value = JSON.parse(raw) as ProductionLearning;
+    return Array.isArray(value.authorized) && Array.isArray(value.examples) ? { raw, value } : undefined;
+  } catch { return undefined; }
+}
+function writeProductionStore(sqlite: Database, key: string, before: string | undefined, value: ProductionLearning) {
+  const next = JSON.stringify(value);
+  return !!(before === undefined
+    ? sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing").run(key, next)
+    : sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt=?").run(next, key, before)).changes;
+}
+
+/** One proposal on the ordinary proposals list. It queues nothing until a person accepts it there. */
+function proposeRegression(sqlite: Database, org: string, repo: string, example: string,
+    from: { metric: string; environment: string; miss: string; missed_at: unknown }) {
+  const id = "p-" + example.slice(0, 16), now = new Date().toISOString();
+  const text = maskForModel(`Add one regression check for the missed outcome ${from.metric} in ${from.environment}. ` +
+    `Original miss ${from.miss} of ${String(from.missed_at)}, saved example ${example}. Change no policy and deploy nothing.`);
+  sqlite.query(`insert into proposals (id, org_id, repo, title, why, state, at, updated_at) values (?, ?, ?, ?, ?, 'proposed', ?, ?)
+    on conflict(id) do nothing`).run(id, org, repo, "Regression check for a missed outcome", "A saved outcome example proposes it", now, now);
+  sqlite.query(`insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key) values (?, ?, 'saved outcome', ?, 1, ?, 0, ?, ?)
+    on conflict(id) do nothing`).run(`${org}|saved outcome|${example}`, org, text, id, now, "saved-outcome:" + example);
+  return id;
+}
+
+/** Every saved example is history. None of these rows is proof about what runs now. */
+function savedExamples(sqlite: Database, db: Db, dir: string, rec: ProgramRecord, program: string): Rec[] | null {
+  try {
+    const out: Rec[] = [], ref = rec.hub_request?.request_ref;
+    const a = ref ? retainedOwnerGoal(sqlite, ref)?.goal_assignment : undefined;
+    if (a && a.goal_sha256 === rec.spec_sha256 && tenantOf(db, a.repo) === a.org) {
+      const actions = sqlite.query(`select actor,detail,result from actions where org_id=? and target=?
+        and kind='learning.rehearsal_example' order by id`).all(a.org, a.item) as { actor: string; detail: string; result: string }[];
+      for (const action of actions) {
+        const raw = retainedText(sqlite, action.result);
+        if (!raw || action.actor !== "owner" || action.detail !== historyHash(raw)) return null;
+        const { evidence_sha256, recorded_at, miss_sha256 } = JSON.parse(raw) as Rec;
+        out.push({ scope: "rehearsal", state: "historical", current: false, example_sha256: action.result,
+          evidence_sha256, miss_sha256, recorded_at });
+      }
+    }
+    const scope = productionScope(db, dir);
+    if (scope) {
+      const store = productionStore(sqlite, productionKey(scope.org, scope.repo, program));
+      if (!store) return null;
+      for (const e of store.value.examples) out.push({ ...e, allowed_by: e.allowed_by ?? "not recorded", scope: "production", state: "historical",
+        current: false, review_due: !(Date.parse(String(e.review_by)) > Date.now()) });
+    }
+    return out;
+  } catch { return null; }
+}
+
+/** The complete production condition: original signed miss, the owner's recorded
+ * authorization of that repair, then a current signed window that began after both. */
+async function productionEvidence(sqlite: Database, dir: string, path: string, rec: ProgramRecord, store: ProductionLearning) {
+  const held = (why: string) => ({ held: why, authorize: undefined, save: undefined, metric: undefined });
+  const state = planOutcomeState({ path, rec });
+  if (state.state !== "confirmed") return held("The goal has no confirmed outcome agreement.");
+  const agreed = state.outcome, observer = agreed.observer;
+  if (observer?.environment !== "production") return held("No production observer is enrolled in this goal's agreement.");
+  const assignment = rec.hub_request?.assignment;
+  if (assignment && (assignment.expectation_sha256 !== agreed.id ||
+      terminalOwnerRequest(sqlite, dir, rec)?.assignment?.assignment_sha256 !== assignment.assignment_sha256))
+    return held("The goal's original Hub assignment could not be confirmed.");
+  const { measuredProgramOutcome } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
+  const view = goalOutcomeView(await measuredProgramOutcome(dir, agreed, childEnv()), agreed.goal_sha256);
+  const m = object(view?.measurement), incident = object(m?.incident), repair = object(incident?.repair);
+  if (!m || m.scope !== "deployment" || m.environment !== "production" || m.target !== observer.target)
+    return held(assignment ? "Production records no protected writer artifacts for a Hub assignment, so its production outcome cannot be confirmed." :
+      "No signed production observation can be confirmed for the current installation.");
+  if (!incident) return held("No missed window is recorded for this installation.");
+  if (!repair) return held("No repair is recorded for the original miss.");
+  const original = { goal_sha256: agreed.goal_sha256, expectation_sha256: agreed.id,
+    assignment_sha256: assignment?.assignment_sha256 ?? null, target: observer.target, environment: "production",
+    move: m.move, miss: incident.miss, miss_sha256: incident.miss_sha256, missed_at: incident.opened_at,
+    repair: { record: repair.record, reference: repair.reference, by: repair.by, reported_at: repair.reported_at,
+      ...(repair.allowed_by ? { allowed_by: repair.allowed_by } : {}) } };
+  const approved = store.authorized.find(row => row.sha256 === historyHash(original));
+  if (!approved) return incident.state === "awaiting_observation"
+    ? { held: "Authorize this repair before the next window. Production records the repair report, not who allowed it.",
+      authorize: original, save: undefined, metric: undefined }
+    : held("No owner authorization of this repair was recorded before the recovery window. Production records the repair report only.");
+  if (view!.observation !== "met" || incident.state !== "target_restored")
+    return held("Waiting for a current signed window that meets the target after the repair.");
+  if (!(String(m.started_at) >= String(approved.authorized_at) && String(m.started_at) >= String(repair.reported_at)))
+    return held("The current window began before the repair was authorized. Observe a new full window.");
+  return { held: undefined, authorize: undefined, metric: agreed.metric, save: { ...original, owner: agreed.owner,
+    authorized_at: approved.authorized_at, authorized_by: approved.authorized_by,
+    allowed_by: approved.allowed_by ?? repair.allowed_by ?? "not recorded",
+    restored: { record: m.record, sha256: m.sha256, started_at: m.started_at, ended_at: m.ended_at } } };
+}
+
+async function productionLearning(ctx: RouteCtx, sqlite: Database, c: Context, input: Rec | null | undefined) {
+  c.header("Cache-Control", "no-store");
+  const no = (error: string, status: 400 | 403 | 409 = 409) => c.json({ code: "production_learning_unavailable", error }, status);
+  const missing = [ctx.tenancy ? "" : "organisations", ctx.queue ? "" : "the work queue"].filter(Boolean);
+  if (missing.length && currentActor()?.kind === "owner" && ctx.peerIsLoopback(c)) return no(`Production learning needs ${missing.join(" and ")} turned on for this Hub.`, 403);
+  if (!writerOwner(ctx, c) || (input !== null && !ctx.local(c))) return no("Only the local Hub owner can review production learning.", 403);
+  const program = c.req.param("id") ?? "";
+  const fields: Record<string, string[]> = { authorize: ["miss", "repair"], save: ["evidence_sha256", "review_by"], erase: ["example_sha256"] };
+  const act = input === null ? null : typeof input?.act === "string" && Object.hasOwn(fields, input.act) ? input.act : undefined;
+  // An authorization may also name the person who allowed the repair.
+  const named = act === "authorize" ? input!.allowed_by : undefined;
+  if (!ID.test(program) || act === undefined || (named !== undefined && (typeof named !== "string" || personOf(named, {}) !== named)) ||
+      (act && (Object.keys(input!).length !== fields[act]!.length + (named === undefined ? 2 : 3) ||
+      fields[act]!.some(key => typeof input![key] !== "string")))) return no("Name one production learning decision.", 400);
+  try {
+    const found = locate(ctx.db, ctx.repoDir, program, c.req.query("repo") || undefined);
+    if ("error" in found || !found.complete) return no("The original goal could not be confirmed.");
+    const dir = realpathSync(found.dir), rec = found.rec as unknown as ProgramRecord, scope = productionScope(ctx.db, dir);
+    if (!scope) return no("This repository is not enrolled in an organisation, so learning has no scope.");
+    const key = productionKey(scope.org, scope.repo, program), store = productionStore(sqlite, key);
+    if (!store) return no("The saved production learning could not be read.");
+    const { authorized, examples } = store.value;
+    const commit = (next: ProductionLearning, kind: string, result: string, also: () => void = () => {}) => sqlite.transaction(() => {
+      // Access or the repository's organisation may have changed while evidence was read.
+      if (!writerOwner(ctx, c) || !isDeepStrictEqual(productionScope(ctx.db, dir), scope) ||
+          !writeProductionStore(sqlite, key, store.raw, next)) return false;
+      recordAction(sqlite, { org: scope.org, kind, target: "program-" + program, result });
+      also();
+      return true;
+    }).immediate();
+    const changed = () => no("The saved record or your access changed. Review it again.");
+    if (act === "erase") {
+      const id = input!.example_sha256, kept = examples.filter(e => e.example_sha256 !== id);
+      if (kept.length === examples.length) return no("No saved example has this reference.");
+      // An undecided proposal goes with its example. Work a person accepted stays.
+      return commit({ authorized, examples: kept }, "learning.production_example_erased", String(id), () => {
+        const proposal = "p-" + String(id).slice(0, 16);
+        if (sqlite.query("delete from proposals where id=? and org_id=? and state='proposed'").run(proposal, scope.org).changes)
+          sqlite.query("delete from signals where proposal_id=? and org_id=?").run(proposal, scope.org);
+      }) ? c.json({ erased: id, original_miss: "retained in the signed journal" }) : changed();
+    }
+    const evidence = await productionEvidence(sqlite, dir, found.path, rec, store.value);
+    if (act === null) return c.json({ program, environment: "production", ...evidence,
+      saved_examples: savedExamples(sqlite, ctx.db, dir, rec, program) });
+    if (act === "authorize") {
+      const original = evidence.authorize;
+      if (!original || original.miss !== input!.miss || original.repair.record !== input!.repair)
+        return no(evidence.held ?? "This repair has no authorization to record.");
+      const row = { ...original, sha256: historyHash(original), authorized_at: new Date().toISOString(), authorized_by: actorLabel(),
+        ...(named !== undefined ? { allowed_by: named } : {}) };
+      return commit({ authorized: [...authorized, row], examples }, "learning.production_repair_authorized", row.sha256)
+        ? c.json({ authorized: row.sha256, authorized_at: row.authorized_at }) : changed();
+    }
+    const candidate = evidence.save;
+    if (!candidate || candidate.restored.sha256 !== input!.evidence_sha256) return no(evidence.held ?? "The reviewed window changed.");
+    const review_by = String(input!.review_by);
+    if (!isoTime(review_by) || !(Date.parse(review_by) > Date.now())) return no("Choose a future review date as an ISO time.", 400);
+    const example_sha256 = historyHash(["loki.production.example/1", scope.org, scope.repo, program, candidate.move, candidate.miss]);
+    const prior = examples.find(e => e.example_sha256 === example_sha256);
+    if (prior) return c.json(prior);
+    const entry = { ...candidate, example_sha256, ...scope, goal_id: program, source: "signed production observations",
+      saved_by: actorLabel(), recorded_at: new Date().toISOString(), review_by, proposal_id: "p-" + example_sha256.slice(0, 16) };
+    return commit({ authorized, examples: [...examples, entry] }, "learning.production_example", example_sha256, () => {
+      proposeRegression(sqlite, scope.org, scope.repo, example_sha256, { metric: evidence.metric!, environment: "production",
+        miss: String(candidate.miss), missed_at: candidate.missed_at });
+    }) ? c.json(entry) : changed();
+  } catch { return no("The production evidence could not be confirmed."); }
 }
 
 function writerOwner(ctx: RouteCtx, c: Context) {
@@ -2202,11 +2412,17 @@ function mountWriterDelivery(ctx: RouteCtx) {
         "The local rehearsal policy or its signed history could not be confirmed.");
     }
   };
-  act.get("/v1/programs/:id/plan-delivery", c => route(c, "plan"));
+  act.get("/v1/programs/:id/plan-delivery", c => c.req.query("environment") === "production"
+    ? productionLearning(ctx, sqlite, c, null) : route(c, "plan"));
   act.post("/v1/programs/:id/rehearse", c => route(c, "rehearse"));
   act.post("/v1/programs/:id/observation", c => route(c, "observe"));
   act.post("/v1/programs/:id/local-correction", c => route(c, "correction"));
-  act.post("/v1/programs/:id/regression-example", c => route(c, "example"));
+  act.post("/v1/programs/:id/regression-example", async c => {
+    const raw = await c.req.text();
+    let body: Rec | null = null;
+    try { if (raw.length <= 2048 && repeatedName(raw) === null) body = object(JSON.parse(raw)); } catch { /* The rehearsal path refuses it. */ }
+    return body?.environment === "production" ? productionLearning(ctx, sqlite, c, body) : route(c, "example");
+  });
 }
 
 /** Same displayed revision for consent and the independent planning-only close. */
@@ -2300,7 +2516,22 @@ export function registerPrograms(ctx: RouteCtx): void {
     }
     const g = { wanted: rec.wanted ?? null, stop_reason: rec.stop_reason ?? null, plan_waits: planWaits(rec as unknown as ProgramRecord), plan_until: (rec as unknown as ProgramRecord).plan?.shown?.until ?? null, asked_at: askedAt(rec as unknown as ProgramRecord), ...status, ...binding, ...(currentGoal ? { goal_sha256 } : {}), ledger: safeLedger, outcome_required };
     const asked = askedRepo(p.held), repo_folders = asked ? { name: asked, folders: foldersNamed(db, repoDir, asked, c.dir) } : null;
-    return bucketedGoal({ ...g, repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
+    // every repository this goal changes, so two open goals on one repository can be named (work.ts goalOverlaps)
+    const record = rec as unknown as ProgramRecord;
+    // A paired receiver is approved to be read and checked beside the change, never written.
+    const approved = record.workspace_approval?.members ?? [], paired = !!record.hub_request?.assignment?.receiver_sha256;
+    const read_only_repos = paired ? approved.filter((m) => m.alias !== ".").map((m) => m.repo) : [];
+    const changes_repos = [...new Set([...Object.values(record.repos ?? {}).map((r) => originSlug(r.path)), ...approved.map((m) => m.repo)])]
+      .filter((r): r is string => typeof r === "string" && !read_only_repos.includes(r));
+    const outcome_breach = currentGoal ? openBreach(c.dir, path, record) : undefined;
+    // Every declared member, before any signed record exists. A part that never started a run is no work yet.
+    const declared: [string, string][] = record.workspace_approval ? approved.map((m) => [m.alias, m.repo])
+      : record.workspace ? [[".", record.workspace.home], ...Object.entries(record.workspace.members)] : [];
+    const started = new Set((record.waves ?? []).flatMap((w) => Object.values(w.parts ?? {}))
+      .filter((part) => part.run_id).map((part) => contractOf(part.repo ?? ".") ?? part.repo ?? "."));
+    const workspace_repos = declared.map(([alias, repo]) => read_only_repos.includes(repo) ? { repo, access: "read_only" as const }
+      : { repo, access: "change" as const, work: started.has(alias) ? "started" as const : "no_work_yet" as const });
+    return bucketedGoal({ ...g, changes_repos, ...(workspace_repos.length ? { workspace_repos } : {}), ...(read_only_repos.length ? { read_only_repos } : {}), ...(outcome_breach ? { outcome_breach } : {}), repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
   };
 
   act.get("/v1/programs", async (c) => {
@@ -2410,7 +2641,8 @@ export function registerPrograms(ctx: RouteCtx): void {
     if (requiredAssignment !== undefined && (!assignment_work || assignment_work.assignment_sha256 !== requiredAssignment ||
         (object(binding?.assignment)?.assignment_sha256 !== requiredAssignment && assignment_work.approval_history?.state !== "retained")))
       return c.json({ error: NOT_HERE, code: "assignment_unconfirmed" }, 404);
-    return c.json({ ...display, assignment_work, resume_revision: resumeRevision, fresh: a.fresh !== false, workspace_checks, read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
+    const saved_examples = ctx.sqlite && writerOwner(ctx, c) ? savedExamples(ctx.sqlite, db, f.dir, rec, id) : [];
+    return c.json({ ...display, ...(saved_examples?.length !== 0 ? { saved_examples } : {}), assignment_work, resume_revision: resumeRevision, fresh: a.fresh !== false, workspace_checks, read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };

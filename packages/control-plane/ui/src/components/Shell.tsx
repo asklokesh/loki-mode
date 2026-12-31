@@ -53,7 +53,7 @@ export interface RecentWork { id: string; title: string; href: string }
 
 export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId | "more"; down?: boolean;
-  /** how many things wait on a person: the one badge in the menu */ needs?: number;
+  /** how many things wait on a person: the one badge in the menu; null: not read */ needs?: number | null;
   /** the menu draws one count, so nothing here reads it */ harm?: boolean;
   /** this viewer may put work in from here (WorkCaps.start); false draws no New work button */ canStart?: boolean;
   /** a run, piece of work or goal is open beside its list (phone: the detail shows alone) */ open: boolean;
@@ -127,7 +127,7 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
         ? <MenuButton bare="lk-org" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton>
         : <span className="lk-cut" title={org.name}>{org.name}</span>}</> : null}
       <nav className="lk-tabs nav" aria-label="Workspace">
-        {MENU.map((m) => <a key={m.id} href={m.href} aria-current={menu === m.id ? (open ? "location" : "page") : undefined}><Icon id={m.icon} /><span className="w">{m.label}</span>{m.id === "home" && needs > 0 ? <Count n={needs} say="need you" /> : null}</a>)}
+        {MENU.map((m) => <a key={m.id} href={m.href} aria-current={menu === m.id ? (open ? "location" : "page") : undefined}><Icon id={m.icon} /><span className="w">{m.label}</span>{m.id === "home" && needs !== 0 ? <Count n={needs} say="need you" /> : null}</a>)}
       </nav>
       <nav className="lk-tabs" aria-label="Delivery and administration">
         {MORE_LINKS.map((m) => <a key={m.href} className="lk-line" href={m.href} aria-current={menu === "more" && active === m.href ? "page" : undefined}><Icon id={m.icon} />{m.label}</a>)}

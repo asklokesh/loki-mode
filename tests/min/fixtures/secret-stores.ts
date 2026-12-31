@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the secrets broker's stores (#1007: loki-ts/src/ship/secret_stores.ts, secrets.ts testValues, the masking seam in engine10/stages/prove.ts).
 // New file: six lanes write their legs at once and tests/min/fixtures/ship.ts has one owner. Hermetic: a throwaway HOME, stand-in programs on the PATH
 // (a vault script, a kubectl), no real account. Every pass of a stand-in is named "stand-in". Prints "PASS <leg>", "FAIL <leg>: <why>" or "SKIP <leg>: <why>".
@@ -101,6 +102,13 @@ await leg("S1 the file store conforms and keeps the layout and modes of the old 
   const f = secrets.storeFile(box(dir));
   eq([f.startsWith(join(HOME, ".loki", "secrets")), statSync(f).mode & 0o777, statSync(join(f, "..")).mode & 0o777, read(f).includes(VALUE)], [true, 0o600, 0o700, false], "layout");
   eq(secrets.secretsFor(box(dir), "tests"), { API_KEY: VALUE }, "the broker reads it back through the store");
+});
+await leg("S1b LOKI_SECRET_HOME moves the file store and its sealing key together, and a new HOME still reads them (A4-2)", () => {
+  const dir = mkRepo(), vol = fresh();
+  const env = { ...process.env, LOKI_SECRET_HOME: vol } as NodeJS.ProcessEnv;
+  secrets.putSecret(box(dir), { name: "API_KEY", value: VALUE, steps: ["tests"], by: "Dana", lifetime_s: null }, env);
+  eq([secrets.storeFile(box(dir), env).startsWith(join(vol, "secrets")), statSync(join(vol, "keys", "secrets.key")).mode & 0o777], [true, 0o600], "both on the volume");
+  eq(secrets.secretsFor(box(dir), "tests", { ...env, HOME: fresh() }), { API_KEY: VALUE }, "a replaced pod reads it back");
 });
 await leg("S2 the command store (stand-in vault) conforms, retries a failing call, and fails closed with one sentence", () => {
   const d = fresh();

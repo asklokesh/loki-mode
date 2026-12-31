@@ -80,8 +80,24 @@ function categoryOfRun(repoDir: string, folder: string, o: RunOutcome): CardRow[
   }
 }
 
+/** The money of the ended runs that opened no pull request, work on no pull request's issue, and ended neither verified nor waiting on a person: the cost
+ *  per kept change carries it, as measures/compute.ts does with the work not delivered. */
+function lostUsd(record: string, all: readonly Pair[], rows: readonly { run_id: string; outcome?: { pr_url: string } | null }[]): number | null {
+  const delivered = new Set(rows.map((r) => r.run_id));
+  const issues = new Set(all.filter((r) => delivered.has(r.start.run_id) || r.end?.pr_url).map((r) => r.start.issue).filter((i) => i !== null));
+  let usd = 0;
+  for (const r of all) {
+    if (!r.end || r.end.pr_url || delivered.has(r.start.run_id) || (r.start.issue !== null && issues.has(r.start.issue)) || /^(VERIFIED|ALREADY_SATISFIED|SPEC_CONFLICT)/.test(r.end.verdict ?? "")) continue;
+    const log = join(copyOf(record, r), "events.jsonl");
+    const cost = existsSync(log) ? measures(readEvents(log), r.end.verdict ?? null).usd : null;
+    if (cost === null) return null;
+    usd += cost;
+  }
+  return usd;
+}
+
 /** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
-export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; complete: boolean; unread: number; open: number; loki: { shas: Set<string>; prs: Set<number> } } | null> {
+export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; complete: boolean; unread: number; open: number; /** what the runs that delivered nothing cost; null when one has no measured cost */ lost_usd: number | null; loki: { shas: Set<string>; prs: Set<number> } } | null> {
   const rec = await outcomeRows(repoDir, env);
   if (!rec) return null;
   const all = listRuns(rec.dir);
@@ -89,7 +105,7 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
   const heads = all.flatMap((r) => deliveredHeadOf(rec.dir, r) ?? []);
   const merged = rec.rows.flatMap((r) => [r.outcome?.merge_sha, r.outcome?.final_head]).filter((s): s is string => typeof s === "string");
   const versions = new Map<CardRow, number>();
-  const out = { rows: [] as CardRow[], complete: rec.complete, unread: 0, open: 0, loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
+  const out = { rows: [] as CardRow[], complete: rec.complete, unread: 0, open: 0, lost_usd: lostUsd(rec.dir, all, rec.rows), loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
   for (const row of rec.rows) {
     const o = row.outcome;
     if (!o) {
@@ -314,7 +330,7 @@ export const PICKS = {
 } satisfies Record<string, (r: CardRow) => boolean>;
 export type CardPick = keyof typeof PICKS;
 
-export function cardLine(category: CardLine["category"], rows: readonly CardRow[], human: readonly HumanChange[], allowed: readonly string[]): CardLine {
+export function cardLine(category: CardLine["category"], rows: readonly CardRow[], human: readonly HumanChange[], allowed: readonly string[], lost: number | null = 0): CardLine {
   const labels: CardLine["labels"] = {};
   for (const r of rows) {
     const l = (labels[r.label] ??= { closed: 0, as_delivered: 0, edited: 0, closed_unmerged: 0, reverted: 0, failed_after_merge: 0, after_deploy: 0, stayed: 0, too_early: 0 });
@@ -327,6 +343,8 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
   const kept = rows.filter(PICKS.kept).length;
   const priced = rows.filter((r) => !PICKS.unpriced(r));
   const merged = rows.filter(PICKS.revert_known);
+  // work that delivered nothing has no kind of change, so only the line of all changes and of the unread kind carry it
+  const extra = category === "all" || category === "unknown" ? lost : 0;
   const people = category === "all" ? human : human.filter((h) => h.category === category);
   return {
     category,
@@ -337,7 +355,7 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
     kept: { n: kept, of: settled.length, text: keptText(kept, settled.length) },
     unreviewed: rows.filter(PICKS.unreviewed).length,
     reviews_not_read: rows.filter(PICKS.reviews_not_read).length,
-    cost_per_kept_usd: costPerKept(settled.some(PICKS.unpriced) ? null : settled.reduce((n, r) => n + r.usd!, 0), kept),
+    cost_per_kept_usd: costPerKept(extra === null || settled.some(PICKS.unpriced) ? null : settled.reduce((n, r) => n + r.usd!, extra), kept),
     unpriced: rows.length - priced.length,
     asks_per_change: rows.length ? round(rows.reduce((n, r) => n + r.asks, 0) / rows.length, 2) : null,
     minutes_to_answer: median(rows.flatMap((r) => r.answer_minutes)),
@@ -348,10 +366,10 @@ export function cardLine(category: CardLine["category"], rows: readonly CardRow[
 
 /** All that a card is made of, so that a card can be made again somewhere else: a Hub adds those of an organisation up (packages/control-plane
  *  routes/company.ts). `people`: the changes people made since the first row, or in the last COLD_DAYS when there is no row, old enough to judge. */
-export interface CardParts { repo: string; rows: CardRow[]; people: HumanChange[]; people_since?: string; unread: number; open: number; merge_without_review: string[] }
+export interface CardParts { repo: string; rows: CardRow[]; people: HumanChange[]; people_since?: string; unread: number; open: number; merge_without_review: string[]; /** null: not known; absent: built without it */ lost_usd?: number | null }
 export async function cardParts(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<CardParts | null> {
   // a repository Loki never ran in has no record: it still has people's own record, when it has a remote to be named by
-  const got = (await cardRows(repoDir, env, now)) ?? (hasRemote(repoDir) ? { rows: [], unread: 0, open: 0, loki: { shas: new Set<string>(), prs: new Set<number>() } } : null);
+  const got = (await cardRows(repoDir, env, now)) ?? (hasRemote(repoDir) ? { rows: [], unread: 0, open: 0, lost_usd: 0, loki: { shas: new Set<string>(), prs: new Set<number>() } } : null);
   if (!got) return null;
   const since = sinceOf(got.rows) ?? new Date(now.getTime() - COLD_DAYS * DAY_MS).toISOString();
   // young ones are left out whether reverted or not: counting only the reverted ones would raise the rate Loki is held against
@@ -363,7 +381,7 @@ export async function cardParts(repoDir: string, env: NodeJS.ProcessEnv = proces
     if (got.rows.length) throw e; // with no row of Loki's, a checkout with no commit has no record of people either
   }
   const { allowedKinds } = await import("../ship/merge_policy.ts"); // inside the function: merge_policy.ts reads this card back
-  return { repo: repoId(repoDir).key, rows: got.rows, people, people_since: since, unread: got.unread, open: got.open, merge_without_review: allowedKinds(repoDir, env) };
+  return { repo: repoId(repoDir).key, rows: got.rows, people, people_since: since, unread: got.unread, open: got.open, lost_usd: got.lost_usd, merge_without_review: allowedKinds(repoDir, env) };
 }
 const hasRemote = (repoDir: string): boolean => {
   try {
@@ -404,7 +422,7 @@ export function cardOf(p: CardParts): Scorecard & { rows: CardRow[] } {
     outcomes_read: { n: rows.length, of: total, rate: total ? round(rows.length / total, 4) : null },
     open: p.open,
     stay_days: STAY_DAYS,
-    lines: rows.length ? [cardLine("all", rows, people, allowed), ...kinds.map((k) => cardLine(k, rows.filter((r) => r.category === k), people, allowed))] : [],
+    lines: rows.length ? [cardLine("all", rows, people, allowed, p.lost_usd), ...kinds.map((k) => cardLine(k, rows.filter((r) => r.category === k), people, allowed, p.lost_usd))] : [],
     ...(rows.length ? {} : { people_record: peopleRecord(p) }),
     rows,
   };
@@ -492,7 +510,7 @@ export function scorecardPage(cards: readonly (Scorecard & { rows: readonly Card
     `- Kept: merged with no edit by a person, reviewed by somebody else (or VERIFIED, with every check of the code host green), not repaired later on the same lines, and still standing after ${STAY_DAYS} days. A share is given from ${KEPT_MIN} settled changes.`,
     "- Reverted: merged, then undone by a revert.",
     "- Rolled back or in an incident: taken out of production, or linked to an incident, after a deploy.",
-    `- Cost per kept change: the measured cost of the runs for all settled changes, divided by the kept ones. Given from ${KEPT_MIN} settled changes.`,
+    `- Cost per kept change: the measured cost of the runs for all settled changes and, in all changes, of the runs that delivered nothing, divided by the kept ones. Given from ${KEPT_MIN} settled changes.`,
     `- Beside people: reverts among merged changes at least ${STAY_DAYS} days old, for people counted within ${STAY_DAYS} days. Shown from ${HUMAN_MIN} changes by people.`);
   return `${out.join("\n")}\n`;
 }

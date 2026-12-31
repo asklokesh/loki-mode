@@ -1,22 +1,22 @@
 // Overview uses the same needs queue and work indexes as the detail pages. Counts never come from a page of rows.
 // HomeView is pure in its props; Home asks for each list itself and shows the rows this browser saw last, marked with their age, until the answer is in.
-import { useEffect, useRef, useState } from "react";
-import { authToken, base, getMe, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { authToken, base, closeGoalWithoutReplay, getMe, getOpenGoalItems, previewGoalClose, type GoalCloseReview, type OwnGoalItem, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
-import { inFolder, useKept, useNeeds, useWorkIndex } from "../lib/data";
+import { actionFailure, inFolder, outcomeUnknown, useGoals, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { Bars, Tile, Tiles } from "./Chart";
 import { Icon } from "./Icon";
-import { STAGES, stageIndex } from "../lib/model";
-import { Button, CopyButton, Segmented, Tabs } from "./Controls";
+import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../lib/model";
+import { Button, CopyButton, Dialog, Segmented, Tabs, TextField } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
 import { firstSentence } from "./QuestionCard";
 import { StartBox } from "./StartBox";
 import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
-import { AsOf, Bar, Count, proofSay, STATE_WORD, Quiet, StillReading, Time } from "./Status";
+import { AsOf, Bar, Count, proofSay, STATE_WORD, Note, Quiet, StillReading, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 /** The examples. One about a repository is offered only when there is one, and chooses it: with none chosen, words start a new app. */
@@ -51,7 +51,7 @@ function StoreSample({ repos }: { repos: string[] }) {
   );
 }
 
-export interface HomeList { rows: WorkItem[] | null; asOf: number | null; error: string | null; onRetry: () => void }
+export interface HomeList { readAt?: number | null; rows: WorkItem[] | null; asOf: number | null; error: string | null; onRetry: () => void }
 
 function resultHref(work: WorkItem): string | null {
   const attempt = work.shown ?? (work.attempts === 1 ? work.latest : null);
@@ -59,12 +59,14 @@ function resultHref(work: WorkItem): string | null {
 }
 
 function Short({ title, list, done = false, selected }: { title: string; list: HomeList; done?: boolean; selected?: boolean }) {
-  const { rows, asOf, error, onRetry } = list;
+  const { asOf, error, onRetry } = list, readAt = asOf ?? list.readAt ?? null;
+  // an empty list this browser kept is no claim that nothing is there now: it reads as still loading
+  const rows = list.rows && !list.rows.length && asOf !== null && !error ? null : list.rows;
   if (rows && rows.length === 0 && !error) return selected ? <Quiet action={<Button kind="plain" small href={href.view("all")}>Browse work</Button>}>{done ? "Nothing has merged yet." : "Nothing is running."}</Quiet> : null;
   return (
     <section className="lk-list" aria-label={title}>
       {done || asOf !== null ? <div className="lk-list-head"><h2>{title}</h2><AsOf at={asOf} />{done ? <a href={href.view("delivered")}>All merged</a> : null}</div> : null}
-      {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}</Quiet> : null}
+      {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}{rows?.length && readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</Quiet> : null}
       {!rows && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
       {rows?.length ? (
         <ListRows label={title}>
@@ -82,10 +84,11 @@ function Short({ title, list, done = false, selected }: { title: string; list: H
 }
 
 /** The first available decision follows the server's priority order. */
-function Focus({ needs, running, done, query }: Pick<HomeViewProps, "needs" | "running" | "done"> & { query: Record<string, string> }) {
+function Focus({ needs, running, done, query, said }: Pick<HomeViewProps, "needs" | "running" | "done"> & { query: Record<string, string>; /** the list below already says a failed read */ said: boolean }) {
   const a = needs.a;
+  if (needs.error && !a && !said) return <Quiet action={<Button small kind="plain" onClick={needs.onRetry}>Try again</Button>}>{needs.denied ? "This sign-in may not read the decisions, so what needs you is unknown." : "Decisions could not be read, so what needs you is unknown."}</Quiet>;
   if (needs.error || needs.stale || query.kind || query.open || query.run) return null;
-  if (!a) return <section data-focus="" aria-label="Reading priorities" aria-busy="true"><Bar w="s" /><Bar w="l" /><Bar w="m" /></section>;
+  if (!a) return <section data-focus="" aria-label="Reading priorities" aria-busy="true"><Bar w="s" /><Bar w="l" /><Bar w="m" /><StillReading what="what needs you" on /></section>;
   const card = (a.queue ?? a.items)[0], waiting = a.count ?? a.total, stopped = a.groups?.stopped;
   const current = !running.error && running.asOf === null ? running.rows?.[0] : null;
   const merged = !done.error && done.asOf === null ? done.rows?.[0] : null;
@@ -121,6 +124,7 @@ function Pipeline({ index, running }: Pick<HomeViewProps, "index" | "running">) 
       <section className="lk-block">
         <div className="lk-line"><h2 className="lk-grow">Pipeline</h2><Button kind="plain" small href={href.montrics()}>Insights <Icon id="ext" /></Button></div>
         <Bars items={items} aria="Work by state" onOpen={(path) => { location.hash = path; }} />
+        {running.readAt != null ? <p className="lk-f3 lk-sm">Counted <Time at={new Date(running.readAt).toISOString()} /></p> : null}
       </section>
       {repos?.length ? <section className="lk-block">
         <div className="lk-line"><h2 className="lk-grow">Repositories</h2><Button kind="plain" small href={href.hub("repos")}>Browse <Icon id="ext" /></Button></div>
@@ -135,7 +139,98 @@ function Pipeline({ index, running }: Pick<HomeViewProps, "index" | "running">) 
   );
 }
 
+/** What finished goals last measured: misses that have not recovered first. A last reading, never a claim about now. */
+function Measured({ goals }: { goals: NonNullable<HomeViewProps["goals"]> }) {
+  const open = (g: GoalRow): number => { const l = g.outcome_finish!.last!; return (l.direction === "increase" ? l.value < l.target : l.value > l.target) ? 1 : 0; };
+  const rows = goals.rows.filter((g) => g.outcome_finish?.last).sort((a, b) => open(b) - open(a) || b.outcome_finish!.last!.observed_at.localeCompare(a.outcome_finish!.last!.observed_at));
+  if (goals.elsewhere) return <p className="lk-f3 lk-sm">Goals and their measured outcomes are shown on the Hub's own machine.</p>;
+  if (!rows.length) return goals.error ? <Quiet>Measured outcomes could not be read.</Quiet> : null;
+  return (
+    <section className="lk-block" aria-label="Measured outcomes">
+      <h2>Measured outcomes</h2>
+      {rows.slice(0, 3).map((g) => <p key={`${g.repo} ${g.program_id}`} className="lk-long"><a className="lk-link lk-tap" href={withQuery(href.goal(g.program_id), { repo: g.repo })}>{goalTitle(g.goal)}</a> <span className="lk-f2 lk-sm">{outcomeReading(g.outcome_finish)}</span></p>)}
+      {goals.error ? <p className="lk-f3 lk-sm" role="status">Could not refresh these; they are from the last read.</p> : null}
+      {rows.length > 3 ? <a className="lk-link lk-tap" href={href.view("all")}>{rows.length - 3} more in All work</a> : null}
+    </section>
+  );
+}
+
+const CLOSE_SAY: Record<string, string> = {
+  no_right: "You no longer have the right to start runs in every repository this request holds, so you cannot close it. Ask the Hub owner to close it.",
+  lease_live: "A worker still holds this request. Stop the work first, or wait for its lease to end, then try again.",
+  not_closable: "This request can no longer be closed this way. Refresh to see where it stands.",
+  review_changed: "This request changed after you read it. Read the warning again, then confirm.",
+};
+const closeSay = (e: unknown): string => (e instanceof HttpError && e.code && CLOSE_SAY[e.code]) || actionFailure(e);
+
+/** The exact review on screen is what is sent; without one it is asked for when opened. A lost reply keeps the dialog: the Hub answers the same request with the same closed record. */
+export function CloseWithoutReplay({ item, review, onClosed }: { item: string; review?: GoalCloseReview; onClosed: (say: string) => void }) {
+  const [shown, setShown] = useState<GoalCloseReview | null>(null), [why, setWhy] = useState(""), [closed, setClosed] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState<string | null>(null);
+  const read = async (): Promise<void> => {
+    const r = (await previewGoalClose(item)).close_without_replay;
+    if (!r || r.item_id !== item) throw new Error("The Hub did not return a review for this request.");
+    setShown(r);
+  };
+  const open = async (): Promise<void> => {
+    setWhy(""); setProblem(null);
+    if (review) return setShown(review);
+    setBusy(true);
+    // a preview changes nothing, so a lost reply is only a failed read
+    try { await read(); } catch (e) { setProblem(outcomeUnknown(e) ? "The Hub did not answer. Try again." : closeSay(e)); } finally { setBusy(false); }
+  };
+  const confirm = async (): Promise<void> => {
+    setBusy(true); setProblem(null);
+    try {
+      const r = await closeGoalWithoutReplay(shown!, why.trim());
+      const say = `Closed without replay by ${r.closed.by} on ${new Date(r.closed.at).toLocaleString()}. What the worker did is unknown.`;
+      setClosed(say); setShown(null); onClosed(say);
+    } catch (e) {
+      setProblem(closeSay(e));
+      if (e instanceof HttpError && e.code === "review_changed") await read().catch(() => setShown(null));
+    } finally { setBusy(false); }
+  };
+  if (closed) return <p role="status">{closed}</p>;
+  return <>
+    <Button busy={busy && !shown} disabled={busy} onClick={() => void open()}>Close without replay</Button>
+    {problem && !shown ? <p role="status">{problem}</p> : null}
+    {shown ? <Dialog slim title="Close this request without running it again" onClose={() => { if (!busy) setShown(null); }}
+      foot={<><Button disabled={busy} onClick={() => setShown(null)}>Cancel</Button><Button kind="main" busy={busy} disabled={busy || !why.trim()} onClick={() => void confirm()}>Close, effects unknown</Button></>}>
+      <p>{shown.warning}</p>
+      <p className="lk-long">{shown.released_repositories_complete === true ? "Repositories that become free: " : "Repositories known so far, not the whole list: "}{shown.released_repositories.join(", ")}</p>
+      <TextField label="Why are you closing it?" value={why} maxLength={500} onChange={(e) => setWhy(e.target.value)} />
+      {problem ? <Note tone="bad">{problem}</Note> : null}
+    </Dialog> : null}
+  </>;
+}
+
+/** A person who is not the owner has no recovery inbox: their own dispatched requests that stand still are listed here, with the one way out. */
+function StuckRequests({ user, tick }: { user: string; tick: string }) {
+  const [rows, setRows] = useState<OwnGoalItem[]>([]), [failed, setFailed] = useState(false), [more, setMore] = useState(false), [turn, setTurn] = useState(0), [said, setSaid] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    getOpenGoalItems().then((r) => {
+      if (!live) return;
+      setRows(r.items.filter((i) => i.request?.by === user && (i.state === "leased" ? !!i.lease_expires_at && Date.parse(i.lease_expires_at) <= Date.now() : i.held_cause === "unknown_act")));
+      setMore(!!r.next_cursor); setFailed(false);
+    }, (e: unknown) => { if (live) { const denied = e instanceof HttpError && (e.status === 403 || e.status === 404); if (denied) setRows([]); setFailed(!denied); } });
+    return () => { live = false; };
+  }, [user, tick, turn]);
+  if (!rows.length && !said && !failed) return null;
+  return (
+    <section className="lk-block" aria-label="Your stuck requests">
+      <h2>Your stuck requests</h2>
+      {said ? <p role="status">{said}</p> : null}
+      {failed ? <Quiet action={<Button small kind="plain" onClick={() => setTurn((n) => n + 1)}>Try again</Button>}>Your stuck requests could not be read.</Quiet> : null}
+      {rows.map((i) => <div key={i.id} className="lk-line"><span className="lk-grow lk-long">{(i.repo ?? i.id).replace(/^github\.com\//, "")}, no progress since <Time at={i.updated_at} /></span><CloseWithoutReplay item={i.id} onClosed={(say) => { setSaid(say); setTurn((n) => n + 1); }} /></div>)}
+      {more ? <p className="lk-f3 lk-sm">Only the newest open requests were checked.</p> : null}
+    </section>
+  );
+}
+
 export interface HomeViewProps {
+  stuck?: ReactNode;
+  goals?: { rows: GoalRow[]; error: string | null; /** this person or machine is not given the goals */ elsewhere?: boolean };
   index?: WorkIndexResponse | null;
   needs: NeedsViewProps; running: HomeList; done: HomeList; /** every piece of work the server counts; null: not answered yet */ total: number | null;
   canStart: boolean; repos: string[]; repo?: string | null; onStarted: () => void; onMore: () => void;
@@ -153,7 +248,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first }: HomeViewProps) {
+export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null), [fix, setFix] = useState(false);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -227,7 +322,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
             <Quiet action={missing.do ? <Button small kind="plain" aria-expanded={fix} onClick={() => setFix(!fix)}>Fix it</Button> : <a href={href.settings("hub")}>Fix it</a>}>Loki cannot run yet: {missing.say}</Quiet>
             {fix && missing.do ? (
               <div className="lk-sect">
-                {missing.command ? <><p className="lk-f2">Run this in a terminal on that computer.</p><pre className="lk-code">{missing.do}</pre><CopyButton small text={missing.do} what="the command" /></> : <p className="lk-f2">{missing.do}</p>}
+                {missing.command ? <><p className="lk-f2">Run this on that computer.</p><pre className="lk-code">{missing.do}</pre><CopyButton small text={missing.do} what="the command" /></> : <p className="lk-f2">{missing.do}</p>}
                 {onCheck ? <Button small onClick={onCheck}>Check again</Button> : null}
               </div>
             ) : null}
@@ -305,7 +400,9 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
         {fresh && !needs.told ? <Proposals /> : (
           <div className="lk-split">
             <div className="lk-blocks">
-              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} /> : null}
+              {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} /> : null}
+              {stuck}
+              {goals ? <Measured goals={goals} /> : null}
               <section className="lk-block" aria-label="Workstream">
                 <div>
                   <div className="lk-line"><h2 className="lk-grow">Workstream</h2><Button kind="plain" small href={href.view("all")}>All work <Icon id="ext" /></Button></div>
@@ -324,9 +421,10 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
   );
 }
 
-export function Home({ tick, repos, folders, canStart, me, onStarted, onMore }: { tick: string; repos: string[]; folders: Readonly<Record<string, string>>; canStart: boolean; me: string | null; onStarted: () => void; onMore: () => void }) {
+export function Home({ tick, repos, folders, canStart, me, user = null, onStarted, onMore }: { /** this person's id when they may start and stop work and are not the owner */ user?: string | null; tick: string; repos: string[]; folders: Readonly<Record<string, string>>; canStart: boolean; me: string | null; onStarted: () => void; onMore: () => void }) {
   const route = useRoute(), repo = route.query?.["repo"] ?? null, person = route.query?.["person"] ?? null, filtered = !!(repo || person);
   const n = useNeeds(tick, { repo, person });
+  const goals = useGoals();
   const run = useWorkIndex({ state: "running", limit: 5 }, tick), fin = useWorkIndex({ state: "merged", limit: 5 }, tick);
   // a filtered list is never kept as the whole
   const keptNeeds = useKept("home.needs", filtered ? null : n.a);
@@ -353,9 +451,11 @@ export function Home({ tick, repos, folders, canStart, me, onStarted, onMore }: 
   const total = run.data?.states.all ?? null;
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
-    needs={{ a: needs.shown, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
-    running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, error: run.error, onRetry: run.retry }}
-    done={{ rows: fin.denied ? null : named(keptFin.shown), asOf: fin.denied ? null : keptFin.asOf, error: fin.error, onRetry: fin.retry }}
+    stuck={user ? <StuckRequests key={user} user={user} tick={tick} /> : null}
+    goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
+    needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
+    running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}
+    done={{ rows: fin.denied ? null : named(keptFin.shown), asOf: fin.denied ? null : keptFin.asOf, readAt: fin.readAt, error: fin.error, onRetry: fin.retry }}
     total={total} canStart={canStart} repos={repos} repo={repo} onStarted={onStarted} onMore={onMore}
     missing={missing} checkFailed={checkFailed} onCheck={() => setAgain((k) => k + 1)} />;
 }

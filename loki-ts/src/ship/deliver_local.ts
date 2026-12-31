@@ -74,6 +74,19 @@ const wasTip = (repoDir: string, head: string, base: string): boolean => {
   if (since === null) return false;
   return since === "" || since.split("\n").at(-1)!.split(" ")[1] === head;
 };
+/** Whether a queue's merge still stands on its branch: it is the tip, or it was (first parents, so a later queue member only landed on top) and no commit
+ *  since changed a path this change did, which could be a revert. `base`: the approved tip the change merged onto. */
+export function mergeStands(repoDir: string, branch: string, base: string, final: string): "stands" | "touched" | "gone" | "unread" {
+  const tip = currentBase(repoDir, branch);
+  if (!tip) return "unread";
+  if (tip === final) return "stands";
+  if (!wasTip(repoDir, final, tip)) return "gone";
+  const ours = tryGit(repoDir, "diff", "--name-only", "--no-renames", base, final);
+  const later = tryGit(repoDir, "log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--name-only", "--format=", `${final}..${tip}`);
+  if (!ours || later === null) return "touched";
+  const mine = new Set(ours.split("\n"));
+  return later.split("\n").some(f => mine.has(f)) ? "touched" : "stands";
+}
 /** Whether build `big` holds commit `small`; null when either is not here to be asked. */
 const holds = (repoDir: string, big: string, small: string): boolean | null => {
   if (big === small) return true;
@@ -435,15 +448,15 @@ export function addressCost(record: string, root: string, before: ReadonlySet<st
 /** The arm is over without anybody taking it back: the change merged or closed, or the host refused. */
 const ARM_OVER = "by_person_over";
 const UNCHECKED = "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again.";
-/** The changes a person armed and nobody took back, each with the commit the yes was for. */
-function pendingArms(record: string) {
-  const out = new Map<string, { head: string; target?: MergeTarget }>();
+/** The changes a person armed and nobody took back, each with the commit the yes was for, who signed it and when. */
+export function pendingArms(record: string) {
+  const out = new Map<string, { head: string; by: string | null; at: string; target?: MergeTarget }>();
   for (const l of deliveryJournal(record).lines) {
     const change = l.data["change"], head = l.data["head"];
     if (l.kind !== "deliver" || !l.trusted || typeof change !== "string" || (l.data["about"] !== BY_PERSON && l.data["about"] !== ARM_OVER)) continue;
     if (l.data["act"] === "arm" && typeof head === "string") {
       const branch = l.data["base"], sha = l.data["target_sha"];
-      out.set(change, { head, ...(typeof branch === "string" && typeof sha === "string" ? { target: { branch, sha } } : {}) });
+      out.set(change, { head, by: l.by, at: l.at, ...(typeof branch === "string" && typeof sha === "string" ? { target: { branch, sha } } : {}) });
     } else out.delete(change);
   }
   return out;
@@ -526,6 +539,10 @@ export async function armByPerson(repoDir: string, change: string, head: string,
     if (!latest.ok || latest.value.state !== "open" || latest.value.draft || latest.value.head !== head ||
         latest.value.base !== target.branch || originOf(repoDir) !== pinnedOrigin) return refused(TARGET_CHANGED);
   }
+  // a pressed merge on a queued branch enters the queue, where Take back cannot reach it
+  const rules = seen.value.base && typeof host.branchRules === "function" ? await host.branchRules({ ...ask, branch: target?.branch ?? seen.value.base }) : null;
+  if (!rules?.ok || rules.value.merge_queue === true || (host.system === "github" && rules.value.merge_queue !== false))
+    return refused(`${rules?.ok ? "This branch requires a merge queue" : "The rules of this branch could not be read"}, so nothing was armed: a pressed merge could not be taken back. Use the signed queue path (delivery on with a signed queue grant), or merge it on the code host yourself.`);
   if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force. Nothing was armed.");
   const unchecked = target ? "" : " Loki did not build or check this pull request.";
   if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
@@ -1189,6 +1206,11 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return verify(null, Buffer.from(message), pub, Buffer.from(x.signature, "hex")) ? { entry: x.entry, group: x.group } : null;
     } catch { return null; }
   };
+  /** queueFinalMatches, also once later members have landed on top of the merge: the branch still holds it on its first-parent line. */
+  const landedAs = (now: GitHubQueueState, q: QueueRequest, final: string): boolean => {
+    currentBase(repoDir, q.base); // the newer tip has to be here to be asked
+    return queueFinalMatches({ ...now, branchTip: final }, q, final) && wasTip(repoDir, final, now.branchTip);
+  };
   const githubQueue: NonNullable<DeliverDeps["githubQueue"]> = async (r, maySubmit) => {
     const wait = (message: string, revoke = false) => ({ wait: message, revoke });
     const changed = changedQueue;
@@ -1323,7 +1345,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           if (!latest.ok || !queueEligible(latest.value, head, r.base, pr.pullRequestId)) return false;
           const currentEntry = latest.value;
           if (currentEntry.state === "merged")
-            return !!currentEntry.mergeCommit && queueFinalMatches(currentEntry, q!, currentEntry.mergeCommit) && current() && validArm();
+            return !!currentEntry.mergeCommit && landedAs(currentEntry, q!, currentEntry.mergeCommit) && current() && validArm();
           return currentEntry.state === "open" && currentEntry.entry === q!.entry && currentEntry.entryHead === q!.group &&
             currentEntry.entryBase === tip && currentEntry.branchTip === tip && current() && validArm();
         });
@@ -1349,7 +1371,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           const latest = now.value;
           if (!queueEligible(latest, head, r.base, pr.pullRequestId)) return "changed";
           if (posted && latest.state === "merged") return proof.ok && latest.mergeCommit &&
-            queueFinalMatches(latest, q!, latest.mergeCommit) ? "current" : "changed";
+            landedAs(latest, q!, latest.mergeCommit) ? "current" : "changed";
           if (latest.state !== "open" || latest.entry !== q!.entry || latest.entryBase !== tip ||
               latest.branchTip !== tip) return "changed";
           if (latest.entryHead !== group) return !posted && latest.entryHead && latest.entryHead !== head &&
@@ -1371,7 +1393,12 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       } finally { leave(); }
     }
     const final = pr.mergeCommit;
-    if (!final || !queueFinalMatches(pr, q, final) || !current() || !validArm() || (r.merge_commit && r.merge_commit !== final)) return changed();
+    if (!final || !pr.branchTip || !queueFinalMatches({ ...pr, branchTip: final }, q, final) || !current() || !validArm() || (r.merge_commit && r.merge_commit !== final)) return changed();
+    // A merged request is never revoked for waiting: a later member on top is the queue at work.
+    const passed = "A later commit on the branch changed a file this change also changed, so it may be undone. A person reviews it before delivery.";
+    const unread = "The target branch could not be read. Loki looks again before delivering this merge.";
+    const landed = mergeStands(repoDir, r.base, q.github!.tip, final);
+    if (landed !== "stands") return landed === "gone" ? changed() : wait(landed === "touched" ? passed : unread);
     if (grant.policy_source === "worker") {
       if (!q.group || !host.queuePolicyStatus) return changed();
       const policy = await host.queuePolicyStatus({ ...ask, revision: q.group, context: STATUS_NAME });
@@ -1392,10 +1419,12 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     ]);
     const [latest, reviews, checks] = await Promise.all([host.queueState(bound), reviewsClear(), checkHold(r.change)]);
     const proofNow = confirmedGroup(q, grant.public_key, final);
-    if (!latest.ok || !queueFinalMatches(latest.value, q, final) || authorityHold || !headStatus || !reviews || checks ||
+    const still = mergeStands(repoDir, r.base, tip, final);
+    if (!latest.ok || !landedAs(latest.value, q, final) || still === "gone" || authorityHold || !headStatus || !reviews || checks ||
         (grant.policy_source === "worker" && (!policy?.ok || policy.value?.state !== "success" || policy.value.description !== groupApproval(q))) ||
-        proofNow?.entry !== proof.entry || proofNow?.group !== proof.group || currentBase(repoDir, r.base) !== final ||
+        proofNow?.entry !== proof.entry || proofNow?.group !== proof.group ||
         !receipt.current() || customerHold(repoDir, tip, head, r.customer_pin, env) || !current() || !validArm()) return changed();
+    if (still !== "stands") return wait(still === "touched" ? passed : unread);
     if (!verified.ok) return wait(verified.reason);
     if (!q.group) { q = { ...q, ...proof }; persist(q); }
     if (!q.final) persist({ ...q, final });
@@ -1736,7 +1765,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           } catch { return false; }
         };
         if (carries(repoDir, there, commit)) {
-          if (!there?.commit || !await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy, there)) return no(OWNER_CHANGED);
+          if (!there?.commit || (canObserveOwner(t) && !await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy, there))) return no(OWNER_CHANGED);
           if (t.provider === "gitops") {
             const fresh = placeOf(repoDir, env), spec = fresh.policy.targets.find(s => s.name === target);
             const current = spec && thereIn(fresh, spec, environment);
@@ -1744,8 +1773,12 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
                 current.commit !== there.commit || current.image_digest !== there.image_digest || !carries(repoDir, current, commit))
               return no("The GitOps deployment or its controller report changed while delivery was checked. Review the current serving revision.");
           }
-          return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.` });
+          const unread = canObserveOwner(t) || t.provider === "rehearsal" ? "" : ` This rests on the ship record: ${t.provider} cannot be read back.`;
+          return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.${unread}` });
         }
+        // A queue's merge can be behind the branch by now: never put it over a build that holds it, healthy or not.
+        if (queue && there?.commit && there.commit !== commit && holds(repoDir, there.commit, commit) !== false)
+          return no(`${target} already runs a later build, or one that cannot be compared, so ${commit.slice(0, 12)} is not put over it.`);
         const before = NEEDS[environment];
         const observed: string[] = [];
         const original = lastSwitch(p.lines)?.id;
@@ -1781,7 +1814,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           ...(local && delivery ? { autoRehearsal: { record: delivery, observed } } : {}) });
         if (m.refused.length || !m.end) return no(m.refused.join("; ") || "the deploy did not start");
         if (m.unsure) return no(m.say.join("; "), true);
-        return yes({ end: m.end, say: m.say.join("; "), ...(m.id && m.end === "accepted" ? { deploy: m.id } : {}) });
+        return yes({ end: m.end, say: m.say.join("; "), ...(m.id && (m.end === "accepted" || m.end === "held") ? { deploy: m.id } : {}) });
       } catch (e) {
         return no(said(e), true);
       }
@@ -1848,14 +1881,30 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const accepted = rows.length >= 2 && rows.every((l, i) => l.trusted && l.kind === "deploy" && l.id === current.deploy &&
         l.target === target && l.environment === environment && l.commit === commit && l.data["target_sha256"] === setup &&
         l.data["end"] === (i === rows.length - 1 ? "accepted" : "started"));
-      if (!accepted) return null;
+      // A cut-off or failed attempt is also answered by a later accepted deployment of the same commit to the same place.
+      const last = journal.lines.findLastIndex(l => l.data["delivery_attempt"] === attempt);
+      const later = accepted || last < 0 ? undefined : journal.lines.slice(last + 1).find(l => l.trusted && l.target === target &&
+        l.environment === environment && l.commit === commit && l.data["end"] === "accepted" && l.data["target_sha256"] === setup &&
+        (l.kind === "deploy" ? l.id === current.deploy : l.kind === "accept" && l.data["accepts"] === current.deploy));
+      if (!accepted && !later) return null;
       if (canObserveOwner(t)) {
         if (!await providerMatches(latest, t, environment, commit, current.provider_id ?? current.deploy, current)) return null;
         const fresh = placeOf(repoDir, env), spec = fresh.policy.targets.find(x => x.name === target);
         if (!spec || yesTo(spec).setup !== setup || !readShipJournal(record).complete ||
             thereIn(fresh, spec, environment)?.deploy !== current.deploy) return null;
       }
-      return { by: rows.at(-1)!.by, deploy: current.deploy };
+      return { by: (later ?? rows.at(-1)!).by, deploy: current.deploy };
+    },
+    held: (h) => {
+      const p = placeOf(repoDir, env), t = p.policy.targets.find(x => x.name === h.target);
+      const journal = readShipJournal(record);
+      if (!t || !journal.complete) return "waiting";
+      const there = thereIn({ ...p, lines: journal.lines }, t, h.environment);
+      if (there?.state !== "live" || !there.commit) return "waiting";
+      if (there.commit === h.commit && there.deploy === h.deploy)
+        return journal.lines.some(l => l.trusted && l.kind === "accept" && l.data["accepts"] === h.deploy && l.data["end"] === "accepted") ? "accepted" : "waiting";
+      if (carries(repoDir, there, h.commit)) return "carried";
+      return holds(repoDir, there.commit, h.commit) === false ? "gone" : "waiting";
     },
     there: (environment, target, commit) => {
       const p = placeOf(repoDir, env);
@@ -1907,12 +1956,14 @@ export async function needReviewer(repoDir: string, category: string, by: string
         if (!ended(after)) failed.push(`${r.pr_url}: ${after.waits}`);
         continue;
       }
+      let told = true;
       for (const sha of new Set([r.head, r.armed_head])) {
         if (sha === null) continue;
         try {
           const post = await host.setStatus({ repoDir, sha, state: "failure", context: STATUS_NAME, description: why.slice(0, 139), pinnedOrigin, env });
-          if (!post.ok) failed.push(`The code host was not told about ${r.pr_url}: ${because(post.reason)}.`);
+          if (!post.ok) { told = false; failed.push(`The code host was not told about ${r.pr_url}: ${because(post.reason)}.`); }
         } catch (e) {
+          told = false;
           failed.push(`The code host was not told about ${r.pr_url}: ${said(e)}.`); // still attempt the disarm
         }
       }
@@ -1923,6 +1974,7 @@ export async function needReviewer(repoDir: string, category: string, by: string
       const now = current.find((x) => x.change === r.change);
       if (!now || ended(now) || now.merge_commit !== null) continue;
       now.done = now.done.filter((k) => k !== mayKey(now)); // with no yes the next pass disarms what could not be disarmed here
+      if (!told) { now.withdraw_status = true; now.withdraw_reason ??= why; } // the yes may still be on the commit, so a pass posts the no again
       if (off?.ok) {
         now.armed_head = null;
         now.intent = null;

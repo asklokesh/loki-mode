@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the known-holes proof legs of tests/min/detect-gates.sh (loki-ts/src/supply/hole_proof.ts): bun holes-proof.ts <work dir>. New file: no other fixture builds a
 // base commit and a changed tree to hand to holeProof. A stand-in scanner answers from a JSON file; nothing leaves the machine. Prints "ROW name: ok|FAIL detail".
 import { execFileSync } from "node:child_process";

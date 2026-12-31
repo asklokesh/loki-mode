@@ -116,14 +116,28 @@ const mine = code.filter((f) => rel(f) !== "lib/touch.ts").flatMap((f) => [/navi
 const typed = code.flatMap((f) => readFileSync(f, "utf8").split("\n").filter((l) => /<TextField[^\n]*label=(?:\{`|")Type /.test(l) && !l.includes('kind="code"')).map((l) => `${rel(f)}: ${l.trim().slice(0, 60)}`));
 check("style guard: a word to type back that a phone keyboard would capitalise (kind=\"code\")", typed.length, 0, show(typed));
 check("style guard: navigator.clipboard, or a setInterval that reads, outside lib/touch.ts (copyText, useLive)", mine.length, 0, show(mine));
-// 4. the word guard: the plain words of 5.4, counted on the lines of the source that are not comments; Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
-const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap((f) => readFileSync(f, "utf8").split("\n")).filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l));
+// 4. the word guard: the plain words of 5.4, counted on the lines that show them: a string, a piece of a template or JSX text. A name in code, a comment, an import path and a
+// string that is only a type are not read by a person. Record and the log (TraceTimeline, and its part in Run) keep the engine's words, and the parts page is in no build
+const ts = (await import(join(src, "..", "node_modules", "typescript"))).default;
+const shownIn = (f: string): string[] => {
+  const sf = ts.createSourceFile(f, readFileSync(f, "utf8"), ts.ScriptTarget.Latest, true, f.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS), at = new Map<number, string>();
+  const add = (pos: number, text: string): void => text.split("\n").forEach((x, i) => { const n = sf.getLineAndCharacterOfPosition(pos).line + i; at.set(n, `${at.get(n) ?? ""}\u0001${x}`); });
+  const walk = (n: any): void => {
+    if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n) || ts.isLiteralTypeNode(n)) return;
+    if (ts.isJsxText(n)) add(n.pos, n.text);
+    else if (ts.isStringLiteralLike(n) || n.kind === ts.SyntaxKind.TemplateHead || n.kind === ts.SyntaxKind.TemplateMiddle || n.kind === ts.SyntaxKind.TemplateTail) add(n.getStart(sf), n.text);
+    ts.forEachChild(n, walk);
+  };
+  walk(sf);
+  return [...at.values()];
+};
+const lines = code.filter((f) => !/(Record|TraceTimeline|Run)\.tsx$/.test(f) && !rel(f).startsWith("dev/")).flatMap(shownIn);
 const count = (w: string): number => lines.filter((l) => l.toLowerCase().includes(w.toLowerCase())).length;
-const banned: Record<string, number> = {"Hand in work": 4, "New work": 9, "Start work": 8, "Roll back": 4, "Take it back": 3, "Take back live": 0, "stand-in": 12, "heartbeat": 4, "last heard from": 1, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 1, "preflight": 8};
+const banned: Record<string, number> = {"Hand in work": 1, "New work": 7, "Start work": 7, "Roll back": 0, "Take it back": 1, "Take back live": 0, "stand-in": 10, "heartbeat": 1, "last heard from": 0, "runner identity": 2, "dirty tracked tree": 0, "service:hub-token": 0, "Waiting on people": 0, "preflight": 6};
 const total = Object.keys(banned).reduce((a, w) => a + count(w), 0);
 for (const [w, c] of Object.entries(banned)) check(`word guard: "${w}" on a line of visible source`, count(w), c, "(say what 5.4 says; lane Z takes it to 0)");
-check("word guard: LOKI_ names on a line of a page (the variable name belongs in a set-up panel)", count("LOKI_"), 15, "");
-check("word guard: the word terminal on a line of a page", count("terminal"), 19, "");
+check("word guard: LOKI_ names on a line of a page (the variable name belongs in a set-up panel)", count("LOKI_"), 7, "");
+check("word guard: the word terminal on a line of a page", count("terminal"), 16, "");
 out.push(`INFO banned phrases on a line today: ${total}`);
 console.log(out.join("\n"));
 GUARD
@@ -410,6 +424,14 @@ if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
         bad "expected one retained primary and read-only receiver observation receipt"
     fi
     if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
+        [ "$(grep -Fxc 'PASS Local single writer requires an independent signed dependency report through rehearsal and recovery' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -Ec '^DEPENDENCY_REHEARSAL \{' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -c '^DEPENDENCY_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
+        sed -n 's/^DEPENDENCY_REHEARSAL {/ENTERPRISE_DEPENDENCY_REHEARSAL {"rc":0,"fail_count":0,"interrupted":false,/p' <<< "$res"
+    else
+        bad "expected one retained single-writer and independent dependency receipt"
+    fi
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
         [ "$(grep -Fxc 'PASS Terminal scoped writer output binds a local two-service preview and staging rehearsal' <<< "$res" || true)" = 1 ] &&
         [ "$(grep -c '^WRITER_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
         # Only the parent knows how the driver terminated. Bind its result
@@ -538,6 +560,12 @@ echo "TEST: the Hub's store on Postgres (two servers on one database, and the ro
 PGBIN="$(_min_postgres_bin)" || PGBIN=""
 if [ -z "$PGBIN" ]; then
     echo "  SKIP: postgres (no pg_ctl and initdb on this machine)"
+    # the store driver's legs that need no server still run
+    res="$(env -u LOKI_TEST_PG bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/file-store" "" 2>&1)"; file_rc=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "store file: ${l#PASS }" ;; FAIL\ *) bad "store file: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    { [ "$file_rc" = 0 ] && grep -q '^PASS ' <<< "$res"; } || bad "store file: incomplete driver (exit $file_rc): $(head -3 <<< "$res" | tr '\n' ' ')"
 else
     PGPORT_="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
     if [ -z "$PGPORT_" ] ||
@@ -550,7 +578,7 @@ else
     PGU="postgres://loki@127.0.0.1:$PGPORT_"; mkdir -p "$T/pg"
     # Re-run store coverage under the same offline environment. Enterprise
     # handoff writers ran on the primary path and own exclusive destinations.
-    pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE -u LOKI_ENTERPRISE_PAIRED_EVIDENCE
+    pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE -u LOKI_ENTERPRISE_PAIRED_EVIDENCE -u LOKI_ENTERPRISE_DEPENDENCY_EVIDENCE
         LOKI_ENTERPRISE_SIMULATION=0 LOKI_TEST_PG="$PGU")
     "${pg_fixture_env[@]}" bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
     for fx in tenancy people audit decisions runners queue; do

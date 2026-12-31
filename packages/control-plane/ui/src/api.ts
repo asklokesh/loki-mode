@@ -720,7 +720,7 @@ export interface PendingAsk { id: string; kind: "browser" | "computer"; code: st
 export const getAsks = (code?: string): Promise<{ asks: PendingAsk[] }> => get(`/v1/open/asks${code ? `?code=${encodeURIComponent(code)}` : ""}`);
 export const answerAsk = (id: string, allow: boolean, code?: string): Promise<unknown> => sendJson("POST", `/v1/open/asks/${encodeURIComponent(id)}`, { allow, ...(code ? { code } : {}) });
 /** An invite, as the link names it. */
-export interface InviteInfo { state: "open" | "used" | "taken back" | "ended"; org: string; org_name: string; role: string; ends_at: string; by: string }
+export interface InviteInfo { state: "open" | "used" | "taken back" | "ended"; org: string; org_name: string; role: string; ends_at: string; by: string; /** why the invite cannot be taken, in the server's words */ error?: string }
 export async function getInviteInfo(token: string): Promise<InviteInfo | "restarting" | null> {
   const r = await publicCall("GET", `/auth/invite/${encodeURIComponent(token)}`);
   if (isRestarting(r.status)) return "restarting";
@@ -763,7 +763,7 @@ export interface Member { user_id: string; role: string; email: string | null; n
 type InOrg = string | undefined;
 /** add: a person this Hub does not know yet is added; without it they are refused. */
 export const setRole = (org: InOrg, user: string, role: string, add = false): Promise<unknown> => sendJson("PUT", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, { role, ...(add ? { add } : {}) });
-export const removeMember = (org: InOrg, user: string): Promise<unknown> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
+export const removeMember = (org: InOrg, user: string): Promise<{ remains?: string[] }> => sendJson("DELETE", `/v1/org/members/${encodeURIComponent(user)}${filterQs({}, { org })}`, {});
 export interface AllowedEndpoint { host: string; set_by: string; set_at: string }
 export const getEndpoints = (org?: InOrg): Promise<{ org: string; endpoints: AllowedEndpoint[] }> => get(`/v1/org/endpoints${filterQs({}, { org })}`);
 /** Lists one host, or takes it off the list. */
@@ -908,7 +908,7 @@ export function getWork(w: WorkQuery = {}): Promise<WorkResponse> {
 /** What the list of work is asked for by state, sort and direction (GET /v1/work, answered from the work index). */
 export type WorkSort = "updated" | "started" | "cost" | "attempts" | "age" | "risk";
 export interface WorkIndexQuery { state?: PieceState | "all"; sort?: WorkSort; dir?: "asc" | "desc"; repo?: string | null; person?: string | null; proof?: ProofLabel | null; q?: string; since?: string; include_hidden?: boolean; limit?: number; cursor?: string | null }
-export interface WorkIndexResponse { work: WorkItem[]; /** by state, under the filters but the state: all is their sum */ states: Record<PieceState | "all", number>; total: number; next_cursor: string | null; hidden: { count: number }; facets?: { repos: { value: string; n: number }[]; people: { value: string; n: number }[] }; checking?: boolean; caps?: WorkCaps }
+export interface WorkIndexResponse { work: WorkItem[]; /** open goals that change one repository; unread: goals that could not be compared */ goal_overlaps?: { shared: { repo: string; goals: { program_id: string; goal: string }[] }[]; unread: number }; /** by state, under the filters but the state: all is their sum */ states: Record<PieceState | "all", number>; total: number; next_cursor: string | null; hidden: { count: number }; facets?: { repos: { value: string; n: number }[]; people: { value: string; n: number }[] }; checking?: boolean; caps?: WorkCaps }
 const indexQs = (w: WorkIndexQuery): string => {
   const q = new URLSearchParams({ state: w.state ?? "all" });
   for (const k of ["sort", "dir", "repo", "person", "proof", "since", "cursor"] as const) if (w[k]) q.set(k, w[k]!);
@@ -1152,7 +1152,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
+  id: "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
@@ -1323,7 +1323,8 @@ export interface ShipProgram {
 }
 /** One target's door (server routes/ship.ts): the best address, and the moves the record says may be asked. */
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
-export interface ShipRepo { repo: string; /** the folder of a repository that has no code host */ name?: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[] }
+export interface SchemaWrite { target: string; environment: ShipEnvironment; intent: string; move: string; direction: string; migrations: string[]; snapshot: string; started_at: string; /** prints the close command and changes nothing */ command: string }
+export interface ShipRepo { repo: string; /** the folder of a repository that has no code host */ name?: string; environments: Standing[]; history: ShipLine[]; /** absent on a Hub from before the delivery release */ programs?: ShipProgram[]; /** absent on a Hub from before 13.13 */ door?: AppDoor[]; /** schema writes that started and recorded no result; each holds its place */ schema_writes?: SchemaWrite[] }
 /** The plan of a move and how its provider was tried (GET /v1/ship/plan). */
 export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there */ blocked?: string[]; /** the step a person can take now */ next?: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
@@ -1396,12 +1397,23 @@ export interface GoalAssignmentRecovery {
   phase: NonNullable<GoalAssignmentWork["progress"]>["phase"] | "unknown";
   program_id?: string; assignment_sha256?: string;
   settlement?: GoalAssignmentSettlement;
+  close_without_replay?: GoalCloseReview;
   planning_close?: { review_sha256: string; worker: string; lease_epoch: 1; plan_revision: string; start_watch: string };
   output_hold?: {
     reason: "missing_authorized_output"; disposition: "reconcile_without_replay";
     worker: string; lease_epoch: 1; plan_revision: string; resume_watch: string; receiver: GoalReceiverOffer;
   };
 }
+/** One owner decision for a goal nothing else can finish: it runs nothing again and claims nothing about effects. */
+export interface GoalCloseReview { item_id: string; lease_epoch: number; assignment_sha256: string; review_sha256: string; worker: string | null; released_repositories: string[]; released_repositories_complete: boolean; warning: string }
+export const closeGoalWithoutReplay = ({ item_id, lease_epoch, assignment_sha256, review_sha256 }: GoalCloseReview, reason: string): Promise<{ closed: { by: string; at: string } }> =>
+  postJson(`/v1/queue/items/${encodeURIComponent(item_id)}/cancel`, { close_without_replay: true, lease_epoch, assignment_sha256, review_sha256, reason });
+/** The same route without a review only previews: nothing is changed. */
+export const previewGoalClose = (item: string): Promise<{ close_without_replay?: GoalCloseReview }> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/cancel`, { close_without_replay: true });
+export interface OwnGoalItem { id: string; repo: string | null; state: string; held_cause: string | null; lease_expires_at: string | null; updated_at: string; request: { by?: string } | null; /** -100..100, higher first */ priority?: number }
+export const getOpenGoalItems = (): Promise<{ items: OwnGoalItem[]; next_cursor: string | null }> => get("/v1/queue/items?kind=goal&state=queued,leased&limit=200", { fresh: true });
+export const setItemPriority = (item: string, priority: number): Promise<unknown> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/priority`, { priority });
+export const handOverGoal = (item: string, to: string, reason: string): Promise<unknown> => postJson(`/v1/queue/items/${encodeURIComponent(item)}/handover`, { to, ...(reason ? { reason } : {}) });
 export interface GoalOutputEvidence {
   state: "local_only" | "unconfirmed"; item_id: string; assignment_sha256: string;
   plan_revision: string; resume_watch: string; receiver_sha256: string;
@@ -1458,6 +1470,13 @@ export async function getGoalAssignments(item?: string): Promise<GoalAssignmentI
   if (!matchesGoalLookup(inbox, item)) throw new Error("The Hub did not confirm the requested assignment.");
   return inbox;
 }
+/** Production learning of one goal (local owner only): what may be done now, and the saved examples, all of them history. */
+export interface LearningExample { example_sha256: string; scope: "production" | "rehearsal"; recorded_at: string; review_by?: string; review_due?: boolean; metric?: string; target?: string; miss?: string; missed_at?: string; allowed_by?: string; /** the proposed regression check */ proposal_id?: string }
+export interface ProductionRepair { target: string; move: string; miss: string; missed_at: string; repair: { record: string; reference: string; by: string; reported_at: string; allowed_by?: string } }
+export interface ProductionLearningRead { held?: string; authorize?: ProductionRepair; save?: ProductionRepair & { allowed_by?: string; authorized_at: string; authorized_by: string; restored: { sha256: string; started_at: string; ended_at: string } }; saved_examples: LearningExample[] | null }
+export const getProductionLearning = (program: string, repo: string): Promise<ProductionLearningRead> => get(`/v1/programs/${encodeURIComponent(program)}/plan-delivery?environment=production&repo=${encodeURIComponent(repo)}`, { fresh: true, timeoutMs: 32_000 });
+export const actOnProductionLearning = (program: string, repo: string, act: { act: "authorize"; miss: string; repair: string; allowed_by?: string } | { act: "save"; evidence_sha256: string; review_by: string } | { act: "erase"; example_sha256: string }): Promise<unknown> =>
+  postJson(`/v1/programs/${encodeURIComponent(program)}/regression-example?repo=${encodeURIComponent(repo)}`, { environment: "production", ...act });
 export const startGoalAssignment = (assignment: string, choice: { action: "accept" } | { action: "resume"; approved_revision: string }): Promise<StartAck> =>
   postJson(`/v1/programs/assignments/${encodeURIComponent(assignment)}/start`, choice);
 export const settleGoalAssignment = (assignment: string, request: GoalSettlementRequest): Promise<GoalSettlementReceipt> =>

@@ -35,7 +35,7 @@ export const STATES: Record<CheckState, { word: string; show: Show; means: strin
   BLOCKED: { word: "Blocked", show: "needs", means: "Loki could not run the checks. This says nothing about the code." },
   STALE: { word: "Stale result", show: "needs", means: "The previous result no longer confirms the current revisions." },
   NOT_PROVEN: { word: "Not proven", show: "unproven", means: "Tests ran, but they do not show that the change works. It may still be right." },
-  OLDER: { word: "Older result", show: "all", means: "An earlier version of Loki wrote this result. The sentence beside it says what it found." },
+  OLDER: { word: "Older result", show: "all", means: "This result carries no kind the Hub reads. An earlier version of Loki, or another check with the same name, wrote it." },
   NO_PROOF: { word: "Nothing to run", show: "unproven", means: "Loki found no test it could use to check this change." },
   NONE: { word: "No check yet", show: "none", means: "There is no Loki verify result for the latest commit." },
   TESTED: { word: "Tested", show: "tested", means: "The pull request's own tests fail without the change and pass with it. The same person wrote both, so this is not an independent check." },
@@ -49,15 +49,21 @@ const SHOWS: [Show, string][] = [["needs", "Needs a look"], ["verified", "Verifi
 const RARE: readonly CheckState[] = ["OLDER", "OTHER_BRANCH", "STALE"];
 /** How the titles of checks without a kind begin (Loki 11.247 to 11.249). Their conclusion alone misleads: 11.247 and 11.248 wrote "failure" for every Not proven. */
 const BY_TITLE: [RegExp, CheckState][] = [[/^Not proven: a test fails/, "FAILED"], [/^Not proven:/, "NOT_PROVEN"], [/^Blocked:/, "BLOCKED"], [/^No proof:/, "NO_PROOF"], [/^Tested:/, "TESTED"],
-  [/^Verified, but not against the default branch/, "OTHER_BRANCH"], [/^(No result for this commit|Checked on the pull request before it entered the queue)/, "NONE"]];
+  [/^(No result for this commit|Checked on the pull request before it entered the queue)/, "NONE"]];
 
-/** The state of a pull request's check: from the kind the check carries; from its title, then its conclusion, when an earlier Loki wrote it without one. */
+/** The only titles that read Verified without a kind: the ones earlier releases wrote, whole. */
+const LINKED = "the linked issue's check fails on the base commit and passes here";
+const VERIFIED_TITLES: Record<string, CheckState> = { [`Verified: ${LINKED}`]: "VERIFIED", [`Verified, but not against the default branch: ${LINKED}`]: "OTHER_BRANCH" };
+
+/** The state of a pull request's check: from the kind the check carries; else from its title. A conclusion alone never reads as Verified. */
 export function stateOf(c: VerifyCheck | null): CheckState {
   if (!c || (!c.kind && !c.conclusion)) return "NONE"; // no conclusion: the check is still running
   if (c.kind === "VERIFIED" && c.conclusion !== "success") return "OTHER_BRANCH"; // checkRunFor gives success only against the default branch
   if (c.kind) return c.kind in STATES ? (c.kind as CheckState) : "NONE"; // QUEUE and OTHER_COMMIT: no result for this commit, and the title says so
-  const said = BY_TITLE.find(([re]) => re.test(c.title.trim()))?.[1];
-  return said ?? (c.conclusion === "success" ? "VERIFIED" : c.conclusion === "failure" || c.conclusion === "neutral" ? "OLDER" : "BLOCKED"); // cancelled, timed out: it did not finish
+  const title = c.title.trim(), exact = Object.hasOwn(VERIFIED_TITLES, title) ? VERIFIED_TITLES[title] : undefined;
+  if (exact) return exact === "VERIFIED" && c.conclusion !== "success" ? "OLDER" : exact;
+  const said = BY_TITLE.find(([re]) => re.test(title))?.[1];
+  return said ?? (c.conclusion === "success" || c.conclusion === "failure" || c.conclusion === "neutral" ? "OLDER" : "BLOCKED"); // cancelled, timed out: it did not finish
 }
 /** A result that does not say whether a test fails, so no all clear may be given over it. */
 const unsorted = (r: CheckRow): boolean => r.state === "OLDER" || (!r.pr.check?.kind && /^Not proven: the checks ran and did not hold/.test(r.pr.check?.title.trim() ?? ""));
@@ -90,7 +96,7 @@ export function checkRows(reads: Reads, repos: readonly string[]): CheckRow[] {
 // ---- the check's own text (checkRunFor in loki-ts/src/commands/verify_pr.ts), split at its headings ----
 export interface Part { name: string; from: string | null; lines: string[] }
 export interface CheckText { lead: string[]; commits: string | null; /** The test runner's first error line, the check's own words about it, and its sentence about a package that was missing. */ firstError: string | null; errorSays: string[]; parts: Part[]; next: string[] }
-const HEADING = /^\*\*([^*]+)\*\*(?: \((.+)\))?$/, NEXT = "How to make it provable", FIRST_ERROR = /^(?:- )?The first error the test runner printed/;
+const HEADING = /^\*\*([^*]+)\*\*(?: \((?:from )?(.+)\))?$/, NEXT = "How to make it provable", FIRST_ERROR = /^(?:- )?The first error the test runner printed/;
 const trimmed = (ls: string[]): string[] => { const a = [...ls]; while (a.length && !a[0]!.trim()) a.shift(); while (a.length && !a[a.length - 1]!.trim()) a.pop(); return a; };
 /** Splits the check's summary. Everything after "How to make it provable" is that part, because it can hold a test file with any text in it. */
 export function splitCheck(summary: string): CheckText {
@@ -124,9 +130,9 @@ export function splitCheck(summary: string): CheckText {
   return { lead: trimmed(top.filter((l) => l !== commits)), commits, firstError, errorSays, parts: rest.filter((p) => p.name !== NEXT), next: rest.find((p) => p.name === NEXT)?.lines ?? [] };
 }
 
-/** A reason without the command it ends with, which Details lists under What ran (there with ' for a backtick, and cut at a length of its own). */
+/** A reason without the command it ends with, which Details lists under What ran or Checks considered (there with ' for a backtick, and cut at a length of its own). */
 export function withoutCommand(reason: string, t: CheckText): string {
-  const ran = (t.parts.find((p) => p.name === "What ran")?.lines ?? []).map((l) => l.replace(/^- `?|`$/g, "").slice(0, 40)).filter((l) => l !== ""), plain = reason.replace(/`/g, "'");
+  const ran = (t.parts.find((p) => p.name === "What ran" || p.name === "Checks considered")?.lines ?? []).map((l) => l.replace(/^- `?|`$/g, "").slice(0, 40)).filter((l) => l !== ""), plain = reason.replace(/`/g, "'");
   const at = Math.min(...ran.map((c) => plain.indexOf(`: ${c}`)).filter((i) => i > 0));
   return Number.isFinite(at) ? `${reason.slice(0, at)}.` : reason;
 }

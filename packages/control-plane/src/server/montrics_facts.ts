@@ -28,6 +28,11 @@ import { goalOfChange, type GoalView } from "./routes/programs.ts";
 import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prSnapshot, prRunOf, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
+/** A stored event payload as an object, or null when the cell is damaged: that event says nothing, and the page stays up. */
+const cellObject = (text: string): Record<string, unknown> | null => {
+  try { const v = JSON.parse(text) as unknown; return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null; } catch { return null; }
+};
+
 export const FACTS_TTL_MS = 30_000;
 type Run = typeof runs.$inferSelect;
 const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
@@ -49,7 +54,8 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[], rec
   const out = new Map<string, Said>();
   const want = new Set(urls);
   const cards = view ? (view.orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...view.orgs])).all() : []) : db.select().from(scorecards).all();
-  for (const c of cards) {
+  // Two organisations that held one repository each keep a card naming the same pull requests: one entry per pull request, the newest card's.
+  for (const c of cards.sort((a, b) => cmp(a.sentAt, b.sentAt))) {
     let parts: CardParts;
     try { parts = JSON.parse(c.body) as CardParts; } catch { continue; }
     for (const r of Array.isArray(parts?.rows) ? parts.rows : []) {
@@ -193,8 +199,8 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     else if ((later || waiting) && !latest.endedAt) tries[tries.length - 1]!.state = "waiting";
     const repo = repoOf(latest), org = latest.orgId, goal = goalBy.get(goalOfChange(latest.changeId) ?? "");
     if (goal && waiting?.on !== "paused") waiting = null; // the goal's row asks for all of its parts; a part the watch paused is asked for by itself, as in Needs you
-    const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).map((x) => JSON.parse(x.data) as Record<string, unknown>));
-    const routing = routingOfRun((routed.all(shown.sourceId, shown.runId) as { type: string; data: string }[]).map((x) => ({ type: x.type, data: JSON.parse(x.data) as Record<string, unknown> })));
+    const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [data] : []; }));
+    const routing = routingOfRun((routed.all(shown.sourceId, shown.runId) as { type: string; data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [{ type: x.type, data }] : []; }));
     pieces.push({
       id, kind, ...routing, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
       goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),

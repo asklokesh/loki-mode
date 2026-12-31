@@ -22,6 +22,7 @@ import { activeCount, addTurn, createThread, getMessage } from "../../ask/store.
 import { fromChat } from "../../ask/prompt.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
+import { rowTie } from "../../db/pg.ts";
 import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
 import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { badAnswer, defaultAnswerDir } from "../answer.ts";
@@ -273,7 +274,7 @@ export function mount(ctx: RouteCtx): void {
   /** The newest line of this chat user in the thread, written no later than this one, that is not itself a yes. A yes acts on it or on nothing: a yes that arrives late says
    *  nothing about a line written after it. */
   const newestOf = (a: ChatAdapter, m: ChatMention): Line | null =>
-    sql().query("select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and lower(rtrim(text, '.!')) != 'yes' and at <= ? order by at desc, rowid desc limit 1")
+    sql().query(`select * from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and chat_user = ? and lower(rtrim(text, '.!')) != 'yes' and at <= ? order by at desc, ${rowTie(sql())} desc limit 1`)
       .get(org(), a.name, m.channel, m.thread, m.chatUser, m.at) as Line | null;
   /** The piece of work behind a pull request number of this repository, of the owner organisation; null when the Hub knows none. */
   const changeOf = (repo: string, number: string): string | null => {

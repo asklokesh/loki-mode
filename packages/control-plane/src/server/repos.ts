@@ -119,7 +119,7 @@ export function knownToKnowledge(db: Db, k: Knowledge, o: { only?: readonly stri
       if (want && !want.has(real)) continue;
       if (!realDir(real) || headOf(real) === null) continue; // a folder that is gone, or no checkout with a commit, is not a repository to read
       out.known++;
-      if (have.has(real)) continue;
+      if (have.has(real) || k.disconnected(real)) continue; // a person's disconnect holds until a person adds it again
       try {
         const s = k.connect(real);
         out.connected++;
@@ -147,7 +147,22 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   const dest = join(appsDir(env), name);
   // a folder of that name is this repository only when its own origin says so: another owner's repository may have the same name
   const here = (dir: string): boolean => { try { return repoId(dir).key.toLowerCase().endsWith(`/${r.toLowerCase()}`); } catch { return false; } };
-  if ([dest, ...repoPathsByName(db, name)].some((d) => existsSync(d) && here(d))) return { ok: false, status: 409, error: "This repository is already on this machine." };
+  // Add is a person's act: it ends an earlier disconnect of this folder, then the folder is read for search. A layer that cannot read it never fails the add.
+  const read = async (real: string, onlyDisconnected: boolean): Promise<boolean | null> => {
+    const layer = layerOf(db, env);
+    if (!layer) return null;
+    try {
+      if (onlyDisconnected && !layer.k.disconnected(real)) return null;
+      layer.k.allowAgain(real);
+      return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
+    } catch { return false; } finally { layer.close(); }
+  };
+  const there = [dest, ...repoPathsByName(db, name)].find((d) => existsSync(d) && here(d));
+  if (there) {
+    const real = realDir(there), again = real ? await read(real, true) : null;
+    if (real && again !== null) { rememberRepo(db, real); return { ok: true, repo: r, folder: real, searchable: again }; }
+    return { ok: false, status: 409, error: "This repository is already on this machine." };
+  }
   if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder. Rename or remove it, then press Add again.` };
   try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
   const out = await gh(["repo", "clone", r, dest]);
@@ -155,13 +170,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   const real = realDir(dest);
   if (!real) return { ok: false, status: 409, error: "gh finished, but the folder is not there. Press Add again." };
   rememberRepo(db, real);
-  // the same folder is read for search, so the next wide change finds it; a layer that cannot read it never fails the add
-  let searchable = false;
-  const layer = layerOf(db, env);
-  if (layer) {
-    try { const got = await knownToKnowledge(db, layer.k, { only: [real] }); searchable = got.unread.length === 0; } catch { searchable = false; } finally { layer.close(); }
-  }
-  return { ok: true, repo: r, folder: real, searchable };
+  // the same folder is read for search, so the next wide change finds it
+  return { ok: true, repo: r, folder: real, searchable: (await read(real, false)) === true };
 }
 /** The address a person opens for an origin, with any sign-in in the address removed. */
 export const webUrl = (origin: string): string => origin.replace(/^git@([^:/]+):/, "https://$1/").replace(/^ssh:\/\/git@/, "https://").replace(/\/\/[^/@]*@/, "//").replace(/\.git$/, "");
@@ -756,7 +766,7 @@ function changedRevisions(text: unknown, head: string, base: string | null): boo
   } catch { return false; }
 }
 
-/** The rows of one repository from gh's GraphQL answer; the newest "Loki verify" run of each head commit (a rerun adds one). Null when the answer is not the expected shape. */
+/** The rows of one repository from gh's GraphQL answer; one "Loki verify" run of each head commit: the newest with our kind, else the newest. Null when the answer is not the expected shape. */
 export function parseChecks(stdout: string, proofSource = false): { prs: VerifyPr[]; truncated: boolean } | null {
   let j: any;
   try { j = JSON.parse(stdout); } catch { return null; }
@@ -767,8 +777,10 @@ export function parseChecks(stdout: string, proofSource = false): { prs: VerifyP
     if (!n || !Number.isSafeInteger(n.number) || typeof n.title !== "string" || typeof n.url !== "string") continue;
     const runs: any[] = [];
     for (const s of n.commits?.nodes?.[0]?.commit?.checkSuites?.nodes ?? []) for (const r of s?.checkRuns?.nodes ?? []) if (r && r.name === "Loki verify") runs.push(r);
-    // newest first: a run still going (no completedAt) is the newest of all
-    runs.sort((a, b) => (str(b.completedAt) ?? "9").localeCompare(str(a.completedAt) ?? "9"));
+    // Any workflow job can be named "Loki verify", so a run that carries our kind wins over one that does not.
+    // Then newest first: a run still going (no completedAt) is the newest of all.
+    const ours = (x: any): number => (kindOfExternalId(x.externalId) ? 1 : 0);
+    runs.sort((a, b) => ours(b) - ours(a) || (str(b.completedAt) ?? "9").localeCompare(str(a.completedAt) ?? "9"));
     const r = runs[0], head = str(n.headRefOid) ?? "", base = str(n.baseRef?.target?.oid);
     const stale = r && (changedRevisions(r.text, head, base) || ("baseRef" in n && !base && !!r.conclusion));
     prs.push({

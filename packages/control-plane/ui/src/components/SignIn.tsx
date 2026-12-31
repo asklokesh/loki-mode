@@ -74,9 +74,9 @@ const SSO_WHY: Record<string, string> = {
 };
 
 /** The sign-in page. why: the state the Hub sent the person here for (#signin?why=), detail its plain words, to the page to open after. door: GET /auth/door (null while it is read). */
-export function SignIn({ door, why = null, detail = null, to = null }: { door: Door | null; why?: string | null; detail?: string | null; to?: string | null }) {
+export function SignIn({ door, why = null, detail = null, to = null, refusal = null }: { door: Door | null; why?: string | null; detail?: string | null; to?: string | null; refusal?: string | null }) {
   if (why === "wrong_address") return <Page title="This Hub does not answer at this address"><p className="lk-f2">Use the address the person who runs it gave you.</p></Page>;
-  if (why === "invite_used") return <Page title="This invite cannot be used"><p className="lk-f2">It was already used, taken back, or ended. Ask {detail || "the person who sent it"} for a new one.</p></Page>;
+  if (why === "invite_used") return <Page title="This invite cannot be used"><p className="lk-f2">{refusal ? sentence(refusal) : "It was already used, taken back, or ended."} Ask {detail || "the person who sent it"} for a new one.</p></Page>;
   if (why && SSO_WHY[why]) {
     const again = `#signin${to ? `?to=${encodeURIComponent(to)}` : ""}`;
     return (
@@ -250,7 +250,7 @@ export function Join({ token }: { token: string }) {
   useEffect(() => { let live = true; getInviteInfo(token).then((i) => { if (live) setInfo(i); }); return () => { live = false; }; }, [token]);
   if (info === undefined) return <Page><Loading what="Reading the invite" rows={2} /></Page>;
   if (info === "restarting") return <Restarting />;
-  if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} />;
+  if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} refusal={info?.state === "ended" ? info.error ?? null : null} />;
   const join = async (e: { preventDefault: () => void }): Promise<void> => {
     e.preventDefault();
     if (!name.trim() || !email.trim()) { setSaid("Say your name and your email address."); return; }

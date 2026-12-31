@@ -8,11 +8,14 @@
 import type { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { covers, type View } from "../../db/company.ts";
 import { hasTable } from "../../db/migrate.ts";
 import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
@@ -33,6 +36,7 @@ const STEPS = new Set(["clone", "install", "build", "test"]);
 const RESTARTED = "The Hub restarted while this was being read; it was not finished.";
 const ENDED = "The scan ended before this was finished.";
 const STOPPED = "It was stopped before it was finished.";
+const NOT_REACHED = "Listed for this owner, but no scan has reached it yet.";
 const GENERATION = /^ready_[a-f0-9]{24}$/;
 const SCOPED_ROOT = "repo-only";
 const overlaps = (a: string, b: string): boolean => !a || !b || a === b;
@@ -154,6 +158,15 @@ const alive = (pid: number): boolean => { try { process.kill(pid, 0); return tru
 /** A recorded pid may have been handed to another program since: only a process that is still an onboard scan is signalled. */
 const isScan = (pid: number): boolean => /\bonboard\b/.test(spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" }).stdout ?? "");
 
+/** Why a scan that never told the Hub stopped, from what it printed: its own last sentence, else the last line. */
+function lastSaid(log: string): string | null {
+  let text = "";
+  try { text = readFileSync(log, "utf8"); } catch { return null; }
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const said = lines.findLast((l) => l.startsWith("loki onboard org: "))?.slice("loki onboard org: ".length) ?? lines.at(-1);
+  return said ? `The scan stopped before it could report: ${redactSecrets(said).slice(0, 300)}` : null;
+}
+
 const clip = (v: unknown, n: number): string | null => (typeof v === "string" && v !== "" ? v.slice(0, n) : null);
 const sameScope = (a: RepoScanScope, b: RepoScanScope | null): boolean =>
   !!b && a.repo === b.repo && a.org === b.org && a.project === b.project && a.host === b.host;
@@ -204,12 +217,13 @@ export function mount(ctx: RouteCtx): void {
     sqlite().query("insert into org_scans (id, org_id, owner, repo, state, step, pid, started_at, ended_at, note) values (?,?,?,?,?,?,?,?,?,?)")
       .run(generation ? repo ? `${generation}:${randomBytes(8).toString("hex")}` : generation : `scan_${randomBytes(8).toString("hex")}`, org, owner, repo, "running", step, pid, started, null, null);
   };
-  const closeRunning = (owner: string, note: string, its: (s: Scan) => boolean = () => true, finished = false): void => {
+  /** why: a reason reported from the scanning machine. It is kept on the scan's own row only; repository rows take the fixed note. */
+  const closeRunning = (owner: string, note: string, its: (s: Scan) => boolean = () => true, finished = false, why?: string): void => {
     const running = scansOf(owner).filter((s) => s.state === "running" && its(s));
     const incomplete = running.some((s) => s.repo !== "");
     for (const s of running) {
       const done = s.repo === "" && finished && !incomplete;
-      end(s.id, done ? "done" : "closed", done ? null : note);
+      end(s.id, done ? "done" : "closed", done ? null : s.repo === "" ? why ?? note : note);
     }
   };
   const roots = (owner: string): Scan[] => scansOf(owner).filter((s) => !s.repo && GENERATION.test(s.id));
@@ -266,14 +280,20 @@ export function mount(ctx: RouteCtx): void {
       return pin ? { ...row, scan_scope: pin } : row;
     });
     const counts = { ready: rows.filter((r) => r.state === "ready").length, not_yet: rows.filter((r) => r.state === "not_yet").length, not_read: rows.filter((r) => r.state === "not_read").length };
+    // Each repository's latest recorded attempt. Forgetting a row keeps its scan, so it is still counted here; a retry replaces the one before.
+    const tried = mineNow.filter((s) => s.repo !== ""), inState = (state: Scan["state"]) => tried.filter((s) => s.state === state).length;
+    const attempts = { total: tried.length, running: inState("running"), finished: inState("done"), stopped: inState("stopped"), closed_without_result: inState("closed") };
     const busy = mineNow.some((s) => s.state === "running");
     const latest = mineNow.find((s) => s.repo === "" && (only || s.step !== SCOPED_ROOT));
     const summary = rows.length === 0 ? "No repository has been scanned yet." : `${counts.ready} ready, ${counts.not_yet} not yet, ${counts.not_read} not read, of ${rows.length}.`;
+    // A scan of no organisation is the machine owner's: its note can name their repositories or local paths, so nobody else is shown it.
+    const a = currentActor(), told = !a || a.kind === "owner" || (!!latest?.org_id && !!view?.orgs.includes(latest.org_id));
+    const note = !latest?.note ? null : told ? latest.note : ENDED;
     const say = soloRepo ? "This solo Hub can show retained results. Older records do not confirm the original code host or the current checkout."
       : busy ? only ? `Scanning ${only.repo}.` : `Scanning repositories for ${owner}.`
-      : latest?.note ? `${latest.note} ${summary}` : summary;
+      : note ? `${note}${/[.!?]$/.test(note) ? "" : "."} ${summary}` : summary;
     const scanHost = offerScopes ? ghHost() : broadHost;
-    return { owner, rows, counts, scanning: busy, say, ...(only && offerScopes ? { scan_scope: only } : {}),
+    return { owner, rows, counts, attempts, scanning: busy, say, ...(only && offerScopes ? { scan_scope: only } : {}),
       ...(only ? { read_host: only.host } : {}), ...(soloRepo ? { retained_only: true } : {}),
       ...(scanHost ? { scan_host: scanHost } : {}),
       can: { scan: !soloRepo && mayScan() && !busy, forget: !soloRepo && mayAdmin(), ...(offerScopes && scanHost ? { scan_repo: true } : {}) } };
@@ -334,6 +354,14 @@ export function mount(ctx: RouteCtx): void {
       }
       const allowed = (tenant: string, name: string): boolean => mine(tenant, name) &&
         (!root?.org_id || root.org_id === tenant) && (!only || name === only.repo);
+      // A scan that lists no repository, or cannot list at all, says why; the reason is kept as the scan's note.
+      const failed = b.done === true && !step && held.length === 0 ? clip(b.error, 300) : null;
+      if (failed && only && root) {
+        if (!root.pid) return bad(c, "A scoped completion requires the original process.", "scan_changed", 409);
+        closeRunning(owner, ENDED, (sc) => belongs(sc, root.id), false, failed);
+        audit(db, { kind: "org.scan", target: owner, result: "failed", detail: JSON.stringify({ goal: null, work: null, run: root.id, session: null, trace_id: traceOfAct(b.trace_id, root.id) }), org: only.org });
+        return { generation };
+      }
       if (held.some((h) => !allowed(h.org, h.repo))) return bad(c, "A result is outside this scan's organisation.", "repo_not_in_org", 403);
       if (only && ((b.done === true && held.length !== 1) || (step && (held.length !== 0 || b.done === true ||
           pid === null || (repo === "" && b.begin !== true)))))
@@ -348,6 +376,17 @@ export function mount(ctx: RouteCtx): void {
         return { generation };
       }
       if (only && b.done !== true) return { generation };
+      if (Array.isArray(b.listed) && b.done !== true) {
+        // A name with no result yet is kept as not read, so a stopped scan's total is still the owner's. An earlier result is never replaced.
+        for (const name of b.listed as unknown[]) {
+          if (typeof name !== "string" || !REPO.test(name) || !name.toLowerCase().startsWith(`${owner.toLowerCase()}/`)) continue;
+          const tenant = tenantOf(db, name) ?? "";
+          if (!allowed(tenant, name) || s.query("select 1 x from org_ready where org_id = ? and lower(repo) = ?").get(tenant, name.toLowerCase())) continue;
+          s.query("insert into org_ready (org_id, owner, repo, state, first_error, scan_id, at) values (?, ?, ?, 'not_read', ?, ?, ?)")
+            .run(tenant, owner, name, NOT_REACHED, generation ?? `scan_${randomBytes(8).toString("hex")}`, new Date().toISOString());
+        }
+        return { generation };
+      }
       const selected = only && held[0]?.r;
       if (only && (!root?.pid || !selected || ((selected.state === "ready" || selected.commit != null) &&
           (typeof selected.commit !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(selected.commit)))))
@@ -373,9 +412,9 @@ export function mount(ctx: RouteCtx): void {
       }
       if (only && selected) recordAction(s, { kind: "org.scan_result", target: id, result: "recorded", org: only.org,
         detail: JSON.stringify({ ...only, commit: clip(selected.commit, 80), state: selected.state, ...inspection }) });
-      if (b.done === true) closeRunning(owner, ENDED, owns, b.partial !== true || held.length > 0);
+      if (b.done === true) closeRunning(owner, ENDED, owns, !failed && (b.partial !== true || held.length > 0), failed ?? undefined);
       const trace_id = traceOfAct(b.trace_id, id);
-      if (b.done === true || b.partial !== true) audit(db, { kind: "org.scan", target: owner, result: "ok", detail: JSON.stringify({ goal: null, work: null, run: id, session: null, trace_id }), org: held[0]?.org || root?.org_id || org || undefined });
+      if (b.done === true || b.partial !== true) audit(db, { kind: "org.scan", target: owner, result: failed ? "failed" : "ok", detail: JSON.stringify({ goal: null, work: null, run: id, session: null, trace_id }), org: held[0]?.org || root?.org_id || org || undefined });
       return { generation };
     }).immediate();
     if (outcome instanceof Response) return outcome;
@@ -418,10 +457,19 @@ export function mount(ctx: RouteCtx): void {
     if (!generation) return only ? bad(c, "A scan of this owner is already running.", "scan_busy", 409) : c.json(answer(v.view, owner));
     const trace_id = traceOfAct(undefined, `scan:${owner.toLowerCase()}:${Date.now()}`);
     audit(db, { kind: "org.scan", target: owner, result: "asked", detail: JSON.stringify({ goal: `${actorLabel()} asked for a scan`, work: null, run: null, session: null, trace_id }), org: org || undefined });
-    const close = () => s.transaction(() => closeRunning(owner, ENDED, (r) => belongs(r, generation))).immediate();
+    // What the command prints is kept until it ends: a scan that dies before it reports has no other place to say why.
+    let log: string | undefined;
+    if (ctx.requestsDir) {
+      try { mkdirSync(ctx.requestsDir, { recursive: true, mode: 0o700 }); log = join(ctx.requestsDir, `${generation}.log`); } catch { log = undefined; }
+    }
+    const close = (code?: number | null): void => {
+      const why = log && code ? lastSaid(log) : null;
+      if (log) rmSync(log, { force: true });
+      s.transaction(() => closeRunning(owner, why ?? ENDED, (r) => belongs(r, generation))).immediate();
+    };
     const args = only ? [`${only.host}/${owner}`, "--only", only.repo] : [owner];
     const done = await (ctx.spawnImpl ?? spawnStart)([ctx.startBin ?? "loki", "onboard", "org", ...args], ctx.repoDir, close,
-      { LOKI_CONTROL_URL: new URL(c.req.url).origin, LOKI_CONTROL_SCAN_GENERATION: generation });
+      { LOKI_CONTROL_URL: new URL(c.req.url).origin, LOKI_CONTROL_SCAN_GENERATION: generation }, log ? { logFile: log } : {});
     if ("error" in done) {
       close();
       return bad(c, done.error, "spawn_failed", 503);

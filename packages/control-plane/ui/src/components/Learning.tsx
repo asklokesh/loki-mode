@@ -3,7 +3,7 @@
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
-import { authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
+import { actOnProductionLearning, getProductionLearning, type LearningExample, type ProductionLearningRead, type ProductionRepair, authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, useRoute, withQuery } from "../lib/router";
@@ -1002,4 +1002,49 @@ export function Learning({ repo }: { repo: string }) {
   // useAct shows the server's sentence, calls pulse() and, on success, reads again
   const { busy, said, act } = useAct(retry);
   return <LearningView delivery={<p className="lk-f2 lk-sm">Loki can request automatic merge. Production still requires approval. <a className="lk-link" href={href.repo(repo, "live")}>Open Live</a></p>} data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(async () => learningMessage(await CALL[a](repo, id))); }} onApprove={(id, shown, given) => { if (!busy) void act(async () => (await approveReviewNote(repo, id, shown, given)).say); }} onTakeBackYes={(id) => { if (!busy) void act(async () => (await takeBackReviewNote(repo, id)).say); }} onDrop={(id, shown) => { if (!busy) void act(async () => (await dropReviewNote(repo, id, shown)).say); }} onCase={(id, shown) => { if (!busy) void act(async () => (await confirmReviewCase(repo, id, shown)).say); }} onBringBack={(id) => { if (!busy) void act(async () => (await bringBackReviewNote(repo, id)).say); }} />;
+}
+
+/** Saved examples are history, each row says so. onErase only for a production entry the owner may remove. */
+export function SavedExamples({ rows, onErase }: { rows: LearningExample[]; onErase?: (e: LearningExample) => void }) {
+  return <ul className="lk-left">{rows.map((e) => <li key={e.example_sha256}>
+    <div className="lk-long">Historical {e.scope} example{e.metric ? ` for ${e.metric}` : ""}, saved <Time at={e.recorded_at} />. It is not proof about what runs now.{e.review_due ? " Its review is due." : e.review_by ? ` Review by ${day(e.review_by)}.` : ""} Repair allowed by {e.allowed_by ?? "not recorded"}.{e.proposal_id ? <> <a className="lk-link lk-tap" href={withQuery(href.home(), { flow: "needs", proposal: e.proposal_id })}>See the proposed regression check</a></> : null}</div>
+    {onErase && e.scope === "production" ? <Button small aria-label={`Erase example ${e.example_sha256.slice(0, 12)}`} onClick={() => onErase(e)}>Erase</Button> : <span />}
+  </li>)}</ul>;
+}
+
+function RepairFacts({ r }: { r: ProductionRepair }) {
+  return <FactList items={[["Service", r.target], ["Deployment", <code key="m" className="lk-long">{r.move}</code>], ["Missed", <Time key="t" at={r.missed_at} />], ["Repair", r.repair.reference], ["Reported", <span key="r">by {r.repair.by} (self-reported), <Time at={r.repair.reported_at} /></span>], ["Repair record", <code key="c" className="lk-long">{r.repair.record}</code>], ["Allowed by", (r as { allowed_by?: string }).allowed_by ?? r.repair.allowed_by ?? "not recorded"]]} />;
+}
+
+/** The owner authorizes the exact repair shown, saves what a later signed window confirmed, or erases an entry. */
+export function ProductionLearning({ program, repo }: { program: string; repo: string }) {
+  const [read, setRead] = useState<ProductionLearningRead | null>(null), [err, setErr] = useState<string | null>(null), [n, setN] = useState(0);
+  const [ask, setAsk] = useState<{ authorize: ProductionRepair } | { erase: LearningExample } | null>(null), [review, setReview] = useState(""), [allower, setAllower] = useState("");
+  const { busy, said, act } = useAct(() => setN((x) => x + 1));
+  useEffect(() => {
+    let live = true;
+    getProductionLearning(program, repo).then((r) => { if (live) { setRead(r); setErr(null); } }, (e: Error) => { if (live) setErr(e.message); });
+    return () => { live = false; };
+  }, [program, repo, n]);
+  // a refusal or a lost reply closes the question too, and the record is read again before anything else is offered
+  const go = (body: Parameters<typeof actOnProductionLearning>[2], say: string): void => void act(async () => { await actOnProductionLearning(program, repo, body); return say; }).then((ok) => { setAsk(null); if (!ok) setN((x) => x + 1); });
+  const held = !!err; // figures from an earlier read are shown, never acted on
+  return <section className="lk-sect" aria-label="Production learning">
+    <h2>Production learning</h2>
+    {err ? <ErrorNote title="Production learning could not be read" what={err} action={<Button onClick={() => setN((x) => x + 1)}>Try again</Button>} /> : null}
+    {!read ? (err ? null : <Loading what="Reading production learning" rows={2} />) : <>
+      {read.held ? <p>{read.held}</p> : null}
+      {read.authorize ? <><RepairFacts r={read.authorize} /><p>Only a window that starts after you authorize counts.</p>
+        <TextField label="Person who allowed the repair (optional)" help="Letters, numbers, spaces and . _ @ + -, up to 80." value={allower} onChange={(e) => setAllower(e.target.value)} />
+        <Button kind="main" disabled={busy || held || !(!allower.trim() || /^[A-Za-z0-9][A-Za-z0-9 ._@+-]{0,79}$/.test(allower.trim()))} onClick={() => setAsk({ authorize: read.authorize! })}>Authorize this repair</Button></> : null}
+      {read.save ? <><RepairFacts r={read.save} />
+        <p>A signed window from <Time at={read.save.restored.started_at} /> to <Time at={read.save.restored.ended_at} /> met the target after the repair was authorized.</p>
+        <TextField label="Review this example by" type="date" value={review} onChange={(e) => setReview(e.target.value)} />
+        <Button kind="main" disabled={busy || held || !(Date.parse(review) > Date.now())} onClick={() => go({ act: "save", evidence_sha256: read.save!.restored.sha256, review_by: new Date(review).toISOString() }, "Saved as a historical example.")}>Save example</Button></> : null}
+      {read.saved_examples === null ? <p className="lk-f2">Saved examples could not be read.</p> : <SavedExamples rows={read.saved_examples} onErase={held ? undefined : (e) => setAsk({ erase: e })} />}
+    </>}
+    {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
+    {ask && "authorize" in ask ? <ConfirmDialog title="Authorize this repair?" say={`You allow the repair ${ask.authorize.repair.reference} on ${ask.authorize.target}, record ${ask.authorize.repair.record}. Only a window that starts after this counts.`} verb="Authorize repair" busy={busy} onClose={() => setAsk(null)} onConfirm={() => go({ act: "authorize", miss: ask.authorize.miss, repair: ask.authorize.repair.record, ...(allower.trim() ? { allowed_by: allower.trim() } : {}) }, "Authorized. Observe a new full window.")} /> : null}
+    {ask && "erase" in ask ? <ConfirmDialog title="Erase this example?" say="The saved entry is removed. The signed journal keeps the original miss." verb="Erase example" busy={busy} onClose={() => setAsk(null)} onConfirm={() => go({ act: "erase", example_sha256: ask.erase.example_sha256 }, "Erased.")} /> : null}
+  </section>;
 }

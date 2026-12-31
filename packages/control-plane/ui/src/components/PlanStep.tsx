@@ -9,6 +9,7 @@ import { ActionHold, Button, CopyButton, Field, Select, TextField } from "./Cont
 import { Say } from "./Shell";
 import { ErrorNote, FactList, LineBar, Loading, Note } from "./Status";
 import { usePhone } from "./Table";
+import { actionFailure } from "../lib/data";
 
 /** The time left before Loki builds by itself, in words; "now" once it is up. null: no time was set. */
 export function leftOf(until: string | null | undefined, now: number): string | null {
@@ -587,7 +588,7 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
           (!r.outcome_id || !HASH.test(r.outcome_id) || (words.outcome_id && r.outcome_id !== words.outcome_id)))
         throw new Error("The Hub did not confirm the agreement. Review the current plan before sending again.");
       setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); onSent?.(); told.current?.();
-    }).catch((e: unknown) => { if (same()) setSaid({ t: (e as Error).message, bad: true }); })
+    }).catch((e: unknown) => { if (same()) setSaid({ t: actionFailure(e), bad: true }); })
       .finally(() => {
         sending.current = false;
         if (alive.current) { setSnapshot(null); setLoading(true); setBusy(false); }

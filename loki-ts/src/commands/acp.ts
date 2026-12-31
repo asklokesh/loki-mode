@@ -23,7 +23,7 @@ export function editorLabel(exit: number | null, outcome: string): { label: Edit
   const done = exit === 6 || exit === 20; // 20: the same outcomes with LOKI_DURABLE_STATE=1
   if (done && outcome === "TESTED") return { label: "TESTED", why: "Every line you asked for has a check that passed. A few items wait for you, listed above." };
   if (exit === 6 || (exit === 20 && outcome !== "FAILED")) return { label: "NOT PROVEN", why: "What is left is listed above." };
-  if (exit === 3) return { label: "NOT PROVEN", why: "A spend or time limit stopped the run before it finished." };
+  if (exit === 3) return { label: "NOT PROVEN", why: "A limit or a company rule stopped the run. The reason is above." };
   if (exit === 4) return { label: "NOT PROVEN", why: "The run has a question for you, listed above." };
   return { label: "FAILED", why: exit === null ? "The run was stopped by a signal." : "The run did not finish the work." };
 }

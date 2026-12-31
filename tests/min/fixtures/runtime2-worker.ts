@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Lane "worker": the queue worker sends its lease epoch, beats before any placing, and ends an item by rule.
 // Usage: bun tests/min/fixtures/runtime2-worker.ts <repo root>     Prints "ok <name>" or "bad <name>"; exits 1 on any bad.
 // A stub Hub (ControlInject fetch) answers the lease and records every call; a stub runner stands in for `loki start`. No network, no model.

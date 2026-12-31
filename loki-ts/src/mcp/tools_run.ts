@@ -10,6 +10,9 @@ import { verifyFast as runFast } from "../verify/fast.ts";
 import { ghHost, GITHUB, linkLocal } from "../util/code_host.ts";
 import { parseRemote, isStrayRun, repoId, runHome } from "../util/repo_record.ts";
 import { isVerifyRunId, latestVerifyRun } from "../verify/command.ts";
+import { summarize } from "../commands/run_status.ts";
+import { resultOfRun } from "../util/run_outputs.ts";
+import { readEvents as readEnvelopes } from "../engine10/events.ts";
 import { onlyWallPublish } from "../util/seal_drift.ts";
 import { safeGit, safeGitRun } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
@@ -45,6 +48,44 @@ export function runEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** A run started here gets no Hub token, so it cannot ask what an admin set for this person. The server asks first, as `loki start` would, about the model
+ *  endpoint of the provider that run would use: a reached spend cap or a refused endpoint is returned with the Hub's sentence. The run's limit is the smaller
+ *  of the person's own cap and what is left of the company's. A run in a clone does not have the person's saved provider or uncommitted loki.yaml, so both
+ *  are handed to it. "nomodel" (verify-pr) spends nothing: only the refusal applies. The spend is read, never reserved: runs started together can together
+ *  pass the cap. */
+export async function companyRules(repo: string, child: "here" | "clone" | "nomodel" = "here"): Promise<{ refusal: string | null; env: NodeJS.ProcessEnv }> {
+  const env: NodeJS.ProcessEnv = {}, refuse = (refusal: string) => ({ refusal, env: {} });
+  const { resolveRunProvider } = await import("../runner/state.ts");
+  const saved = resolveRunProvider(undefined, process.env, repo);
+  if (child === "clone" && saved.refusal)
+    return refuse(saved.refusal.trim());
+  if (child === "clone" && saved.source === "saved")
+    env["LOKI_PROVIDER"] = saved.provider;
+  let left: number | null = null;
+  if (process.env["LOKI_CONTROL_TOKEN"]) { // without it the run reads this person's own sign-in itself
+    const { holdToEndpoints } = await import("../e10ext/budget_cap.ts");
+    const { inferProvider } = await import("../util/one_line_goal.ts");
+    const provider = inferProvider(process.env, saved.source !== "default")?.provider ?? saved.provider;
+    const { hub, refused } = await holdToEndpoints(repo, { ...process.env }, { provider });
+    const refusal = hub.stop ?? refused;
+    if (refusal !== null)
+      return refuse(refusal);
+    if (hub.left !== null)
+      left = Math.max(Math.floor(hub.left * 100) / 100, 0.01);
+  }
+  if (child === "nomodel" || (child === "here" && left === null))
+    return { refusal: null, env };
+  const { resolveCap } = await import("../e10ext/budget_cap.ts");
+  const own = resolveCap(null, repo, runEnv());
+  if ("error" in own) // a run here reads the same bad value and refuses itself; a clone would not see it
+    return child === "clone" ? refuse(own.error) : { refusal: null, env };
+  const caps = [own.usd, left ?? 0].filter((usd) => usd > 0);
+  if (caps.length)
+    env["LOKI_BUDGET_LIMIT"] = String(Math.min(...caps));
+  return { refusal: null, env };
+}
+const notStarted = (why: string): Rec => ({ error: `run not started: ${why}`, code: "company_rule" });
+
 export interface LokiExit {
   status: number | null;
   stdout: string;
@@ -62,9 +103,9 @@ interface Verification {
 
 /** Run bin/loki to its end without blocking the server: a seal takes minutes, and the client's other calls (and its pings) must still be answered. Only
  *  the tail is kept for logs. A PR verdict requires one complete JSON document, never a suffix. */
-export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number; verification?: Verification }): Promise<LokiExit> {
+export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number; verification?: Verification; env?: NodeJS.ProcessEnv }): Promise<LokiExit> {
   return new Promise((done) => {
-    const env = runEnv();
+    const env = { ...runEnv(), ...o.env };
     if (args[0] === "verify") {
       delete env["LOKI_VERIFY_ALLOW_UNSIGNED"];
       delete env["LOKI_VERIFY_ALLOW_HEAD_DRIFT"];
@@ -206,13 +247,16 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   }
   if (!existsSync(repo) || !statSync(repo).isDirectory())
     return { error: `repo_path is not a directory: ${repoPath}` };
+  const rules = await companyRules(repo);
+  if (rules.refusal !== null)
+    return notStarted(rules.refusal);
   const before = new Set(runIds(repo));
   mkdirSync(logDir, { recursive: true });
   const logPath = join(logDir, `v10-mcp-${Date.now()}.log`);
   const fd = openSync(logPath, "a");
   let proc: ReturnType<typeof spawn>;
   try {
-    proc = spawn(LOKI_BIN(), [ref], { cwd: repo, env: runEnv(), stdio: ["ignore", fd, fd], detached: true });
+    proc = spawn(LOKI_BIN(), [ref], { cwd: repo, env: { ...runEnv(), ...rules.env }, stdio: ["ignore", fd, fd], detached: true });
   }
   catch (e) {
     closeSync(fd);
@@ -238,6 +282,17 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
       return { run_id: null, pid: proc.pid, log_path: logPath };
     await sleep(100);
   }
+}
+
+const PROVEN_WORDS = ["VERIFIED", "TESTED", "ALREADY_SATISFIED"];
+/** What the terminal says about an ended run (util/run_outputs.ts resultOfRun): its label, what is left and whose turn it is. A proven verdict the run no
+ *  longer reads as is replaced, and the word it ended with is kept as sealed_as. null: the folder holds no run that reader knows. */
+export function asRead(runDir: string, runId: string, verdict: unknown): Rec | null {
+  const r = resultOfRun(runDir, runId);
+  if (!r)
+    return null;
+  const lowered = typeof verdict === "string" && PROVEN_WORDS.includes(verdict) && r.label !== verdict;
+  return { label: r.label, left: r.left.map((i) => i.what), who: r.who, next: r.next.say, command: r.next.command, ...(lowered ? { verdict: r.label, sealed_as: verdict } : {}) };
 }
 
 // ---- loki_v10_status ----
@@ -295,6 +350,17 @@ export function v10Status(runId: string, repoPath: string): Rec {
   const result: Rec = { run_id: id, phase: done ? "done" : [...open].sort().join("+") || "starting", done, verdict, cost_usd: sawCost && !unmeasured ? usd : null, events: events.length };
   if (verdict === "BLOCKED")
     result["blocked_question"] = question || "see the receipt";
+  const logged = readEnvelopes(eventsPath);
+  if (logged.length) {
+    const now = summarize(id, logged, at.root, Date.now());
+    Object.assign(result, { state: now.state, outcome: now.outcome, blockers: now.blockers }); // a run whose process is gone is stalled, whatever stage its log ends in
+  }
+  if (done) {
+    const read = asRead(join(at.root, id), id, verdict);
+    Object.assign(result, read);
+    if (read && PROVEN_WORDS.includes(result["outcome"]) && result["outcome"] !== read["label"])
+      result["outcome"] = read["label"]; // the same lowering as verdict: no field but sealed_as keeps the proven word
+  }
   return result;
 }
 
@@ -442,7 +508,10 @@ export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
     const c = git(work, ["clone", "--quiet", "--no-hardlinks", repo, clone]);
     if (c.status !== 0)
       return { error: `could not clone the repository: ${tail(c.stderr, 300)}` };
-    const p = await runLokiBin([intent, "--seal-existing", patch], { cwd: clone, timeoutMs: sealTimeoutMs });
+    const rules = await companyRules(repo, "clone"); // asked of the person's repository: the clone's origin is a folder
+    if (rules.refusal !== null)
+      return notStarted(rules.refusal);
+    const p = await runLokiBin([intent, "--seal-existing", patch], { cwd: clone, timeoutMs: sealTimeoutMs, env: rules.env });
     if (p.timedOut)
       return { error: `seal timed out after ${sealTimeoutMs / 1000}s` };
     if (p.error)
@@ -500,7 +569,7 @@ export function verifyFast(path: string, diffBase: string): Rec {
 
 const v10Run_: ToolDef = {
   name: "loki_v10_run",
-  description: "Start a Loki 10 run in the background (same engine as `loki <ref>`).\nUse it to start a Loki 10 run in the background for a task text or issue reference. Do not use it to follow a run that is already started (use loki_v10_status) or to check a finished receipt (use loki_v10_verify). Returns run_id (null if not yet created), pid and log_path. Never blocks.",
+  description: "Start a Loki 10 run in the background (same engine as `loki <ref>`).\nUse it to start a Loki 10 run in the background for a task text or issue reference. Do not use it to follow a run that is already started (use loki_v10_status) or to check a finished receipt (use loki_v10_verify). Returns run_id (null if not yet created), pid and log_path. Never blocks. A company spend cap is read at start, not reserved: runs started together can together pass it.",
   params: [
     { name: "ref", type: "string", required: true, description: "Task text or issue reference (owner/repo#N or issue URL)" },
     { name: "repo_path", type: "string", required: true, description: "Repository directory (must be inside the project root)" },
@@ -512,12 +581,12 @@ const v10Run_: ToolDef = {
 
 const v10Status_: ToolDef = {
   name: "loki_v10_status",
-  description: "Read the state of a Loki 10 run from its events log.\nUse it to poll a Loki 10 run for its phase, verdict and cost after starting one. Do not use it to start a run (use loki_v10_run) or to check a receipt (use loki_v10_verify). Returns phase, done, verdict (once done) and cost_usd (null if unmeasured).",
+  description: "Read the state of a Loki 10 run from its events log.\nUse it to poll a Loki 10 run for its phase, verdict and cost after starting one. Do not use it to start a run (use loki_v10_run) or to check a receipt (use loki_v10_verify). Returns phase, done, state, outcome, verdict (once done) and cost_usd (null if unmeasured). An ended run also gets label, left, who and next, as `loki status` says them; report label as the run's word.",
   params: [
     { name: "repo_path", type: "string", required: true, description: "Repository directory containing .loki/runs" },
     { name: "run_id", type: "string", default: "", description: "Run id (e10-...); defaults to the newest run" },
   ],
-  untrusted: ["run_id", "phase", "verdict", "blocked_question"],
+  untrusted: ["run_id", "phase", "verdict", "blocked_question", "outcome", "blockers", "label", "left", "next", "command"],
   readOnly: true,
   log: ["repo_path", "run_id"],
   run: (a) => v10Status(String(a["run_id"]), String(a["repo_path"])),
@@ -537,7 +606,7 @@ const v10Verify_: ToolDef = {
 
 const sealDiff_: ToolDef = {
   name: "loki_seal_diff",
-  description: "Seal changes you already made in a repo into a signed Loki receipt.\nUse it after editing a repo yourself, to get the same Wall-verified receipt a Loki run gives. The Wall is written from the intent alone, without seeing the diff. Do not use it to build something (use loki_v10_run) or to re-check an existing receipt (use loki_v10_verify). Returns run_id, verdict (what the receipt reads as today), sealed_as (the word it was sealed with), why, verdict_is_verified (verdict is VERIFIED; not a signature check), receipt_path, sealed_ref and not_proven.",
+  description: "Seal changes you already made in a repo into a signed Loki receipt.\nUse it after editing a repo yourself, to get the same Wall-verified receipt a Loki run gives. The Wall is written from the intent alone, without seeing the diff. Do not use it to build something (use loki_v10_run) or to re-check an existing receipt (use loki_v10_verify). Returns run_id, verdict (what the receipt reads as today), sealed_as (the word it was sealed with), why, verdict_is_verified (verdict is VERIFIED; not a signature check), receipt_path, sealed_ref and not_proven. A company spend cap is read at start, not reserved: runs started together can together pass it.",
   params: [
     { name: "repo_path", type: "string", required: true, description: "Git repository with uncommitted changes to seal" },
     { name: "intent", type: "string", required: true, description: "What the changes are meant to do, in plain words" },
@@ -592,6 +661,8 @@ export async function verifyPullRequest(pins: Pins, job: Verification): Promise<
   try {
     const { pinnedSummary } = await import("../commands/verify_pr.ts");
     if (job.signal.aborted) throw invalid;
+    const rules = await companyRules(process.cwd(), "nomodel");
+    if (rules.refusal !== null) return notStarted(rules.refusal);
     cwd = mkdtempSync(join(tmpdir(), "loki-verify-pr-"));
     const nonce = randomBytes(16).toString("hex");
     writeFileSync(join(cwd, ".worker-" + nonce), "", { flag: "wx", mode: 0o600 });

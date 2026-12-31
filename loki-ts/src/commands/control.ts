@@ -127,6 +127,7 @@ Commands:
                                  Your own steps: each is asked about an open change and may hold it
   backup <file> [--with-keys]    Copy this Hub's store to a file, with its checksum and the names of the kept keys beside it (keep all three together)
   restore <file>                 Put such a copy back, with the Hub stopped; the store it replaces is kept aside
+  restore --loaded               After loading a database server dump: end its sign-ins and hold its queue
   setup [me|team|company] [--yes] | --undo
                                  Turn on the parts that fit you after one yes, with what each uses; --undo puts the last set-up back
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
@@ -1889,7 +1890,7 @@ export async function connectCmd(args: string[], env: NodeJS.ProcessEnv, d: HubC
     if (!res.ok) { err(`loki dashboard connect: ${address} did not take the request (HTTP ${res.status}). Check the address, and that it is a Loki Hub.\n`); return 1; }
     ask = (await res.json()) as typeof ask;
     if (!ask?.id || !ask.code || !ask.secret) throw new Error("the answer has no code");
-  } catch (e) { err(`loki dashboard connect: could not reach ${address} (${(e as Error).message})\n`); return 1; }
+  } catch (e) { err(`loki dashboard connect: could not reach ${address} (${(e as Error).message})\nCheck the address, and that its Hub is open to your network (on that computer: loki dashboard share status). Then: loki dashboard connect ${address}\n`); return 1; }
   const page = `${address}/#connect/${ask.code}`;
   out(`Open ${address} and check it shows this code: ${ask.code}. Then press Connect.\n`);
   const argv = browserArgv(page, env);

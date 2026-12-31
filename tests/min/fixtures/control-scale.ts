@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Drives what a company with several organisations uses of the Hub (tests/min/control-ui.sh), in-process with made-up people, repositories and endpoints:
 //   endpoints  #997: a run to a model endpoint an admin did not list does not start, a listed one does, a Hub that is away opens nothing, Loki's own
 //              judges are held to the same list, and a statement says when the checker's model has no held-out count.
@@ -327,7 +328,9 @@ async function call(a: App, method: string, path: string, token: string, body?: 
 }
 
 // ---- two organisations under one company (#1028) ----
-const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage, data });
+// Yesterday, so the events stay inside the figures' default period of the last 30 days.
+const YESTERDAY = Date.now() - 86_400_000;
+const ev = (run: string, seq: number, type: string, data: Record<string, unknown>, stage: string | null = null) => ({ v: 1, seq, ts: new Date(YESTERDAY + seq * 1000).toISOString(), run, type, stage, data });
 /** One finished run of a repository, sent as a runner sends it. */
 async function shipRun(a: App, run: string, repo: string, o: { verdict?: string; usd?: number; events?: unknown[]; open?: boolean; issue?: number } = {}): Promise<Answer> {
   const events = [ev(run, 0, "run.started", { origin_repo: repo, provider: "claude", model: "sonnet", change_id: `c-${run}`, issue_ref: `${repo}#${o.issue ?? 1}` }), ...(o.events ?? []) as any[]];
@@ -384,10 +387,11 @@ async function shipRun(a: App, run: string, repo: string, o: { verdict?: string;
   const wide = [(await call(a, "GET", "/v1/runners", tokens.bob!)).body.code, (await call(a, "GET", "/v1/org/members", tokens.bob!)).body.code];
   say("C6 they start and stop work for those repositories only, and no route that spans the organisation answers them", queue.body.total === 1 && cancel.join() === "404,200" && begin[0] === "repo_not_in_org" && begin[1] === 200 && wide.every((x) => x === "whole_organisation"), [queue.body, cancel, begin, wide]);
   say("C7 what is known follows the same scope", (await known(tokens.bob!)) === "ledger of red/web", await known(tokens.bob!));
+  // What the organisation ran stays its history: a whole view still reads it, a view held to a team no longer does.
   cli("org", "repos", "red", "--remove", "red/web");
   const gone = await runs(tokens.bob!);
   const whole = cli("scope", "red", "bob", "--whole");
-  say("C8 a repository that leaves the team's organisation leaves their view, and only an admin gives the whole back", gone === "" && whole.code === 0 && (await runs(tokens.bob!)) === "e10-red1", [gone, whole, await runs(tokens.bob!)]);
+  say("C8 a repository that leaves the team's organisation leaves their view, and only an admin gives the whole back", gone === "" && whole.code === 0 && (await runs(tokens.bob!)) === "e10-red1,e10-red2", [gone, whole, await runs(tokens.bob!)]);
   tn.createTeam(a.db, { orgId: "blue", id: "backend" });
   tn.createTeam(a.db, { orgId: "blue", id: "platform" });
   for (const teamId of ["backend", "platform"]) tn.addTeamRepos(a.db, { orgId: "blue", teamId, repos: ["blue/api"] });

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A fake GitHub API for tests/min/github-app.sh (new file: no fixture serves the GitHub REST API). Serves only what packages/github-app calls, under
 // /api/v3 (a GitHub Enterprise Server layout), keeps repository state in memory and logs every request as one JSON line, so the test can prove what the
 // service wrote and what it never touched. It checks the App's JWT on /app routes and an installation token on the rest. A page holds 2 items so every

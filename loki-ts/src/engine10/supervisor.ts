@@ -25,12 +25,12 @@ import { writeStandardsStartLines } from "../util/knowledge.ts";
 import { EventLog, changeIdFor, changeLinkFromEnv, fold, partialCost, recordChangeEvent, endedCostUsd, summaryCost, readEvents, tail } from "./events.ts"; import { verifiedHeader, verifiedOn } from "./closure.ts";
 import { disclosureLine } from "../providers/provider_guard.ts";
 import { resolveRunProvider } from "../runner/state.ts";
-import { budgetStart, capNote, groupEnv, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
+import { budgetStart, capNote, groupEnv, holdSpend, parseCapUsd, priorSpend, resolveCap, SUBSCRIPTION_NOTE, unenforceableNote, writeBudgetStop } from "../e10ext/budget_cap.ts";
 import { fetchIssueToFile } from "./fetch_issue.ts";
 import { fetchTrackerIssueToFile, parseTrackerRef } from "../features/tracker_intake.ts";
 import { COPY_FAILED_ENV } from "../util/engine_copy.ts";
 import { getVersion } from "../version.ts";
-import { clearRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
+import { clearRunControl, readRunControl, readStopOrder, stopWords } from "../util/run_control.ts";
 import { costText, currentAttempt, endOfRun, NO_MODEL_COST, EXIT, exitCodeOf, formatHeartbeatLine, formatStageLine, keptLines, longestPartLine, mergeLine, modelsLineOf, notOpenedNote, NOTHING_CHANGED, PR_NOT_OPENED, outcomeOf, preModelTiming, prFailureOf, shownOutcome, spendSoFar, usageLimitOfRun, type Outcome } from "./output.ts"; import { leftLine, readReceiptJson, RESULT_FILE, ADVICE_FILE, type RunResult } from "./hold_labels.ts"; import { spendNow } from "./cost.ts";
 import { CandidateView, LiveLine } from "../e10ext/liveline.ts"; import { consoleOn, holdConsoles, LiveConsole } from "../e10ext/console.ts";
 import { SAFE_BUN_FLAGS, killGroup, spawnDetached, spawnWorker, ulimitArgv } from "../runner/worker_proc.ts";
@@ -209,6 +209,10 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   await assertPreflight({ repoDir: opts.repoDir, provider: typeof startedProvider === "string" ? startedProvider : "claude", pr: opts.pr !== undefined, env, runDir: join(opts.repoDir, ".loki", "runs", opts.runId) });
   writeEngineMarker(opts.repoDir, opts.runId); // first: a failing run still leaves it
   const origin = readOriginUrl(opts.repoDir); const rmRunPid = writeRunPid(join(opts.repoDir, ".loki", "runs", opts.runId), opts.runId, process.pid, process.argv, opts.repoDir); process.once("exit", rmRunPid); // origin pinned once, before any provider runs; CPE-09 run.pid for Control Plane Stop, removed on every exit path
+  // the spend cap: set aside after every refusal, before any session; after run.pid, so `loki stop` reaches a run that waits for it
+  { const runDir = join(opts.repoDir, ".loki", "runs", opts.runId);
+    if (opts.resume) await (await import("../e10ext/ship_hook.ts")).shipOnce(opts.repoDir, join(opts.repoDir, eventsRelPath(opts.runId)), env); // the Hub hears of the earlier end first
+    const held = await holdSpend(opts.repoDir, opts.runId, env, { cancelled: () => readRunControl(runDir, env) === "cancel" }); if (held !== null) throw new PreflightError(held); }
   const log = new SupervisorLog(join(opts.repoDir, eventsRelPath(opts.runId)), opts.runId);
   // P0: a caller-built env (tests pass a minimal one) that omits LOKI_CONTROL inherits the process-level off switch the test preload sets.
   if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") void import("../e10ext/ship_hook.ts").then((m) => m.startShip(opts.repoDir, log.path, env)).catch(() => {}); // CP-02: D56 shipper, off with LOKI_CONTROL=0
@@ -380,6 +384,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   else await slackEvent(env, checking ? "pr_opened" : blocked ? "blocked" : "finished", { ...noticeOf(opts.repoDir, aliveDir, settled), events: allEvents }); // D51-A4: one notice for one end, after the end is written; with a last check running this one says the pull request is open, and the end of the check sends "finished"
   rmRunPid(); process.off("exit", rmRunPid); const ib = folded.stages["intake"]; process.stderr.write(finishRunBranch(opts.repoDir, opts.runId, { orig: origBranch, pushed: prUrl !== null, deferred: checking, keepWork: !cancelled && prUrl === null && outcome !== "ALREADY_SATISFIED" /* nothing was built, so there is no work to point at */, baseSha: validBase(runBaseOverride(allEvents) ?? (ib?.type === "stage.completed" ? ib.data.base_sha : null)) }, env)); // D51-A4, replaces E-48 adapters/slack.ts call; run-end cleanup: back to the starting branch, run branch saved then removed (util/base_guard.ts); every unpublished run with a diff keeps its branch (BLOCKED and FAILED too): the code it wrote stays where the user looks, never only in a bundle
   stopKeeping();
+  if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") await (await import("../e10ext/ship_hook.ts")).shipOnce(opts.repoDir, log.path, env); // the loop's timer dies with this process; the end releases the run's hold
   return { verdict, outcome, stop: stop ?? (receiptVerdict && allEvents.some((e) => e.type === "cap.hit") ? "cap" : null), receiptSha: typeof sealedData?.receipt_sha256 === "string" ? sealedData.receipt_sha256 : null, result: settled, tampered: log.tampered, notProven, prUrl, prDraft, workerExit };
 }
 export { policyGate, prGate, summaryCache, summaryTokens, type PolicyGate }; // moved to util/run_outputs.ts (line budget); re-exported for existing callers
@@ -636,7 +641,7 @@ export async function goOnHere(named: string | undefined, o: { isolation?: strin
   try {
     const rc = await resume({ prepareAgent, holds: () => rec?.holds() ?? true, supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
-      if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
+      if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(Math.min(max > 0 ? max : Infinity, cap.usd + (Number(s.env?.LOKI_E10_SPENT_USD) || 0))) }; // a grant is new spend; the meter counts the earlier too
       s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
       const now = readEvents(path), intake = now.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data, was = runBaseOverride(now) ?? intake?.["base_sha"], target = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
       const base = (await import("../util/base_guard.ts")).resumeBaseSync(repoDir, runId, typeof was === "string" ? was : null, typeof target === "string" && target !== "unresolved" ? target : null); if (base.line) process.stderr.write(`loki: ${base.line}\n`);
@@ -928,7 +933,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   if (startOn["LOKI_SESSION_MODEL_SOURCE"]) modelWhy = pick.choice?.chosen ? pick.choice.because : `${policy.file} model_policy`;
   const runDir = join(repoDir, ".loki", "runs", runId);
   const yamlLine = gone.removedYamlLine(repoDir); if (yamlLine) process.stderr.write(`${yamlLine}\n`);
-  const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } { const bs = await budgetStart(repoDir, runId, cap, process.env, { provider }); if (bs !== null) return bs; } // B3: budgets as policy, before any session; nothing declared = untouched
+  const cap = resolveCap(maxCost, repoDir); if ("error" in cap) { process.stderr.write(`loki: ${cap.error}\n`); return 2; } const ownCap = cap.usd; { const bs = await budgetStart(repoDir, runId, cap, process.env, { provider }); if (bs !== null) return bs; } // B3: budgets as policy, before any session; nothing declared = untouched
   const trackerRef = spec || briefWords ? null : parseTrackerRef(task), isIssue = !spec && !briefWords && (ISSUE_RE.test(task) || trackerRef !== null), model = resolveModel(provider), env: NodeJS.ProcessEnv = { ...process.env };
   if (fresh) for (const e of [env, process.env]) e.LOKI_E10_ALREADY_DONE_CHECK = "0"; // --fresh builds it whatever is there: the command an "already there" result offers
   env.LOKI_E10_RUN_PROVIDER = provider; // ROLE-MODELS: the worker's tool-less calls and role resolution read the run's provider (--provider sets only a local here)
@@ -951,7 +956,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     for (const e of [env, process.env]) { e.LOKI_E10_SPEC_PATH = relative(repoDir, spec.path); e.LOKI_E10_SPEC_SHA256 = spec.sha256; e.LOKI_E10_REPO_DIR = repoDir; }
   }
   let continueFrom: string | null = null, continueTarget: string | null = null, syncLine: string | null = null, baseUnread: string | null = null, goesOnPr: string | null = null;
-  env.LOKI_E10_MAX_COST_USD = String(cap.usd); const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; if (seed > 0) env.LOKI_E10_SPENT_USD = String(seed); if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`loki: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
+  const seed = cap.usd > 0 ? priorSpend(repoDir, task) : 0; env.LOKI_E10_MAX_COST_USD = String(cap.source === "budget" && seed > 0 ? Math.min(ownCap > 0 ? ownCap : Infinity, cap.usd + seed) : cap.usd); if (seed > 0) env.LOKI_E10_SPENT_USD = String(seed); if (sealPatch !== null) { if (!existsSync(sealPatch)) { process.stderr.write(`loki: --seal-existing patch not found: ${sealPatch}\n`); return 2; } env.LOKI_E10_SEAL_EXISTING_PATCH = sealPatch; } if (!isIssue) env.LOKI_E10_TASK_TEXT = task;
   if (from.closes) irm.noteReplaces(runDir, from.closes);
   if (isIssue) {
     mkdirSync(runDir, { recursive: true }); // runDir must exist before the fetch child writes issue.json

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: Hub decisions on a finished run (packages/control-plane/src/server/routes/decisions.ts, registerDecisions).
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: no fixture owns run decisions; control-tenancy.ts and control-queue.ts each own their lane.
 // In-process on SQLite files under argv[3]: nothing is bound, no run is started, GitHub is never called (gh and the push script are stubs that

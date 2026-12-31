@@ -53,7 +53,8 @@ export const markLabel = (l: ProofLabel | undefined): MarkLabel | undefined => (
 export type LineState = "proven" | "not" | "failed" | "unchecked";
 export const LineBar = ({ state }: { state: LineState }) => <svg className="lk-mk" viewBox="0 0 24 24" aria-hidden="true"><path d={state === "failed" ? "M5 16L19 8" : "M4 12H20"} strokeWidth={state === "proven" || state === "failed" ? 3.2 : 1} strokeDasharray={state === "unchecked" ? "1 2.9" : undefined} /></svg>;
 export const countText = (n: number, short = false): string => (short && n > 9999 ? `${Math.round(n / 1000)}k` : n.toLocaleString("en-US"));
-export function Count({ n, short = true, say }: { n: number; short?: boolean; say?: string }) {
+export function Count({ n, short = true, say }: { /** null: the count could not be read */ n: number | null; short?: boolean; say?: string }) {
+  if (n === null) return <span className="lk-count n" data-testid="count" title="Not read">?<span className="lk-sr"> not read{say ? `, ${say}` : ""}</span></span>;
   const t = countText(n, short);
   return <span className="lk-count n" data-testid="count" title={t !== countText(n) ? countText(n) : undefined}>{t}{say ? <span className="lk-sr"> {say}</span> : null}</span>;
 }
@@ -146,16 +147,17 @@ export function AsOf({ at }: { at: number | null }) {
   return <span className="lk-asof">as of {n} {unit}{n === 1 ? "" : "s"} ago</span>;
 }
 export function StillReading({ what, on }: { what: string; on: boolean }) {
-  const [late, setLate] = useState(false);
+  const [at, setAt] = useState<"" | "first" | "late">("");
   useEffect(() => {
-    if (!on) { setLate(false); return; }
-    const t = setTimeout(() => setLate(true), 3000);
+    if (!on) { setAt(""); return; }
+    setAt("first"); // grey bars say nothing to a screen reader
+    const t = setTimeout(() => setAt("late"), 3000);
     return () => clearTimeout(t);
   }, [on]);
-  return on && late ? <p className="lk-quiet" role="status">Still reading {what}</p> : null;
+  return on && at ? <p className={at === "late" ? "lk-quiet" : "lk-sr"} role="status">{at === "late" ? "Still reading" : "Reading"} {what}</p> : null;
 }
 export function Quiet({ children, action }: { children: ReactNode; action?: ReactNode }) {
-  return <p className="lk-quiet">{children} {action}</p>;
+  return <p className="lk-quiet" role="status">{children} {action}</p>;
 }
 export function Loading({ what, rows = 3, shape = "rows" }: { what: string; rows?: number; shape?: "rows" | "tiles" }) {
   return <div className={`lk-skel${shape === "tiles" ? " lk-tilesk" : ""}`} role="status" aria-live="polite" data-testid="loading"><span className="lk-sr">{what}</span>{Array.from({ length: rows }, (_, i) => <i key={i}>{shape === "tiles" ? null : <Dots className="is-lit" />}<b /></i>)}</div>;

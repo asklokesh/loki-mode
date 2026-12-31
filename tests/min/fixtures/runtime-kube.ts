@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The Kubernetes box driver and the cluster view, against the stand-in API server only. Usage: bun runtime-kube.ts <repo root>
 // Prints `ok <name>` / `bad <name>` lines and exits 1 on any bad. No cluster, no Docker, no network, no model.
 import { mkdtempSync, mkdirSync, rmSync, existsSync } from "node:fs";

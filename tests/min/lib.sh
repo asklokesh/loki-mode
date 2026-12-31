@@ -160,7 +160,10 @@ if _min_offline; then
 else
     export npm_config_cache="${npm_config_cache:-${HOME:+$HOME/.npm}}"
 fi
+# rustup keeps its default toolchain under the person's HOME: without it `cargo` answers "no default is configured".
+export RUSTUP_HOME="${RUSTUP_HOME:-${HOME:+$HOME/.rustup}}"
 export HOME="$T/home"
+unset LOKI_LEG # it picks single legs of a driver run by hand; a suite always runs them all
 # No real model, ever (#819, the judges are on): no caller key or token reaches a suite, and Claude Code's config dir is the throwaway one. With
 # CLAUDE_CONFIG_DIR set, Claude Code (the real CLI on PATH and the SDK's bundled binary, which a tool-less judge call off the CLI invoker runs) names its
 # macOS keychain item with a hash of that dir, so it never finds the person's login (cli-entrypoints.sh SIGN-IN GUARD). false-verified.sh's opt-in real

@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for the loki improve CORE checks (A1 to A4, A7, A8, A10 to A14), run by tests/min/engine10-e2e-stub.sh. Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: no driver owns the improve reader. No model, no network; every run folder is written under the temp dir given.
 // Usage: bun core.ts <temp dir>

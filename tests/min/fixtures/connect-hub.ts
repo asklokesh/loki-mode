@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Connect many on the Hub (GAPS F2): the routes /v1/knowledge/connect, knownToKnowledge and addRepo's reading for search, through the real Hub app on a throwaway
 // HOME. New file: no other fixture holds these routes. Nothing here lists a company: the list itself is knowledge/connect_many.ts's and has its own cases.
 // Usage: bun tests/min/fixtures/connect-hub.ts <repository root> <scratch folder>   (prints PASS or FAIL per leg; exit 1 on any FAIL)
@@ -13,7 +14,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = process.argv[2]!;
 const scratch = realpathSync(process.argv[3]!);
@@ -34,6 +35,7 @@ const { addRepo, knownToKnowledge, rememberRepo } = await import(`${cp}/server/r
 const { Knowledge } = await import(`${root}/loki-ts/src/knowledge/knowledge.ts`);
 const { CodeIndex } = await import(`${root}/loki-ts/src/knowledge/code_index.ts`);
 const { knowledgeDir, KnowledgeStore } = await import(`${root}/loki-ts/src/knowledge/store.ts`);
+const { listPlace } = await import(`${root}/loki-ts/src/knowledge/connect_many.ts`);
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 const GIT = ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"];
 const repo = (dir: string): string => {
@@ -133,6 +135,15 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   say("C4 every checkout the Hub knows is connected, and a folder that is no checkout is not", first.connected === 3 && first.known === 3 && store.sources().length === 3, { first, n: store.sources().length });
   const again = await knownToKnowledge(db, k);
   say("C4 a second call connects none", again.connected === 0 && again.known === 3, again);
+  const gone = store.sources().find((s) => s.location === nine[0])!;
+  k.remove(gone);
+  const after = await knownToKnowledge(db, k);
+  say("C4 a repository a person disconnected is not connected again on its own", after.connected === 0 && !store.sources().some((s) => s.location === nine[0]), after);
+  const listedAgain = await listPlace(k, dirname(nine[0]!), { dry: true });
+  const row = listedAgain.rows.find((r) => r.folder === nine[0]);
+  say("C4 adding the folder that holds it leaves a disconnected repository out", row?.state === "skipped" && row.why?.startsWith("you disconnected it") === true, row);
+  k.connect(nine[0]!);
+  say("C4 adding it again ends the disconnect", !k.disconnected(nine[0]!) && store.sources().some((s) => s.location === nine[0]), store.sources().map((s) => s.name));
   const clash = repo(join(scratch, "other", "r1"));
   rememberRepo(db, clash);
   const third = await knownToKnowledge(db, k);

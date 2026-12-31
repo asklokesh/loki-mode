@@ -182,6 +182,7 @@ function Readiness({ org, repo, host }: { org?: string; repo?: string; host?: st
     <section className="lk-sect" aria-label="Repository readiness">
       <h2>Repository readiness{repo ? "" : data.owner ? ` for ${data.owner}` : ""}</h2>
       {!repo || data.retained_only || (rows.length === 1 && data.rows.length === 1) ? <p className="lk-f2" role={data.scanning ? "status" : undefined}>{data.say}</p> : null}
+      {!repo && data.attempts?.total ? <p className="lk-f2 lk-sm">Latest scan of each repository: {data.attempts.total} tried, {data.attempts.finished} finished, {data.attempts.running} running, {data.attempts.stopped} stopped, {data.attempts.closed_without_result} closed without a result.</p> : null}
       {failed ? <Unread what="The readiness update could not be confirmed." details={failed} retry={() => { void load(); }} /> : null}
       {!online ? <Note>Offline. Any visible results are from the last successful read.</Note> : null}
       {uncertain ? <Note>The Hub did not confirm whether the scan started. Check its progress before requesting another scan.</Note> : null}

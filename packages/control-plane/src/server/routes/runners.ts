@@ -140,9 +140,9 @@ export function report(sqlite: Database, db: RouteCtx["db"], b: Record<string, u
       // Child runs can report the worker's id. Once the worker has reported slots, only another complete sample refreshes them.
       sqlite.query(`update runners set name = ?, kind = ?, version = ?, capacity = coalesce(?, capacity), holding = coalesce(?, holding),
         where_kind = coalesce(?, where_kind), pool = ?,
-        last_heard_at = case when kind = 'queue' and capacity is not null and holding is not null and ? is null then last_heard_at else ? end
+        last_heard_at = case when kind = 'queue' and capacity is not null and holding is not null and ? = 0 then last_heard_at else ? end
         where org_id = ? and id = ?`)
-        .run(name, r.kind as string, version, slots?.capacity ?? null, slots?.holding ?? null, where, pool, slots?.capacity ?? null, now, org, r.id as string);
+        .run(name, r.kind as string, version, slots?.capacity ?? null, slots?.holding ?? null, where, pool, slots ? 1 : 0, now, org, r.id as string);
       if (prev.name !== name || prev.kind !== r.kind || prev.version !== version || (where !== null && prev.where_kind !== where) || prev.pool !== pool) {
         changed = `${prev.kind} ${prev.name} ${prev.version ?? "?"} ${prev.where_kind ?? "?"} ${prev.pool ?? "-"} -> ${r.kind} ${name} ${version ?? "?"} ${where ?? prev.where_kind ?? "?"} ${pool ?? "-"}`;
         audit(db, { kind: "runner.changed", target: r.id as string, result: "ok", detail: changed });

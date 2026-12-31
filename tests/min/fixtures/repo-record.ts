@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/repo-record.sh: loki-ts/src/util/repo_record.ts against throwaway git repositories under a throwaway HOME.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". Usage: HOME=<tmp>/home bun repo-record.ts <repo root> <tmp dir>
 // Child modes (spawned by the race legs): --child-lease <record dir> <issue> <run id> <go file>; --child-append <record dir> <tag> <count> <go file>

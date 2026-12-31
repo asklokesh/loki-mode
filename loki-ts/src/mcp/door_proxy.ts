@@ -14,7 +14,10 @@ interface Allowed { server_id: string; server: string; name: string; description
 
 async function allowedTools(hubUrl: string, runToken: string): Promise<Allowed[]> {
   const res = await fetch(`${hubUrl}/v1/tools/allowed`, { headers: { authorization: `Bearer ${runToken}` }, redirect: "manual" });
-  if (!res.ok) throw new Error(`the Hub answered ${res.status}`);
+  if (!res.ok) {
+    const why = ((await res.json().catch(() => ({}))) as { error?: unknown }).error;
+    throw new Error(`the Hub answered ${res.status}${typeof why === "string" ? `: ${why}` : ""}`);
+  }
   return ((await res.json()) as { tools?: Allowed[] }).tools ?? [];
 }
 
@@ -39,12 +42,12 @@ export async function startToolDoor(o: { hubUrl: string; runToken: string; itemI
     }));
     s.setRequestHandler(CallToolRequestSchema, async (req) => {
       const t = named(await allowedTools(o.hubUrl, o.runToken)).get(req.params.name);
-      if (!t) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${req.params.name}`);
+      if (!t) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${req.params.name}. It is not among the tools this run is allowed now; the company's rules may have changed.`);
       // timeout false: a tool answers when it answers
       const res = await fetch(`${o.hubUrl}/v1/tools/${encodeURIComponent(t.server_id)}/call`, { method: "POST", headers: { authorization: `Bearer ${o.runToken}`, "content-type": "application/json" }, body: JSON.stringify({ tool: t.name, args: req.params.arguments ?? {} }), redirect: "manual", timeout: false } as RequestInit);
-      const b = (await res.json().catch(() => ({}))) as { outcome?: string; text?: string; say?: string };
+      const b = (await res.json().catch(() => ({}))) as { outcome?: string; text?: string; say?: string; error?: string };
       const ok = res.ok && b.outcome === "allowed";
-      return { content: [{ type: "text" as const, text: ok ? (b.text ?? "") : (b.say ?? `The Hub answered ${res.status}.`) }], isError: !ok };
+      return { content: [{ type: "text" as const, text: ok ? (b.text ?? "") : (b.say ?? b.error ?? `The Hub answered ${res.status}.`) }], isError: !ok };
     });
     return s;
   };

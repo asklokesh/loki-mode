@@ -49,7 +49,9 @@ export function mount(ctx: RouteCtx): void {
       const repos = sqlite.query("select repo from team_repos where org_id = ? and team_id = ?").all(org, t.id) as { repo: string }[];
       const actor = currentActor(), allowed = actor?.kind !== "owner" ? actor?.repos : null;
       const visible = repos.map(r => r.repo.toLowerCase()).filter(repo => allowed?.includes(repo) ?? true);
-      return { team: t.id, name: t.name, spent_usd: dollars(teamSpent(db, org, t.id, at).micros), pool_usd: pool ? dollars(Number(pool.usd)) : null, owner: pool?.owner ?? null, people: count("team_members", t.id), repos: repos.length,
+      const spend = teamSpent(db, org, t.id, at);
+      // spent_usd is the known part only; with unpriced_runs above 0 it is a floor, and a pool limit stops new work (db/caps.ts teamFacts)
+      return { team: t.id, name: t.name, spent_usd: dollars(spend.micros), unpriced_runs: spend.unpriced, pool_usd: pool ? dollars(Number(pool.usd)) : null, owner: pool?.owner ?? null, people: count("team_members", t.id), repos: repos.length,
         ...(ctx.queue ? { regional_capacity: regionalCapacity(sqlite, org, visible, at) } : {}) };
     });
     const set = teams.filter((t) => t.pool_usd !== null).length;

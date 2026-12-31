@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authToken, base, getIssueStartReceipt, getQueuedIssueRun, getRepoIssues, getStartRequest, getWorkCaps, HttpError, newRequestId, probeWhoami, startIssues, type IssueAnswer, type IssueRunReference, type IssueStartReceipt, type IssuesResponse, type WhoAmI, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
+import { useLive } from "../lib/touch";
 import { Field, Button, Radio, Select, TextField, Tip } from "./Controls";
 import { BacklogGroups } from "./BacklogGroups";
 import { href } from "../lib/router";
@@ -336,6 +337,7 @@ export function IssuesCard({ repo }: { repo: string }) {
     }).catch(e => { if (live) setRecoveryError((e as Error).message); });
     return () => { live = false; };
   }, [repoScope, mismatchedRepo]);
+  const reread = useRef<() => void>(() => {});
   useEffect(() => {
     if (!activeInbox) return;
     let live = true, turn = 0, channel: BroadcastChannel | null = null;
@@ -372,14 +374,15 @@ export function IssuesCard({ repo }: { repo: string }) {
     };
     window.addEventListener("focus", reveal);
     document.addEventListener("visibilitychange", reveal);
-    const fallback = setInterval(refresh, 15_000);
+    reread.current = refresh;
     refresh();
     return () => {
-      live = false; channel?.close(); clearInterval(fallback);
+      live = false; channel?.close(); reread.current = () => {};
       window.removeEventListener("focus", reveal);
       document.removeEventListener("visibilitychange", reveal);
     };
   }, [activeInbox]);
+  useLive(() => reread.current(), 15_000, !!activeInbox, activeInbox?.key);
   useEffect(() => {
     if (!hostedRepo) return;
     let live = true;

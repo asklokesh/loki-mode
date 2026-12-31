@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for the loki improve DATA checks (D1 to D9: marks, agreement, the training export), run by tests/min/redaction.sh. Prints "PASS <leg>" or
 // "FAIL <leg>: <why>". New file: no driver owns marks or the training export. No model, no network; every run folder, key and mark is written under
 // the temp dir given, and the driver refuses to start unless HOME is inside that temp dir's parent (marks and keys live under HOME).
@@ -240,7 +241,7 @@ await leg("D2 the hand table", () => {
   mark("introduced check after two fix rounds, stalled", "blame", "wrong");
   mark("introduced check after two fix rounds, stalled", "blame", "right");        // model, recorded: the newest mark wins
   mark("held_by check fails", "blame", "right");                                   // model, recorded
-  mark("failing check, FAILED, no base comparison", "blame", "wrong");             // model, mapped
+  mark("failing check, FAILED, no base comparison", "blame", "wrong");             // unknown: no base comparison
   mark("25 failing checks", "blame", "right");                                     // model, recorded
   mark("spec conflict", "blame", "right");                                         // task, recorded
   mark("check that ran no tests", "blame", "wrong");                               // tool, mapped
@@ -255,14 +256,14 @@ await leg("D2 the hand table", () => {
   const r = data.agreementOf(agRepo, { min: 10 });
   const A = (n: number, right: number, wrong: number, out_of_date: number, min = 10) => ({ n, right, wrong, out_of_date, rate: n >= min && n > 0 ? right / n : null, enough: n >= min });
   eq(r.blame.all, A(11, 8, 3, 3), "all");
-  eq(r.blame.by_layer, { environment: A(1, 1, 0, 0), harness: A(1, 0, 1, 0), model: A(7, 6, 1, 0), task: A(1, 1, 0, 0), tool: A(1, 0, 1, 0) }, "by layer");
-  eq(r.blame.by_confidence, { recorded: A(8, 8, 0, 0), mapped: A(3, 0, 3, 0) }, "by confidence");
-  eq(r.blame.most_wrong, [{ cause: "a check did not run", wrong: 1, n: 1 }, { cause: "a check fails", wrong: 1, n: 7 }, { cause: "verify reached its time limit", wrong: 1, n: 1 }], "most wrong");
+  eq(r.blame.by_layer, { environment: A(1, 1, 0, 0), harness: A(1, 0, 1, 0), model: A(6, 6, 0, 0), task: A(1, 1, 0, 0), tool: A(1, 0, 1, 0), unknown: A(1, 0, 1, 0) }, "by layer");
+  eq(r.blame.by_confidence, { recorded: A(8, 8, 0, 0), mapped: A(2, 0, 2, 0) }, "by confidence");
+  eq(r.blame.most_wrong, [{ cause: "a check did not run", wrong: 1, n: 1 }, { cause: "a failing check Loki could not compare with the base", wrong: 1, n: 1 }, { cause: "verify reached its time limit", wrong: 1, n: 1 }], "most wrong");
   eq(r.findings, A(1, 1, 0, 1), "findings");
   const text = data.renderAgreement(r);
   const coded = data.renderAgreement({ ...r, blame: { ...r.blame, most_wrong: [{ cause: "dirty_tracked_tree", wrong: 1, n: 1 }] } });
   ok(coded.includes("dirty tracked tree: wrong 1 of 1") && !coded.includes("dirty_tracked_tree"), `a stop code in the plain text: ${coded}`);
-  ok(text.includes("right 8 of 11 (73%)"), `all line: ${text}`); ok(text.includes("not enough labels (7 of 10)"), "model line"); ok(text.includes("4 marks are about"), "out-of-date line");
+  ok(text.includes("right 8 of 11 (73%)"), `all line: ${text}`); ok(text.includes("not enough labels (6 of 10)"), "model line"); ok(text.includes("4 marks are about"), "out-of-date line");
 });
 await leg("D2 under the minimum: not enough labels (4 of 10), no percentage, JSON rate null", async () => {
   const small = mkRepo("agreement-small", "https://example.com/acme/small.git");

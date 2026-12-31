@@ -7,6 +7,7 @@ import { pointBrief, readPoint } from "../../../../../loki-ts/src/ship/point.ts"
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
+import { rowTie } from "../../db/pg.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
@@ -154,7 +155,7 @@ export function mount(ctx: RouteCtx): void {
     const org = orgOfCaller(sqlite);
     settle(sqlite, org);
     const found = workOf(sqlite, org, work), w = found && (!found.repo || sees(normRepo(found.repo))) ? found : null;
-    const all = sqlite.query("select * from previews where org_id = ? order by at desc, rowid desc").all(org) as Preview[];
+    const all = sqlite.query(`select * from previews where org_id = ? order by at desc, ${rowTie(sqlite)} desc`).all(org) as Preview[];
     const shownRows = all.filter((p) => sees(p.repo) && (!work || p.work === work) && p.state !== "pictures");
     const previews = shownRows.map((p) => ({ id: p.id, address: p.address, state: p.state, by: p.by, at: p.at,
       ...(p.state === "up" ? { availability: recent(p) ? "reported" : "unconfirmed" } : {}),

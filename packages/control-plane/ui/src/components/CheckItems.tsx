@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { get, getDecisions, HttpError, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RunDecisions } from "../api";
 import { diffReading, type RunEvent } from "../lib/detail";
 import { adviceOf, advisedGroups, ago, findingOf, groupHolding, holdKindOf, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
+import { actionFailure } from "../lib/data";
 
 /** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
 function why(it: { kind: string; raw?: string; plain?: string }): string {
@@ -375,7 +376,7 @@ function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, prim
     if (!pin || !dec.decidable || lock.current) return;
     lock.current = true;
     setBusy(true);
-    try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: (e as Error).message, bad: true }); }
+    try { setMsg({ t: await f(), bad: false }); } catch (e) { setMsg({ t: actionFailure(e), bad: true }); }
     try { setDec(await reload()); } catch (e) {
       setDec(null);
       setFailed(`The current decisions could not be confirmed. ${(e as Error).message}`);

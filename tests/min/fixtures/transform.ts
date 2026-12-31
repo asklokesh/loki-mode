@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs of tests/min/transform.sh that need no command line: a made-up old system in Python, Perl, Ruby, shell and JavaScript is read, cut,
 // recorded, rebuilt by stand-in builders (no model), proven or refused, and switched over by a stand-in deploy step.
 // Usage: bun transform.ts <repo root> <work dir>. Prints "OK <leg>" or "NO <leg>" lines.

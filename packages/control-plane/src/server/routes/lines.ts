@@ -10,7 +10,7 @@ import { readResult, type Lowered } from "../integrity.ts";
 import { stoppedFor } from "../stopper.ts";
 import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
 import { join } from "node:path";
-import { dropFresh, noteAlert, setFiring, type ProblemRow } from "../../db/problems.ts";
+import { dropFresh, noteAlert, problemId, setFiring, type ProblemRow } from "../../db/problems.ts";
 import { fireNow, folderOf, gateOf, orgOfKey, outsideOrg, runsHere, specOf, startKeeper, type Keeper } from "../lines_keeper.ts";
 import type { Need, NeedAction, NeedJob } from "./needs.ts";
 import { outcomeClass } from "./stats.ts";
@@ -22,6 +22,9 @@ import { periodMs, lastDue, whenOf } from "../../../../../loki-ts/src/lines/sche
 import { unsteadyOf } from "../../../../../loki-ts/src/e10ext/repomemory.ts";
 import { maskForModel, stripInvisible } from "../../../../../loki-ts/src/util/redact.ts";
 import { repositories } from "./ship.ts";
+import { readShipJournal, settled } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { recordDir, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { childEnv } from "../spawn.ts";
 
 export interface LineRun { firing: string; due_at: string; fired_at: string | null; cause: "schedule" | "webhook" | "once"; late: boolean; state: "fired" | "refused" | "skipped_off"; note: string | null; by: string | null; run: { source_id: string; run_id: string } | null; label: string | null; lowered: Lowered | null; usd: number | null }
 export interface LineView {
@@ -133,6 +136,43 @@ function arrival(ctx: RouteCtx, line: LineRow, p: ProblemRow | null, say: string
   audit(ctx.db, { kind: "job.alert", target: line.id, result: "ok", org: line.org_id, detail: JSON.stringify({ trace_id: trace ?? f?.trace_id ?? null, source: run?.source_id ?? null, run: run?.run_id ?? null, goal: null, work: null, session: null, say: say.slice(0, 400) }) });
 }
 
+/** The window the closing check of an app problem watches a live fix for. */
+const EPISODE_MS = 24 * 3_600_000;
+
+/** Whether the earlier work on a problem is over, read when the alert arrives and not when somebody opens a page: its fix has been live, or merged where Loki
+ *  does not deliver, for one window, or the work ended without a fix that long ago. Running work and a pull request that still waits are never over. */
+function episodeOver(ctx: RouteCtx, line: LineRow, id: string, now: Date): string | null {
+  const sqlite = ctx.sqlite ?? ctx.db.$client;
+  const p = sqlite.query("select firing_id, live_at, state from app_problems where id = ? and org_id is ?").get(id, line.org_id) as { firing_id: string | null; live_at: string | null; state: string } | null;
+  if (!p?.firing_id || p.state === "stopped") return null;
+  const past = (at: string | null | undefined): boolean => !!at && now.getTime() - Date.parse(at) >= EPISODE_MS;
+  const over = (yes: boolean): string | null => (yes ? p.firing_id : null);
+  if (p.live_at) return over(past(p.live_at));
+  const f = sqlite.query("select trace_id, item_id, source_id, run_id, state from line_firings where id = ? and line_id = ? and org_id is ?")
+    .get(p.firing_id, line.id, line.org_id) as { trace_id: string | null; item_id: string | null; source_id: string | null; run_id: string | null; state: string } | null;
+  if (!f) return null;
+  if (f.state === "refused") return over(true);
+  const run = runOfFiring(sqlite, f, line.org_id);
+  if (!run) {
+    const item = f.item_id ? sqlite.query("select state from queue_items where id = ?").get(f.item_id) as { state: string } | null : null;
+    return over(item?.state === "cancelled");
+  }
+  const pr = (sqlite.query("select pr_url from runs where source_id = ? and run_id = ?").get(run.source_id, run.run_id) as { pr_url: string | null } | null)?.pr_url;
+  if (!pr) return over(past(run.ended_at));
+  try {
+    const dir = folderOf(ctx, line.repo);
+    const journal = dir ? readShipJournal(recordDir(repoId(dir).key, childEnv())) : null;
+    if (journal && !journal.complete) return null; // an unreadable history starts nothing
+    const deploys = settled(journal?.lines ?? []).filter((l) => l.trusted && l.kind === "deploy" && l.environment === "production" && l.data.end === "accepted" && l.data.rehearsal !== true);
+    const live = deploys.find((l) => (l.data.ids as { run?: unknown } | undefined)?.run === run.run_id);
+    if (live) return over(past(live.at));
+    const end = sqlite.query("select state, merged_at from pr_state where pr_url = ?").get(pr) as { state: string; merged_at: string | null } | null;
+    if (end?.state === "closed") return over(past(run.ended_at));
+    // where Loki delivers, a merged fix that is not live yet is still on its way
+    return over(!deploys.length && end?.state === "merged" && past(end.merged_at));
+  } catch { return null; }
+}
+
 const UNREADABLE_JOB = "What the Hub stored about this job cannot be read, so it starts nothing from here. The Hub that has the job's file writes it again when it next reads it.";
 
 export function mount(ctx: RouteCtx): void {
@@ -200,7 +240,8 @@ export function mount(ctx: RouteCtx): void {
 
   // ---- Needs you: one card for the old schedules that became jobs, one for new and changed files, and one for each job that needs a look ----
   const needs = (c: Context): Need[] => {
-    if (!mayAct()) return [];
+    const who = currentActor();
+    if (!mayAct() || (who && who.kind !== "owner" && who.repos !== null)) return []; // the cards name every repository of the organisation, and a person held to some may not act on them
     const org = orgOfCaller(), all = shown(c), old = keeper.old().filter((x) => org === null || x.org === org), was = new Set(old.flatMap((x) => x.disabled.map((d) => `${x.repo} ${d}`)));
     const left = old.flatMap((x) => x.left.map((l) => ({ repo: x.repo, ...l })));
     const base = { kind: "hold" as const, link: "#work?view=jobs", run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null };
@@ -327,6 +368,9 @@ export function mount(ctx: RouteCtx): void {
     const g = gateOf(ctx, line.id, now);
     // a stop passes: the sender is told to send the call again. A job that is off, waits or is used up took the call and starts nothing
     if ("gate" in g) return g.gate.code === "stopped" ? c.json({ ok: false, error: g.gate.say, code: g.gate.code }, 409) : c.json({ ok: true, fired: false, why: g.gate.say });
+    const id = problemId(line.id, problem.key), ended = episodeOver(ctx, line, id, now);
+    // fenced on the firing that was judged, so a newer piece of work is never closed by an older reading
+    if (ended) sqlite.query("update app_problems set state = 'stopped' where id = ? and firing_id is ?").run(id, ended);
     const { row, fresh } = noteAlert(sqlite, { line_id: line.id, org: line.org_id, key: problem.key, title, at: now.toISOString() });
     if (!fresh) { arrival(ctx, line, row, `The alert "${title}" came again (${row.times} times). It was counted and started nothing.`); return c.json({ ok: true, fired: false, counted: true }); }
     const base = Date.now();

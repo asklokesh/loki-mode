@@ -4,6 +4,7 @@ import { HttpError } from "../api";
 import { sizeText } from "../lib/connect_many";
 import { forgetEnv, getEnvs, type EnvRow, type EnvsAnswer } from "../lib/envs";
 import { setSwitch } from "../lib/switches";
+import { useLive } from "../lib/touch";
 import { Button, ConfirmDialog, Switch } from "./Controls";
 import { DataTable, type Column } from "./Table";
 import { Empty, Loading, Time, Unread } from "./Status";
@@ -36,14 +37,14 @@ function SavedEnvRows({ org, orgName }: { org?: string; orgName?: string }) {
     },
       (e) => { if (id === request.current) failure(e); });
   }, [failure, org]);
-  useEffect(() => { void load(); return () => { request.current++; }; }, [load]);
+  useEffect(() => () => { request.current++; }, [load]);
   useEffect(() => {
     if (busy) return;
     const refresh = () => { setNow(Date.now()); void load(); };
-    const timer = setInterval(refresh, 15_000);
     window.addEventListener("focus", refresh);
-    return () => { clearInterval(timer); window.removeEventListener("focus", refresh); };
+    return () => window.removeEventListener("focus", refresh);
   }, [busy, load]);
+  useLive(() => { setNow(Date.now()); void load(); }, 15_000, !busy, org ?? "");
   const expiresAt = (data?.rows ?? []).reduce((next, row) => {
     const expiry = row.runtime?.state === "worker_reported" ? Date.parse(row.runtime.expires_at) : NaN;
     return expiry > now ? Math.min(next, expiry) : next;

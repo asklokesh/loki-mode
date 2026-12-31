@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The two Helm charts with boxes off and on (13.4.0 runtime lane "charts"). Skips out loud when helm is missing. Renders only: nothing is applied to a cluster.
 // Usage: bun runtime-charts.ts <repo root>   Prints "ok <name>" / "bad <name>" lines, exits 1 on any bad. No network, no cluster, no model.
 import { spawnSync } from "node:child_process";

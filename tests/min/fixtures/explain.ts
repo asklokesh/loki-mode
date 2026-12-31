@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The change explained (loki-ts/src/engine10/explain.ts). No existing fixture reads a section of the pull request body.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". Usage: HOME=<tmp>/home bun explain.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";

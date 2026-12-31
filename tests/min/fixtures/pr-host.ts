@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The pull request stage and the code host contract (engine10/stages/pr.ts D5): the GitHub road is unchanged, an origin on another host goes through its adapter.
 // Real stage functions, a stub push script that records its arguments, a stand-in adapter added to OTHER_HOSTS. Run under a throwaway HOME with ROOT and PH_T set
 // (PH_T is a folder this run owns; HOME must be inside it). Prints PASS/FAIL lines in the lib.sh format.

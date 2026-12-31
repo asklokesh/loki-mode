@@ -108,8 +108,10 @@ export interface DeployResult {
   url: string | null;
   note: string; // one plain sentence
   unhealthy?: true; // it is there, and the provider's own check says it is not right
+  read_back?: true; // ok, and the provider read the target itself and found this build there
   unseen?: true; // ok, and somebody else puts it there later: an address that answers now may still be the build before it
   unsure?: true; // not ok, and it may still arrive: nobody knows what the provider did
+  ended?: true; // unsure, but the provider's own run is over: nothing more of it will arrive
   exit?: number; // how the provider command ended, when one ran
   unsupported?: true; // not ok because this provider cannot do what was asked (not a failure of the thing itself)
 }
@@ -148,6 +150,8 @@ export class DatabaseRunFailure extends Error {
 export function databaseRunFailure(error: unknown, outcome: DatabaseRunFailure["outcome"]): DatabaseRunFailure {
   return error instanceof DatabaseRunFailure ? error : new DatabaseRunFailure(outcome, error instanceof Error ? error.message : String(error));
 }
+/** What the database holds after a restore that may or may not have happened. `next` is the one thing to do; nothing here writes. */
+export interface Readback { effect: "confirmed" | "not applied" | "unknown"; next?: string }
 export interface DatabaseProvider {
   /** Return null for incomplete inventory, open writers or outstanding work. Retire
    * must re-read under the queue writer lock and honor the veto through commit. */
@@ -172,6 +176,8 @@ export interface DatabaseProvider {
   /** Atomic read-only reconciliation witness; null when the identity or contents are unavailable. */
   reversalState?(p: DatabasePlace, id: string): ReversalPreimage | null;
   restore(p: DatabasePlace, id: string, snapshot: string): Promise<void>;
+  /** What the database holds after a restore whose outcome is not known. Read only. */
+  readback?(p: DatabasePlace, id: string, snapshot: string): Promise<Readback>;
 }
 
 export const digest = (v: unknown): string => createHash("sha256").update(canonicalJson(v)).digest("hex");
@@ -282,7 +288,7 @@ async function place(r: DeployRequest, note: string): Promise<DeployResult> {
     return { ok: false, ref: null, url: null, unsure: true, note: "The protected local installation could not be confirmed." };
   }
   if (d.forget) unlinkSync(siteFile(r));
-  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${note}${told(d.waited)}` };
+  return { ok: true, read_back: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${note}${told(d.waited)}` };
 }
 export const rehearsalDeploy: DeployProvider = {
   name: "rehearsal",

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Every way a model gets called leaves a span (a trace record, not a promise). The gates of fixtures/model-gates.ts are the calls that hand a text to a provider;
 // each of them has to be reached from a session the run's log records (createSessionRunner emits session.started) or write a child ledger line (noteCalls turns each into a model.call).
 // And every createSessionRunner call either hands its events to a log (passes emit) or stands in NO_RUN_LOG with the reason it has none. A new call that is in neither fails.

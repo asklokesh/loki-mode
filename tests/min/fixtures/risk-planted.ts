@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Planted changes for the risk reader: each is a unified patch read by diffFilesFromPatch and graded by classifyRisk.
 // Prints one last line: "ok <n> cases" or "bad: <what>".
 import type { DiffFile } from "../../../loki-ts/src/util/check_result.ts";

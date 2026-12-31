@@ -409,7 +409,7 @@ export function leanReviewerFlags(opts: {
 // EXTRACTED so the SDK route can reach it. This composition used to live inline
 // inside the CLI flag builder, behind claudeFlagSupported("--append-system-prompt")
 // -- a probe of the `claude` BINARY. On the SDK route with no CLI installed
-// (LOKI_SDK_MODE=full, the configuration v8 steers new users toward) that
+// (full SDK mode, the configuration v8 steers new users toward) that
 // predicate is false, so the FIRST-PASS EXCELLENCE directive silently vanished
 // from exactly the route v8 promotes. That directive is the measured
 // iterations-to-done lever: a hard task dropped from [3,2] iterations to [1,1],

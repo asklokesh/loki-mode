@@ -11,7 +11,7 @@
 import { and, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { Db } from "./migrate.ts";
 import { companies, companyMembers, memberScopes, memberships, orgs, teamMembers, teamRepos, teams } from "./schema.ts";
-import { orgRepos, TenancyError } from "./tenancy.ts";
+import { orgRepos, TenancyError, withdrawConsent } from "./tenancy.ts";
 
 const refuse = (m: string): never => { throw new TenancyError(m); };
 const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -117,7 +117,7 @@ export function heldTo(db: Db, org: string, userId: string): Held | null {
   return { teams: inTeams, named, repos: [...new Set([...named, ...theirs])].filter((r) => now.has(r)).sort(), waiting };
 }
 /** Holds a member to these teams and repositories, in place of what was set; none of either gives back the whole organisation. */
-export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly string[]; repos: readonly string[]; by: string; at?: Date }): void {
+export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly string[]; repos: readonly string[]; by: string; at?: Date; /** a person approving access again: the rows are written even when nothing changed, under their name */ approve?: boolean }): void {
   if (!db.select().from(memberships).where(and(eq(memberships.orgId, o.org), eq(memberships.userId, o.userId))).get()) refuse(`${o.userId} is not a member of ${o.org}`);
   const role = db.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, o.org), eq(memberships.userId, o.userId))).get()!.r;
   if (o.teams.length + o.repos.length > 0 && role === "owner") refuse(`${o.userId} is an owner of ${o.org}; give another role first`);
@@ -127,8 +127,14 @@ export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly
   for (const r of repos) if (!now.has(r)) refuse(`${r} is not a repository of ${o.org}`);
   db.transaction((t) => {
     // for a team made by hand, the hold and the membership are one act; a provisioned team's members stay the identity provider's
+    const tx = t as unknown as Db, was = heldTo(tx, o.org, o.userId);
     const byHand = new Set(t.select({ id: teams.id }).from(teams).where(and(eq(teams.orgId, o.org), eq(teams.provisioned, 0))).all().map((x) => x.id));
-    const before = t.select().from(memberScopes).where(and(eq(memberScopes.orgId, o.org), eq(memberScopes.userId, o.userId), eq(memberScopes.scope, "team"))).all().map((x) => x.subject);
+    const rows = t.select().from(memberScopes).where(and(eq(memberScopes.orgId, o.org), eq(memberScopes.userId, o.userId))).all();
+    const wanted = new Set([...o.teams.map((x) => `team:${x}`), ...repos.map((x) => `repository:${x}`)]);
+    const joined = new Set(t.select({ t: teamMembers.teamId }).from(teamMembers).where(and(eq(teamMembers.orgId, o.org), eq(teamMembers.userId, o.userId))).all().map((x) => x.t));
+    // the same hold saved again writes nothing: a new time or name on the rows would end what was agreed under them
+    if (!o.approve && rows.length === wanted.size && rows.every((r) => wanted.has(`${r.scope}:${r.subject}`)) && o.teams.every((x) => !byHand.has(x) || joined.has(x))) return;
+    const before = rows.filter((r) => r.scope === "team").map((r) => r.subject);
     for (const team of before) if (byHand.has(team) && !o.teams.includes(team)) t.delete(teamMembers).where(and(eq(teamMembers.orgId, o.org), eq(teamMembers.teamId, team), eq(teamMembers.userId, o.userId))).run();
     for (const team of o.teams) if (byHand.has(team)) t.insert(teamMembers).values({ orgId: o.org, teamId: team, userId: o.userId }).onConflictDoNothing().run();
     t.delete(memberScopes).where(and(eq(memberScopes.orgId, o.org), eq(memberScopes.userId, o.userId))).run();
@@ -136,6 +142,8 @@ export function holdTo(db: Db, o: { org: string; userId: string; teams: readonly
     for (const [scope, subjects] of [["team", o.teams], ["repository", repos]] as const) {
       for (const subject of new Set(subjects)) t.insert(memberScopes).values({ orgId: o.org, userId: o.userId, scope, subject, setBy: o.by, setAt: at }).run();
     }
+    const is = heldTo(tx, o.org, o.userId);
+    if (is && (!was || was.repos.some((r) => !is.repos.includes(r)) || was.teams.some((x) => !is.teams.includes(x)))) withdrawConsent(tx, o.org, o.userId, "held to less", o.at);
   });
 }
 /** A held person who joins a team is held to it too. A person with no hold keeps the whole organisation. */

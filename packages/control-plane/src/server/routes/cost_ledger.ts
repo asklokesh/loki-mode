@@ -357,6 +357,14 @@ export interface RunCostView {
   pace: { usd: number | null; say: string } | null;
   bought: { lines_done: number | null; per_line_usd: number | null; merged: boolean | null; tries: number; per_merged_usd: number | null; own_retries_usd: number | null; say: string } | null;
 }
+/** Every run of the Change a run belongs to, within its organisation and repository. */
+const runsOfChange = (db: Db, row: Pick<typeof runs.$inferSelect, "sourceId" | "orgId" | "originRepo" | "changeId">, view?: View) =>
+  db.select().from(runs).where(and(
+    eq(runs.changeId, row.changeId!),
+    row.orgId === null ? isNull(runs.orgId) : eq(runs.orgId, row.orgId),
+    row.originRepo === null ? and(isNull(runs.originRepo), eq(runs.sourceId, row.sourceId)) : eq(runs.originRepo, row.originRepo),
+    view ? within(view, runs.orgId, runs.originRepo) : undefined,
+  )).all();
 /** Null when the run is unknown or outside `view` (the caller's organisation and the repositories they are held to). */
 export function runCostOf(db: Db, source: string, run: string, view?: View, nowMs: number = Date.now()): RunCostView | null {
   const row = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run), view ? within(view, runs.orgId, runs.originRepo) : undefined)).get();
@@ -388,12 +396,7 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
     const merged = pr === "merged" ? true : pr === "open" || pr === "closed" ? false : null;
     // Change IDs recur in different checkouts. A personal run also has to
     // stay separate from every tenant, even for an unfiltered owner.
-    const same = row.changeId ? db.select().from(runs).where(and(
-      eq(runs.changeId, row.changeId),
-      row.orgId === null ? isNull(runs.orgId) : eq(runs.orgId, row.orgId),
-      row.originRepo === null ? and(isNull(runs.originRepo), eq(runs.sourceId, source)) : eq(runs.originRepo, row.originRepo),
-      view ? within(view, runs.orgId, runs.originRepo) : undefined,
-    )).all() : [row];
+    const same = row.changeId ? runsOfChange(db, row, view) : [row];
     let perMerged: number | null = null;
     if (merged === true && same.length > 0 && same.every(t => t.endedAt && !t.tampered && !t.conflict && t.costUsd !== null)) {
       const charges = readCharges(db), bills = new Map<string, ChargeBill>();
@@ -444,13 +447,25 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
     else { known += usd; part.known_usd += usd; }
     stages.set(stage, part);
   };
-  const lookup = db.select({ org: runs.orgId, tampered: runs.tampered, conflict: runs.conflict, endedAt: runs.endedAt, costUsd: runs.costUsd, partialUsd: runs.partialUsd })
+  const lookup = db.select({ sourceId: runs.sourceId, orgId: runs.orgId, originRepo: runs.originRepo, changeId: runs.changeId, org: runs.orgId, tampered: runs.tampered, conflict: runs.conflict, endedAt: runs.endedAt, costUsd: runs.costUsd, partialUsd: runs.partialUsd })
     .from(runs).where(and(eq(runs.sourceId, sql.placeholder("source")), eq(runs.runId, sql.placeholder("run")),
       view ? within(view, runs.orgId, runs.originRepo) : undefined)).prepare();
   const charges = readCharges(db);
-  for (const group of changes.values()) for (const p of group) for (const t of p.tries) {
+  // One list for every accepted piece: two pull requests can share a Change, and each run is charged once. A disputed record is never replaced by a trusted one.
+  type Piece = typeof facts.pieces[number];
+  const attempts = new Map<string, { p: Piece; ids: { source: string; run: string } }>();
+  const put = (p: Piece, source: string, run: string) => {
+    const key = JSON.stringify([source, run]);
+    if (!attempts.has(key) || p.distrusted) attempts.set(key, { p, ids: { source, run } });
+  };
+  for (const group of changes.values()) for (const p of group) for (const t of p.tries) put(p, t.source_id, t.run_id);
+  // A run with a conflicting record leaves its issue's piece (routes/work.ts issueScope). Its Change still paid for it.
+  for (const { p, ids } of [...attempts.values()]) {
+    const row = lookup.get(ids);
+    if (row?.changeId) for (const other of runsOfChange(db, row, view)) if (!attempts.has(JSON.stringify([other.sourceId, other.runId]))) put(p, other.sourceId, other.runId);
+  }
+  for (const { p, ids } of attempts.values()) {
     tries++;
-    const ids = { source: t.source_id, run: t.run_id };
     const row = lookup.get(ids);
     if (!row || row.org !== p.org || row.tampered !== 0 || row.conflict !== 0 || p.distrusted || !row.endedAt) { add("Run", null); continue; }
     const log = charges.all(ids) as ChargeLog;

@@ -140,7 +140,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
       }
       return null;
     }
-    return async (e: SpoolEntry, ctx: { replay: boolean; signal?: AbortSignal }): Promise<AdapterResult<Record<string, string> | undefined>> => {
+    return async (e: SpoolEntry, ctx: { replay: boolean; unsent?: boolean; signal?: AbortSignal }): Promise<AdapterResult<Record<string, string> | undefined>> => {
       const a: TicketingAdapter = !ctx.signal ? found : t === "jira" ? jiraAdapter(env, ctx.signal) : t === "linear" ? linearAdapter(env, ctx.signal) : serviceNowAdapter(env, ctx.signal); // every request honours the drain deadline
       const ref: TicketRef = { system: a.system, key: e.payload["ref"] ?? "" };
       if (!a.owns(ref.key)) return { ok: false, reason: `${a.system}: not a ${a.system} key`, retryable: false };
@@ -149,7 +149,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
       if (e.kind === "ticket.note_status" && a.system === "servicenow") { // the marker line lets a replay find a note that landed before a crash
         const s = serviceNowAdapter(env, ctx.signal), marker = `[loki-delivery ${e.key.slice(0, 16)}]`, internal = e.payload["internal"] !== "0";
         if (env.LOKI_SERVICENOW_DELIVERY_MARKER === "0") return s.noteAndState(ref, e.payload["text"] ?? "", e.payload["status"] || null, internal); // no marker: no probe and no read-back, at least once
-        const retry = ctx.replay || e.attempts > 0, want = e.payload["status"] || null;
+        const retry = ctx.replay || (e.attempts > 0 && !ctx.unsent), want = e.payload["status"] || null;
         let probeFailed: string | null = null; // a duplicate check that failed for good: the note is posted anyway, and that is said once the post is known
         if (retry) {
           const seen = await s.hasNote(ref, marker);
@@ -165,7 +165,7 @@ export function ticketDeliverer(env: Env = process.env): DeliverFor {
             return { ok: true, value: { probe: "found" } };
           }
         }
-        // A later attempt has no durable pre-write state, so it only retries the note.
+        // A later attempt after a possible write only retries the note; one whose earlier attempts wrote nothing is still the first delivery.
         const sent = await s.noteAndState(ref, `${e.payload["text"] ?? ""}\n${marker}`, retry ? null : want, internal, async () => { const p = await s.hasNote(ref, marker); return p.ok ? p.value : "unknown"; });
         if (probeFailed !== null) process.stderr.write(sent.ok
           ? `writeback: ServiceNow duplicate check for ${ref.key} ${probeFailed}; posted the note anyway (at least once beats never; it may appear twice)\n`

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/verify-pr.sh: the unsteady-test history, the Jest second order and the test values of a one-suite repository. New file:
 // verify-pr.ts is the fixture of the verify-pr rules and is owned elsewhere. Usage: bun verify-pr-flaky.ts <repo root> <tmp dir>
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";

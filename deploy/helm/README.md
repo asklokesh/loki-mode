@@ -114,6 +114,13 @@ runs without a bearer token:
   mounts the SQLite claim, and with more than one replica no pod mounts the
   audit claim. While a pod mounts the SQLite claim, or a database is set and the
   pod mounts the audit claim, the Deployment uses the Recreate strategy.
+- With a database, what runners send (receipts, event logs, app proof records,
+  pictures) is kept as files on the Hub that took the request, and so are the keys
+  handed over in Settings. `persistence.hubFiles.existingClaim` names a
+  ReadWriteMany claim that uid 1000 can write to, which every Hub mounts. Set it
+  when `controlplane.replicas` is above 1, or each Hub keeps only its own. With
+  no claim these files are lost when the pod is replaced. Without a database the
+  setting is not used.
 - Workers get `LOKI_CONTROL_URL` (the in-release controlplane Service) and the
   same token, so they ship runs to the Control Plane automatically. Workers do
   not inherit `LOKI_CONTROL_HOST`; it is set on the controlplane container only.
@@ -153,25 +160,114 @@ Chart 0.2.0 changes two defaults. Read this before upgrading from 0.1.0:
 In job mode an upgrade that changes a value or the image starts a new Job, because
 Kubernetes does not let a Job's pod be changed.
 
+Copy the Hub first ([Back up and restore](#back-up-and-restore)). A new version changes the database when it starts, and `helm rollback` puts back the
+manifests only, not the database. A Hub from this version on refuses to start on a store a newer version changed; **13.121.1 and earlier do not check**, and
+will start and write to it. Restore the copy before you roll back to one of those.
+
+A repository assigned to an organisation before this version keeps its earlier history with that organisation: no record says what was moved. Taking the
+repository out returns none of it and holds its open work; deleting that organisation deletes it (the dry run counts it first).
+
+An earlier chart kept the keys handed over in Settings inside the pod, and the new pod cannot read the old one's disk. Copy them out before the upgrade:
+
+```bash
+kubectl exec -n autonomi deploy/autonomi-controlplane -- tar -C /home/loki/.loki -cf - secrets keys > hub-keys.tar
+```
+
+With several Hubs each pod has its own keys and sealing key, and that command reads one pod. List the pods and copy each into its own file
+(`kubectl exec -n autonomi <pod> -- ...`). The copies cannot be merged: put one back and paste the keys it lacks again in Settings.
+
 ```bash
 helm upgrade autonomi ./deploy/helm/autonomi \
   --namespace autonomi \
   -f my-values.yaml
 ```
 
+After the upgrade, put them back, then delete `hub-keys.tar`, which holds secrets:
+
+```bash
+kubectl exec -i -n autonomi deploy/autonomi-controlplane -- sh -c 'd="${LOKI_SECRET_HOME:-$HOME/.loki}"; mkdir -p "$d" && tar -C "$d" -xf -' < hub-keys.tar
+```
+
+If the upgrade already ran, paste the keys again in Settings.
+
+## Back up and restore
+
+These steps are written from the chart and the commands; they have not been run on a cluster. They are for a Hub on the chart's own SQLite claim. With
+`controlplane.database.existingSecret`, use your database's dump and restore tools, then run `loki control restore --loaded` with every Hub stopped.
+
+The copy holds the database and, with `--with-keys`, the keys handed over in Settings. It does **not** hold receipts, logs or pictures that runners sent,
+proof pages, the keys of connections or of alert senders, the sealing key, or any other kept secret. A restore on a new volume comes back without them,
+and `.keys` does not name the missing keys. Keep the volume, or copy those yourself.
+
+Copy the running Hub, take the three files out, and remove them from the volume (`.keys` names the keys handed over in Settings):
+
+```bash
+NS=autonomi; HUB=deploy/autonomi-controlplane; DIR=/home/loki/.loki/control; F=copy-$(date +%Y%m%d)
+kubectl exec -n $NS $HUB -- env LOKI_CONTROL_URL=http://127.0.0.1:47821 loki control backup $DIR/$F
+umask 077 # the files hold the whole Hub: readable by you alone
+for f in $F $F.sha256 $F.keys; do kubectl exec -n $NS $HUB -- cat $DIR/$f > $f; done
+# remove the pod's copy only when the one here is whole
+if [ -s $F.keys ] && [ "$(shasum -a 256 $F | cut -d' ' -f1)" = "$(cat $F.sha256)" ]; then
+  kubectl exec -n $NS $HUB -- rm $DIR/$F $DIR/$F.sha256 $DIR/$F.keys
+else
+  echo "the copy here does not match; the pod's copy is kept"
+fi
+```
+
+Restore with the Hub stopped, from a pod that mounts its claim (use the image the release runs):
+
+```bash
+kubectl scale -n $NS $HUB --replicas=0
+kubectl apply -n $NS -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: hub-restore }
+spec:
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: restore
+      image: asklokesh/loki-mode:<the release's tag>
+      command: ["sleep", "infinity"]
+      env: [ { name: LOKI_CONTROL_DB, value: $DIR/control.db }, { name: LOKI_SECRET_HOME, value: $DIR/secret-home } ]
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
+      volumeMounts: [ { name: db, mountPath: $DIR } ]
+  volumes:
+    - { name: db, persistentVolumeClaim: { claimName: autonomi-control-db } }
+EOF
+kubectl wait -n $NS --for=condition=Ready pod/hub-restore
+for f in $F $F.sha256 $F.keys; do kubectl exec -i -n $NS hub-restore -- sh -c "cat > /tmp/$f" < $f; done
+kubectl exec -n $NS hub-restore -- loki control restore /tmp/$F
+kubectl delete -n $NS pod hub-restore
+kubectl scale -n $NS $HUB --replicas=1
+```
+
+The restored Hub ends every sign-in and token in the copy and starts nothing until a person lifts the stop it names. A copy made with `--with-keys`
+brings the handed-over keys back to the volume (`LOKI_SECRET_HOME`); otherwise paste the ones `restore` names again in Settings.
+
 ## Uninstall
+
+Take a copy first if you may want the history ([Back up and restore](#back-up-and-restore)); for your own organisation alone, `loki control backup FILE --org ID`
+makes a smaller one.
 
 ```bash
 helm uninstall autonomi --namespace autonomi
 ```
 
-The Hub's record (`<release>-autonomi-control-db`) and its token Secret are kept. The other claims are deleted with the
-release (see [what the volumes hold](#what-the-volumes-hold-and-what-happens-on-uninstall)). Remove what was kept when you
-no longer need it:
+What is left, and how to remove it:
 
-```bash
-kubectl delete pvc -l app.kubernetes.io/instance=autonomi -n autonomi
-```
+| Left behind | Remove it with |
+| --- | --- |
+| The Hub's record (claim `<release>-control-db`), and the audit claim when `persistence.auditLogs.retainOnUninstall=true` | `kubectl delete pvc -n autonomi -l app.kubernetes.io/instance=autonomi`; then check `kubectl get pv`, since a `Retain` storage class keeps the volume |
+| The Hub's token Secret `<release>-control-token` | `kubectl delete secret -n autonomi <release>-control-token` |
+| The namespace, when the chart made it (`createNamespace`) or you did | `kubectl delete namespace autonomi`, last: it takes the two rows above with it |
+| Secrets you made: provider keys, git credential, `existingSecret`, the database address, image pull | `kubectl delete secret`, and revoke the keys where they were issued |
+| A Postgres database: every record, and the hashes of its tokens | drop it with your database's tools; the chart never touches it |
+| Workers and computers outside the release: a token in their environment or `~/.loki/credentials/hub.json`, run records in `~/.loki` and each checkout's `.loki`, clones under `.loki/queue-items` | stop `loki queue work`, run `loki dashboard connect off`, then delete the folders you do not keep |
+| Webhooks and app installs on your code host, audit streams' receivers, copies you took | remove them where they were set up |
+
+Uninstall is not a tenant deletion. To remove one organisation from a Hub that keeps running, keep a copy, then run `loki control tenancy org delete ORG`:
+it lists what would go and changes nothing until you add `--confirm ORG`. It also prints what it cannot remove, such as run folders on other machines and earlier copies.
 
 ## Configuration
 
@@ -467,7 +563,7 @@ Back up before an uninstall you are unsure about:
 
 ```bash
 kubectl exec -n <namespace> deploy/<release>-autonomi-controlplane -- \
-  tar czf - /var/lib/loki/audit > audit-backup-$(date +%Y%m%d).tgz
+  tar czf - -C /home/loki/.loki/dashboard audit > audit-backup-$(date +%Y%m%d).tgz
 ```
 
 ### A pod will not start
@@ -641,8 +737,8 @@ them without a refusal.
 - No worker (`worker.enabled=false`): runs are made where Loki runs and ship
   here. The unused dashboard audit volume is off; the Control Plane's audit is
   the `audit` table in the store.
-- A documented backup command (in `values-enterprise.yaml`) that uses SQLite's
-  online backup API through Python's `sqlite3`, never a raw copy of the open file.
+- Documented backup and restore commands (in `values-enterprise.yaml`) that use
+  `loki control backup` and `loki control restore`, never a raw copy of the open file.
 
 The air-gapped profile refuses to render until `airgap.registry` is set and
 every image the chart renders (`image`, the `helm test` probe `tests.image`,
@@ -1071,6 +1167,8 @@ The pinned worker command checks all three fields at startup and asks the
 Hub to check them again at lease time. A rotated token requires a new public
 ID, enrollment and pin. A missing or older identity endpoint must leave the
 pinned fleet idle. Omitting the identity keeps the ordinary worker command.
+Regions decide where work runs, not where the Hub keeps records: run records, logs and files from every region are stored by the one Hub and its database.
+
 The Hub region describes a logical assignment. Use `worker.nodeSelector`
 or affinity to constrain physical node placement separately, then confirm
 the actual placement and network route with your cluster operator.
@@ -1271,7 +1369,8 @@ names a Secret holding `LOKI_CONTROL_TOKEN` (key configurable via
 
 The token is the owner's. Everyone else signs in at the Hub's address with an invite or your company sign-in. Set `publicUrl` to the address people open
 (links the Hub makes use it) and `tls.existingSecret` to a certificate Secret when the pod itself should speak https; behind an ingress that ends https,
-leave `tls` empty and give `ingress.tls`. When the install ends, `NOTES.txt` prints the commands for the one-time set-up link
+leave `tls` empty and give `ingress.tls`. Its data claim is kept on `helm uninstall` (`persistence.retainOnUninstall`); delete
+it and the token Secret by hand when you want them gone. When the install ends, `NOTES.txt` prints the commands for the one-time set-up link
 (`LOKI_CONTROL_URL=... LOKI_CONTROL_TOKEN=... loki dashboard link --setup`) and for connecting a computer (`loki dashboard connect ADDRESS`). With
 `tls.existingSecret` set, an ingress controller needs to be told its backend speaks https (its own annotation). See
 [docs/DEPLOYMENT.md](../../docs/DEPLOYMENT.md#the-hub-as-a-service). Rendered with `helm template` only; never installed on a real cluster.

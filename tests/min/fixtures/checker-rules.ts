@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the unit rows of tests/min/false-verified.sh: checker rules through the real modules on small repositories made here (git and python3, node; no
 // model, no network). Prints "PASS: <row>" or "FAIL: <row>: <why>", then "RULES-DONE". Usage: bun checker-rules.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";

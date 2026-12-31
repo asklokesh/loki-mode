@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Finds code hidden behind a trailing line comment: a `//` comment that follows code on its own line and whose text ends like a
 // property list or a statement. The house style packs several fields on one line, so a comment added in the middle silently removes
 // everything after it (2026-12-09: `last_run` was always null in GET /v1/changes, and fix.round lost fix_resume and cache_read_tokens

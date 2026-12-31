@@ -603,7 +603,7 @@ run_engine() {
     git -C "$REPO" config user.email e2e@example.invalid
     git -C "$REPO" add calc.ts calc.test.ts bunfig.toml
     git -C "$REPO" commit -q -m base
-    if [ -n "${E2E_PREP:-}" ]; then "$E2E_PREP" "$REPO"; fi # a leg's extra repo setup (hooks, config) after the base commit
+    if [ -n "${E2E_PREP:-}" ]; then "$E2E_PREP" "$REPO" || echo "  repo setup $E2E_PREP failed"; fi # a leg's extra repo setup (hooks, config) after the base commit
     KEY="$d/k.pem"
     STUBENV="$d/stub-env.log"
     OUT="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY \
@@ -781,7 +781,8 @@ SH
                 grep -qF "2 things to prove, from the specification" <<< "$OUT" || exit 1
             fi
             if [ "$kind" = complete ]; then want=0; signed="0 VERIFIED"; else want=6; signed='4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)'; fi
-            [ "$RC" = "$want" ] && [ "$(verify_run)" = "$signed" ] || { echo "$OUT" | tail -12; exit 1; }
+            got="$(verify_run)"
+            [ "$RC" = "$want" ] && [ "$got" = "$signed" ] || { printf '%s: exit %s, want %s; receipt "%s", want "%s"\n' "$kind" "$RC" "$want" "$got" "$signed"; echo "$OUT" | tail -12; exit 1; }
             python3 -I - "$RUNDIR/receipt.json" "$T/cart-spec.md" "$T/bill-$kind" "$kind" <<'PY' || exit 1
 import hashlib,json,pathlib,sys
 p,s,prefix,mode=sys.argv[1:]
@@ -899,7 +900,7 @@ fi
 
 # Full cargo test is still required. A count or an unchanged wrapper alone
 # cannot prove a repair. The original order must pass at its original inputs.
-if command -v cargo >/dev/null && command -v rustc >/dev/null; then
+if nocargo="$({ cargo --version && rustc --version; } 2>&1 >/dev/null)"; then
     (
         export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
         TASK='Fix total in src/lib.rs to multiply the unit price by the quantity for every cart.'
@@ -974,7 +975,7 @@ PY
         done
     ) && ok "Cargo credits the original case alongside added tests and holds self-only or indirect evidence" || bad "primary Cargo proof"
 else
-    echo "  SKIP primary Cargo proof needs cargo and rustc"
+    echo "  SKIP primary Cargo proof needs a cargo and rustc that start: $(head -1 <<< "$nocargo")"
 fi
 
 
@@ -3531,8 +3532,9 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # routes/needs.ts (the Needs you page reads whether a run is ready to list its items; the answers go through the decisions route), routes/proof_page.ts (the public proof page's label),
 # server/result_lines.ts (the engine's four lines of a stored run, and whose turn it is).
 # server/work_index.ts (c0f6dd313: the Hub's list word and proof column for a piece of work; it sets no verdict, receipt, exit code or loki/receipt status).
+# mcp/tools_cp.ts and the Python SDK's types.py hand an agent the same list word the Hub shows; neither decides anything.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/mcp/tools_cp.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts sdk/python/loki_mode_sdk/types.py " ] \
     && grep -qF 'return exitCodeOf(outcome);' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 

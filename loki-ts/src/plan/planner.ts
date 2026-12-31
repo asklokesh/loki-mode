@@ -222,7 +222,14 @@ export interface PlanRoundOpts {
 /** Asks the planner for round `program.wave`, and once more with the exact refusal when its answer breaks a rule. */
 export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
   const env = o.env ?? process.env, wave = o.program.wave, signal = o.signal ?? new AbortController().signal;
-  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, remaining: o.remaining, sessions: o.sessions, clock: o.clock, onWait: o.onWait });
+  // the Hub sets aside what planning may spend, in the goal's own group, and is told what it cost
+  const { planHold } = await import("../e10ext/budget_cap.ts"), { programKey } = await import("./record.ts");
+  const hold = await planHold(o.repoDir, programKey(o.goal.body ?? "").slice(0, 16), env, o.remaining?.() ?? Infinity, { cancelled: () => signal.aborted });
+  if ("stop" in hold) return { kind: "not_now", wave, cause: signal.aborted ? "stopped" : "no_reply", line: hold.stop, resets: null };
+  let spent = 0, unmeasured = false;
+  const onCost = (usd: number | null): void => { if (usd === null) unmeasured = true; else spent += usd; o.onCost?.(usd); };
+  const limit = hold.limit, remaining = limit === null ? o.remaining : () => Math.max(0, Math.min(o.remaining?.() ?? Infinity, limit - spent));
+  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost, remaining, sessions: o.sessions, clock: o.clock, onWait: o.onWait });
   const blocked = (r: Awaited<ReturnType<typeof planSession>>): RoundPlan | null => {
     if (signal.aborted) return { kind: "not_now", wave, cause: "stopped", line: "the program was stopped while the planner ran", resets: null };
     if (r.kind && BLOCKED_KINDS.has(r.kind)) return { kind: "not_now", wave, cause: r.kind as "usage_limit" | "quota_exhausted" | "auth", line: r.limit?.line ?? `the planner session ended: ${r.kind}`, resets: r.limit?.resets ?? null };
@@ -246,6 +253,9 @@ export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
     const { ok: _ok, orders, dropped, complete, ...extras } = p;
     return complete !== undefined ? { kind: "complete", wave, account: complete, dropped, ...extras } : { kind: "wave", wave, orders, dropped, ...extras };
   } catch (e) {
+    if (!remaining) unmeasured = true; // only a metered session reports its cost on the way out
     return { kind: "not_now", wave, cause: "no_reply", line: `the planner call failed: ${oneLine(e instanceof Error ? e.message : String(e))}`, resets: null };
+  } finally {
+    await hold.settle(unmeasured ? null : spent);
   }
 }

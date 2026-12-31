@@ -61,7 +61,8 @@ function UpdateForChange({ changeId }: { changeId: string }) {
     return getChangeUpdate(changeId, id ?? undefined).then((x) => {
       if (read.current === turn && id === request.current) { fetchedFor.current = id; setU(x); setError(null); }
     },
-      (e: unknown) => { if (read.current === turn) setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+      // no change row this reader may see: there is nothing to update here
+      (e: unknown) => { if (read.current === turn && !(e instanceof HttpError && e.code === "change_not_found")) setError({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
   }, [changeId]);
   useEffect(() => { void load(); }, [load, recovery.request]);
   const running = u?.last?.state === "running";

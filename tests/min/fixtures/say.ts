@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Legs for the yes from chat (features/runner_entry.ts), the one-goal stop (commands/control.ts) and the Hub route POST /v1/ship/yes. Prints "PASS <leg>"
 // or "FAIL <leg>: <why>". New file: six lanes wrote legs at once and the chat leg's file (control-runner.ts) starts real processes; these legs are in-process,
 // with a stand-in Hub (a function that records what the runner would send) and a stand-in chat (the say function), so they are stand-in passes, named as such.

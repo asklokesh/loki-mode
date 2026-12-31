@@ -6,6 +6,8 @@
 # Secrets. Review other keys before upgrading. Any additional Hub secret
 # must be explicitly referenced with controlplane.extraEnv[].valueFrom.
 # Keep provider credentials in the separate worker release.
+# Also set persistence.hubFiles.existingClaim to a ReadWriteMany claim, or each Hub
+# keeps only the files it received and loses them when its pod is replaced.
 # See deploy/helm/README.md before migrating an existing installation.
 profile:
   enterpriseHA: true

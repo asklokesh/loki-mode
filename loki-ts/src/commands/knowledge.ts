@@ -277,7 +277,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const s = pick(k, word);
     if (!s) return fail(`no source named ${word ?? "(none given)"}; see: loki knowledge sources`);
     k.remove(s);
-    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.`);
+    out(`Removed ${s.name}: its items, its index and its record of who can read it. Nothing outside Loki was changed.${s.kind === "code" ? " It stays disconnected until you add it again with loki knowledge add." : ""}`);
     return 0;
   }
   if (sub === "find") {

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The existing engine and plan drivers are executable suites. This adapter joins
 // their normal product APIs to an already leased checkout without starting another suite.
 import assert from "node:assert/strict";

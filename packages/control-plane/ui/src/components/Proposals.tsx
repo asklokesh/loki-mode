@@ -27,6 +27,8 @@ function useProposals() {
     }).finally(() => { if (turn.current === mine) setReading(false); });
   }, []);
   useEffect(() => { load(); return () => { turn.current++; }; }, [load]);
+  // an incident that arrives while the page is open shows without a reload
+  useLive(load, 30_000, true);
   return { data, err, setData, setErr, load, hidden, reading };
 }
 
@@ -289,7 +291,7 @@ export function Proposals() {
     else if (choice.confirm) setConfirming({ id: p.id, choice });
     else press(p.id, choice);
   };
-  const rows = data.proposals.filter(p => selected === undefined || (/^feedback-[a-f0-9]{64}$/.test(selected) && p.id === selected && (p.kind === "feedback" || p.feedback)))
+  const rows = data.proposals.filter(p => selected === undefined || (p.id === selected && (/^p-[a-f0-9]{16}$/.test(selected) || (/^feedback-[a-f0-9]{64}$/.test(selected) && (p.kind === "feedback" || !!p.feedback)))))
     .sort((a, b) => Number(!!b.incident) - Number(!!a.incident));
   const repair = accepting?.choice;
   const fixedRepo = accepting?.p.feedback ? accepting.p.repo ?? undefined : typeof repair?.body.repo === "string" ? repair.body.repo : undefined;

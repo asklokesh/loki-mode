@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A real Hub (createApp with its queue on, a token, a database file) for the chart exercise legs of tests/min/docker-and-zip-sources.sh. The cluster
 // around it is a stand-in (fake kubectl and helm in the test), so what this shows is that deploy/helm/exercise.sh asks a real Hub the right things.
 // It also plays the one worker pod that takes work: items of acme/shop are leased, "built" (a run with a sealed receipt is shipped) and completed.

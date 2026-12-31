@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Driver for the lock_read legs of tests/min/scope-and-fix.sh: bun check.ts read | files <dir> | versions | names <dir> | bad | cut | settings <dir>
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The shipper's 300 ms loop against a stand-in Hub (a fetch function), no server and no network.
 // New file: no fixture drives startShipLoop. Run: bun --no-env-file tests/min/fixtures/control-ship.ts <empty dir>
 import { appendFileSync, mkdirSync, rmSync } from "node:fs";

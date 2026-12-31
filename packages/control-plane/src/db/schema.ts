@@ -407,6 +407,21 @@ export const spendCaps = sqliteTable("spend_caps", {
   setAt: text("set_at").notNull(),
 }, (t) => [primaryKey({ columns: [t.orgId, t.scope, t.subject] })]);
 
+// What a run was told it may spend under a cap or a pool, held until the run's own cost is known (db/caps.ts). month: the cap month it counts in.
+export const budgetReservations = sqliteTable("budget_reservations", {
+  orgId: text("org_id").notNull(),
+  runId: text("run_id").notNull(),
+  grp: text("grp").notNull(), // the goal whose parts share this hold, else the run id
+  caller: text("caller").notNull(), // "owner", or "run:<item>" for a queue worker's run token
+  person: text("person"),
+  repo: text("repo"),
+  usdMicros: integer("usd_micros").notNull(),
+  seenMicros: integer("seen_micros").notNull(), // what the run had reported when this was granted
+  endedSeen: text("ended_seen"), // the end it had reported then (a resume)
+  month: text("month").notNull(),
+  createdAt: text("created_at").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.runId] })]);
+
 // Where an organisation lets its code be sent (#997, db/endpoints.ts): the hosts of the model endpoints an admin listed. No row: no list, every endpoint.
 export const modelEndpoints = sqliteTable("model_endpoints", {
   orgId: text("org_id").notNull(),

@@ -69,6 +69,14 @@ class Run:
     config: Optional[Dict[str, Any]] = field(default_factory=dict)
     started_at: Optional[str] = None
     ended_at: Optional[str] = None
+    # What the run reads as, as the Hub shows it: display_label, else effective_verdict. verdict alone is not that word.
+    verdict: Optional[str] = None
+    effective_verdict: Optional[str] = None
+    lowered: Optional[Dict[str, Any]] = None
+    display_label: Optional[str] = None
+    display_reason: Optional[str] = None
+    # What holds the run. list_runs and get_run both ask for it; None from a Hub too old to send it on a list says nothing.
+    holds: Optional[List[Dict[str, Any]]] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> Run:
@@ -80,6 +88,7 @@ class Run:
             config=data.get("config", {}),
             started_at=data.get("started_at"),
             ended_at=data.get("ended_at"),
+            **{k: data.get(k) for k in ("verdict", "effective_verdict", "lowered", "display_label", "display_reason", "holds")},
         )
 
 

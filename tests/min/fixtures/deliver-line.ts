@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Drives the delivery line (loki-ts/src/ship/deliver.ts) with fake deps; run by tests/min/delivery.sh. New file: no fixture drives the line.
 // Hermetic: no host, no deploy target, no model. Prints "PASS <case>: expected .. got .." or "FAIL ..".
 // Usage: HOME=<tmp>/home bun deliver-line.ts <repo root> <tmp dir>
@@ -381,12 +382,13 @@ if (process.argv[4] === "--queue-recovery") {
     else throw new Error("Unexpected queue evidence request");
     return { code: 0, stderr: "", stdout: JSON.stringify(body) };
   } }).queueVerified!({ ...bound, app: 43, revision, final, member: { head, base: tip } });
-  row("final queue check requires the approved parents and the delivered tree", [true, false, false, false, false], [
+  row("final queue check requires the approved parents and the delivered tree", [true, false, false, false, false, false], [
     (await verifyGroup([tip, head])).ok,
     (await verifyGroup([tip, other])).ok,
     (await verifyGroup([other, head])).ok,
     (await verifyGroup([tip, head, other])).ok,
     (await verifyGroup([tip, head], other)).ok,
+    (await verifyGroup([tip])).ok, // a squash has one parent
   ]);
 
   const reviewer = (state: string, login = "Reviewer") => ({ state, author: { login }, body: "" });
@@ -578,6 +580,72 @@ if (process.argv[4] === "--queue-recovery") {
   entry.branch_tip = revision;
   await restart();
   row("only the confirmed final revision can deploy", ["enqueue","deploy_preview"], w.acts);
+}
+
+{
+  // a queue merge that later members landed on: it stays ours only on the first-parent line, with our paths untouched
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, writeFileSync } = await import("node:fs");
+  const { mergeStands } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
+  const origin = join(process.argv[3]!, "stands-origin"), repo = join(process.argv[3]!, "stands-clone");
+  mkdirSync(origin, { recursive: true });
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: origin, encoding: "utf8" }).trim();
+  const commit = (path: string, text: string) => { writeFileSync(join(origin, path), text); git("add", path); git("commit", "-qm", path); return git("rev-parse", "HEAD"); };
+  git("init", "-q", "-b", "main");
+  const base = commit("base.txt", "base");
+  git("checkout", "-qb", "ours"); commit("ours.txt", "ours");
+  git("checkout", "-q", "main"); git("merge", "-q", "--no-ff", "-m", "F", "ours");
+  const final = git("rev-parse", "HEAD");
+  execFileSync("git", ["clone", "-q", origin, repo]);
+  const at = () => mergeStands(repo, "main", base, final);
+  const atTip = at();
+  commit("theirs.txt", "theirs");
+  const later = at();
+  commit("ours.txt", "undone"); commit("ours.txt", "ours");
+  const touched = at();
+  git("reset", "-q", "--hard", base); commit("other.txt", "forced");
+  const forced = at();
+  git("merge", "-q", "--no-ff", "-m", "F inside", final);
+  const inside = at();
+  git("reset", "-q", "--hard", base); git("merge", "-q", "--squash", "ours"); git("commit", "-qm", "squash");
+  row("a merged queue member stands after a later member, not after a same-path change, force push, side merge or squash",
+    ["stands", "stands", "touched", "gone", "gone", "gone"], [atTip, later, touched, forced, inside, at()]);
+}
+
+{
+  const { githubAdapter } = await import(join(ROOT, "loki-ts/src/integrations/github.ts"));
+  // the adapter asks gh only about a checkout whose own origin is the pinned one
+  const { execFileSync } = await import("node:child_process"), { mkdtempSync } = await import("node:fs"), { tmpdir } = await import("node:os");
+  const origin = mkdtempSync(join(tmpdir(), "queued-"));
+  execFileSync("git", ["init", "-q", origin]);
+  execFileSync("git", ["-C", origin, "config", "remote.origin.url", "https://github.com/o/n.git"]);
+  const ask = { repoDir: origin, pinnedOrigin: "https://github.com/o/n.git", env: {}, change: "7" };
+  const host = (queue: boolean | null) => githubAdapter({ gh: async (argv: string[]) => {
+    if (argv[1] === "graphql") return { code: queue === null ? 1 : 0, stderr: "", stdout: JSON.stringify({ data: { repository: { pullRequest: { isInMergeQueue: queue } } } }) };
+    return { code: 0, stderr: "", stdout: argv[1] === "view" ? JSON.stringify({ state: "OPEN", autoMergeRequest: null }) : "" };
+  } });
+  const seen = await Promise.all([true, false, null].map(async q => [await host(q).mergeState(ask), await host(q).disarmMerge(ask)]));
+  row("a queued change reads as armed and is not reported as taken back; an unread queue is neither", [[true, false], [false, true], [null, false]],
+    seen.map(([state, back]: any) => [state.ok ? state.value.armed : null, back.ok]));
+}
+
+{
+  // a held deploy keeps the record open until a person accepts it or takes it back
+  const run = async (end: "accepted" | "gone") => {
+    const w = world(), r = fresh();
+    let answer: "waiting" | "accepted" | "gone" = "waiting";
+    r.state = "merged"; r.merge_commit = "c".repeat(40); r.targets = ["app"];
+    w.deps.deploy = async () => ({ ok: true, value: { end: "held", say: "held for you", deploy: "d1" } });
+    w.deps.held = () => answer;
+    const first = await line.step(r, w.deps);
+    const again = await line.step(structuredClone(first), w.deps);
+    const open = [again.state, again.held?.deploy];
+    answer = end;
+    const last = await line.step(again, w.deps);
+    return [...open, last.state, last.held ?? null];
+  };
+  row("a held deploy waits, goes on when accepted and ends when taken back",
+    [["merged", "d1", "preview", null], ["merged", "d1", "stopped", null]], [await run("accepted"), await run("gone")]);
 }
 
 for (const armed_head of ["aaa", null]) {
@@ -896,6 +964,22 @@ for (const gate of ["head", "look", "rules", "status", "disabled"]) {
   w.deps.arm = async () => { w.acts.push("arm"); w.look.armed = true; w.on = false; return ok(undefined); };
   const after = await line.step(r, w.deps);
   row("turned off while the host arms disarms at once", ["stopped", false], [after.state, w.look.armed]);
+}
+for (const arm of [false, true]) {
+  const w = world(), told: string[] = [];
+  let taken = false;
+  w.deps.withdrawStatus = async (head: string) => { told.push(head); return taken ? ok(undefined) : refused; };
+  const approved = arm ? await armed(w) : await walk(w, fresh(), "answered");
+  w.on = false;
+  const held = await line.step(approved, w.deps);
+  row(`off keeps a posted yes until the host takes it back, ${arm ? "armed" : "not armed"}`, [false, true, true, false],
+    [line.ended(held), line.needsCancellation(held), held.withdraw_status === true, held.done.includes(line.mayKey(held))]);
+  taken = true;
+  w.on = true; // permission given back before the withdrawal got through
+  const before = w.acts.filter((a) => a === "arm").length;
+  const after = await line.step(held, w.deps);
+  row(`a permission given back does not revive the earlier yes, ${arm ? "armed" : "not armed"}`, [["aaa", "aaa"], false, false, before],
+    [told, after.done.includes(line.mayKey(after)), after.withdraw_status === true, w.acts.filter((a) => a === "arm").length]);
 }
 for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check", { checks: "red" }], ["another base", { base: "other" }]] as const) {
   const w = world();

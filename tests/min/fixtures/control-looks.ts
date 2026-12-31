@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the night round: the Hub's read-only look (packages/control-plane/src/server/routes/looks.ts). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: no fixture drove a look. A stand-in command takes the reader's place (LOKI_CLAUDE_CLI), so no model is called.
 // Usage: bun control-looks.ts <repo root> <temp dir>

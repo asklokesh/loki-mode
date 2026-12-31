@@ -11,8 +11,9 @@ import { linkLocal } from "../util/code_host.ts";
 /** One outside call's outcome. `retryable` says whether the same call may succeed later (network error, 5xx, 429). */
 export type AdapterResult<T = undefined> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; retryable: boolean; unsupported?: true; unsure?: true };
+  | { ok: false; reason: string; retryable: boolean; unsupported?: true; unsure?: true; unwritten?: true };
 // unsupported: this host has no such call (said in one plain sentence in reason). unsure: the call was made and the answer could not be read.
+// unwritten: the call failed before anything was sent that could change the record, so trying it again replays nothing.
 
 export type TicketSystem = "jira" | "linear" | "servicenow";
 

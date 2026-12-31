@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: signing in through an identity provider, roles and SCIM (#860). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-tenancy.ts owns tokens and organisations; nothing drove an identity provider. The two providers here are made up and run in this
 // process on 127.0.0.1: an OIDC one that signs real RS256 tokens, and a SAML one that signs real assertions with a certificate made for the run.

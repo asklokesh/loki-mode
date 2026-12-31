@@ -1,3 +1,4 @@
+import "../home-guard.ts";
 // Shared fixture runs for loki improve (CORE, TRIAGE, LOOP and DATA drivers). New file: no fixture owns run folders shaped like real engine
 // records for the improve reader. Exported builders (one event, one run folder, one receipt with a recomputed hash) and the shared runs, written
 // into a directory the caller gives. Lanes import it and never edit it; a lane that needs another run builds it in its own driver with these builders.
@@ -126,7 +127,8 @@ export function fixtureRuns(): FixtureRun[] {
   mk("failing check whose error differs from base", (b) => { b.started().intake(task(9)).stage("implement").verify([failing("pytest:tests/test_old.py")], { exogenous_attribution: { "pytest:tests/test_old.py": { state: "compared", fresh: 0 } } }).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "unknown", cause: "a failing check Loki could not compare with the base", rule: "B07", confidence: null, step: "verify", subject: "pytest:tests/test_old.py" });
   mk("failing check, FAILED, no base comparison", (b) => { b.started().intake(task(10)).stage("implement").verify([failing("pytest:tests/test_other.py")]).completed("FAILED"); return null; },
-    { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "mapped", step: "verify", subject: "pytest:tests/test_other.py" });
+    // a FAILED run alone does not say the change broke the check: with no base comparison nobody is blamed
+    { status: "blamed", layer: "unknown", cause: "a failing check Loki could not compare with the base", rule: "B07", confidence: null, step: "verify", subject: "pytest:tests/test_other.py" });
   mk("failing Wall check not in introduced_checks", (b) => { b.started().intake(task(11)).stage("wall", { files: [{ path: "loki_wall_multiply.test.ts" }] }).stage("implement").verify([failing("bun:loki_wall_multiply.test.ts")], { introduced_checks: [] }).completed("NOT_PROVEN"); return null; },
     { status: "blamed", layer: "model", cause: "a check fails", rule: "B07", confidence: "recorded", step: "verify", subject: "bun:loki_wall_multiply.test.ts" });
   mk("25 failing checks", (b) => { const names = Array.from({ length: 25 }, (_, i) => `bun:t${String(i).padStart(2, "0")}.test.ts`); b.started().intake(task(12)).stage("implement").verify(names.map((x) => failing(x)), { introduced_checks: names }).completed("FAILED"); return null; },

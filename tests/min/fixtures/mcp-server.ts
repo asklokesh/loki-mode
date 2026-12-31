@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/mcp-server.sh: the Loki MCP server (loki-ts/src/mcp) and `loki mcp` on made-up projects. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Most legs talk to a real `bin/loki mcp` over stdio through the MCP SDK's own client (the shim, the bundle and the server, as an editor starts them);
 // a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, the Hub).
@@ -503,6 +504,12 @@ sleep 1
     const bl = v10Status("e10-blocked", d);
     ok(bl.done && bl.verdict === "BLOCKED" && bl.blocked_question === "which db? " && bl.cost_usd === null, `blocked status (unmeasured cost is null): ${JSON.stringify(bl)}`);
     ok(v10Status("../x", d).error === "invalid run_id", "a run id with a slash was accepted");
+    // A log that ends VERIFIED with no receipt reads UNCHECKED, as `loki status` says it.
+    mkdirSync(join(d, ".loki/runs/e10-bare"), { recursive: true });
+    writeFileSync(join(d, ".loki/runs/e10-bare/events.jsonl"), ["run.started", "run.completed"].map((type, seq) => JSON.stringify({ v: 1, seq, ts: `2026-01-01T00:00:0${seq}.000Z`, run: "e10-bare", type, stage: null, data: type === "run.completed" ? { verdict: "VERIFIED" } : {} })).join("\n") + "\n");
+    const bare = v10Status("e10-bare", d);
+    ok(bare.verdict === "UNCHECKED" && bare.label === "UNCHECKED" && bare.outcome === "UNCHECKED" && bare.sealed_as === "VERIFIED" && typeof bare.next === "string", `a run with no receipt: ${JSON.stringify(bare)}`);
+    ok(Object.entries(bare).every(([k, v]) => k === "sealed_as" || v !== "VERIFIED"), `a field still says VERIFIED: ${JSON.stringify(bare)}`);
     writeFileSync(join(d, "receipt.json"), "{}");
     let ticks = 0;
     const tick = setInterval(() => { ticks++; }, 50);
@@ -694,6 +701,52 @@ await leg("loki_verify_fast returns the verdict of loki verify --fast as JSON", 
   }
 });
 
+await leg("a run started for an agent is held to the smaller cap and to the endpoint of its own provider, in a clone too", async () => {
+  const { companyRules } = await src("mcp/tools_run.ts");
+  const d = proj();
+  let answer: Rec = {};
+  const hub = createServer((q, r) => {
+    r.setHeader("content-type", "application/json");
+    r.end(JSON.stringify(q.url?.startsWith("/v1/caps/check") ? answer : {}));
+  });
+  await new Promise<void>((res) => hub.listen(0, "127.0.0.1", () => res()));
+  const names = ["LOKI_CONTROL", "LOKI_CONTROL_URL", "LOKI_CONTROL_TOKEN", "LOKI_PROVIDER", "LOKI_BUDGET_LIMIT", "ANTHROPIC_BASE_URL", "LOKI_OPENCODE_MODEL", "OPENROUTER_API_KEY"];
+  const before = names.map((k) => [k, process.env[k]] as const);
+  for (const k of names) delete process.env[k];
+  try {
+    writeFileSync(join(d, "loki.yaml"), "budgets:\n  per_run: 2\n");
+    const alone = await companyRules(d, "clone");
+    ok(alone.env.LOKI_BUDGET_LIMIT === "2", `a clone lost the person's cap with no Hub: ${JSON.stringify(alone)}`);
+    Object.assign(process.env, { LOKI_CONTROL_URL: `http://127.0.0.1:${(hub.address() as any).port}`, LOKI_CONTROL_TOKEN: "hub-tok-2" });
+    for (const [left, want] of [[50, "2"], [1, "1"]] as const) {
+      answer = { left_usd: left };
+      for (const child of ["here", "clone"] as const) {
+        const got = await companyRules(d, child);
+        ok(got.refusal === null && got.env.LOKI_BUDGET_LIMIT === want, `${child} with ${left} left: ${JSON.stringify(got)}`);
+      }
+    }
+    ok(Object.keys((await companyRules(d, "nomodel")).env).length === 0, "a check that spends nothing was given a limit");
+    answer = { stop: "cap reached" };
+    ok((await companyRules(d, "nomodel")).refusal === "cap reached", "a reached cap did not refuse");
+    // The endpoint asked about is the saved provider's, and the clone is told to use it.
+    mkdirSync(join(d, ".loki/state"), { recursive: true });
+    writeFileSync(join(d, ".loki/state/provider"), "opencode\n");
+    Object.assign(process.env, { LOKI_OPENCODE_MODEL: "openrouter/a-model", OPENROUTER_API_KEY: "made-up-key" });
+    answer = { policy: { org: "acme", hosts: ["api.anthropic.com"], checkers: [] } };
+    const other = await companyRules(d, "clone");
+    ok(other.refusal !== null, `another provider's endpoint passed a list that names only Claude's: ${JSON.stringify(other)}`);
+    answer = { policy: { org: "acme", hosts: ["openrouter.ai"], checkers: [] } };
+    const own = await companyRules(d, "clone");
+    ok(own.refusal === null && own.env.LOKI_PROVIDER === "opencode", `the saved provider's own endpoint was refused: ${JSON.stringify(own)}`);
+  }
+  finally {
+    hub.close();
+    for (const [k, v] of before)
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+  }
+});
+
 // ---- Control Plane data tools ----
 await leg("control plane tools: only GETs on allowlisted paths, ids and artifacts checked before any request, no token or address in a result, no redirect followed", async () => {
   const cp = await src("mcp/tools_cp.ts");
@@ -727,6 +780,15 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
       r.end(JSON.stringify({ source_id: "s1", run_id: "r2", verdict: "FAILED", effective_verdict: "FAILED", cost_usd: 0.75 }));
       return;
     }
+    if (q.url === "/v1/work/run%3As1%2Fr1") {
+      r.end(JSON.stringify({ work: { id: "ch-1", label: "HELD", bucket: "needs", waiting: { on: "held", why: "Permission withdrawn." }, queue: { ending: "held", ask_again: "work" }, lines: { next: "Ask for it again.", who: "you" }, latest: { source_id: "s1", run_id: "r1" } } }));
+      return;
+    }
+    if (q.url === "/v1/work/refused") {
+      r.writeHead(403);
+      r.end('{"error":"an agent\'s credential reads its own run only","code":"own_run_only"}');
+      return;
+    }
     if (q.url?.startsWith("/v1/repos")) {
       r.end(JSON.stringify({ repos: ["a/b", "c/d", 7], paths: ["/x"] }));
       return;
@@ -745,6 +807,11 @@ await leg("control plane tools: only GETs on allowlisted paths, ids and artifact
     const g = await cp.runGet(mk(), "s1", "r1");
     ok(g.verdict === "VERIFIED" && g.repo_path === undefined && !JSON.stringify(g).includes(TOKEN) && !JSON.stringify(g).includes(url) && g.note.includes("[cp]") && g.note.includes("Bearer [redacted]"), `run get: ${JSON.stringify(g)}`);
     ok(seen[0]!.auth === `Bearer ${TOKEN}`, "the token was not sent to the Hub");
+    ok(g.work?.label === "HELD" && g.work.queue.ask_again === "work" && g.work.waiting.why === "Permission withdrawn." && g.work.next === "Ask for it again.", `run get says no hold: ${JSON.stringify(g.work)}`);
+    const unread = await cp.runGet(mk(), "s1", "r2");
+    ok(unread.work === undefined && unread.work_unread === "nope", `an unread hold reads as none: ${JSON.stringify(unread)}`);
+    const no = await mk().get("/v1/work/refused");
+    ok(no.error === "an agent's credential reads its own run only" && no.code === "own_run_only", `a refusal lost its reason or code: ${JSON.stringify(no)}`);
     const before = seen.length;
     for (const bad of [["../x", "r1"], ["s1", "r/1"], ["", "r1"]] as const)
       ok((await cp.runGet(mk(), bad[0], bad[1])).error === "invalid source_id or run_id", `id ${bad.join("/")} reached the Hub`);
@@ -853,6 +920,12 @@ await leg("words out of files are marked as data", async () => {
   const marks = Object.fromEntries(allTools().map((t: Rec) => [t.name, t.untrusted ?? []]));
   for (const [tool, key] of [["loki_seal_diff", "not_proven"], ["loki_v10_verify", "output"], ["loki_magic_tokens_extract", "*"], ["loki_magic_stats", "*"]] as const)
     ok(marks[tool].includes(key), `${tool} hands over ${key} as if Loki had written it`);
+});
+
+await leg("an agent's protocol error keeps its reason", async () => {
+  const { errorSaid } = await src("runner/provider_acp.ts");
+  ok(errorSaid(Object.assign(new Error("Internal error"), { data: { details: "key refused" } })) === 'Internal error: {"details":"key refused"}', "the data was dropped");
+  ok(errorSaid(new Error("closed")) === "closed", "an error with no data changed");
 });
 
 // ---- HTTP transport ----

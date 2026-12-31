@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Fixture for the stop lane of 13.4.0 "One stop for every runner": the stops table, stopNow, the three routes under /v1/stop, and the lease clause.
 // Prints "ok <leg>" or "bad <leg>: <why>"; exit 1 on any bad. Written for the MERGED tree: it needs the stops table (store lane, migration 0031), the
 // lease clause (hub lane), the scopes (hub lane) and box/sweep.ts (box lane), none of which exist in the stop lane's own worktree.

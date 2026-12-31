@@ -34,3 +34,23 @@ You use secrets.existingSecret ({{ .Values.secrets.existingSecret }}) for the to
 persistence.controlDb.enabled is false: the Control Plane database is lost when the pod restarts.
 {{- end }}
 {{- end }}
+{{- if not (include "autonomi.workerOnly" .) }}
+{{- if and (include "autonomi.controlDbSecret" .) (not (include "autonomi.hubFilesClaim" .)) }}
+
+WARNING: keys handed to this Hub and files sent by runners live in the pod and are lost when it is replaced.
+Set persistence.hubFiles.existingClaim to a claim that keeps them.
+{{- end }}
+
+Upgrading from a chart that kept keys inside the pod: the new pod cannot read the old one's disk. Before the upgrade, copy them out:
+  kubectl exec -n {{ .Release.Namespace }} deploy/{{ include "autonomi.fullname" . }}-controlplane -- tar -C /home/loki/.loki -cf - secrets keys > hub-keys.tar
+{{- if gt (int .Values.controlplane.replicas) 1 }}
+With several Hubs each pod has its own keys and its own sealing key, and that command reads only one pod. Before the upgrade, list the pods
+and copy from each into its own file:
+  kubectl get pods -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=controlplane
+  kubectl exec -n {{ .Release.Namespace }} <pod> -- tar -C /home/loki/.loki -cf - secrets keys > hub-keys-<pod>.tar
+The copies cannot be merged: put back one of them and paste the keys it lacks again in Settings.
+{{- end }}
+and after it, put them back (hub-keys.tar holds secrets; delete it afterwards):
+  kubectl exec -i -n {{ .Release.Namespace }} deploy/{{ include "autonomi.fullname" . }}-controlplane -- sh -c 'd="${LOKI_SECRET_HOME:-$HOME/.loki}"; mkdir -p "$d" && tar -C "$d" -xf -' < hub-keys.tar
+If the upgrade already ran, paste the keys again in Settings.
+{{- end }}

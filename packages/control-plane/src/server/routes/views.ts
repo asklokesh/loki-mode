@@ -59,7 +59,11 @@ export function mount(ctx: RouteCtx): void {
     const org = orgOf(), me = personKey(currentActor()), page = c.req.query("page");
     if (page !== undefined && !PAGE.test(page)) return c.json({ error: "page is a short lower-case name", code: "bad_request" }, 400);
     const rows = db.select().from(savedViews).where(and(eq(savedViews.orgId, org), or(eq(savedViews.person, me), eq(savedViews.shared, 1)), page ? eq(savedViews.page, page) : undefined)).orderBy(savedViews.page, savedViews.name).all();
-    return c.json({ views: rows.map((r) => shown(r, me)) });
+    const a = currentActor(), held = a && a.kind !== "owner" ? a.repos : null;
+    return c.json({ views: rows.map((r) => shown(r, me)).filter((v) => { // a shared filter can name a repository this reader may not see
+      const repo = (v.query as { repo?: unknown }).repo;
+      return v.mine || held === null || typeof repo !== "string" || held.includes(repo.toLowerCase());
+    }) });
   });
   app.put("/v1/views", async (c) => {
     const b = await json(c);

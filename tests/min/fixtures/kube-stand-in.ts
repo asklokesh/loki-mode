@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // A stand-in Kubernetes API server for the box driver fixtures. It holds objects in memory and serves
 // exactly the paths of the 13.4.0 contract (sections 2 and 8). It plays the controller: a sandbox whose
 // shutdownTime has passed is removed with its pod. It is not a cluster and proves nothing about one.

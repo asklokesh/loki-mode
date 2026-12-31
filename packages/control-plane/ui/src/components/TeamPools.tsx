@@ -11,7 +11,11 @@ import { DataTable, type Column } from "./Table";
 
 /** A pool is an amount a person typed; what was spent is a cost. */
 const amount = (v: number): string => `$${v.toFixed(2)}`;
-const used = (r: PoolRow): string => (r.pool_usd === null ? "no pool is set" : `${moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month`);
+const used = (r: PoolRow): string => {
+  const n = r.unpriced_runs ?? 0, more = n > 0 ? `, ${n} ${n === 1 ? "run has" : "runs have"} no full price` : "";
+  if (r.pool_usd === null) return `no pool is set${more}`;
+  return `${n > 0 ? `at least ${amount(r.spent_usd ?? 0)}` : moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month${more}`;
+};
 
 export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);

@@ -4,6 +4,7 @@
 import { useRef, useState } from "react";
 import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, Tenant, TokenRow } from "../api";
 import { pulse } from "../lib/pulse";
+import { actionFailure, outcomeUnknown } from "../lib/data";
 import { ago, day, ORG_CLI, tokenState } from "../lib/model";
 import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";
@@ -29,7 +30,7 @@ export function useDo(): { busy: boolean; run: (f: Act) => Promise<boolean> } {
     if (active.current) return false;
     active.current = true;
     setBusy(true);
-    try { toast({ text: await f() }); pulse(); return true; } catch (e) { toast({ text: (e as Error).message, error: true }); return false; } finally { active.current = false; setBusy(false); }
+    try { toast({ text: await f() }); pulse(); return true; } catch (e) { toast({ text: actionFailure(e), error: true }); if (outcomeUnknown(e)) pulse(); return false; } finally { active.current = false; setBusy(false); }
   };
   return { busy, run };
 }
@@ -157,7 +158,7 @@ export function Tenants({ tenants, onAdd, onRepo }: { tenants: readonly Tenant[]
       <h2>Organisations</h2>
       <p className="lk-f2">Each organisation sees its own work, people and records, and nothing of another's. A repository belongs to one of them.</p>
       {phone ? (
-        <table className="lk-table lk-cards" aria-label="Organisations">
+        <table className="lk-table lk-cards lk-wrap" aria-label="Organisations">
           <tbody>{tenants.map((t) => <tr key={t.id}>{cols.map((c) => <td key={c.key} data-label={c.label}>{c.cell(t, { selected: false, slot: (i) => i })}</td>)}</tr>)}</tbody>
         </table>
       ) : <DataTable label="Organisations" columns={cols} rows={[...tenants]} rowId={(t) => t.id} flush wrap />}

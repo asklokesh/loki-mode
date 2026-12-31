@@ -28,18 +28,37 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
  *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
  *  migration_effect: one signed reversal result under the original application acceptance.
+ *  migration_intent: a schema write on a live database is about to start. The move's own line records what came of it.
+ *  migration_close: a named approver's observation of an interrupted schema write, checked against the database's facts.
+ *  run_close: a named person's statement about a move whose pipeline run or command recorded no result. It changes no place.
  *  migration_review: a signed observation of an interrupted data reversal. It never changes application state.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review" | "migration_effect";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review", "migration_effect"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review" | "migration_effect" | "migration_intent" | "migration_close" | "run_close";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review", "migration_effect", "migration_intent", "migration_close", "run_close"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
-export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
+export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null; /** the agreed expectation the sealed run states; absent when none was recorded */ expectation?: string }
 export function actIds(env: NodeJS.ProcessEnv = process.env, more: Partial<ActIds> = {}): ActIds {
-  return { goal: more.goal ?? env["LOKI_GOAL_ID"] ?? null, work: more.work ?? env["LOKI_CHANGE_ID"] ?? null, run: more.run ?? null, session: more.session ?? null };
+  return { goal: more.goal ?? env["LOKI_GOAL_ID"] ?? null, work: more.work ?? env["LOKI_CHANGE_ID"] ?? null, run: more.run ?? null, session: more.session ?? null, ...(more.expectation ? { expectation: more.expectation } : {}) };
 }
 
 const text = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+/** The digest of the agreed expectation that a sealed composite states for this build. None, or two that differ: none. */
+function agreedExpectation(roots: readonly string[], build: { commit: string; tree: string }): string | null {
+  const found = new Set<string>();
+  for (const root of new Set(roots)) {
+    let ids: string[] = [];
+    try { ids = readdirSync(root); } catch { continue; }
+    for (const id of ids) {
+      try {
+        const c = JSON.parse(readFileSync(join(root, id, "composite.json"), "utf8")) as { expectation_sha256?: unknown; steps?: { head?: unknown }[] };
+        if (typeof c.expectation_sha256 === "string" && /^[a-f0-9]{64}$/.test(c.expectation_sha256) &&
+            c.steps?.some((s) => s.head === build.commit || (build.tree !== "" && s.head === build.tree))) found.add(c.expectation_sha256);
+      } catch { /* this run states none */ }
+    }
+  }
+  return found.size === 1 ? [...found][0]! : null;
+}
 /** What a line about this build carries: the ids of the run that made it and that run's trace, so a deploy, a yes and a take-back stand in the one trace of the
  *  work. An id given in `over` wins (a change across repositories names its goal), then the environment, then the run's own first line. The run is the newest one
  *  under `roots` whose receipt names this commit, else these files; it only says where the act belongs, so nothing is opened by it. Never throws. */
@@ -63,7 +82,8 @@ export function actOf(roots: readonly string[], build: { commit: string; tree: s
       trace = traceIdOfLog(evs);
     }
   } catch { /* the act is recorded without them */ }
-  const ids = actIds(env, { goal: over.goal ?? env["LOKI_GOAL_ID"] ?? text(started["goal_id"]), work: over.work ?? env["LOKI_CHANGE_ID"] ?? text(started["change_id"]), run: over.run ?? run, session: over.session ?? null });
+  const ids = actIds(env, { goal: over.goal ?? env["LOKI_GOAL_ID"] ?? text(started["goal_id"]), work: over.work ?? env["LOKI_CHANGE_ID"] ?? text(started["change_id"]), run: over.run ?? run, session: over.session ?? null,
+    expectation: over.expectation ?? (build ? agreedExpectation(roots, build) ?? undefined : undefined) });
   return { ids, trace_id: over.trace_id ?? trace ?? (ids.goal !== null || env["LOKI_TRACE_ID"] ? traceIdFor({ LOKI_TRACE_ID: env["LOKI_TRACE_ID"], LOKI_GOAL_ID: ids.goal ?? "" }, "") : null) };
 }
 
@@ -351,12 +371,12 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
   const newest = new Map<string, L>();
   for (const l of lines) {
-    if (l.kind === "program_check" || l.kind === "controller" || l.kind === "migration_effect") continue;
+    if (l.kind === "program_check" || l.kind === "controller" || l.kind === "migration_effect" || l.kind === "migration_intent" || l.kind === "migration_close" || l.kind === "run_close") continue;
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
   // Observations and delivery decisions never move an environment.
-  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "controller" && l.kind !== "migration_effect" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
+  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "controller" && l.kind !== "migration_effect" && l.kind !== "migration_intent" && l.kind !== "migration_close" && l.kind !== "run_close" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
 export const configurationOid = (v: unknown): v is string =>
   typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
@@ -394,9 +414,9 @@ export function gitopsReadback(rows: readonly ReadLine[], source: string | null)
         l.target !== move.target || l.environment !== move.environment || l.commit !== build.commit || l.at < move.at ||
         typeof move.data.target_sha256 !== "string" || l.data.target_sha256 !== move.data.target_sha256 ||
         l.data.operator_reported_configuration !== config || typeof l.data.reason !== "string" ||
-        !l.data.reason.match(/[0-9a-f]+/gi)?.includes(config)) return;
+        !l.data.reason.match(/[0-9a-f]+/gi)?.includes(config)) return undefined;
     const current = nowOf(l);
-    if (current?.state === "live" && current.commit === build.commit) return l;
+    return current?.state === "live" && current.commit === build.commit ? l : undefined;
   };
   const confirmation = (l: ReadLine) => {
     const move = typeof l.data.accepts === "string" ? unique.get(l.data.accepts) : undefined;

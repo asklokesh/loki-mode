@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // loki start --deploy / --workspace, the front end (loki-ts/src/ship/front.ts): the order of the steps, what each step may hold in its environment, and
 // that the start command no longer hands these flags to bash. Fake steps record what they were given; nothing is run. Prints PASS: or FAIL: lines.
 import { join } from "node:path";

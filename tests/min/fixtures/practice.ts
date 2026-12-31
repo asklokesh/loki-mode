@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard rows of `loki practice` (loki-ts/src/commands/practice.ts). Fake deps: no docker, no gh, no model. Prints "PASS: <leg>" or "FAIL: <leg>: <why>",
 // then "PRACTICE-DONE". New file: fixtures/verify-pr.ts drives the judge; this drives the job that builds. Usage: bun practice.ts <repo root> <tmp dir>
 import { execFileSync } from "node:child_process";

@@ -7,7 +7,9 @@
 # What it adds to the base service `autonomi`:
 #   - read-only root filesystem; /tmp and /home/loki are tmpfs. The store
 #     (LOKI_CONTROL_DB=/workspace/.loki/control/control.db) stays on the named
-#     volume `projects`, so it survives restarts and upgrades.
+#     volume `projects`, so it survives restarts and upgrades. Keys handed to
+#     the Hub stay on the named volume `hubhome` (/home/loki/.loki) of the base
+#     file; see its header before upgrading a stack that predates it.
 #   - no new privileges, every capability dropped, uid 1000, CPU and memory caps.
 #   - LOKI_TENANCY passed through from .env (organisations are on unless it is 0).
 #   - every switch that turns off nonessential outbound traffic.
@@ -24,27 +26,28 @@
 # database, high availability, OIDC sign-in, SCIM. This file has been checked
 # with `docker compose config` only, not started.
 #
-# BACKUP. Never copy control.db while the server runs. SQLite's online backup
-# API takes a consistent copy of a live database (https://www.sqlite.org/backup.html).
-# The copy is written to /workspace/.loki/backups on the `projects` volume (disk,
-# not the store directory, and not /tmp: /tmp is a tmpfs here, which counts
-# against mem_limit, and `docker cp` cannot copy files on a tmpfs mount), then
-# streamed out with `exec -T ... cat` and removed:
+# BACKUP. Never copy or replace control.db by hand: use the Hub's own commands.
+# A hand-restored store skips the stop that a restore must set: revoked tokens
+# and sign-ins would work again and queued work would run a second time.
+# Written, not exercised. The copy is three files (.keys holds or names the kept
+# keys), written to the `projects` volume (not /tmp, a tmpfs here), streamed out
+# with `exec -T ... cat` and removed:
 #   DC="docker compose -f docker-compose.yml -f docker-compose.enterprise.yml"
-#   $DC exec -T autonomi mkdir -p /workspace/.loki/backups
-#   $DC exec -T autonomi python3 -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); r=d.execute("pragma integrity_check").fetchone()[0]; d.close(); s.close(); print(r); sys.exit(r != "ok")' \
-#     /workspace/.loki/control/control.db /workspace/.loki/backups/control-backup.db
-#   $DC exec -T autonomi cat /workspace/.loki/backups/control-backup.db > ./control-backup-$(date +%Y%m%d%H%M%S).db
-#   $DC exec -T autonomi rm -f /workspace/.loki/backups/control-backup.db
+#   DIR=/workspace/.loki/backups; F=copy-$(date +%Y%m%d%H%M%S)
+#   $DC exec -T autonomi mkdir -p $DIR
+#   $DC exec -T -e LOKI_CONTROL_URL=http://127.0.0.1:47821 autonomi loki control backup $DIR/$F
+#   for f in $F $F.sha256 $F.keys; do $DC exec -T autonomi cat $DIR/$f > ./$f; done
+# Check that `sha256sum $F` matches $F.sha256, then:
+#   $DC exec -T autonomi rm -f $DIR/$F $DIR/$F.sha256 $DIR/$F.keys
 #
-# RESTORE (written, not exercised). Stop the service first so nothing holds the
-# store open, replace the file through a one-off container of the same service
-# (it runs as uid 1000, so the new file is owned by uid 1000, as the server
-# expects; `ls -ln` shows it), remove the -wal and -shm files, start again:
+# RESTORE. Stop the service first, then run `loki control restore` in a one-off
+# container of the same service (same store, same key volume, uid 1000), from the
+# folder that holds the three files:
 #   $DC stop autonomi
-#   $DC run --rm --no-deps -v "$PWD/control-backup.db:/restore/control.db:ro" --entrypoint sh autonomi -c \
-#     'cp /restore/control.db /workspace/.loki/control/control.db.restore && mv /workspace/.loki/control/control.db.restore /workspace/.loki/control/control.db && rm -f /workspace/.loki/control/control.db-wal /workspace/.loki/control/control.db-shm && ls -ln /workspace/.loki/control'
+#   $DC run --rm --no-deps -v "$PWD:/restore:ro" --entrypoint loki autonomi control restore /restore/$F
 #   $DC start autonomi
+# The restored Hub ends every sign-in and token in the copy and starts nothing
+# until a person lifts the stop it names.
 
 services:
   autonomi:

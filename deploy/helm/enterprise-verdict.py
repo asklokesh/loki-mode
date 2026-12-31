@@ -155,7 +155,7 @@ def hub_runtime_proof(checkout, log):
 REGISTER_CASES = {
     "RUNNER_MATRIX": ("roster", "finished", "unsupported_go", "unsupported_maven", "unsupported_gradle", "unsupported_dotnet",
                       *(runner + "_" + case for runner in ("bun", "jest", "pytest", "vitest")
-                        for case in ("blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"))),
+                        for case in ("blocked", "empty", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"))),
     "MERGE_WITHDRAWAL": ("j20", "reviews", "permission", "head", "target", "lost_reply"),
     "QUEUE_ADVICE": ("retired_revision",),
     "PAIRED_GOAL_PATH": ("worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope", "primary_review", "signed_recovery"),
@@ -907,7 +907,7 @@ def access_matrix_digest():
     return sha(encoded([visible, detail]))
 
 
-def repository_coverage(trace, checks, handoff, group, writers, linked_complete, inventory_size, single=None, paired=None):
+def repository_coverage(trace, checks, handoff, group, writers, linked_complete, inventory_size, single=None, paired=None, dependency=None):
     """Summarize corroborated paths without deriving qualification from inventory."""
     base = dict(status="unavailable", correct_eligible=None, incorrect_eligible=None,
                 false_approvals=None, false_holds=None, undecided=None)
@@ -916,7 +916,8 @@ def repository_coverage(trace, checks, handoff, group, writers, linked_complete,
                                  active_memberships=None, organisations=None, teams=None),
                   permissions=None, readiness=dict(static_manifest_observed=None, static_manifest_unread=None,
                                  runnable_ready=None, runnable_unread=None, manifest=None),
-                  paths=dict(first_verification=None, rebuilt_group=None, paired_issue=None, two_writer=None, single_rehearsal=None, paired_rehearsal=None),
+                  paths=dict(first_verification=None, rebuilt_group=None, paired_issue=None, two_writer=None, single_rehearsal=None, paired_rehearsal=None,
+                             dependency_rehearsal=None),
                   independent_decisions=base)
     keys = ("users_at_intake", "active_memberships", "organisations", "repositories", "teams")
     manifest = trace.get("static_manifest_identity")
@@ -968,10 +969,12 @@ def repository_coverage(trace, checks, handoff, group, writers, linked_complete,
         paths["single_rehearsal"] = single_rehearsal_report(single)
     if checks.get("paired_rehearsal") is True:
         paths["paired_rehearsal"] = paired
+    if checks.get("dependency_rehearsal") is True:
+        paths["dependency_rehearsal"] = dependency
     return result
 
 
-def retained_repository_coverage(row, revision, archive, link, merge, handoff, group, writers, evidence, recheck, learning, single=None, paired_marker=None, folder=None):
+def retained_repository_coverage(row, revision, archive, link, merge, handoff, group, writers, evidence, recheck, learning, single=None, paired_marker=None, folder=None, dependency_marker=None):
     """Match the bounded assessment to original retained identities. The
     launcher has independently reopened the candidate and distribution inputs."""
     try:
@@ -990,7 +993,13 @@ def retained_repository_coverage(row, revision, archive, link, merge, handoff, g
                 paired_proof["order_file_sha256"] != evidence.get("paired-receiver.json.sqlite") or
                 not exact(row.get("paired_rehearsal"), paired_proof)):
             return None
-        computed = repository_coverage(trace, checks, handoff, group, writers, lifecycle["blocked_link"] is None, 300, single, paired_proof)
+        dependency_proof = dependency_rehearsal_report(dependency_marker, folder) if folder is not None else None
+        if checks.get("dependency_rehearsal") is True and (not isinstance(dependency_proof, dict) or
+                dependency_proof["evidence_sha256"] != evidence.get("dependency-reader.json") or
+                dependency_proof["store_file_sha256"] != evidence.get("dependency-reader.json.sqlite") or
+                not exact(row.get("dependency_rehearsal"), dependency_proof)):
+            return None
+        computed = repository_coverage(trace, checks, handoff, group, writers, lifecycle["blocked_link"] is None, 300, single, paired_proof, dependency_proof)
         if lifecycle["blocked_link"] is None and (checks.get("inventory") is not True or
                 not computed["permissions"] or not computed["paths"]["paired_issue"]):
             return None
@@ -1093,17 +1102,17 @@ def retained_suite(row, raw, revision):
         return None
 
 
-def writer_rehearsal_signatures(evidence, composite, journals, claims):
-    """The two generated fixture keys establish synthetic role separation only."""
+def writer_rehearsal_signatures(evidence, composite, journals, claims, reader=None, reports=()):
+    """The generated fixture keys establish synthetic role separation only."""
     writer, observer = evidence["writer_public_key"], evidence["observer_public_key"]
     expect(digest(writer) and digest(observer) and writer != observer, "writer and observer must be distinct fixture keys")
     checked = subprocess.run(["node","-e", r"""
 const {createHash,createPublicKey,verify}=require("node:crypto");
-const {writer,observer,composite,journals,claims}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
+const {writer,observer,composite,journals,claims,reader,reports}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
 const hash=s=>createHash("sha256").update(s);
 const key=x=>createPublicKey({key:{kty:"OKP",crv:"Ed25519",x:Buffer.from(x,"hex").toString("base64url")},format:"jwk"});
 const w=key(writer), o=key(observer), x=w.export({format:"jwk"}).x;
-const kid=hash(JSON.stringify({crv:"Ed25519",kty:"OKP",x})).digest("base64url");
+const thumb=x=>hash(JSON.stringify({crv:"Ed25519",kty:"OKP",x})).digest("base64url"), kid=thumb(x);
 function sorted(v) {
   if(Array.isArray(v))return "["+v.map(sorted).join(",")+"]";
   if(v&&typeof v==="object")return "{"+Object.keys(v).sort().map(k=>JSON.stringify(k)+":"+sorted(v[k])).join(",")+"}";
@@ -1119,15 +1128,289 @@ if(header.alg!=="EdDSA"||header.typ!=="JWT"||header.kid!==kid||
    payload.run_id!==body.run_id||payload.job_id!==body.run_id||payload.receipt_sha256!==composite_sha256||
    !Number.isSafeInteger(payload.iat)||!verify(null,Buffer.from(parts.slice(0,2).join(".")),w,Buffer.from(parts[2],"base64url")))
   process.exit(1);
-for(const {signature,...record} of journals.flat()) {
-  if(signature?.alg!=="EdDSA"||signature.kid!==kid||!/^[-_a-zA-Z0-9]{86}$/.test(signature.sig)||
-     !verify(null,Buffer.from(canonical(record)),w,Buffer.from(signature.sig,"base64url")))process.exit(1);
-}
+const signed=(rows,by,id)=>{ for(const {signature,...record} of rows)
+  if(signature?.alg!=="EdDSA"||signature.kid!==id||!/^[-_a-zA-Z0-9]{86}$/.test(signature.sig)||
+     !verify(null,Buffer.from(canonical(record)),by,Buffer.from(signature.sig,"base64url")))process.exit(1); };
+signed(journals.flat(),w,kid);
+if(reader)signed(reports,key(reader),thumb(key(reader).export({format:"jwk"}).x));
+else if(reports.length)process.exit(1);
 for(const [message,signature] of claims)
   if(!/^[0-9a-f]{128}$/.test(signature)||!verify(null,Buffer.from(message),o,Buffer.from(signature,"hex")))process.exit(1);
-"""], input=encoded(dict(writer=writer, observer=observer, composite=composite, journals=journals, claims=claims)),
+"""], input=encoded(dict(writer=writer, observer=observer, composite=composite, journals=journals, claims=claims, reader=reader, reports=list(reports))),
        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
     return checked.returncode == 0
+
+
+def private_input(path, limit):
+    st = path.lstat()
+    expect(path.resolve(strict=True) == path and stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and
+           stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and 0 < st.st_size <= limit,
+           "rehearsal input missing or changed")
+    data = content(path)
+    expect(len(data) == st.st_size, "rehearsal input length changed")
+    return data
+
+
+def dependency_rehearsal_report(marker, folder):
+    """Reopen one writer and its separately signed, read-only dependency. Cannot fill a gap in issue 8 or the two-writer path."""
+    try:
+        request_ref = "req-cb3db205-878f-4a80-a797-cce1752b106a"
+        if (marker["schema"] != "loki.fixture.dependency-rehearsal/1" or marker["request_ref"] != request_ref or
+                not digest(marker["evidence_sha256"])):
+            return None
+        # The common fields obey the single-repository contract. Only the request and the evidence differ.
+        common = {k: v for k, v in marker.items() if k != "evidence_sha256"}
+        if single_rehearsal_report(dict(common, schema="loki.fixture.single-rehearsal/1",
+                                        request_ref="req-b24e4666-6cbc-44cb-b351-43031e9f8d84")) is None:
+            return None
+        path, store = folder / "dependency-reader.json", folder / "dependency-reader.json.sqlite"
+        raw, sql = private_input(path, 512*1024), private_input(store, 1024*1024)
+        data = report(raw)
+        subject = {k: v for k, v in common.items() if k not in
+                   ("schema", "rc", "fail_count", "interrupted", "recovery", "history_reopened", "scope_withdrawn")}
+        if (sha(raw) != marker["evidence_sha256"] or data["schema"] != "loki.fixture.dependency-evidence/1" or
+                sha(sql) != data["store_sha256"] or any(not exact(data[k], v) for k, v in subject.items()) or
+                any(os.path.lexists(str(store)+s) for s in ("-wal","-shm","-journal")) or
+                set(data) != {*subject, "schema", "writer_public_key", "observer_public_key", "reader_enrollment",
+                              "reader_enrollment_sha256", "reader_request", "reservation", "grants", "observations", "refusals",
+                              "installations", "boundary", "miss", "correction", "recovery", "restart", "result_text",
+                              "composite_text", "journal", "receipt", "store_sha256", "recorded_at"}):
+            return None
+        rows = dependency_rows(store)
+        reports = dependency_reader(data, rows)
+        composite, journal = report(data["composite_text"]), [report(line) for line in data["journal"].splitlines()]
+        claims = dependency_outcome(data, rows, journal)
+        if (not rows or not reports or not claims or not data["journal"].endswith("\n") or not journal or len(journal) > 80 or
+                not dependency_grants(data, rows) or not dependency_refusals(data) or
+                not writer_rehearsal_signatures(data, composite, [journal], claims, report(data["reader_enrollment"])["public_key"], reports) or
+                private_input(path, 512*1024) != raw or private_input(store, 1024*1024) != sql):
+            return None
+        enrolled = report(data["reader_enrollment"])
+        return dict(scope="offline_fixture", item=data["item_id"], request_ref=request_ref, program=data["program"],
+                    assignment_sha256=data["assignment_sha256"], terminal_result_sha256=data["terminal_result_sha256"],
+                    installation_sha256=data["installation_sha256"], boundary_sha256=data["boundary_sha256"],
+                    evidence_sha256=marker["evidence_sha256"], store_file_sha256=data["store_sha256"],
+                    repositories=[dict(host=data["host"], repo=data["repo"], role="writer", head=data["head"]),
+                                  dict(host=enrolled["host"], repo=enrolled["receiver"], role="read_only_dependency", head=enrolled["head"])],
+                    refusals=len(data["refusals"]), outcome="missed_repaired_and_observed", access_denial="fixture_reported")
+    except (KeyError,TypeError,IndexError,ValueError,AttributeError,OverflowError,OSError,sqlite3.Error,
+            subprocess.SubprocessError,RuntimeError):
+        return None
+
+
+def dependency_rows(store):
+    columns = dict(actions="id,ts,actor,org_id,kind,target,result,detail",
+                   queue_items="id,org_id,repo,kind,state,attempts,lease_epoch,request,result,created_at,finished_at",
+                   queue_operation_keys="digest,start_receipt", member_scopes="org_id,user_id,scope,subject,set_by,set_at",
+                   memberships="org_id,user_id,role", project_repos="org_id,project_id,repo")
+    db = sqlite3.connect(store.as_uri()+"?mode=ro&immutable=1", uri=True, timeout=2)
+    try:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        if (sorted(db.execute("SELECT type,name FROM sqlite_schema").fetchmany(7)) != sorted(("table", n) for n in columns) or
+                db.execute("PRAGMA quick_check").fetchmany(2) != [("ok",)]):
+            return None
+        kept = {name: [dict(zip(cols.split(","), r)) for r in db.execute(f"SELECT {cols} FROM {name}").fetchmany(2001)]
+                for name, cols in columns.items()}
+        return None if any(not v or len(v) > 2000 for v in kept.values()) else kept
+    finally:
+        db.close()
+
+
+def dependency_reader(data, rows):
+    """Match every signed report to one enrollment and the exact finished output. Returns the reports for signature checks."""
+    enrolled, request = report(data["reader_enrollment"]), data["reader_request"]
+    pin = sha(data["reader_enrollment"].encode())
+    receiver = sha(encoded(["loki.goal.receiver/1", enrolled["host"], enrolled["receiver"], enrolled["base_ref"], enrolled["head"]]))
+    keys = [enrolled["public_key"], data["writer_public_key"], data["observer_public_key"]]
+    item = [r for r in rows["queue_items"] if r["id"] == data["item_id"]]
+    if (pin != data["reader_enrollment_sha256"] or enrolled["schema"] != "loki.receiver-enrollment/1" or len(enrolled) != 15 or
+            len(set(keys)) != 3 or not all(digest(k) for k in keys) or enrolled["requester"] == enrolled["reader"] or
+            enrolled["receiver"] == data["repo"] or [enrolled["repo"], enrolled["host"]] != [data["repo"], data["host"]] or
+            len(rows["queue_items"]) != 1 or len(item) != 1):
+        return None
+    item, composite = item[0], report(data["composite_text"])
+    output = report(data["result_text"])
+    # The window signer must be the observer the reader enrolled, under the terms the request was accepted with.
+    terms = report(item["request"])["local_goal"]["agreement"]
+    observer = dict(public_key=data["observer_public_key"], max_age_s=120, min_samples=2, target="orders", environment="staging")
+    if (sha(encoded(observer)) != enrolled["observer_sha256"] or terms["request_ref"] != data["request_ref"] or
+            sha(encoded(dict(terms, observer=observer))) != data["expectation_sha256"] or composite["verdict"] != "VERIFIED" or
+            composite["expectation_sha256"] != data["expectation_sha256"]):
+        return None
+    if (item["org_id"] != enrolled["org"] or item["repo"] != data["repo"] or item["state"] != "done" or
+            not exact(item["attempts"], 0) or item["result"] != data["result_text"] or
+            sha(data["result_text"].encode()) != data["terminal_result_sha256"] or
+            output["composite_sha256"] != sha(data["composite_text"].encode()) or output["integrated_head"] != data["head"] or
+            output["assignment_sha256"] != data["assignment_sha256"] or
+            not exact(request, dict(schema="loki.receiver-request/1", enrollment_sha256=pin, receiver_sha256=receiver,
+                installation_sha256=enrolled["installation_sha256"], reader_scope_action=enrolled["reader_scope_action"],
+                item=data["item_id"], program=data["program"], assignment_sha256=data["assignment_sha256"],
+                integrated_head=data["head"], result_sha256=data["terminal_result_sha256"],
+                composite_sha256=composite["composite_sha256"], finished_at=item["finished_at"]))):
+        return None
+    pins = {k: request[k] for k in ("enrollment_sha256", "receiver_sha256", "installation_sha256", "reader_scope_action")}
+    signed, last = [], None
+    if [o["stage"] for o in data["observations"]] != ["intake", "preview", *["preview"]*4, *["staging"]*4]:
+        return None
+    for i, seen in enumerate(data["observations"]):
+        value = report(seen["report"])
+        body = {k: v for k, v in request.items() if k != "schema"} if i else pins
+        start, end = recovery_instant(value["observed_at"]), recovery_instant(value["expires_at"])
+        if (not exact(value, dict(body, schema="loki.receiver-attestation/1", phase="joint" if i else "peer", passed=True,
+                                  observed_at=value["observed_at"], expires_at=value["expires_at"], signature=value["signature"])) or
+                not datetime.timedelta(0) < end-start <= datetime.timedelta(seconds=300) or (last and start < last) or
+                i and start <= recovery_instant(item["finished_at"]) or
+                not i and start > recovery_instant(item["created_at"])):
+            return None
+        last = start
+        signed.append(value)
+    for refused in data["refusals"]:
+        if refused["attestation"] is not None:
+            signed.append(report(refused["attestation"]))
+    return signed
+
+
+def dependency_grants(data, rows):
+    """Original consent, its withdrawal and the restored role must be three different rows of the Hub's own history."""
+    enrolled = report(data["reader_enrollment"])
+    org, reader, operator, peer = (enrolled[k] for k in ("org", "reader", "requester", "receiver"))
+    kinds = ("member.scope", "member.set", "member.remove")
+    stored = [r for r in rows["actions"] if r["kind"] in kinds and r["org_id"] == org and r["target"] in (reader, operator)]
+    stored.sort(key=lambda r: r["id"])
+    shots = [data["reservation"]["grants"], *(data["grants"][k] for k in ("before", "withdrawn", "restored"))]
+    history = [s["actions"] for s in shots]
+    newest = lambda actions, who: [r for r in actions if r["target"] == who and r["result"] == "ok"][-1]["id"]
+    held = lambda shot: [[r["scope"], r["subject"]] for r in shot["scopes"] if r["user_id"] == reader and r["org_id"] == org]
+    def taken_away(before, after):
+        # Both reader changes drop a repository: the Hub records its withdrawal, then the admin's row, and nothing else.
+        added = after[len(before):]
+        return ([(r["kind"], r["target"], r["result"]) for r in added] == [("member.scope", reader, "ok")]*2 and
+                added[0]["actor"] == "service:authority" and added[0]["detail"] == "consent withdrawn: held to less" and
+                added[1]["actor"] != "service:authority")
+    if (set(data["grants"]) != {"before", "withdrawn", "restored"} or not exact(history[-1], stored) or
+            any(not exact(a, b[:len(a)]) for a, b in zip(history, history[1:])) or
+            not all(taken_away(a, b) for a, b in zip(history[1:], history[2:])) or
+            any(newest(h, operator) != enrolled["scope_action"] for h in history) or
+            any(newest(h, reader) != enrolled["reader_scope_action"] for h in history[:2]) or
+            not enrolled["reader_scope_action"] < newest(history[2], reader) < newest(history[3], reader) or
+            [held(s) == [["repository", peer]] for s in shots] != [True, True, False, True] or not held(shots[2]) or
+            not exact([r for r in shots[3]["scopes"] if r["user_id"] == reader],
+                      [r for r in rows["member_scopes"] if r["user_id"] == reader])):
+        return False
+    roles = {r["user_id"]: r["role"] for r in rows["memberships"] if r["org_id"] == org}
+    if roles.get(reader) != "viewer" or roles.get(operator) != "operator":
+        return False
+    rights = []
+    for repo in (data["repo"], peer):
+        if not any(exact(r, dict(org_id=org, project_id=enrolled["project"], repo=repo)) for r in rows["project_repos"]):
+            return False
+        rights.append([repo, max((r["id"] for r in rows["actions"] if r["kind"] == "repo.scope_changed" and
+                                  r["target"] == repo and r["result"] == "recorded"), default=0)])
+    # The accepted request pins the enrollment and both repository rights. This leg enrolls no worker region.
+    intake = sha(encoded(["loki.goal.attested-dependency/1", data["reader_enrollment_sha256"], rights, None, []]))
+    reserved = data["reservation"]["item"]
+    final = rows["queue_items"][0]
+    return (report(reserved["request"])["local_goal"]["dependency_sha256"] == intake and reserved["state"] == "queued" and
+            exact(final["lease_epoch"], reserved["lease_epoch"]+1) and
+            all(exact(reserved[k], final[k]) for k in ("id", "org_id", "repo", "kind", "request", "created_at")))
+
+
+def dependency_refusals(data):
+    """Each refusal keeps the request, the reply and the report that caused it. A constant cannot stand in for one."""
+    request, enrolled = data["reader_request"], report(data["reader_enrollment"])
+    whole = {k: v for k, v in request.items() if k != "schema"}
+    labels = ["missing_report", "wrong_head", "expired_report", "unrelated_receipt"]
+    wanted = [(s, l) for s in ("preview", "staging") for l in labels] + [("staging", l) for l in ("revoked_grant",)*2 + ("stale_grant",)*2]
+    route = "/v1/programs/" + data["program"]
+    approvals = {p["environment"]: {k: v for k, v in p["receipt"].items() if k not in ("rehearsed", "program", "move_id")}
+                 for p in data["installations"]}
+    if [(r["stage"], r["label"]) for r in data["refusals"]] != wanted:
+        return False
+    for i, row in enumerate(data["refusals"]):
+        body, asked = row["body"], row["request"]
+        if (set(row) != {"label", "stage", "attestation", "request", "status", "body"} or not exact(row["status"], 409) or
+                any(k in body for k in ("receipt", "observation", "dependency", "move_id")) or
+                enrolled["public_key"] in json.dumps(body) or
+                asked["method"] != ("GET" if i > 7 and i % 2 == 0 else "POST") or
+                body.get("code") != "writer_rehearsal_unavailable" or
+                asked["method"] == "POST" and (asked["path"] != route+"/rehearse" or not exact(asked["body"], approvals[row["stage"]])) or
+                asked["method"] == "GET" and (not asked["path"].startswith(route+"/plan-delivery?") or
+                                              "environment=staging" not in asked["path"])):
+            return False
+        if row["label"] == "missing_report":
+            if row["attestation"] is not None:
+                return False
+            continue
+        value = report(row["attestation"])
+        fields = {k: v for k, v in value.items() if k not in ("schema", "phase", "passed", "observed_at", "expires_at", "signature")}
+        life = recovery_instant(value["expires_at"]) - recovery_instant(value["observed_at"])
+        changed = {k for k in whole if not exact(fields.get(k), whole[k])}
+        expected = dict(wrong_head={"integrated_head"}, unrelated_receipt={"result_sha256"}).get(row["label"], set())
+        if (set(fields) != set(whole) or changed != expected or value["phase"] != "joint" or value["passed"] is not True or
+                row["label"] == "wrong_head" and fields["integrated_head"] != data["base"] or
+                (life <= datetime.timedelta(milliseconds=5)) != (row["label"] == "expired_report")):
+            return False
+    return True
+
+
+def dependency_outcome(data, rows, journal):
+    """One dispatch, the installed bytes, the retained miss and a full window after the repair."""
+    import base64
+    finishes = [r for r in rows["actions"] if r["kind"] == "queue.finish_receipt"]
+    outputs = [r for r in rows["actions"] if r["kind"] == "goal.output" and r["target"] == data["item_id"]]
+    restart, stages = data["restart"], data["stages"]
+    if (len(finishes) != 1 or len(outputs) != 1 or not exact([restart["dispatches"], restart["finish_calls"]], [1, 1]) or
+            not exact(restart["readback"]["status"], 200) or len(data["installations"]) != 2):
+        return None
+    readback = restart["readback"]["body"]
+    if (readback["state"] != "committed" or readback["result_sha256"] != data["terminal_result_sha256"] or
+            not exact(readback["output"], report(data["result_text"])) or
+            any(sum(r["kind"] == kind and r["target"] == data["item_id"] for r in rows["actions"]) != 1
+                for kind in ("goal.start", "queue.complete"))):
+        return None
+    for placed, stage in zip(data["installations"], stages):
+        archive = base64.b64decode(placed["archive_base64"], validate=True)
+        if (placed["environment"] != stage["environment"] or placed["commit"] != data["head"] or
+                sha(archive) != stage["archive_sha256"] or placed["archive_sha256"] != stage["archive_sha256"] or
+                placed["receipt_sha256"] != data["protected_sha256"] or placed["receipt"]["move_id"] != stage["move"] or
+                any(placed["receipt"][k] != data[k] for k in ("assignment_sha256", "protected_sha256")) or
+                placed["receipt"]["environment"] != stage["environment"] or
+                sum(l["id"] == stage["move"] and l["kind"] == "program" and l["environment"] == stage["environment"] and
+                    l["data"].get("ok") is True and l["data"].get("end") is None for l in journal) != 1 or
+                not any(l["id"] == placed["deployment"] and l["kind"] == "deploy" and l["commit"] == data["head"] and
+                        l["environment"] == stage["environment"] for l in journal)):
+            return None
+    boundary = data["boundary"]
+    if (not exact(data["receipt"], data["installations"][1]["receipt"]) or
+            any(boundary[k] != data[k] for k in ("boundary_sha256", "installation_sha256", "expectation_sha256"))):
+        return None
+    repair = data["correction"]["repair"]
+    noted = [l for l in journal if l["id"] == repair["record"]]
+    if (repair["by"] != "owner" or len(noted) != 1 or noted[0]["by"] != "owner" or noted[0]["data"].get("act") != "outcome_repair" or
+            noted[0]["data"]["miss"] != data["correction"]["miss"] or
+            noted[0]["data"].get("boundary_sha256") != data["boundary_sha256"] or
+            noted[0]["data"].get("installation_sha256") != data["installation_sha256"]):
+        return None
+    keys = ("schema","boundary_sha256","generation","started_at","ended_at","observed_at","samples","value","complete")
+    claims, lines = [], []
+    for generation, (window, pin, since) in enumerate(((data["miss"], "missed_sha256", boundary["deployed_at"]),
+                                                       (data["recovery"], "recovered_sha256", repair["reported_at"])), 1):
+        value = window["report"]
+        message = encoded([value[k] for k in keys])
+        kept = [l for l in journal if l["data"].get("act") == "outcome_window" and l["data"].get("sha256") == data[pin]]
+        if (set(value) != {*keys, "signature"} or value["schema"] != "loki.outcome-window/1" or value["complete"] is not True or
+                value["boundary_sha256"] != data["boundary_sha256"] or not exact(value["generation"], generation) or
+                (value["value"] == 0) != (generation == 2) or not re.fullmatch("[a-f0-9]{128}", value["signature"]) or
+                window["message"].encode() != message or sha(message) != data[pin] or len(kept) != 1 or
+                not exact(kept[0]["data"]["report"], value) or
+                kept[0]["data"].get("expectation_sha256") != data["expectation_sha256"] or kept[0]["data"]["state"] != ("missed" if generation == 1 else "met") or
+                not recovery_instant(since) <= recovery_instant(value["started_at"]) < recovery_instant(value["ended_at"]) <=
+                    recovery_instant(value["observed_at"]) <= recovery_instant(kept[0]["at"]) <= recovery_instant(data["recorded_at"])):
+            return None
+        lines.append(journal.index(kept[0]))
+        claims.append((message.decode(), value["signature"]))
+    return claims if journal[lines[0]]["id"] == data["correction"]["miss"] and lines[0] < journal.index(noted[0]) < lines[1] else None
 
 
 def paired_rehearsal_report(marker, folder):
@@ -1147,14 +1430,7 @@ def paired_rehearsal_report(marker, folder):
                 not all(ship_id(marker[k]) for k in ("move_id","miss","repair","effect","recovery"))):
             return None
         def retained(name, limit):
-            path = folder / name
-            st = path.lstat()
-            expect(path.resolve(strict=True) == path and stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and
-                   stat.S_IMODE(st.st_mode) == 0o600 and st.st_nlink == 1 and 0 < st.st_size <= limit,
-                   "paired rehearsal input missing or changed")
-            data = content(path)
-            expect(len(data) == st.st_size, "paired rehearsal input length changed")
-            return data
+            return private_input(folder / name, limit)
         raw = retained("paired-receiver.json", 512*1024)
         data = report(raw)
         if (sha(raw) != marker["evidence_sha256"] or data["schema"] != "loki.fixture.paired-evidence/1" or
@@ -4710,6 +4986,7 @@ if __name__ == "__main__":
     goal_path = evidence("ENTERPRISE_GOAL_PATH")
     writers = evidence("ENTERPRISE_WRITER_REHEARSAL")
     paired_proof = paired_rehearsal_report(evidence("ENTERPRISE_PAIRED_REHEARSAL"), root)
+    dependency_proof = dependency_rehearsal_report(evidence("ENTERPRISE_DEPENDENCY_REHEARSAL"), root)
     single = evidence("ENTERPRISE_SINGLE_REHEARSAL")
     hub_postgres = evidence("ENTERPRISE_HUB_POSTGRES")
     dispatch = evidence("ENTERPRISE_SHIP_PROGRAM")
@@ -4817,6 +5094,7 @@ if __name__ == "__main__":
                   source=source_ok, candidate_bound=candidate_bound, roster=all_suites, suite_attempt=suite_attempt, negative_control=negative, inventory=tenancy_complete and app_complete,
                   control_decisions=decided, goal_path=linked_entry, ship_program=dispatched, **register_checks,
                   paired_rehearsal=paired_proof is not None,
+                  dependency_rehearsal=dependency_proof is not None,
                   scoped_writer_rehearsal=writer_rehearsal(writers), single_rehearsal=single_rehearsal_report(single) is not None,
                   hub_postgres=hub_postgres_report(hub_postgres) is not None,
                   group=group_proof(group, inventory[0], app_expected["host"]), cancellation=order_proof(cancellation),
@@ -4835,7 +5113,7 @@ if __name__ == "__main__":
     trace, link_error = linked_assessment()
     if link_error:
         blockers.append(link_error["stage"])
-    path_coverage = repository_coverage(trace, checks, handoff, group, writers, link_error is None, len(inventory), single, paired_proof)
+    path_coverage = repository_coverage(trace, checks, handoff, group, writers, link_error is None, len(inventory), single, paired_proof, dependency_proof)
     for name, row in results.items():
         if name not in base_legs and (row["exit"] != 0 or not row["log_present"] or row["fail_lines"] or row["skip_lines"]):
             blockers.append(name + "_not_completed")
@@ -4871,12 +5149,13 @@ if __name__ == "__main__":
                           standalone_group_sha256=sha(group_raw) if checks["group"] else None,
                           fixtures_passed=fixtures_passed, lifecycle=lifecycle,
                           paired_rehearsal=paired_proof,
+                          dependency_rehearsal=dependency_proof,
                           scoped_writer_rehearsal=writers if checks["scoped_writer_rehearsal"] else None,
                           single_rehearsal=single if checks["single_rehearsal"] else None,
                           hub_postgres=hub_postgres if checks["hub_postgres"] else None,
                           suite_receipt=receipt, suite_receipt_sha256=sha(receipt_raw) if receipt_raw else None,
                           all_suites=all_suites, skipped_checks=skips, optional_skips=optional_skips, mandatory_skips=mandatory_skips,
                           independent_fixtures=["protected_queue", "cancellation", "staged_delivery",
-                                                "feedback", "incident_recovery", "writer_recovery", "scoped_writer_rehearsal", "paired_rehearsal"],
+                                                "feedback", "incident_recovery", "writer_recovery", "scoped_writer_rehearsal", "paired_rehearsal", "dependency_rehearsal"],
                           recovery_budget_seconds=budget, recovery=recovery, passed=not blockers), sort_keys=True))
     sys.exit(1 if blockers else 0)

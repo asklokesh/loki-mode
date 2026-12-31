@@ -9,7 +9,7 @@ import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { runSource, shipRun } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { EventLog, readEvents } from "../engine10/events.ts";
+import { EventLog, parseEvents, readEvents } from "../engine10/events.ts";
 import { MODEL_PROVIDER_KEY_VARS, providerAuthName, registryCredentialName, secretShapedName, userKeepsName } from "./credential_env.ts";
 import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
@@ -113,8 +113,9 @@ export async function folderOfRun(lokiDir: string, runId: string, env: NodeJS.Pr
   for (const root of await runRoots(lokiDir, env)) if (existsSync(join(root, runId, "events.jsonl"))) return join(root, "..", "..");
   return null;
 }
-/** The run an item made, read from the runs themselves: run.started names the item that started it. The newest one when a restart made a second. */
-export async function runOfItem(lokiDir: string, itemId: string, env: NodeJS.ProcessEnv): Promise<{ runId: string; repoDir: string } | null> {
+/** The run an item made, read from the runs themselves: run.started names the item that started it. The newest one when a restart made a second.
+ *  since: when this lease was taken; a run whose latest attempt (run.started or run.resumed) began before it is an earlier lease's and is not returned. */
+export async function runOfItem(lokiDir: string, itemId: string, env: NodeJS.ProcessEnv, since?: number): Promise<{ runId: string; repoDir: string } | null> {
   let best: { runId: string; repoDir: string; at: number } | null = null;
   for (const root of await runRoots(lokiDir, env)) {
     let ids: string[] = [];
@@ -124,8 +125,9 @@ export async function runOfItem(lokiDir: string, itemId: string, env: NodeJS.Pro
       try {
         const at = statSync(log).mtimeMs;
         if (best && at <= best.at) continue;
-        const first = JSON.parse(readFileSync(log, "utf8").split("\n", 1)[0] ?? "") as { data?: { started_by?: unknown } };
-        if (first.data?.started_by === `queue:${itemId}`) best = { runId: id, repoDir: join(root, "..", ".."), at };
+        const raw = readFileSync(log, "utf8"), first = JSON.parse(raw.split("\n", 1)[0] ?? "") as { data?: { started_by?: unknown } };
+        if (first.data?.started_by !== `queue:${itemId}`) continue;
+        if (since === undefined || Date.parse(parseEvents(raw).findLast((e) => e.type === "run.started" || e.type === "run.resumed")?.ts ?? "") >= since) best = { runId: id, repoDir: join(root, "..", ".."), at };
       } catch { /* no log yet */ }
     }
   }

@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for tests/min/control-ui.sh: the Loki Hub server routes (GET /v1/work, GET /v1/runners, GET /v1/runs/:source/:run/checks and the run
 // detail's merge field). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts drives the dashboard's view logic and control-tenancy.ts the auth and tokens; no fixture owns the Hub's read routes.
@@ -58,7 +59,9 @@ for (const k of ["log", "warn", "error", "info", "debug"] as const) (console as 
 process.stderr.write = (() => true) as typeof process.stderr.write;
 
 const out: string[] = [];
-const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
+// LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
+const ONLY = new RegExp(process.env.LOKI_LEG ?? "");
+const leg = (name: string, f: () => void | Promise<void>) => !ONLY.test(name) ? Promise.resolve() : Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 
@@ -204,7 +207,7 @@ await leg("HUB work page: GET /v1/work/:id finds the work by any attempt's chang
   const list = await call(t, "/v1/work");
   const w = list.json.work.find((x: any) => x.issue_ref === "acme/api#7");
   eq([w.change_id, w.runs.map((x: any) => x.change_id)], ["chg-new", ["chg-new", "chg-old"]], "the latest attempt's change id on the row, each attempt's on its run");
-  eq(list.json.caps, { act: true, queue: false, repo_local: null, start: true, start_who: null }, "list caps: a loopback Hub with actions on, no queue");
+  eq(list.json.caps, { act: true, local_goal_consent: true, queue: false, repo_local: null, start: true, start_who: null }, "list caps: a loopback Hub with actions on, no queue");
   for (const id of ["chg-new", "chg-old"]) {
     const r = await call(t, `/v1/work/${id}`);
     eq([r.status, r.json.work.latest.run_id, r.json.work.attempts], [200, "wp-2", 2], `by ${id}: the latest attempt, after a retry took a new id`);
@@ -2211,7 +2214,8 @@ await leg("LANE 7 needs you: a question, a pull request nobody closed and a fail
 
 // Plant L7-3: the ack route stores nothing for the attempt (or listWork ignores acks): the stays-gone leg goes red; ignoring run_id: the new-attempt leg goes red.
 await leg("LANE 7 acknowledge: kept on the server with who and when, holds for that attempt only, a later attempt brings the work back, only waiting work can be marked", async () => {
-  const t = mk(), R = { repo: "acme/api" };
+  // with the recorded host, one issue from two runners is one piece of work
+  const t = mk(), R = { repo: "acme/api", started: { origin_host: "github.com" } };
   await put(t, "s1", "l7-a1", { ...R, issue: "acme/api#20", verdict: "NOT_PROVEN" });
   await put(t, "s1", "l7-ok", { ...R, issue: "acme/api#21", verdict: "STOPPED" });
   const id = "issue:acme/api#20";
@@ -2246,7 +2250,10 @@ await leg("LANE 7 acknowledge: kept on the server with who and when, holds for t
   eq((await post(t, `/v1/work/${encodeURIComponent("l7-a2")}/ack`, { body: pin("s2") })).status, 404, "exact writes require the canonical item id");
   eq((await post(t, ackPath, { body: pin("s2"), origin: "https://other.example" })).status, 403, "denied context cannot mark a current attempt");
   eq((await post(t, ackPath, { body: pin("s2") })).json.source_id, "s2", "an exact current source can be marked");
-  t.db.$client.query("update work_acks set source_id = null where work_id = ?").run(id);
+  // as a mark kept from before sources were recorded: the upgrade that added the column also rebuilds the work index
+  // the mark is stored under the piece's own id, so it is found by its run; it must be there to be worth the check
+  eq(t.db.$client.query("update work_acks set source_id = null where run_id = 'l7-a2' returning run_id").all().length, 1, "one mark to age");
+  t.db.$client.query("delete from work_meta where k = 'version'").run();
   eq((await call(t, `/v1/work/${encodeURIComponent(id)}`)).json.work.bucket, "needs", "an older mark with no proven source cannot hide current work");
   t.close();
 });
@@ -2254,7 +2261,7 @@ await leg("LANE 7 acknowledge: kept on the server with who and when, holds for t
 // Plant L7-4: groupOf keys by the issue text lower-cased (no canonicalIssueRef): a URL, a short ref and a bare number become three pieces of work.
 await leg("LANE 7 one unit: every spelling of one issue is one piece of work, with the sum of every attempt's cost", async () => {
   const t = mk();
-  for (const [run, ref] of [["l7-u1", "acme/api#30"], ["l7-u2", "https://github.com/Acme/API/issues/30"], ["l7-u3", "#30"]] as const) await put(t, "s1", run, { repo: "acme/api", issue: ref, verdict: "FAILED", started: { change_id: run } });
+  for (const [run, ref] of [["l7-u1", "acme/api#30"], ["l7-u2", "https://github.com/Acme/API/issues/30"], ["l7-u3", "#30"]] as const) await put(t, "s1", run, { repo: "acme/api", issue: ref, verdict: "FAILED", started: { change_id: run, origin_host: "github.com" } });
   t.db.$client.query("update runs set cost_usd = 1.5 where run_id in ('l7-u1','l7-u2','l7-u3')").run();
   const w = (await call(t, "/v1/work")).json.work;
   eq([w.length, w[0].attempts, w[0].cost_usd_total], [1, 3, 4.5], "one row, three attempts, one total");
@@ -2324,7 +2331,7 @@ await leg("LANE 7 acknowledge names the attempt the person saw: a newer attempt 
   await put(t, "s1", "l7-g1", { ...R, issue: "acme/api#70", verdict: "NOT_PROVEN" });
   await put(t, "s1", "l7-g2", { ...R, issue: "acme/api#70", verdict: "SPEC_CONFLICT" });
   const r = await post(t, `/v1/work/${id}/ack`, { body: { run_id: "l7-g1" } });
-  eq([r.status, r.json.code, r.json.error], [409, "newer_attempt", "A newer attempt has arrived. Open it."], "the old attempt cannot hide the question");
+  eq([r.status, r.json.code, r.json.error], [409, "newer_attempt", "The current attempt changed. Review it first."], "the old attempt cannot hide the question");
   eq((await call(t, "/v1/work")).json.counts.needs, 1, "the question is still in Needs you");
   t.close();
 });
@@ -3651,7 +3658,8 @@ await leg("the dollars of a judge call are a part of building, and a judge event
   const here = join(T, "judge-local"), log = join(here, ".loki/runs/judge-run");
   mkdirSync(log, { recursive: true });
   writeFileSync(join(log, "events.jsonl"), `${events.map((e) => JSON.stringify(e)).join("\n")}\n`);
-  eq(localStages(here).usd_not_delivered, 1.25, "the same dollars from the log of this checkout");
+  // the events carry the fixture's own dates, so the period is read as of them
+  eq(localStages(here, 30, Date.parse("2026-12-02T00:00:00Z")).usd_not_delivered, 1.25, "the same dollars from the log of this checkout");
   t.close();
 });
 await leg("the short reason a piece waits never ends in a comma or the word then", async () => {
@@ -3682,7 +3690,7 @@ await leg("arming from a terminal refuses a run not VERIFIED or sealed at anothe
     git(repo, "commit", "-q", "--allow-empty", "-m", "base");
     git(repo, "remote", "add", "origin", origin);
     git(repo, "config", `url.${repo}.insteadOf`, origin); // fetch the target from this fixture's own main, never the network
-    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\ncase "$1 $2" in "pr view") printf '{"state":"OPEN","headRefOid":"${head}","baseRefName":"main","autoMergeRequest":null}' ;; esac\nexit 0\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\ncase "$1 $2" in "pr view") printf '{"state":"OPEN","headRefOid":"${head}","baseRefName":"main","autoMergeRequest":null}' ;; "api graphql") printf '{"data":{"repository":{"pullRequest":{"isInMergeQueue":false}}}}' ;; "api repos/acme/api/rules/branches/main") printf '[]' ;; "api repos/acme/api") printf '{"allow_auto_merge":true}' ;; esac\nexit 0\n`, { mode: 0o755 });
     const env = { ...process.env, HOME: home, LOKI_HOME: join(home, ".loki"), PATH: `${bin}:${process.env.PATH}` };
     if (run) {
       const dir = R.repoRecord(repo, { env }).dir, copy = run.copy ?? "runs/arm-run";

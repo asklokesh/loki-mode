@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The notifier against stand-ins on this machine: a loopback receiver, a small mail catcher on a socket, a stand-in chat address.
 // Usage: HOME=<throwaway> bun notifier.ts <repo root> <temp dir>. Prints "ok <name>" or "NO <name>" per check.
 import { createServer, type Server } from "node:net";

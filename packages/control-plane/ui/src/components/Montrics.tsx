@@ -8,6 +8,7 @@ import { downloadMontricsCsv, get, getInstallationDeployments, getMontrics, getM
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
+import { actionFailure, outcomeUnknown } from "../lib/data";
 import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
@@ -17,7 +18,7 @@ import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Co
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column, type Summary } from "./Table";
-import { Empty, ErrorNote, Loading, NotAllowed, Note } from "./Status";
+import { Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
 
 const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
@@ -143,7 +144,7 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
   const goal = Number(n) * (unit === "days" ? DAY : DAY / 24);
   const act = (p: Promise<unknown>): void => {
     setBusy(true); setErr(null);
-    p.then(() => { setOpen(false); changed(); }, (e: Error) => setErr(e.message)).finally(() => setBusy(false));
+    p.then(() => { setOpen(false); changed(); }, (e: unknown) => { setErr(actionFailure(e)); if (outcomeUnknown(e)) changed(); }).finally(() => setBusy(false));
   };
   return (
     <section className="lk-sect" data-testid="montrics-target">
@@ -204,6 +205,7 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
     <section className="lk-sect" data-testid="montrics-stages">
       <h2>Where does the time go?</h2>
       {err && !got ? <p className="lk-f2 lk-sm">This could not be read: {err}</p> : !got ? <Loading what="Reading where the time goes" rows={3} /> : <>
+        {err ? <p className="lk-f2 lk-sm" role="status">Could not refresh: {err}. These figures are from the last read that worked.</p> : null}
         <p>{got.say}</p>
         <div className="lk-hbars">
           {got.rows.map((r) => (
@@ -296,7 +298,7 @@ function AcceptedSpend({ cost }: { cost: AcceptedCost }) {
   return <details className="lk-sm">
     <summary className="lk-long">{cost.accepted} accepted {cost.accepted === 1 ? "change" : "changes"} across {cost.tries} {cost.tries === 1 ? "try" : "tries"}. {cost.per_accepted_usd === null ? "Full cost unavailable" : usd(cost.per_accepted_usd) + " per accepted change"}.</summary>
     <p>{cost.missing > 0 && cost.known_usd === 0 ? "No positive charge has been confirmed." :
-      `Known charges ${usd(cost.known_usd)} across all attempts, including failures and retries.`} The period applies to the merge date.</p>
+      `Known charges ${usd(cost.known_usd)} across all recorded attempts, including failures and retries.`} The period applies to the merge date.</p>
     {cost.missing > 0 && <p>{cost.missing} missing {cost.missing === 1 ? "price or uncertain charge" : "prices or uncertain charges"}. The full cost remains unknown.</p>}
     <ul>{cost.stages.map((s) => <li key={s.stage}>{s.stage} {s.missing && !s.known_usd ? "Unpriced" : usd(s.known_usd)}{s.missing > 0 && ` (${s.missing} unknown)`}</li>)}</ul>
   </details>;
@@ -417,7 +419,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
           </Tiles>
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
-            <p className="lk-f2 lk-sm">The chart covers 13 weeks in the selected scope. The date filter applies to the other figures. A piece of work counts in the week it was merged or given up.</p>
+            <p className="lk-f2 lk-sm">The chart covers 13 weeks in the selected scope. The date filter applies to the other figures. A week starts on Monday, UTC. A piece of work counts in the week it was merged or given up.</p>
             <Columns aria="Delivered and not delivered by week." series={[{ name: "Delivered" }, { name: "Not delivered" }]} besideName="Kept: reviewed or checked, and stood" items={weekItems} onOpen={onOpen} />
           </section>
           <Stages key={JSON.stringify(q)} q={q} readAt={page.read_at.runs} />
@@ -431,11 +433,12 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
           {page.scope.team && page.delivery_baseline !== undefined && <DeliveryBaseline report={page.delivery_baseline} />}
           <section className="lk-sect">
             <h2>What needs a person?</h2>
+            {q["org"] || q["team"] || q["repo"] || q["goal"] ? <p className="lk-f3 lk-sm">Across the whole Hub, not only this choice.</p> : null}
             {needs === undefined ? <Loading what="Reading what waits" rows={2} /> : needBars.length ? <Bars aria="Waiting on you" onOpen={go} items={needBars} /> : <p className="lk-f2 lk-sm">{needs ? "Nothing is waiting on a person." : "This could not be read."}</p>}
           </section>
           <section className="lk-sect">
             <h2>Why was work not delivered?</h2>
-            <p className="lk-f2 lk-sm">{page.causes.length ? `${notDelivered?.n ?? 0} in the period, by cause.` : "Nothing failed in the period."}</p>
+            <p className="lk-f2 lk-sm">{!notDelivered ? "What was not delivered is not read." : notDelivered.n === 0 ? "Nothing failed in the period." : page.causes.length ? `${notDelivered.n} in the period, by cause.` : `${notDelivered.n} in the period. No cause was sent for them.`}</p>
             {page.causes.length ? <Bars aria="Causes" onOpen={onOpen} items={page.causes.slice(0, 5).map((c) => ({ key: c.cause, label: c.cause, note: c.whose === "not known" ? undefined : `to fix: ${c.whose}`, n: c.n, text: String(c.n), rows: c.rows }))} /> : null}
           </section>
           <section className="lk-sect">
@@ -536,7 +539,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const needs = needsRead?.viewer === who ? needsRead?.value : undefined;
   type CompanyReadiness = { repos: number; ready: number; not_yet: number; not_read: number; teams: number; incomplete_teams: number;
     static_manifest_observed?: number; static_manifest_unread?: number };
-  const [companyScan, setCompanyScan] = useState<{ viewer: WhoAmI; value: CompanyReadiness | "unavailable" | null }>();
+  const [companyScan, setCompanyScan] = useState<{ viewer: WhoAmI; value: CompanyReadiness | "unavailable" | null; at?: number }>();
   const readiness = companyScan?.viewer === who ? companyScan?.value : undefined;
   const [targetRead, setTargetRead] = useState<{ viewer: WhoAmI | null; value: TargetView | "failed" | null }>();
   const target = targetRead?.viewer === who ? targetRead!.value : "reading";
@@ -562,7 +565,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
       getNeeds().then((x) => { if (n === seq.current) setNeedsRead({ viewer: who, value: x }); },
         () => { if (n === seq.current) setNeedsRead({ viewer: who, value: null }); }),
       ...(who?.company || who?.kind === "owner" ? [get<{ readiness?: CompanyReadiness | null }>("/v1/company").then(
-        (x) => { if (n === seq.current) setCompanyScan({ viewer: who, value: x.readiness ?? null }); },
+        (x) => { if (n === seq.current) setCompanyScan({ viewer: who, value: x.readiness ?? null, at: Date.now() }); },
         (error: unknown) => { if (n === seq.current) setCompanyScan({ viewer: who,
           value: error instanceof HttpError && (error.status === 403 || error.status === 404) ? null : "unavailable" }); },
       )] : []),
@@ -619,6 +622,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
              readiness.static_manifest_observed + readiness.static_manifest_unread === readiness.repos ?
               <p>Static manifest inspection completed for {readiness.static_manifest_observed} of {readiness.repos} repositories. {readiness.static_manifest_unread} have no static inspection. Static inspection leaves build and test results unchecked.</p> : null}
             <p>{readiness.incomplete_teams} of {readiness.teams} teams have incomplete scan coverage.</p>
+            {companyScan?.at ? <p className="lk-f3 lk-sm">Read <Time at={companyScan.at} />.</p> : null}
           </section>
         ) : null}
       </div>

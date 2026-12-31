@@ -124,7 +124,8 @@ def release_step(job, title):
     _, step = job.split("      - name: " + title + "\n")
     return step.split("\n      - ", 1)[0]
 def shell(step):
-    return textwrap.dedent(step.split("        run: |\n", 1)[1])
+    # The block scalar ends at the first line indented less than it, as YAML reads it: a comment before the next step is not part of the script.
+    return textwrap.dedent(re.match(r"(?:(?: {10}[^\n]*| *)\n)*(?: {10}[^\n]*)?", step.split("        run: |\n", 1)[1]).group(0))
 pack_script = shell(release_step(pack, "Record the tarball sha256"))
 publish_script = shell(release_step(publish, "Verify digest, publish under next, then move latest and next if highest"))
 upload = release_step(pack, "Upload the tarball that is published")
@@ -140,7 +141,7 @@ with tempfile.TemporaryDirectory(dir=sys.argv[1]) as tmp:
     base = pathlib.Path(tmp)
     tools = base / "bin"
     tools.mkdir()
-    for tool in ("bash", "tr", "grep", "cut"):
+    for tool in ("bash", "tr", "grep", "cut", "awk"):
         (tools / tool).symlink_to(pathlib.Path(shutil.which(tool)).resolve())
     (base / "VERSION").write_text("1.2.3\n")
     tarball = base / "npm-tarball/loki-mode-1.2.3.tgz"
@@ -157,20 +158,35 @@ echo tags >> "$CALLS"
 sha256sum() {
     "$PYTHON" -IB -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest(), sys.argv[1])' "$1"
 }
-git() { [[ "$*" == "rev-parse HEAD" ]] && echo "$FIXTURE_HEAD"; }
+git() {
+    case "$*" in
+        "rev-parse HEAD") echo "$FIXTURE_HEAD" ;;
+        # An annotated tag as the remote lists it: the tag object, then the commit it names. No tag is no line and exit 0.
+        "ls-remote --tags origin refs/tags/v1.2.3 refs/tags/v1.2.3^{}")
+            echo ls-remote >> "$CALLS"
+            [[ "$TAG_AT" != unreadable ]] || return 128
+            [[ -z "$TAG_AT" ]] || printf '%s\trefs/tags/v1.2.3\n%s\trefs/tags/v1.2.3^{}\n' cccccccccccccccccccccccccccccccccccccccc "$TAG_AT" ;;
+        *) return 2 ;;
+    esac
+}
 npm() {
     echo "$1" >> "$CALLS"
     case "$1" in
         publish) [[ "$#" == 6 && "$2" == "$RUNNER_TEMP/npm-tarball/loki-mode-1.2.3.tgz" &&
                     "${*:3}" == "--access public --tag next" && "$RESULT" == published ]] ;;
-        view) [[ "$*" == "view loki-mode@1.2.3 version --prefer-online" && "$RESULT" == preexisting ]] && echo 1.2.3 ;;
+        view) case "$*" in
+                  "view loki-mode@1.2.3 version --prefer-online") [[ "$RESULT" == preexisting ]] && echo 1.2.3 ;;
+                  "view loki-mode@1.2.3 gitHead --prefer-online") [[ "$RESULT" == preexisting ]] && echo "$NPM_HEAD" ;;
+                  *) return 2 ;;
+              esac ;;
         *) return 2 ;;
     esac
 }
 '''
     env = dict(PATH=str(tools), HOME=tmp, PYTHON=sys.executable, CALLS=str(calls), RUNNER_TEMP=tmp,
                GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_RUN_ID="1234", GITHUB_RUN_ATTEMPT="1",
-               GITHUB_SHA="a"*40, FIXTURE_HEAD="a"*40)
+               GITHUB_SHA="a"*40, FIXTURE_HEAD="a"*40,
+               TAG_AT="", NPM_HEAD="a"*40)
     def invoke(script, **options):
         return subprocess.run(["bash", "-c", stub + script], cwd=tmp, env={**env, **options},
                               capture_output=True, text=True, timeout=10)
@@ -179,7 +195,7 @@ npm() {
     want("pack attempt binds the original tarball", packed.returncode == 0 and
          values == dict(sha256=digest, artifact="npm-tarball-1234-1"))
     env.update(WANT_SHA256=values["sha256"], PACK_ARTIFACT=values["artifact"], GITHUB_RUN_ATTEMPT="2")
-    def publish_case(label, result, rc, actions, **overrides):
+    def publish_case(label, result, rc, actions, says="", **overrides):
         summary.write_text("")
         output.write_text("")
         calls.write_text("")
@@ -187,7 +203,7 @@ npm() {
         logs = proc.stdout + proc.stderr
         note = summary.read_text()
         receipts = re.findall(r"^LOKI_NPM_PUBLISH (.*)$", logs, re.M)
-        good = proc.returncode == rc and calls.read_text().splitlines() == actions
+        good = proc.returncode == rc and calls.read_text().splitlines() == actions and says in logs
         if rc == 0 and result == "published":
             attempt = overrides.get("GITHUB_RUN_ATTEMPT", env["GITHUB_RUN_ATTEMPT"])
             expected = dict(schema="loki.npm-publisher/1", package="loki-mode", version="1.2.3", revision="a"*40,
@@ -205,10 +221,17 @@ npm() {
         if rc == 0:
             good = good and "npm " + result + " loki-mode@1.2.3." in note
         want("npm publication custody " + label, good)
-    publish_case("same pack attempt", "published", 0, ["publish","tags"], GITHUB_RUN_ATTEMPT="1")
-    publish_case("previous pack attempt", "published", 0, ["publish","tags"])
-    publish_case("existing version", "preexisting", 0, ["publish","view","tags"])
-    publish_case("missing version", "failed", 1, ["publish","view"])
+    publish_case("same pack attempt", "published", 0, ["ls-remote","publish","tags"], GITHUB_RUN_ATTEMPT="1")
+    publish_case("previous pack attempt", "published", 0, ["ls-remote","publish","tags"])
+    publish_case("existing version", "preexisting", 0, ["ls-remote","publish","view","view","tags"])
+    publish_case("missing version", "failed", 1, ["ls-remote","publish","view"])
+    # The tag and the package of one version name one commit. No tag yet is allowed (the cases above).
+    publish_case("tag on this commit", "published", 0, ["ls-remote","publish","tags"], TAG_AT="a"*40)
+    publish_case("tag on another commit", "published", 1, ["ls-remote"], says="is tagged at " + "b"*40, TAG_AT="b"*40)
+    publish_case("tag unreadable", "published", 1, ["ls-remote"], says="cannot read the tag v1.2.3", TAG_AT="unreadable")
+    refused = ["ls-remote","publish","view","view"]
+    publish_case("existing from another commit", "preexisting", 1, refused, says="was published from '" + "b"*40, NPM_HEAD="b"*40)
+    publish_case("existing with no commit", "preexisting", 1, refused, says="was published from ''", NPM_HEAD="")
     publish_case("other checkout", "published", 1, [], FIXTURE_HEAD="b"*40)
     publish_case("other workflow", "published", 1, [], PACK_ARTIFACT="npm-tarball-1235-1")
     publish_case("later pack attempt", "published", 1, [], PACK_ARTIFACT="npm-tarball-1234-3")

@@ -79,9 +79,9 @@ A run or a queue item ends in one of five ways. The ending is decided by rule fr
 |---|---|---|---|
 | done | Done. | Completed. | No |
 | failed | It ran and the checks said no. | Failed; the queue does not retry it. | Yes |
-| not now | Not now. Loki will come back to it. | Handed back with a time to try again (the provider away, a usage limit, a code host that does not answer, a lost box). After 24 hours of not now in all it is held. | No |
-| held | Held. A person is needed. | Waits, never leased, until a person runs `loki queue unhold <item>`. Causes: access refused (401, 403, 404), an expired login, lost three times with no new checkpoint, 24 hours of not now. | No |
-| unknown | Loki cannot tell whether something it sent arrived. A person needs to look. | Held with the cause unknown act. | No |
+| not now | Not now. Loki will come back to it. | Handed back with a time to try again (the provider away, a usage limit, a code host that does not answer, a lost box, a company budget set aside for runs still going). After 24 hours of not now in all it is held. | No |
+| held | Held. A person is needed. | Waits, never leased, until a person runs `loki queue unhold <item>`. Causes: access refused (401, 403, 404), an expired login, lost three times with no new checkpoint, 24 hours of not now, the asker's permission or access withdrawn ([authorization.md](authorization.md#when-access-is-taken-away)), the repository removed from the organisation. A withdrawn request is not released with `unhold`: ask for it again. | No |
+| unknown | Loki cannot tell whether something it sent arrived. A person needs to look. | Held with the cause unknown act. This includes a lost runner when the Hub has received the record that its run started a push or a pull request, unless the item is a GitHub issue, whose next run reads the open pull request. | No |
 
 `loki queue work --once` returns 75 when it hands an item back for a later
 attempt and 77 when it holds one for a person. `loki start` keeps the engine

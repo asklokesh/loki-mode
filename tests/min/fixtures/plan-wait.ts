@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the plan that waits without a terminal (LOKI_PLAN_WAIT, plan/driver.ts showPlan) and its two Hub routes (GET and POST /v1/programs/:id/plan).
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: six lanes write legs at once and no fixture owns the plan step; join it to a suite with one line in
 // tests/min/decompose-and-intake.sh. No model, no network: the planner and the part runner are stubs, git and the program record are real. LOKI_PLAN_WAIT is 3s or 30s.

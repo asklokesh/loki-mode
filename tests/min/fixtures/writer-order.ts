@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Owns the isolated writer rehearsal's persistent order state. The enterprise
 // program and #8 payment fixtures model different orders and authority.
 import { createHash } from "node:crypto";

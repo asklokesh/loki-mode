@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Driver for the live console legs of tests/min/one-line-goal.sh (the console that `loki start` shows on a terminal:
 // loki-ts/src/e10ext/console.ts). It draws the console into a small terminal emulator (a grid of rows by columns that
 // applies cursor-up, erase and newline the way a terminal does, with scrollback and reflow on resize) and checks, after

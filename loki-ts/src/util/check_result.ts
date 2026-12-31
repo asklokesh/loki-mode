@@ -50,6 +50,7 @@ export function plainTestEnv(base: NodeJS.ProcessEnv = process.env): Record<stri
   e["CI"] = "1"; // SAME-ENV-AS-BASE: the base runs (repo_profile.ts shellRunner, asyncShellRunner) set CI=1, and pytest prints its short summary untruncated only under CI; a head run without it read "FAILED id - Mod..." where base read the whole error, so a failure identical on base looked different (realpr 10 on 11.200.0)
   e["NX_DAEMON"] = "false"; // an Nx daemon outlives the check and keeps rewriting files (pnpm-lock.yaml) after the commit stage
   delete e["CLICOLOR_FORCE"];
+  delete e["CLAUDECODE"]; if (e["AGENT"] === "1") delete e["AGENT"]; // Bun hides passing test names and rewords "No tests found!" for an agent, so a run started inside one read differently
   return testHomeEnv(e);
 }
 /** TEST-HOME (LOKI_E10_TEST_HOME_ISOLATION; unset = "xdg", `0` opts out, `home` also moves HOME): a harness-run test command must not write into the user's

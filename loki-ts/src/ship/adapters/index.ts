@@ -1,12 +1,12 @@
 // The one door of the core files to every deploy target and database. Each adapter implements DeployProvider or DatabaseProvider (ship/providers.ts); the open
 // defaults (Kubernetes, Postgres) and the stand-in (the rehearsal pair) run anywhere, and the hosted vendors sit beside them. A new one joins here and
 // nowhere else, and is judged by conformance.ts.
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { pipelineDeploy } from "../pipeline.ts";
+import { DEPLOY_STEP, pipelineDeploy } from "../pipeline.ts";
 import { rehearsalDatabase, rehearsalDeploy, type DatabaseProvider, type DeployProvider } from "../providers.ts";
 import { namedSecretValues, secretStore, secretStoreConformance } from "../secret_stores.ts";
-import { productionPolicy } from "../targets.ts";
+import { productionPolicy, type TargetSpec } from "../targets.ts";
 import { offSentence, partOff } from "../../util/parts_off.ts";
 import { hostTool } from "./host_cli.ts";
 import { commandDeploy } from "./command.ts";
@@ -35,6 +35,34 @@ const onPath = (tool: string, env: NodeJS.ProcessEnv): boolean =>
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 const SECRET_STORES = ["file", "keychain", "kubernetes", "command"];
 
+/** What a failed run of this workflow will do, said before one fails. Reads the file in this checkout only; nothing is called. */
+function deployStepNote(cwd: string, workflow: string | undefined, repo: string | undefined): string {
+  if (!workflow) return "";
+  let text = "";
+  try { if (!repo && /^[\w.-]+\.ya?ml$/.test(workflow)) text = readFileSync(join(cwd, ".github", "workflows", workflow), "utf8"); } catch { /* not here */ }
+  const named = new RegExp(`^\\s*(?:-\\s+)?name:\\s*["']?${DEPLOY_STEP}["']?\\s*$|^  ${DEPLOY_STEP}:\\s*$`, "m").test(text);
+  if (named) return "";
+  return `. ${text ? `${workflow} names no job or step ${DEPLOY_STEP}` : `${workflow} could not be read here`}: name the job or step that writes to the target ${DEPLOY_STEP}, or a failed run is held as possibly written`;
+}
+
+/** What each configured target's provider cannot do or show, in the words of docs/DEPLOYMENT.md, so it is read before a failure. */
+export function providerLimits(cwd: string): string[] {
+  let targets: TargetSpec[];
+  try { targets = productionPolicy(cwd).targets; }
+  catch { return []; }
+  return targets.map((t) => {
+    const signs = t.provider === "kubernetes" ? t.kubernetes : t.provider === "gitops" ? t.gitops : t.provider === "pipeline" ? t.pipeline : undefined;
+    const undoes = t.provider === "kubernetes" || t.provider === "rehearsal" || (t.provider === "pipeline" && t.pipeline?.guarded_rollback === true);
+    const limits = [
+      signs?.image_signer ? "" : "no one signed image moves through the environments",
+      t.provider === "rehearsal" ? "it is a simulation" : "Loki does not read the bytes that serve a request",
+      undoes ? "" : "a failed deploy is not taken back by itself",
+      t.database && t.database.provider !== "rehearsal" ? "a schema write with an unknown outcome is held for a person" : "",
+    ].filter(Boolean);
+    return `${t.name} (${t.provider}${t.database ? `, database ${t.database.provider}` : ""}): ${limits.join("; ")}`;
+  });
+}
+
 /** One part's own test. Deploy and database: is the program it needs on this machine, and which targets of this repository use it (no outside call).
  *  A secret store: its conformance list. kubernetes-secret: the key names of the Secret a target names. Reads only; never a value. */
 export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; called?: false; note: string }> {
@@ -44,14 +72,17 @@ export async function shipPartTest(id: string, cwd: string, env: NodeJS.ProcessE
     if (!Object.hasOwn(contract === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS, name)) return { ok: false, note: unknownSentence(contract, name) };
     const tool = TOOL_OF[id];
     let uses: string[] = [];
+    let steps = "";
     try {
-      uses = productionPolicy(cwd).targets.filter((t) => (contract === "deploy" ? t.provider : t.database?.provider) === name).map((t) => t.name);
+      const targets = productionPolicy(cwd).targets.filter((t) => (contract === "deploy" ? t.provider : t.database?.provider) === name);
+      uses = targets.map((t) => t.name);
+      if (id === "deploy/pipeline") steps = targets.map((t) => deployStepNote(cwd, t.pipeline?.workflow, t.pipeline?.repo)).filter(Boolean).join("");
     } catch (e) {
       return { ok: false, note: `this repository's targets could not be read: ${said(e)}` };
     }
     const used = uses.length ? `used by ${uses.length === 1 ? "target" : "targets"} ${uses.join(", ")} of this repository` : "no target of this repository uses it";
     if (tool && !onPath(tool, env)) return { ok: false, note: `${tool} is not on this machine, and ${name} needs it; ${used}` };
-    return { ok: true, called: false, note: `${tool ? `${tool} is on this machine; ` : name === "rehearsal" ? "it needs nothing outside this machine; " : "it needs no program on this machine; "}${used}. It was not called, so this does not say that it works` };
+    return { ok: true, called: false, note: `${tool ? `${tool} is on this machine; ` : name === "rehearsal" ? "it needs nothing outside this machine; " : "it needs no program on this machine; "}${used}. It was not called, so this does not say that it works${steps}` };
   }
   if (contract !== "secrets") return { ok: false, note: `${id} is not a part of this kind (deploy/NAME, database/NAME, secrets/NAME)` };
   if (name === "kubernetes-secret") {

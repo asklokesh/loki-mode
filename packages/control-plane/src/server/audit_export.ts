@@ -151,7 +151,7 @@ export function compareOutbound(sqlite: Database, org: string, since: string, un
     seen.add(run);
   };
   const retention = sqlite.transaction(() => {
-    const active = sqlite.query(`select source_id, run_id, started_at, ended_at, (tampered or conflict) tampered from runs where org_id = ?
+    const active = sqlite.query(`select source_id, run_id, started_at, ended_at, (case when tampered <> 0 or conflict <> 0 then 1 else 0 end) tampered from runs where org_id = ?
       and julianday(started_at) < julianday(?) and (ended_at is null or julianday(ended_at) >= julianday(?)) limit ?`).all(org, until, since, networkLimit + 1) as
       { source_id: string; run_id: string; started_at: string; ended_at: string | null; tampered: number }[];
     if (active.length > networkLimit) throw new Error("Use a smaller comparison window.");

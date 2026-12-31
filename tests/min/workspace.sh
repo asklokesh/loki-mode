@@ -128,7 +128,20 @@ chmod +x "$T/bin/gh"
 export PATH="$T/bin:$PATH"
 
 export T ROOT
-out="$(bun "$ROOT/tests/min/fixtures/workspace.ts" 2>&1)"
+# Three parts side by side: in one process the legs took 178 to 233 s on a busy machine, past the 150 s each part is held to.
+parts=(joint events rest)
+part_pids=()
+for p in "${parts[@]}"; do
+    mkdir -p "$T/home-$p"
+    HOME="$T/home-$p" LOKI_WS_PART="$p" bun "$ROOT/tests/min/fixtures/workspace.ts" >"$T/ws-$p.log" 2>&1 &
+    part_pids+=($!)
+done
+for p in "${part_pids[@]}"; do wait "$p" || true; done
+out=""
+for p in "${parts[@]}"; do
+    grep -q "^INFO: DONE $p in " "$T/ws-$p.log" || { bad "workspace fixture part $p did not complete"; grep -vE '^(PASS|FAIL|INFO)' "$T/ws-$p.log" | tail -15 | sed 's/^/    /'; }
+    out="$out$(cat "$T/ws-$p.log")"$'\n'
+done
 while IFS= read -r l; do
     case "$l" in
         "PASS: "*) ok "${l#PASS: }" ;;

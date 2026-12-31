@@ -360,7 +360,7 @@ export function useStartWatch(): StartWatch {
         try { v = startView(await getStartRequest(ack.poll)); } catch { break; } // a lost request record (the Hub restarted) keeps "starting"; the list refreshes on its own
         if (live()) setView(v);
       }
-    } catch (e) { v = startView(null, (e as Error).message || "The start failed."); if (live()) setView(v); }
+    } catch (e) { v = startView(null, actionFailure(e)); if (live()) setView(v); }
     return v;
   }, []);
   return { view, busy: view?.phase === "starting", run, clear: useCallback(() => { gen.current++; setView(null); }, []) };
@@ -388,7 +388,7 @@ export function readGoals(force = false, get: <T>(path: string) => Promise<T> = 
   if (goalsBusy || (!force && goalsAt && now() - goalsAt < GOALS_EVERY_MS) || !goalsNow.served || !goalsNow.here) return;
   goalsBusy = true; goalsAt = now();
   return get<GoalsRead>("/v1/programs").then((d) => goalsPut({ ...goalsNow, data: { read_at: d.read_at, programs: Array.isArray(d.programs) ? d.programs : [], skipped: Array.isArray(d.skipped) ? d.skipped : [] }, error: null, loading: false }),
-    (e: unknown) => goalsPut(notServed(e) || (e instanceof HttpError && e.code === "scope_missing") ? { ...goalsNow, served: false, loading: false } : e instanceof HttpError && e.status === 403 ? { ...goalsNow, here: false, loading: false } : { ...goalsNow, error: (e as Error).message || "Could not read the goals.", loading: false }))
+    (e: unknown) => goalsPut(notServed(e) ? { ...goalsNow, served: false, loading: false } : e instanceof HttpError && e.status === 403 ? { ...goalsNow, here: false, loading: false } : { ...goalsNow, error: (e as Error).message || "Could not read the goals.", loading: false }))
     .finally(() => { goalsBusy = false; });
 }
 /** What was last read, without subscribing (a test reads it; pages use useGoals). */
@@ -401,6 +401,17 @@ export function useGoals(tick = 0): GoalsState {
   useLive(() => (answered ? readGoals() : undefined), GOALS_EVERY_MS);
   useEffect(() => { afterRuns(() => { void readGoals(); }); }, [tick]); // a run changing may mean a part changed; the wait above keeps this to one read a minute
   return s;
+}
+
+/** A write whose reply was lost, timed out or failed on the server may have happened: it is never worded as a refusal. */
+export const outcomeUnknown = (e: unknown): boolean => e instanceof HttpError ? e.status === 0 || e.status === 408 || e.status >= 500
+  : e instanceof TypeError || (e instanceof Error && (e.name === "AbortError" || e.name === "TimeoutError"));
+/** The sentence for an action that did not come back with a yes. */
+export function actionFailure(e: unknown): string {
+  const m = e instanceof Error ? e.message : "";
+  if (!outcomeUnknown(e)) return m || "It did not work.";
+  const server = e instanceof HttpError && typeof e.body?.["error"] === "string" ? ` The Hub said: ${m}` : "";
+  return `The Hub did not confirm this. It may already have happened. Check the item before you try again.${server}`;
 }
 
 /** One action at a time and what came of it, said beside the button that did it (components/Shell.tsx Said). f answers with the sentence to show; a refusal shows the
@@ -424,7 +435,8 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
       onDone?.();
       return true;
     } catch (e) {
-      setSaid({ t: (e as Error).message, bad: true });
+      setSaid({ t: actionFailure(e), bad: true });
+      if (outcomeUnknown(e)) pulse(); // the lists are read again, so what did happen shows
       return false;
     } finally {
       pending.current = false;
@@ -436,11 +448,11 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
 
 /** The Needs you page's reading of GET /v1/needs: loaded again when tick changes or retry is called, a page more on request. An answer is kept unless a newer one is already
  *  drawn or the filter changed: the ticks come faster than a slow answer, and dropping every overtaken one left the page on its loading bars. */
-export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { a: NeedsAnswer | null; error: string | null; loading: boolean; retry: () => void; more: () => void } {
-  const [got, setGot] = useState<{ of: string; a: NeedsAnswer } | null>(null);
+export function useNeeds(tick: unknown, f: { repo?: string | null; person?: string | null } = {}): { /** when the answer on screen was read */ readAt: number | null; a: NeedsAnswer | null; /** the Hub refused this sign-in the list: not the same as a failed read */ denied: boolean; error: string | null; loading: boolean; retry: () => void; more: () => void } {
+  const [got, setGot] = useState<{ of: string; a: NeedsAnswer; at: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [again, setAgain] = useState(0);
+  const [again, setAgain] = useState(0), [refused, setRefused] = useState<string | null>(null);
   const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
   asked.current = of;
   const a = got?.of === of ? got.a : null; // the answer to another filter is never shown, or kept, as the answer to this one
@@ -449,6 +461,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
     drawn.current = my;
     if (e instanceof HttpError && (e.status === 401 || e.status === 403)) {
       setGot(null);
+      setRefused(of);
       try { localStorage.removeItem(KEPT + "home.needs"); } catch { /* storage blocked */ }
     }
     setError(e.message);
@@ -456,7 +469,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => failed(my, e)).finally(() => { if (my === turn.current) setLoading(false); }); });
+    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x, at: Date.now() }); setError(null); setRefused(null); } }).catch((e: Error) => failed(my, e)).finally(() => { if (my === turn.current) setLoading(false); }); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
@@ -464,19 +477,19 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
     setLoading(true);
     getNeeds(a?.next_cursor ?? null, f).then((x) => {
       const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
-      if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
+      if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, at: Date.now(), a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
     }).catch((e: Error) => { if (my === turn.current) failed(my, e); }).finally(() => { if (my === turn.current) setLoading(false); });
   };
-  return { a, error, loading, retry, more };
+  return { a, readAt: a ? got!.at : null, denied: refused === of, error, loading, retry, more };
 }
 
 /** The list of work the new Work page draws: the first page and then, as the person scrolls, the next ones by cursor, never the whole store. The counts by state and the total are the
  *  server's for the filters asked; the rows are only those loaded. A refresh reads the pages loaded so far again, and an answer to an older question is dropped. */
-export interface WorkIndexState { data: WorkIndexResponse | null; rows: WorkItem[]; error: string | null; denied: boolean; loading: boolean; hasMore: boolean; more: () => void; retry: () => void }
+export interface WorkIndexState { /** when the rows on screen were last read whole */ readAt: number | null; data: WorkIndexResponse | null; rows: WorkItem[]; error: string | null; denied: boolean; loading: boolean; hasMore: boolean; more: () => void; retry: () => void }
 const EMPTY_WORK_INDEX: WorkItem[] = [];
 export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true): WorkIndexState {
   const key = JSON.stringify(q);
-  const [snapshot, setSnapshot] = useState<{ key: string; data: WorkIndexResponse; rows: WorkItem[] } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ key: string; data: WorkIndexResponse; rows: WorkItem[]; at: number } | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string; denied: boolean } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [again, setAgain] = useState(0);
@@ -505,7 +518,7 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
         if (!cursor) break;
       }
       loaded.current = { key, pages: Math.max(1, pageCount(out.size, q.limit)) };
-      setSnapshot({ key, data: { ...first!, next_cursor: cursor }, rows: [...out.values()] });
+      setSnapshot({ key, data: { ...first!, next_cursor: cursor }, rows: [...out.values()], at: Date.now() });
       setFailure(null);
     })().catch(failed).finally(() => { if (my === turn.current) setPending(null); }); });
     return () => { turn.current++; };
@@ -519,7 +532,7 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
     getWorkIndex({ ...q, cursor }).then((r) => {
       if (my !== turn.current) return;
       loaded.current = { key, pages: loaded.current.pages + 1 };
-      setSnapshot((had) => had?.key === key ? { key, data: { ...had.data, states: r.states, total: r.total, next_cursor: r.next_cursor }, rows: [...had.rows, ...r.work.filter((w) => !had.rows.some((o) => o.id === w.id))] } : had);
+      setSnapshot((had) => had?.key === key ? { key, at: had.at, data: { ...had.data, states: r.states, total: r.total, next_cursor: r.next_cursor }, rows: [...had.rows, ...r.work.filter((w) => !had.rows.some((o) => o.id === w.id))] } : had);
       setFailure(null);
     }).catch((e: unknown) => {
       if (my !== turn.current) return;
@@ -532,7 +545,7 @@ export function useWorkIndex(q: WorkIndexQuery, refresh: unknown, enabled = true
     });
   }, [cursor, key, pending, enabled]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds q
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
-  return { data: current?.data ?? null, rows: current?.rows ?? EMPTY_WORK_INDEX, error: issue?.message ?? null, denied: issue?.denied ?? false,
+  return { readAt: current?.at ?? null, data: current?.data ?? null, rows: current?.rows ?? EMPTY_WORK_INDEX, error: issue?.message ?? null, denied: issue?.denied ?? false,
     loading: enabled && (pending === key || (!current && !issue)), hasMore: !!cursor, more, retry };
 }
 const pageCount = (rows: number, size = 100): number => Math.ceil(rows / Math.max(size, 1));

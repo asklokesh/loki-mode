@@ -84,7 +84,7 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
   const pinned = d ? pinnedIn(d.file) : null;
   const runsOn = /^ {4}runs-on: (.+)$/m.exec(file)?.[1] ?? "the label in it";
   // init's line for a repository with no test the check can run: said first, because then every result is "No proof".
-  const none = d?.fit?.slice(1).find((l) => /^\s*No \S.* test was found/.test(l)), fit = d?.fit?.filter((l) => l !== none) ?? null;
+  const none = d?.fit?.slice(1).find((l) => /^\s*No tests for a supported runner were detected\./.test(l)), fit = d?.fit?.filter((l) => l !== none) ?? null;
   const keeps = on ? [...(on.require_verified ? ["require-verified"] : []), ...(noAction && on.runs_on ? [`the runner label ${on.runs_on}`] : [])] : [];
   const newer = !!on?.version && !!pinned && releaseLine({ version: on.version, latest_version: pinned }) !== null;
   const checkRepo = d?.repo ?? slug;
@@ -242,7 +242,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
           {blocked ? "Retry local setup and recheck revisions" : "Recheck revisions for local verification"}
         </Button> : null}
         {command && <>
-          {preview.handoff && <p className="lk-text">{manual ? "Run the pinned command directly." : "Run this once in a terminal on the Hub computer within ten minutes."}</p>}
+          {preview.handoff && <p className="lk-text">{manual ? "Run the pinned command directly." : "Run this once on the Hub computer within ten minutes."}</p>}
           <pre className="lk-code lk-long">{shown}</pre>
           <CopyButton text={shown} />
           <p className="lk-f2">Local setup passed. Read the command’s result for these revisions after it runs. This preview records no verification result.</p>

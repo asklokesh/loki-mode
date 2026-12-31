@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Checkbox, Chip, Dialog, Field, Fold, Segmented, Select, TextArea, TextField } from "./Controls";
 import { useTalk } from "./Talk";
-import { useTouch } from "../lib/touch";
+import { useLive, useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
 import { Icon } from "./Icon";
 import { Empty, Note } from "./Status";
@@ -367,6 +367,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     }, (e: unknown) => { if (current()) { setScope(null); setScopeFailed(true); setErr(e instanceof Error ? e.message : null); } });
     return () => { live = false; };
   }, [readScope]);
+  const reread = useRef<() => void>(() => {});
   useEffect(() => {
     if (!scope) return;
     const token = authToken(), hub = base();
@@ -379,11 +380,12 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     };
     let live = true;
     const refresh = (): void => { void pendingNow(scope).then(value => { if (live && current()) setPending(value); }, () => {}); };
-    const timer = coordinatedStart() ? undefined : setInterval(refresh, 1500);
+    reread.current = refresh;
     addEventListener("storage", reload);
     addEventListener(START_CHANGED, inThisTab);
-    return () => { live = false; clearInterval(timer); removeEventListener("storage", reload); removeEventListener(START_CHANGED, inThisTab); };
+    return () => { live = false; reread.current = () => {}; removeEventListener("storage", reload); removeEventListener(START_CHANGED, inThisTab); };
   }, [scope]);
+  useLive(() => reread.current(), 1500, !!scope && !coordinatedStart(), scope ?? "");
   const later = useAfterContent(true);
   const refreshCaps = async (): Promise<void> => {
     const token = authToken(), hub = base(), turn = ++capTurn.current;
@@ -615,6 +617,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     // Hash the same trimmed brief the Hub will retain, before reserving an
     // idempotency key. No prompt text is persisted in the browser.
     let hash: string | undefined;
+    const had = !!composer.current?.contains(document.activeElement);
     await sendStart(assigned ? "assignment" : wide ? "wide" : "work", async (id) => {
       if (assigned) {
         const agreement = hash && goalOptions && goalAgreement(metric,goalOptions.operator,"req-" + id,hash);
@@ -683,6 +686,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       if (receiverChoice) await matchReceiverWorkspace(receiverChoice, selected?.repo);
       else if (writerChoice) await matchWriterWorkspace(writerChoice, selected?.repo);
     } : undefined, assigned ? () => latestAssignment.current === assignmentDraft : undefined);
+    // the pressed button is off while it sends and after the words are cleared, which drops the keyboard: the words get it back
+    if (had) requestAnimationFrame(() => {
+      const at = document.activeElement as HTMLButtonElement | null;
+      if (!at || at === document.body || at.disabled) composer.current?.querySelector("textarea")?.focus();
+    });
   };
   const showPromise = async (): Promise<void> => {
     if (!draft || !idle || checking) return;

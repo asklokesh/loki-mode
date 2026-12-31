@@ -1312,6 +1312,7 @@ pgrow() {
     if [ "$1" = real ] && command -v timeout >/dev/null; then runner=(timeout 240 bun); fi
     (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" LOKI_IN_CONTAINER=1 "${runner[@]}" "$PG/rows.ts" "$1" 2>&1)
 }
+hasl() { case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (wanted: $3 | got: $(printf '%s\n' "$2" | awk -v p="$4" 'index($0, p) == 1' | tr '\n' ' ' | grep . || echo "no line starting $4"))" ;; esac; }
 PG1="$(pgrow stub)"
 has "PAGE-1 a new console error is found, the same one on the version before is not, and a page too wide for a phone is; each new one goes to the fix stage and none adds a check" "$PG1" "PAGE-1 the browser console shows an error: cart 7 is missing | none | the page is wider than the window at phone width: the window is 390 pixels wide and the page 900 (table reaches furthest) | 0 1 0"
 has "PAGE-2 a problem one of two readings shows does not count, nor does one the version before shows in one of its two; each version starts once" "$PG1" "PAGE-2 none 1 0 | none 0 | before+after"
@@ -1357,10 +1358,10 @@ PAGE-43 picture, no fault: none | -
 PAGE-43 own file: a file of the page is not there: /new.png | -
 PAGE-43 not built: none | it needs /app.js, which git ignores, so it is not in the copy Loki ran"
 PG3="$(pgrow once)" LATE="the run was stopped or its time limit came before the look was over"
-has "PAGE-40 an app that never answers is waited for once: the change is not started for the same wait, and neither the seal nor the pull request starts anything again" "$PG3" "PAGE-40 never 1 0 no wait | visual evidence skipped: it was not started, because the version before it gave no answer (start server did not answer within 2s) |"
-has "PAGE-40 a look that was stopped keeps its reason, and no later step takes it up again" "$PG3" "PAGE-40 stopped 1 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE"
-has "PAGE-40 with no time to spare nothing is started, by verify or by the seal, and it is said why" "$PG3" "PAGE-40 no time 0 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE"
-has "PAGE-40 files changed after the look: the app is not started again" "$PG3" "PAGE-40 changed 4 0 no wait | visual evidence skipped: the files changed after Loki looked at the pages, and it looks once in a run |"
+hasl "PAGE-40 an app that never answers is waited for once: the change is not started for the same wait, and neither the seal nor the pull request starts anything again" "$PG3" "PAGE-40 never 1 0 no wait | visual evidence skipped: it was not started, because the version before it gave no answer (start server did not answer within 2s) |" "PAGE-40 never "
+hasl "PAGE-40 a look that was stopped keeps its reason, and no later step takes it up again" "$PG3" "PAGE-40 stopped 1 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE" "PAGE-40 stopped "
+hasl "PAGE-40 with no time to spare nothing is started, by verify or by the seal, and it is said why" "$PG3" "PAGE-40 no time 0 0 no wait | visual evidence skipped: $LATE | page / not looked at before the fix stage: $LATE" "PAGE-40 no time "
+hasl "PAGE-40 files changed after the look: the app is not started again" "$PG3" "PAGE-40 changed 4 0 no wait | visual evidence skipped: the files changed after Loki looked at the pages, and it looks once in a run |" "PAGE-40 changed "
 # What an app starts outside its own process group, found by the mark the look gave it; a process of the same program that is not the look's stays.
 gone() { local n=0 p; for p in $(cat "$1"); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; echo "$(grep -c . "$1") $n"; }
 _min_check_job_control || exit 2
@@ -1489,14 +1490,14 @@ REAL /added the page did not load: the app answered 500"
     has "PAGE-27 a page with a request the server never answers is read like any other, not waited out" "$PG2" "POLL 0 0 true"
     printf '%s\n' "$PG2" | grep -E '^POLL(-DETAIL)? ' | cut -c1-800
     has "PAGE-13 the line of a real look: the pages that broke first, the worst before the others, then the fine ones, then those that cannot be judged with the reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE /broken: the page does not load; /added: the page does not load; /call: a request that fails; and 4 more pages (seen, not proven). Opened too, with nothing new: /same; /once; /list; /poll (a request was still open). Opened, but nothing can be said of: /host (it needs cdn.invalid, which Loki's browser does not open)."
-    has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | wider than the window (seen, not proven)."
+    hasl "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | wider than the window (seen, not proven)." "CSS "
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
-    has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
+    hasl "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5" "ONE "
     has "PAGE-41 a key of a committed .env that a page shows whole, cut, in an address and in the console is in none of the kept texts, not even a part of it, and the problems are still told" "$(pgrow secret)" "PAGE-41 0 true true"
     SHOWN="$(pgrow shown)" A="now,was,caps,parts" B="field,shadow,frame"
     has "PAGE-45 a page whose text held the key, on either version, whole, in capitals or in pieces, keeps no picture on disk, for the reviewer, the receipt or the pull request, and each says so; the page beside it keeps its own" "$SHOWN" "PAGE-45 plain.png | $A | /plain | plain.png | $A | $A"
     has "PAGE-45 the same for a key in a field, a closed shadow root and a frame of its own" "$SHOWN" "PAGE-45 plain.png | $B | /plain | plain.png | $B | $B"
-    for l in hint,area,pick,alt tip,drawn,open,same button; do has "PAGE-45 the same wherever else a page draws text: $l" "$SHOWN" "PAGE-45 plain.png | $l | /plain | plain.png | $l | $l"; done
+    for l in hint,area,pick,alt tip,drawn,open,same button; do hasl "PAGE-45 the same wherever else a page draws text: $l" "$SHOWN" "PAGE-45 plain.png | $l | /plain | plain.png | $l | $l" "PAGE-45 plain.png | $l "; done
     # Stopped in the middle of a look, by TERM: no copy, no worktree, no browser folder and no app stay.
     mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
     for _ in $(seq 1 200); do [ -n "$(find "$PG/runs/cut" "$PG/tmp" -name "loki-browser-*" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.3
@@ -1519,7 +1520,9 @@ r = json.load(open(run + "/receipt.json"))
 looks = [len(e["data"].get("page_check", {}).get("found", ["none"])) for e in ev if e["type"] == "stage.completed" and e["stage"] == "verify"]
 told = any("the browser console shows an error: cart total is missing" in open(f).read() for f in glob.glob(d + "/prompt.*"))
 left = [p for p in ("head-tree", "after/browser") if os.path.exists(d + "/repo/.loki/runs/killed/before_after/" + p)]
-print(json.dumps([r["verdict"], r.get("held_by")]), file=open(d + "/held", "w")); print([n for n in r.get("not_applicable", []) if n.startswith("page ")], file=open(d + "/why", "w")); print(r["verdict"], looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", len(r.get("evidence_screens", [])), r.get("pages_seen", []), sum(n.startswith("seen on the changed page /, not proven") for n in r.get("not_applicable", [])), len(left), r.get("pages_looked_at", "none").split(":")[0])
+print(json.dumps([r["verdict"], r.get("held_by")]), file=open(d + "/held", "w")); print([n for n in r.get("not_applicable", []) if n.startswith("page ")], file=open(d + "/why", "w"))
+if not looks: print("stopped at the run time cap" if any("run time cap" in x.get("detail", "") for x in r.get("held_by") or []) else "no verify stage completed"); sys.exit(0)
+print(r["verdict"], looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", len(r.get("evidence_screens", [])), r.get("pages_seen", []), sum(n.startswith("seen on the changed page /, not proven") for n in r.get("not_applicable", [])), len(left), r.get("pages_looked_at", "none").split(":")[0])
 PY
     }
     PAGED="Seen, not proven" BROKE="/"
@@ -1560,7 +1563,9 @@ const headOf = async (d: string) => (await Bun.$`git -C ${d} rev-parse HEAD`.tex
 const whole = (d: string) => [existsSync(`${d}/node_modules/kept`), existsSync(`${d}/packages/lib/node_modules/kept`), !existsSync(`${d}/written.txt`), !readFileSync(`${d}/.git/config`, "utf8").includes("hooksPath"), !existsSync(`${d}/.git/worktrees`)].join(" ");
 const said = (r: { answers?: { before: { body: string } | null; after: { body: string } | null }[]; reason: string | null }) => r.answers?.map((a) => `${a.before?.body} / ${a.after?.body}`).join() || r.reason;
 const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], await headOf(a))), "|", whole(a));
-const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, await headOf(b)); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
+const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, await headOf(b)); // Any program on the machine that loses its parent during a look adds this one sentence (lostSight): it says nothing about the copy. A leftover named by pid still fails the row.
+notes.delete("Something the app started may still run, and Loki did not end it: a program whose parent ended before Loki saw whose child it was, if it is the app's.");
+console.log("COPY-2", [...notes].join() || "none", "|", said(vis.readLook(rb) ?? { reason: "no picture" }), "|", whole(b));
 if (vis.openCopy) {
   const deps = { capture: vis.captureVisualEvidence, copy: (p: string, d: string, ref: string, tree: string | null) => vis.openCopy(p, d, ref, tree, undefined, async () => false) }; // a disk that has no such copy
   const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`; rmSync(`${rc}/before_after`, { recursive: true });
@@ -1626,7 +1631,7 @@ console.log("START-6", await address("s7", null), "|", await address("s8", yes))
 TS
 CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
 has "COPY-1 a start script that empties node_modules and sets up git hooks runs in a copy of each version: both answer, and the person's folder is as it was" "$CP1" "COPY-1 dep lib-1 old / dep lib-1 new | true true true true true"
-has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | true true true true true"
+has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | dep lib-1 old / dep lib-1 new | true true true true true"
 printf '%s\n' "$CP1" | grep '^COPY-2 ' | cut -c1-800
 has "COPY-3 a disk that cannot copy: an app whose start cleans is not started and it is said why; another one runs on links and empties only them" "$CP1" "COPY-3 the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own | dep lib-1 new / dep lib-1 new | true true true true true false false"
 has "PAGE-53 a slow search for other listeners ends as soon as the assigned port answers" "$CP1" "PAGE-53 true null ended"

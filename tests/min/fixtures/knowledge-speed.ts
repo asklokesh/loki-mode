@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // KNOWLEDGE SPEED probe (join it to tests/min/context-pack.sh): prints one "name=true" or "name=false <what was seen>" line per cell. argv: loki-ts src dir,
 // scratch dir. No model, no network, no zoekt needed: a run without zoekt names that leg as skipped.
 import { execFileSync } from "node:child_process";

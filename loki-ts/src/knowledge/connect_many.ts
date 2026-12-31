@@ -26,7 +26,8 @@ import type { SourceRow } from "./store.ts";
 
 export type { Listed };
 export type ManyState = "to_add" | "added" | "already" | "skipped" | "failed" | "waiting";
-export interface ManyRow extends Listed { state: ManyState; why: string | null }
+/** again: a person named this disconnected row to be added after all. */
+export interface ManyRow extends Listed { state: ManyState; why: string | null; again?: boolean }
 export interface ManyRecord {
   schema: 1;
   id: string; // km-<12 hex>
@@ -200,15 +201,20 @@ const free = (k: Knowledge, deps: ManyDeps): number => (deps.freeKb ?? ((): numb
 const SKIPS: [keyof Pick<Listed, "archived" | "fork" | "empty">, string][] = [["archived", "archived"], ["fork", "a fork"], ["empty", "empty"]];
 const named = (anyway: readonly string[], name: string): boolean => anyway.some((a) => a.trim().toLowerCase() === name.toLowerCase() || name.toLowerCase().endsWith(`/${a.trim().toLowerCase()}`));
 
+const DISCONNECTED = "you disconnected it; add it by its own folder or address to bring it back";
+const wasDisconnected = (k: Knowledge, l: Listed): boolean => (l.folder !== null ? k.disconnected(l.folder) : l.address !== null && k.disconnectedAddress(l.address));
+
 /** Decides a row's state: already connected, skipped with its reason, or to add. */
 function placed(k: Knowledge, l: Listed, anyway: readonly string[]): ManyRow {
   const sources = k.store.sources().filter((s: SourceRow) => s.kind === "code");
   const clean = { ...l, name: cleanQuoted(l.name, 200) };
   const there = l.folder !== null ? sources.some((s) => s.location === l.folder) : l.address !== null && sources.some((s) => s.name.toLowerCase() === keptName(l.address!).toLowerCase());
   if (there) return { ...clean, state: "already", why: null };
+  const gone = wasDisconnected(k, l);
+  if (gone && !named(anyway, l.name)) return { ...clean, state: "skipped", why: DISCONNECTED };
   const skip = SKIPS.find(([f]) => l[f]);
   if (skip && !named(anyway, l.name)) return { ...clean, state: "skipped", why: skip[1] };
-  return { ...clean, state: "to_add", why: null };
+  return { ...clean, state: "to_add", why: null, ...(gone ? { again: true } : {}) };
 }
 const bad = (l: Listed): string | null => {
   if (l.folder === null && l.address === null) return "the host gave no address to clone from";
@@ -313,7 +319,10 @@ export async function listPlace(k: Knowledge, place: string, o: { addAnyway?: st
 export function addAnyway(k: Knowledge, rec: ManyRecord, names: readonly string[]): ManyRecord {
   let changed = false;
   for (const r of rec.rows) {
-    if (r.state === "skipped" && SKIPS.some(([, why]) => why === r.why) && named(names, r.name) && bad(r) === null) { r.state = "to_add"; r.why = null; changed = true; }
+    if (r.state === "skipped" && (r.why === DISCONNECTED || SKIPS.some(([, why]) => why === r.why)) && named(names, r.name) && bad(r) === null) {
+      if (wasDisconnected(k, r)) r.again = true;
+      r.state = "to_add"; r.why = null; changed = true;
+    }
   }
   if (changed) { rec.done_at = null; rec.need_kb = needKb(rec.rows); save(k, rec); }
   return rec;
@@ -334,15 +343,18 @@ function clearHalf(k: Knowledge, address: string): void {
 }
 
 /** stop: the work does not go on after this row, and the rows after it wait with this sentence. */
-type Outcome = { state: "added" } | { state: "failed"; why: string; stop?: string } | { state: "waiting"; why: string; stop: string };
+type Outcome = { state: "added" } | { state: "skipped"; why: string } | { state: "failed"; why: string; stop?: string } | { state: "waiting"; why: string; stop: string };
 
 async function addRow(k: Knowledge, row: ManyRow, env: NodeJS.ProcessEnv): Promise<Outcome> {
   const target = row.folder ?? row.address;
   if (target === null) return { state: "failed", why: "there is nothing to add: no folder and no address" };
   const where = row.address ?? "";
   try {
+    // A list made before the person disconnected this one does not bring it back.
+    if (!row.again && wasDisconnected(k, row)) return { state: "skipped", why: DISCONNECTED };
     if (row.folder === null) clearHalf(k, target);
     const source = k.connect(target);
+    delete row.again; // the choice is used up: a later disconnect holds
     const r = await k.sync(source, { drift: false });
     return r.ok ? { state: "added" } : { state: "failed", why: `connected, but not read: ${cleanQuoted(r.note ?? "no reason given", 250)}` };
   } catch (e) {

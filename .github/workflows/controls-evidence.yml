@@ -93,7 +93,7 @@ jobs:
         run: cd loki-ts && bun install --frozen-lockfile && bun run build
       - name: Every forged statement is refused
         run: |
-          mkdir -p "$RUNNER_TEMP/at"
-          bun --no-env-file --config=/dev/null tests/min/fixtures/attest-forge.ts "$GITHUB_WORKSPACE" "$RUNNER_TEMP/at" | tee "$RUNNER_TEMP/at.txt"
+          mkdir -p "$RUNNER_TEMP/at" "$RUNNER_TEMP/at-home"
+          HOME="$RUNNER_TEMP/at-home" bun --no-env-file --config=/dev/null tests/min/fixtures/attest-forge.ts "$GITHUB_WORKSPACE" "$RUNNER_TEMP/at" | tee "$RUNNER_TEMP/at.txt"
           if grep -q '^FAIL ' "$RUNNER_TEMP/at.txt"; then exit 1; fi
           grep -qx 'FORGE-DONE' "$RUNNER_TEMP/at.txt"

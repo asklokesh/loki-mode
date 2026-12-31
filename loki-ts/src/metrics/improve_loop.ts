@@ -18,7 +18,6 @@ import { homeLokiDir } from "../util/paths.ts";
 import { isDemoted, loadLessons, runLessonLine } from "../util/pr_lessons.ts";
 import { isSettled, kept, settledOf, stayedOf, takenBack } from "../measures/kept.ts";
 import { readOutcomes, recordDir, repoId, type RunOutcome } from "../util/repo_record.ts";
-import { paymentIncidents } from "../ship/after_ship.ts";
 import { deployEnds, isMove, readShipJournal, sessionProblem, settled, type ActIds } from "../ship/ledger.ts";
 import type { BlameLayer } from "./blame.ts";
 import {
@@ -151,6 +150,8 @@ function productionOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Res
     const ends = new Map(deployEnds(lines).map(d => [d.id, d]));
     if (ends.size && [...ends.values()].every(d => d.status === "unconfirmed")) return run =>
       deploys.some(d => (d.data.ids as Partial<ActIds> | undefined)?.run === run) ? "unknown" : undefined;
+    // read here and not at the top: ship/after_ship.ts reaches this module back, and a load that began in ship/ met names not set yet
+    const { paymentIncidents } = require("../ship/after_ship.ts") as typeof import("../ship/after_ship.ts");
     const incidents = paymentIncidents(dir, id.key);
     if (!isDeepStrictEqual(journal, readShipJournal(dir))) return () => "unknown";
     const byRun = new Map<string, Production>();

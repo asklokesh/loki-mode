@@ -144,7 +144,7 @@ export function mount(ctx: RouteCtx): void {
     } catch { return []; }
   };
   const answer = (org: string, repo: string, say?: string) => {
-    const rows = (sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ? and id not like '\\_%' escape '\\' order by rowid").all(org, repo) as SectionRow[]).map((s) => ({ ...s, sources: sourcesOf(s.sources) }));
+    const rows = (sqlite().query("select id, title, text, sources, made_at from book_sections where org_id = ? and repo = ? and id not like '\\_%' escape '\\' order by id").all(org, repo) as SectionRow[]).map((s) => ({ ...s, sources: sourcesOf(s.sources) }));
     const num = (id: string): number => Number(id.slice(id.lastIndexOf("-") + 1));
     const chapters = CHAPTERS.map((c) => ({ key: c.key, title: c.title, sections: rows.filter((s) => s.id.startsWith(`${c.key}-`)).sort((a, b) => num(a.id) - num(b.id)) })).filter((c) => c.sections.length);
     // rows of no chapter are the raw notes and scripts an older Loki stored as a book; they are not a book, so they are not shown, and the next write removes them

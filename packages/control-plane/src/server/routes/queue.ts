@@ -27,14 +27,14 @@ import { actorLabel, actorStore, awayStore, currentActor, HUB_SERVICE } from "..
 import { LIVE_MS, liveWorker, placement, type WorkerRegion } from "./runners.ts";
 import { recordAction, recordGoalOwnerAction } from "../audit.ts";
 import { stoppedFor } from "../stopper.ts";
-import { repairLeaseReview } from "../follow.ts";
+import { REPAIR_ASK_AGAIN, repairLeaseReview } from "../follow.ts";
 import { checkCaps, reachedRepos } from "../../db/caps.ts";
 import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
 import { PgDatabase } from "../../db/pg.ts";
 import { configuredReceiverAttestation, type ReceiverOutput } from "../receiver_attestation.ts";
 import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
 import { heldTo } from "../../db/company.ts";
-import { GOAL_REVIEW, RETAINED_GOAL, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
+import { REPO_LEFT, GOAL_REVIEW, RETAINED_GOAL, consentWithdrawn, onlyBeforeRecords, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { browserEnded, isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
@@ -132,6 +132,7 @@ export const itemOut = (r: Row) => ({
     provider_review: r.held_cause === "unknown_act" || (r.state === "leased" && !!r.lease_expires_at && Date.parse(r.lease_expires_at) <= Date.now()) } : {}),
   held_reason: r.held_reason ?? null, held_cause: r.held_cause ?? null, held_at: r.held_at ?? null, not_now_since: r.not_now_since ?? null,
   not_before: r.state === "queued" ? r.lease_expires_at : null, losses: r.losses ?? 0,
+  ...(r.state === "cancelled" && r.lease_expires_at ? { worker_may_run_until: r.lease_expires_at, worker_may_run: Date.parse(r.lease_expires_at) > Date.now() } : {}), // judged by the Hub's clock
   ending: r.state === "queued" && (r.held_reason ?? null) !== null ? "held" : r.state === "queued" && r.lease_expires_at !== null && Date.parse(r.lease_expires_at) > Date.now() ? "not_now" : null,
 });
 export type QueueItemOut = ReturnType<typeof itemOut>;
@@ -520,7 +521,9 @@ export function goalRecoveryInbox(sqlite: Database, live: ReadonlySet<string>, c
         (state='leased' or (state='queued' and (lease_epoch > 0 or held_cause='unknown_act')))
         order by updated_at desc, id limit ?`).all(limit + 1 + live.size) as Row[]).filter(r => !live.has(r.id));
       const recovery = rows.slice(0, limit).map(row => {
-        const summary = { item_id: row.id, repo: row.repo, updated_at: row.updated_at };
+        let closable: ReturnType<typeof closeReview>;
+        try { closable = closeReview(sqlite, row, new Date().toISOString()); } catch { /* unreadable evidence offers no decision */ }
+        const summary = { item_id: row.id, repo: row.repo, updated_at: row.updated_at, ...(closable ? { close_without_replay: closable } : {}) };
         // Keep a reference to a disputed item even when no current grant can
         // corroborate its original operator. Never infer a new assignment.
         try {
@@ -953,6 +956,7 @@ function record(sqlite: Database, at: string, kind: string, id: string, result: 
 // removes only queue.% rows, never these. No row: not halted and no cap (the server's own LOKI_QUEUE_MAX_OPEN still applies).
 const SETTINGS_KIND = "hub.queue_settings";
 const SETTINGS_LOST = "the queue settings could not be read; turn the halt off to hand work out again";
+// regions decide where work runs, not where the Hub keeps records.
 export type QueueSettings = { regions?: WorkerRegion[] | null; halted: boolean; reason: string | null; max_open: number | null; at: string | null; by: string | null };
 export function queueSettings(sqlite: Database, target = "*"): QueueSettings {
   return settingsOf(settingsRow(sqlite, target), target);
@@ -1233,7 +1237,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     // older than LOKI_QUEUE_RETENTION_DAYS, 100 per enqueue (indexed on state and finished_at). The audit rows of the queue are the admin's to keep or
     // prune like every other (#992, db/prune.ts applyRetention).
     const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
-    const expired = sqlite.query(`select id, dedupe_key from queue_items where state in ${TERMINAL} and finished_at < ?
+    const expired = sqlite.query(`select id, dedupe_key from queue_items where state in ${TERMINAL} and finished_at < ? and (result is null or result not like '{"closed_without_replay":%')
       ${reservations ? "" : "and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')"} limit 100`).all(cutoff) as Pick<Row, "id" | "dedupe_key">[];
     for (const item of expired) {
       if (isOperation(item)) sqlite.query("insert into queue_operation_keys (digest) values (?) on conflict do nothing").run(sha(item.dedupe_key!));
@@ -1248,13 +1252,15 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (key) {
       const have = sqlite.query("select * from queue_items where dedupe_key = ? order by rowid desc limit 1").get(key) as (Row & { org_id: string | null }) | null;
       if (have) {
-        const sameRetry = !retry || (have.org_id === tenant &&
+        // A key is one organisation's: a repository's new holder is never handed, or told about, the former holder's item.
+        const ours = have.org_id === tenant;
+        const sameRetry = !retry || (ours &&
           (parseJson(have.request) as { retry_fingerprint?: unknown } | null)?.retry_fingerprint === request.retry_fingerprint);
-        out = sameRetry && have.kind === kind && have.ref === ref && have.repo === repo && (operation === undefined || have.request === requestText)
+        out = ours && sameRetry && have.kind === kind && have.ref === ref && have.repo === repo && (operation === undefined || have.request === requestText)
           ? { status: 200, body: { item: itemOut(have), deduped: true } }
           : { status: 409, body: { error: retry ? "This request identity already belongs to different work." :
             "an item already holds this dedupe_key with a different kind, ref or repo", code: "dedupe_conflict",
-            ...(!retry && (!o.org || have.org_id === o.org) ? { item: itemOut(have) } : {}) } };
+            ...(!retry && ours ? { item: itemOut(have) } : {}) } };
         return;
       }
     }
@@ -1263,9 +1269,18 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
       return;
     }
     // One open start item per issue and repository, as the file queue holds a ref once: a second add answers with the open one.
+    let replaces: string | null = null;
     if (kind === "start") {
-      const open = sqlite.query(`select * from queue_items where ref = ? and kind in ('start','goal') and repo is ? and state in ${OPEN} limit 1`).get(ref, repo) as Row | null;
-      if (open) {
+      const open = sqlite.query(`select * from queue_items where ref = ? and kind in ('start','goal') and repo is ? and org_id is ? and state in ${OPEN} limit 1`).get(ref, repo, tenant) as Row | null;
+      // The held request of a person who lost the permission never runs. Somebody who has the right now asks again, and that replaces it.
+      // What may already have been sent is never replaced: a person checks it first, however the asker's permission stands.
+      if (open && open.kind === "start" && open.state === "queued" && !isOperation(open) && asking?.kind !== "service" && askWithdrawn(sqlite, open)) {
+        if (open.held_cause === "unknown_act" || sentOutside(sqlite, open.id)) {
+          out = { status: 409, body: { error: open.held_reason ?? LOST_AFTER_SEND, code: "reconciliation_required", item: itemOut(open) } };
+          return;
+        }
+        replaces = open.id; // cancelled only once nothing below refuses the new one
+      } else if (open) {
         out = retry || o.localGoal || open.kind === "goal"
           ? { status: 409, body: { error: "This work already has an open queue item.", code: "already_queued" } }
           : operation !== undefined || isOperation(open)
@@ -1278,6 +1293,10 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (open >= lim.maxOpen) { out = { status: 429, body: { error: `the queue holds ${open} open items (limit ${lim.maxOpen}); retry later`, code: "queue_full" } }; return; }
     const capped = capRefusal(sqlite, repo); // F4 (#828): the stored caps (POST /v1/queue/settings)
     if (capped) { out = capped; return; }
+    if (replaces) {
+      sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ? where id = ? and state = 'queued'").run(now, now, replaces);
+      record(sqlite, now, "cancel", replaces, "cancelled", { was: "queued", why: "asked again after the earlier asker's permission was withdrawn" });
+    }
     const id = `q-${randomUUID()}`;
     const joined = handedOver ? (request as { resume: { change_id?: string } }).resume.change_id : undefined;
     const changeId = o.internal ? o.internal.changeId : joined ? joined : kind === "part" ? (request as { change_id: string }).change_id /* a part joins its program's change */ : changeIdFor({ issueRef: ref, originRepo: repo, runId: id });
@@ -1289,7 +1308,8 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (o.localGoal?.receiver) sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)")
       .run(receiverKey(id), JSON.stringify(o.localGoal.receiver));
     sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id)
-      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)`).run(id, storedKind, repo, ref, requestText, changeId, key, priority, maxAttempts, now, now, tenant, randomBytes(16).toString("hex"));
+      values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)`).run(id, storedKind, repo, ref, requestText, changeId, key,
+      kind === "part" ? goalPriority(sqlite, tenant, (request as { program: string }).program) ?? priority : priority, maxAttempts, now, now, tenant, randomBytes(16).toString("hex"));
     record(sqlite, now, "enqueue", id, "ok", { kind: storedKind, ref: clip(ref, 300), repo, dedupe_key: key });
     out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
   }).immediate();
@@ -1352,11 +1372,12 @@ function reviewGoal(sqlite: Database, id: string, now: string, transition: strin
   const row = sqlite.query("select * from queue_items where id = ?").get(id) as Row;
   // An execution can leave files behind before the trusted output reaches the Hub.
   // Bind its absence at expiry. Later bytes cannot turn this event into permission.
+  // A row with no organisation cannot show that no drive ran, so it is bound too.
   const missing = !output && (transition === "expire" || expiredCancel) && row.kind === "goal" &&
     (parseJson(row.request) as { local_goal?: { receiver_sha256?: string } } | null)?.local_goal?.receiver_sha256 &&
-    sqlite.query(`select 1 from actions r join actions d on d.org_id=r.org_id and d.target=r.target
+    (!row.org_id || sqlite.query(`select 1 from actions r join actions d on d.org_id=r.org_id and d.target=r.target
       and d.id>r.id and d.kind='goal.drive' and d.result='ok'
-      where r.org_id=? and r.target=? and r.kind='goal.resume' and r.result='ok' limit 1`).get(row.org_id, id);
+      where r.org_id=? and r.target=? and r.kind='goal.resume' and r.result='ok' limit 1`).get(row.org_id, id));
   if (missing && expiredCancel) {
     // The lease ended first. Preserve the caller's stop request separately
     // from the same Hub-owned expiry fence a worker poll would have written.
@@ -1402,6 +1423,18 @@ function reviewOperation(sqlite: Database, id: string, now: string): QueueResult
     held_at = ? where id = ?`).run(now, reason, now, id);
   record(sqlite, now, "hold", id, "held", { cause: "unknown_act", reason });
   return { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+}
+
+const LOST_AFTER_SEND = "The runner was lost after its run began sending outside (a push or a pull request). Another run could send it twice. Check the repository, then release or cancel this item.";
+const sentOutside = (sqlite: Database, id: string): boolean => !!sqlite.query(`select 1 from runs r join events e on e.source_id = r.source_id and e.run_id = r.run_id
+  where r.started_by = ? and e.type in ('act.intent', 'pr.opened') limit 1`).get(`queue:${id}`);
+const WITHDRAWN = "The permission of the person who asked for this was withdrawn after the request. A person who has the right now can ask for it again.";
+const BEFORE_RECORDS = "This was asked for before this Hub kept permission records. Ask for it again, or cancel it and add it again.";
+/** Why the request no longer stands, or null. */
+function askWithdrawn(sqlite: Database, r: Pick<Row, "request" | "org_id" | "created_at">): string | null {
+  const by = (parseJson(r.request) as { by?: unknown } | null)?.by;
+  if (typeof by !== "string" || !r.org_id || !consentWithdrawn(sqlite, r.org_id, by, r.created_at)) return null;
+  return onlyBeforeRecords(sqlite, r.org_id, by, r.created_at) ? BEFORE_RECORDS : WITHDRAWN;
 }
 
 /** The review exists even when no run was ingested or no worker has polled
@@ -1578,6 +1611,13 @@ function sweepExpired(sqlite: Database, now: string, except: string | null = nul
   for (const e of expired) {
     if (isOperation(e)) { reviewOperation(sqlite, e.id, now); continue; }
     if (e.kind === "goal" || e.retained_goal) { reviewGoal(sqlite, e.id, now, "expire"); continue; }
+    // The next run of a GitHub issue reads its open pull request and goes on with it. Nothing else finds what a lost run already sent.
+    if (endings && !/^[^#\s]+\/[^#\s]+#\d+$/.test(e.ref) && sentOutside(sqlite, e.id)) {
+      sqlite.query(`update queue_items set state = 'queued', lease_owner = null, lease_token_sha256 = null, lease_expires_at = null, leased_at = null,
+        updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ? where id = ?`).run(now, LOST_AFTER_SEND, now, e.id);
+      record(sqlite, now, "expire", e.id, "held", { owner: e.lease_owner, cause: "unknown_act", reason: LOST_AFTER_SEND });
+      continue;
+    }
     // a look or an app check ends with its first lost lease (max_attempts 1): it may have been paid already, and a person asks again with one press
     if (endings && e.kind !== "look" && e.kind !== "proof") {
       // an expired lease is a loss, not an attempt: three losses with no new checkpoint in between hold the item for a person
@@ -2103,20 +2143,22 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
         return;
       }
     }
-    if (pick?.kind === "start" && pick.request?.includes("repair:")) {
-      const review = repairLeaseReview(dbOf(sqlite));
+    // Refused work is held and passed over, so it never blocks what waits behind it.
+    if (pick && !goal && !scoped) {
+      let review: ReturnType<typeof repairLeaseReview> | undefined;
       let remaining: { id: string }[] | undefined;
-      while (pick?.kind === "start") {
+      while (pick) {
         const request = parseJson(pick.request) as { via?: unknown; by?: unknown } | null;
-        if (typeof request?.via !== "string" || !request.via.startsWith("repair:")) break;
-        let why: string | null;
-        try { why = review(pick, request.via.slice("repair:".length), request.by); }
-        catch { why = "The repair approval could not be checked."; }
+        let why: string | null = askWithdrawn(sqlite, pick);
+        if (!why && pick.kind === "start" && typeof request?.via === "string" && request.via.startsWith("repair:")) {
+          try { why = (review ??= repairLeaseReview(dbOf(sqlite)))(pick, request.via.slice("repair:".length), request.by); }
+          catch { why = "The repair approval could not be checked."; }
+        }
         if (!why) break;
         // Materialize only identifiers and only after a refusal. Preserve the original queue order.
         remaining ??= (sqlite.query(`select id ${order}`).all(...args) as { id: string }[]).slice(1).reverse();
         if (why !== "wait" && hasEndings(sqlite)) {
-          sqlite.query("update queue_items set held_reason = ?, held_at = ?, held_cause = 'access_refused', updated_at = ? where id = ? and state = 'queued'")
+          sqlite.query("update queue_items set held_reason = ?, held_at = ?, held_cause = 'access_refused', updated_at = ? where id = ? and state = 'queued' and coalesce(held_cause, '') <> 'unknown_act'")
             .run(why, now, now, pick.id);
           record(sqlite, now, "hold", pick.id, "held", { cause: "access_refused", reason: why });
         }
@@ -4196,6 +4238,13 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
       out = { status: 409, body: { error: GOAL_REVIEW, code: "reconciliation_required" } };
       return;
     }
+    const gone = r.held_cause === "access_refused" ? askWithdrawn(sqlite, r) : null;
+    if (gone) { out = { status: 409, body: { error: gone, code: "request_again" } }; return; }
+    // An organisation that no longer has the repository cannot release its work back to a runner.
+    if (r.repo && r.org_id && r.org_id !== ownerOrg(dbOf(sqlite)) && !sqlite.query("select 1 from project_repos where org_id = ? and lower(repo) = ?").get(r.org_id, r.repo.toLowerCase())) {
+      out = { status: 409, body: { error: REPO_LEFT, code: "repository_left" } };
+      return;
+    }
     sqlite.query("update queue_items set held_reason = null, held_cause = null, held_at = null, not_now_since = null, losses = 0, lease_expires_at = null, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "unhold", id, "queued", { by: o.by ?? actorLabel(), was: r.held_cause, at: now });
     out = { status: 200, body: { say: "It is back in the queue. Loki goes on with it when its turn comes.", item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
@@ -4205,7 +4254,7 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
 
 /** How the queue stands on a run whose item went back to it: held for a person, unknown (nobody can tell whether something it sent arrived), or not now (Loki comes
  *  back to it by itself). item: the queue item; until: not before this time, when the item says so. */
-export interface QueueEnd { provider_reconciliation?: boolean; ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null }
+export interface QueueEnd { provider_reconciliation?: boolean; /** the permission behind it was withdrawn: putting it back cannot help, and this says what can */ ask_again?: "work" | "repair" | "switch"; ending: "held" | "unknown" | "not_now"; item: string; why: string; since: string; until: string | null }
 /** The reader every page asks: the item of a run is the one with its trace id, else the one with its change id (an item that starts or goes on with work; the parts of a
  *  goal share one change id, so they are never matched by it), and only within one organisation. Items are read once for all the runs of a request. */
 export function queueEnds(sqlite: Database): (r: { traceId: string | null; changeId: string | null; orgId: string | null }) => QueueEnd | null {
@@ -4220,7 +4269,9 @@ export function queueEnds(sqlite: Database): (r: { traceId: string | null; chang
   return (r) => {
     const o = r.orgId ?? "", q = (r.traceId ? byTrace.get(`${o}/${r.traceId}`) : undefined) ?? (r.changeId ? byChange.get(`${o}/${r.changeId}`) : undefined);
     if (!q) return null;
-    if (q.held_reason !== null) return { ...(isOperation(q) ? { provider_reconciliation: true } : {}), ending: q.held_cause === "unknown_act" ? "unknown" : "held", item: q.id, why: q.held_reason, since: q.held_at ?? q.updated_at, until: null };
+    const ask_again = q.held_cause !== "access_refused" ? undefined : q.held_reason === WITHDRAWN || q.held_reason === BEFORE_RECORDS ? "work" as const
+      : q.held_reason === REPAIR_ASK_AGAIN.repair ? "repair" as const : q.held_reason === REPAIR_ASK_AGAIN.switch ? "switch" as const : undefined;
+    if (q.held_reason !== null) return { ...(isOperation(q) ? { provider_reconciliation: true } : {}), ...(ask_again ? { ask_again } : {}), ending: q.held_cause === "unknown_act" ? "unknown" : "held", item: q.id, why: q.held_reason, since: q.held_at ?? q.updated_at, until: null };
     const until = q.lease_expires_at, after = until ? ` It waits until ${until.slice(0, 16).replace("T", " ")} UTC at the earliest.` : "";
     return { ending: "not_now", item: q.id, why: q.not_now_since ? `Not now. Loki comes back to it by itself.${after}` : "It is in the queue. Loki goes on with it when its turn comes.", since: q.not_now_since ?? q.updated_at, until };
   };
@@ -4234,6 +4285,85 @@ export const stopOf = (b: unknown): StopOrder => {
 };
 /** Cancel a queued or leased item (a leased one's worker learns at its next heartbeat, 409 lease_lost, and stops its run). 409 when finished. The item's
  *  result keeps who stopped it and from where. */
+// Goal priority. The priority of a goal's start item is the priority of its parts. A goal start item is a local goal, or a queued brief whose program the
+// parts name; a goal started at a command line has no item here, so its parts keep their own. Only an organisation admin or the Hub owner sets one (the
+// route below, and POST /v1/queue/items refuses any other actor a priority other than 0).
+const mayRank = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (a.kind === "user" && a.scopes.includes("org:admin")); };
+/** The program a goal start item builds (the parts' request.program), or null for any other row. */
+function programOfStart(row: Pick<Row, "kind" | "request">): string | null {
+  const q = parseJson(row.request) as { brief?: unknown; local_goal?: { agreement?: { goal_sha256?: unknown } } } | null;
+  const goal = row.kind === "goal" ? q?.local_goal?.agreement?.goal_sha256 : row.kind === "start" && typeof q?.brief === "string" ? programKey(q.brief) : null;
+  return typeof goal === "string" ? `prog-${goal.slice(0, 16)}` : null;
+}
+/** The priority an open goal start item of this organisation gives the parts of `program`, or null when none is open. */
+function goalPriority(sqlite: Database, org: string | null, program: string): number | null {
+  const rows = sqlite.query(`select kind, request, priority from queue_items where org_id is ? and kind in ('goal', 'start') and state in ${OPEN} order by created_at desc, rowid desc`).all(org) as Pick<Row, "kind" | "request" | "priority">[];
+  return rows.find((r) => programOfStart(r) === program)?.priority ?? null;
+}
+export function setPriority(sqlite: Database, id: string, b: { priority?: unknown }, o: { now?: Date } = {}): QueueResult {
+  if (!mayRank()) return { status: 403, body: { error: "Only an organisation admin or the Hub owner sets a priority.", code: "priority_admin_only" } };
+  const n = b.priority;
+  if (!Number.isInteger(n) || Math.abs(n as number) > 100) return bad("priority must be an integer from -100 to 100");
+  const now = (o.now ?? new Date()).toISOString();
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    const r = sqlite.query("select * from queue_items where id = ?").get(id) as (Row & { org_id: string | null }) | null;
+    if (!r) { out = { status: 404, body: { error: "queue item not found", code: "item_not_found" } }; return; }
+    if (r.state !== "queued" && r.state !== "leased") { out = { status: 409, body: { error: `item is already ${r.state}`, code: "item_finished", state: r.state } }; return; }
+    const set = (row: string, was: number, goal?: string): void => {
+      if (was === n) return;
+      sqlite.query("update queue_items set priority = ?, updated_at = ? where id = ?").run(n as number, now, row);
+      record(sqlite, now, "priority", row, "ok", { was, priority: n, ...(goal ? { goal_item: goal } : {}) });
+    };
+    set(r.id, r.priority);
+    const program = programOfStart(r);
+    if (program) for (const part of sqlite.query(`select id, priority from queue_items where org_id is ? and kind = 'part' and state in ${OPEN} and json_extract(request, '$.program') = ?`).all(r.org_id, program) as { id: string; priority: number }[]) set(part.id, part.priority, r.id);
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
+/** Goal handover: an organisation admin moves a goal to another member. Every approval of a goal is pinned to the person who gave it, so nothing is
+ *  rewritten: the old request is closed, which ends them all, and the new person starts the goal and approves it again. The item and the audit name
+ *  both people. Refused while a worker holds it, and once planning has begun. */
+export function handOver(sqlite: Database, id: string, b: { to?: unknown; reason?: unknown }, o: { now?: Date } = {}): QueueResult {
+  if (!mayRank()) return { status: 403, body: { error: "Only an organisation admin or the Hub owner hands a goal over.", code: "handover_admin_only" } };
+  const to = typeof b.to === "string" ? b.to.trim() : "", reason = typeof b.reason === "string" ? redactSecrets(b.reason.trim()) : "";
+  if (!to || to === "owner" || reason.length > 500) return bad("a handover needs to (a member) and, if given, a reason of at most 500 characters", "bad_handover");
+  const at = o.now ?? new Date(), now = at.toISOString();
+  const no = (status: QueueResult["status"], error: string, code: string): QueueResult => ({ status, body: { error, code } });
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    const r = sqlite.query("select * from queue_items where id = ?").get(id) as (Row & { org_id: string | null }) | null;
+    if (!r) { out = no(404, "queue item not found", "item_not_found"); return; }
+    if (r.kind !== "goal" || !r.org_id || !r.repo) { out = no(400, "only a goal is handed over", "not_a_goal"); return; }
+    if (r.state === "done") { out = no(409, "item is already done", "item_finished"); return; }
+    if (r.state === "leased" && !!r.lease_expires_at && Date.parse(r.lease_expires_at) > at.getTime()) { out = no(409, "A worker holds this goal. Cancel it or wait for the worker to finish.", "lease_live"); return; }
+    // Its saved plan in the checkout names the first requester, and no worker takes it up for another: refused before anything is ended.
+    if (dispatchedGoal(sqlite, r)) { out = no(409, "Planning has already begun for this goal, so it cannot be handed over. Its plan stays with the person who started it.", "goal_started"); return; }
+    const last = sqlite.query("select detail from actions where kind = 'queue.handover' and target = ? and result = 'ok' order by id desc limit 1").get(id) as { detail: string } | null;
+    const moved = (parseJson(last?.detail ?? null) as { to?: unknown } | null)?.to;
+    const from = typeof moved === "string" ? moved : (parseJson(r.request) as { by?: unknown } | null)?.by;
+    if (typeof from !== "string" || !from) { out = no(409, "This goal names no requester.", "no_requester"); return; }
+    if (from === to) { out = no(409, "That person already has this goal.", "same_person"); return; }
+    // Once handed over, the goal lives in the request its new person made: moving the old one would name a third person beside a live approval.
+    const program = typeof moved === "string" ? programOfStart(r) : null;
+    const open = program ? (sqlite.query("select id, kind, request from queue_items where org_id = ? and kind = 'goal' and id <> ? and state in ('queued','leased')").all(r.org_id, id) as Row[]).find((x) => programOfStart(x) === program) : undefined;
+    if (open) { out = no(409, `This goal was handed over and started again as ${open.id}. Hand over that request.`, "handed_over"); return; }
+    const writers = savedWriters(sqlite, id), receiver = savedReceiver(sqlite, id);
+    if (writers === null || receiver === null) { out = no(409, "The repositories of this goal could not be read, so no one can be checked against them.", "goal_repositories_unknown"); return; }
+    const repos = [...new Set([r.repo, ...(writers?.members ?? []).map((m) => m.repo), ...(receiver?.members ?? []).map((m) => m.repo)])];
+    if (offboarded(sqlite, r.org_id, to) || startRight(dbOf(sqlite), r.org_id, to, repos) !== "ok") { out = no(403, "That member may not start work in every repository of this goal.", "handover_no_right"); return; }
+    const by = actorLabel(), handover = { from, to, by, at: now, repositories: repos, ...(reason ? { reason } : {}) };
+    // An open request is closed here. A closed one is left byte for byte: its record (a plan closed without replay) is checked exactly, so only the audit grows.
+    if (r.state === "queued" || r.state === "leased") sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ? where id = ?")
+      .run(now, now, JSON.stringify({ handover }), id);
+    record(sqlite, now, "handover", id, "ok", { ...handover, was: r.state });
+    out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), handover, next: "The new person starts the goal from the Hub and approves it again." } };
+  }).immediate();
+  return out;
+}
+
 export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: StopOrder } = {}): QueueResult {
   const stop = o.stop ?? stopOf(null);
   const now = (o.now ?? new Date()).toISOString();
@@ -4246,7 +4376,7 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: Sto
       // Fencing an active worker stops future effects. It cannot prove that
       // the previous drive took no action, even if the Hub has restarted.
       out = r.held_cause === "unknown_act" && !r.lease_token_sha256
-        ? { status: 409, body: { code: "reconciliation_required", error: "The worker stopped. Review the original output before closing this request." } }
+        ? { status: 409, body: { code: "reconciliation_required", error: "The worker stopped. Review the original output, or close this request without replay." } }
         : reviewGoal(sqlite, id, now, "cancel", stop);
       return;
     }
@@ -4258,10 +4388,83 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: Sto
       out = reviewOperation(sqlite, id, now);
       return;
     }
-    sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ? where id = ?").run(now, now, JSON.stringify(stop), id);
+    // A cancelled part keeps the end of the lease it was cancelled under: its worker may run until it hears, and nothing is started beside it (itemOut).
+    sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = case when kind = 'part' and state = 'leased' then lease_expires_at end, finished_at = ?, updated_at = ?, result = ? where id = ?").run(now, now, JSON.stringify(stop), id);
     record(sqlite, now, "cancel", id, "cancelled", { was: r.state, owner: r.lease_owner, by: stop.by, from: stop.from });
     campaignTick(sqlite, now, id);
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+  }).immediate();
+  return out;
+}
+
+const UNFENCED = "Loki cannot say what the lost worker already did. The Hub refuses every later report from it, but it cannot stop a process still running on that machine, or a git push or API call made with that worker's own credentials. Check the repositories before starting new work.";
+type ClosedRecord = { item_id: string; lease_epoch: number; assignment_sha256: string; review_sha256: string; worker: string | null;
+  by: string; at: string; reason: string; effect: "unknown"; released_repositories: string[]; released_repositories_complete: boolean };
+
+/** The repositories a goal holds, or null when its saved roster cannot be read. */
+function heldRepositories(sqlite: Database, row: Row): string[] | null {
+  const roster = savedRoster(sqlite, row.id);
+  return roster === null || !row.repo ? null : [...new Set([row.repo, ...(roster?.members.map(m => m.repo) ?? [])])];
+}
+function mayClose(sqlite: Database, row: Row): boolean {
+  const actor = currentActor();
+  if (actor?.kind === "owner") return true;
+  const repos = heldRepositories(sqlite, row);
+  return actor?.kind === "user" && !!actor.userId && !!row.org_id && actor.orgId === row.org_id && !!repos &&
+    repos.every(r => actor.repos === null || actor.repos.includes(r)) && startRight(dbOf(sqlite), row.org_id, actor.userId, repos) === "ok";
+}
+/** What a person reviews before closing a dispatched goal whose lease is over. It reads no checkout and needs no worker grant: a lost or
+ *  removed worker must not leave the item with no way out. */
+function closeReview(sqlite: Database, row: Row, now: string) {
+  const over = row.state === "queued" ? !row.lease_token_sha256 && row.held_cause === "unknown_act" :
+    row.state === "leased" && !!row.lease_expires_at && row.lease_expires_at <= now;
+  if (!over || (row.kind !== "goal" && row.kind !== "start") || !row.org_id || !row.lease_epoch || row.result !== null || row.finished_at !== null ||
+      !dispatchedGoal(sqlite, row)) return;
+  const evidence = sqlite.query(`select id,ts,actor,kind,result,detail from actions where org_id=? and target=? and kind like 'goal.%'
+    and kind <> 'goal.owner_attribution' order by id`).all(row.org_id, row.id) as { detail: string | null }[];
+  const assignment = evidence.map(e => (parseJson(e.detail) as { assignment_sha256?: unknown } | null)?.assignment_sha256)
+    .findLast((v): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v));
+  if (!assignment) return;
+  // A roster that cannot be read is said, in the reviewed evidence too: closing may free repositories this list does not name.
+  const held = heldRepositories(sqlite, row), released_repositories = held ?? (row.repo ? [row.repo] : []), released_repositories_complete = held !== null;
+  return { item_id: row.id, lease_epoch: row.lease_epoch, assignment_sha256: assignment, worker: row.lease_owner,
+    review_sha256: sha(JSON.stringify(["loki.goal.close-without-replay/1", row.org_id, row.id, row.repo, row.trace_id, row.lease_owner,
+      row.lease_epoch, assignment, released_repositories, released_repositories_complete, evidence])), released_repositories, released_repositories_complete,
+    warning: released_repositories_complete ? UNFENCED : UNFENCED + " The list of repositories is incomplete because the saved roster cannot be read, so closing may free others it does not name." };
+}
+/** One owner decision for a goal nothing else can finish. It marks nothing done, runs nothing again and claims nothing about effects.
+ *  The item ends for good with its token gone, so the old lease can neither report nor finish. Without review_sha256 it only previews. */
+export function closeWithoutReplay(sqlite: Database, id: string, b: { lease_epoch?: unknown; assignment_sha256?: unknown; review_sha256?: unknown; reason?: unknown }, o: { now?: Date } = {}): QueueResult {
+  let out: QueueResult = { status: 503, body: { error: "not written" } };
+  sqlite.transaction(() => {
+    const now = (o.now ?? new Date()).toISOString();
+    const row = sqlite.query("select * from queue_items where id = ?").get(id) as Row | null;
+    if (!row || !visibleToCaller(row)) { out = { status: 404, body: { error: "queue item not found", code: "item_not_found" } }; return; }
+    if (!mayClose(sqlite, row)) { out = { status: 403, body: { error: "Closing this needs the current right to start work in every repository it holds.", code: "no_right" } }; return; }
+    const prior = (parseJson(row.result) as { closed_without_replay?: ClosedRecord } | null)?.closed_without_replay;
+    if (row.state === "cancelled" && prior && prior.review_sha256 === b.review_sha256 && prior.lease_epoch === b.lease_epoch &&
+        prior.assignment_sha256 === b.assignment_sha256) { out = { status: 200, body: { closed: prior } }; return; }
+    if (row.state === "leased" && !!row.lease_expires_at && row.lease_expires_at > now) {
+      out = { status: 409, body: { error: "The worker still holds this lease. Stop the work first, or wait for the lease to end.", code: "lease_live" } };
+      return;
+    }
+    const review = closeReview(sqlite, row, now);
+    if (!review) { out = { status: 409, body: { error: "This item cannot be closed without replay.", code: "not_closable", state: row.state } }; return; }
+    if (b.review_sha256 === undefined) { out = { status: 200, body: { close_without_replay: review } }; return; }
+    if (typeof b.reason !== "string" || !b.reason.trim() || b.reason.length > 500) { out = bad("reason must be a plain sentence of at most 500 characters"); return; }
+    if (b.review_sha256 !== review.review_sha256 || b.lease_epoch !== review.lease_epoch || b.assignment_sha256 !== review.assignment_sha256) {
+      out = { status: 409, body: { error: "This changed since it was reviewed. Review it again.", code: "review_changed" } };
+      return;
+    }
+    const { warning: _warning, ...pins } = review;
+    const closed: ClosedRecord = { ...pins, by: actorLabel(), at: now, reason: redactSecrets(b.reason.trim()), effect: "unknown" };
+    const changed = sqlite.query(`update queue_items set state = 'cancelled', result = ?, finished_at = ?, updated_at = ?, lease_token_sha256 = null,
+      lease_expires_at = null, held_at = null, held_reason = null, held_cause = null where id = ? and state = ? and updated_at = ?`)
+      .run(JSON.stringify({ closed_without_replay: closed }), now, now, id, row.state, row.updated_at).changes;
+    if (changed !== 1) return;
+    record(sqlite, now, "goal_closed_unknown", id, "cancelled", { by: closed.by, reason: closed.reason, effect: closed.effect,
+      lease_epoch: closed.lease_epoch, assignment_sha256: closed.assignment_sha256, review_sha256: closed.review_sha256, worker: closed.worker });
+    out = { status: 200, body: { closed } };
   }).immediate();
   return out;
 }
@@ -4471,6 +4674,7 @@ export function mount(ctx: RouteCtx): void {
   // alike; the halt stops leasing, not enqueueing. A token reads and cancels its organisation's items only.
   const itemHere = (id: string): Row | null => { const r = sqlite.query("select * from queue_items where id = ?").get(id) as (Row & { org_id: string | null }) | null, org = scoped(); return r && (org === null || (r.org_id === org && (heldRepos()?.includes(r.repo ?? "") ?? true))) ? r : null; };
   app.post("/v1/queue/items", async (c) => send(c, await guard(c, (b) => {
+    if (b.priority !== undefined && b.priority !== 0 && !mayRank()) return { status: 403, body: { error: "Only an organisation admin or the Hub owner sets a priority.", code: "priority_admin_only" } };
     return enqueue(sqlite, b, { org: askingOrg() });
   })));
   app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { org: scoped() ?? undefined, repos: heldRepos(), state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
@@ -4621,7 +4825,9 @@ export function mount(ctx: RouteCtx): void {
     }
     return unhold(sqlite, id, { by: actorLabel() });
   })));
-  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => noAct("stop", c.req.param("id")) ?? (itemHere(c.req.param("id")) ? cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
+  app.post("/v1/queue/items/:id/priority", async (c) => send(c, await guard(c, (b) => itemHere(c.req.param("id")) ? setPriority(sqlite, c.req.param("id"), b) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } })));
+  app.post("/v1/queue/items/:id/handover", async (c) => send(c, await guard(c, (b) => itemHere(c.req.param("id")) ? handOver(sqlite, c.req.param("id"), b) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } })));
+  app.post("/v1/queue/items/:id/cancel", async (c) => send(c, await guard(c, (b) => noAct("stop", c.req.param("id")) ?? (itemHere(c.req.param("id")) ? b.close_without_replay === true ? closeWithoutReplay(sqlite, c.req.param("id"), b) : cancel(sqlite, c.req.param("id"), { stop: stopOf(b) }) : { status: 404, body: { error: "queue item not found", code: "item_not_found" } }))));
   // HUB-QUEUE: on a non-loopback Hub the start actions exist only as enqueues (the loopback router that spawns is never registered there), behind the
   // same guard as the queue: the owner token (tokenGuard; auth.ts declares each `machine`, so a scoped token gets 403), no browser Origin, JSON only.
   if (app === ctx.app && ctx.act !== ctx.app) {
