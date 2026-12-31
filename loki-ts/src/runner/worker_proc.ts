@@ -677,7 +677,10 @@ export function watchStarted(root: number, found: (seen: Started[]) => void, eve
   const take = (text: string, before: number): void => {
     const rows = rowsOf(text, since, before), was = seen.size, live = new Set(rows.filter((x) => x.pid === root || (seen.has(x.pid) && sameStart(seen.get(x.pid)!, x))).map((x) => x.pid));
     for (let grew = true; grew;) { grew = false; for (const x of rows) if (!live.has(x.pid) && live.has(x.ppid)) { live.add(x.pid); seen.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command), ...(x.stamp ? { stamp: x.stamp } : {}) }); grew = true; } }
-    if (seen.size !== was) found([...seen.values()]);
+    // one first read while it was younger than the reading has no stamp yet: it takes it from a later reading with the same start time
+    let stamped = false;
+    for (const x of rows) { const k = seen.get(x.pid); if (k && !k.stamp && x.stamp && k.start === x.start) { seen.set(x.pid, { ...k, stamp: x.stamp }); stamped = true; } }
+    if (seen.size !== was || stamped) found([...seen.values()]);
   };
   const timer = setInterval(() => {
     if (busy) return; busy = true;
