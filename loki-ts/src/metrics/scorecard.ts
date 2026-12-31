@@ -8,8 +8,9 @@ import { readEvents } from "../engine10/events.ts";
 import { labelWords } from "../engine10/output.ts";
 import { byLabelVersion, currentLabel, labelVersionOf, labelVersionWords, type EventEnvelope } from "../engine10/types.ts";
 import { categoryOf, type Category } from "../ship/change.ts";
-import { costPerKept, gradeOf, isSettled, kept, KEPT_MIN, keptText, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
-import { deliveredHeadOf, outcomeRows, outcomeWords, refreshOutcomes } from "../util/receipt_record.ts";
+import { costPerKept, gradeOf, isSettled, kept, KEPT_MIN, keptText, resultOf, settledOf, STAY_DAYS, stayedOf } from "../measures/kept.ts";
+import { deliveredHeadOf, outcomeRows, outcomeWords, pullIdentity, refreshOutcomes } from "../util/receipt_record.ts";
+import { type CheckRun, checkRuns } from "../util/recall.ts";
 import { listRuns, registeredCheckouts, repoId, type RunEnd, type RunOutcome, type RunStart } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -234,7 +235,7 @@ export interface CardLine {
   revert: Compared;
   merge_without_review: boolean; // the team's own policy for this kind (loki merge policy)
 }
-export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: { n: number; of: number; rate: number | null }; open: number; stay_days: number; lines: CardLine[]; /** only with no closed change of Loki's */ people_record?: PeopleRecord }
+export interface Scorecard { repo: string; since: string | null; closed: number; outcomes_read: { n: number; of: number; rate: number | null }; open: number; stay_days: number; lines: CardLine[]; /** only with no closed change of Loki's */ people_record?: PeopleRecord; /** absent with no run record */ checks?: ChecksPart }
 
 const median = (xs: readonly number[]): number | null => {
   if (!xs.length) return null;
@@ -437,10 +438,102 @@ export function cardOf(p: CardParts): Scorecard & { rows: CardRow[] } {
     rows,
   };
 }
+// ---------- which checks earned their time ----------
+
+export interface CheckValue {
+  name: string; runs: number; passed: number; failed: number; not_run: number;
+  /** the measured time of its runs; `untimed` runs have none */
+  seconds: number; untimed: number;
+  /** pull requests it told apart: failed and later passed, or failed in the last run of one closed without a merge */
+  told_apart: number;
+  /** merged pull requests whose last run passed it, and what became of them */
+  changes: number; stood: number; taken_back: number; repaired: number; too_early: number; not_read: number;
+  /** the kinds of the changes taken back or repaired */
+  kinds: string[]; say: string;
+}
+export interface ChecksPart { rows: CheckValue[]; receipts_read: number; receipts_not_read: number; complete: boolean }
+
+const didNotHold = (v: CheckValue): boolean => v.changes >= KEPT_MIN && v.taken_back + v.repaired > 0;
+const neverTold = (v: CheckValue): boolean => v.changes >= KEPT_MIN && !didNotHold(v) && v.failed === 0 && v.told_apart === 0;
+const secondsWords = (v: CheckValue): string => (v.untimed === v.runs ? "no time measured" : `${Math.round(v.seconds)} seconds measured${v.untimed ? `, ${v.untimed} of ${v.runs} runs with none` : ""}`);
+function sayOf(v: CheckValue): string {
+  if (v.changes < KEPT_MIN) return `Not enough yet: ${v.changes} of ${KEPT_MIN} changes`;
+  if (didNotHold(v)) return `A pass did not hold on ${v.taken_back + v.repaired} of ${v.changes} merged changes (${v.kinds.map((k) => (k === "unknown" ? "kind not read" : k)).join(", ")}).`;
+  if (neverTold(v)) return `Passed on all ${v.changes} changes it ran on, ${secondsWords(v)}. It has never told two changes apart here. A person decides whether to keep it.`;
+  return `Failed in ${v.failed} of ${v.runs} runs and told changes apart on ${v.told_apart} pull requests.`;
+}
+
+/** For each check name: how often it ran, whether it ever told two changes apart, and what became of the merged changes it passed. It retires nothing. */
+export function checkValues(rows: readonly CardRow[], runs: readonly CheckRun[]): CheckValue[] {
+  const byName = new Map<string, Map<string, CheckRun & { untimed: boolean }>>();
+  for (const r of runs) {
+    let mine = byName.get(r.name);
+    if (!mine) byName.set(r.name, (mine = new Map()));
+    const was = mine.get(r.run_id);
+    // a name listed twice in one receipt is one run of it: a failure wins, and it passed only when every entry did
+    const result = !was ? r.result : was.result === "fail" || r.result === "fail" ? "fail" : was.result === "pass" && r.result === "pass" ? "pass" : "not_run";
+    const untimed = r.seconds === null || (r.seconds === 0 && r.result !== "pass" && r.result !== "fail"); // a check that did not run is written with 0
+    mine.set(r.run_id, { ...r, result, seconds: (was?.seconds ?? 0) + (r.seconds ?? 0), untimed: (was?.untimed ?? false) || untimed });
+  }
+  return [...byName].map(([name, mine]) => {
+    const all = [...mine.values()]; // oldest first
+    const v: CheckValue = { name, runs: all.length, passed: all.filter((r) => r.result === "pass").length, failed: all.filter((r) => r.result === "fail").length, not_run: 0,
+      seconds: all.reduce((n, r) => n + (r.untimed ? 0 : r.seconds!), 0), untimed: all.filter((r) => r.untimed).length, told_apart: 0, changes: 0, stood: 0, taken_back: 0, repaired: 0, too_early: 0, not_read: 0, kinds: [], say: "" };
+    v.not_run = v.runs - v.passed - v.failed;
+    const told = new Set<string>(), failedOn = new Set<string>(), kinds = new Set<string>();
+    for (const r of all) {
+      if (!r.pr) continue;
+      if (r.result === "fail") failedOn.add(r.pr);
+      else if (r.result === "pass" && failedOn.has(r.pr)) told.add(r.pr);
+    }
+    for (const row of rows) {
+      const last = mine.get(row.run_id);
+      if (!last) continue;
+      const pr = pullIdentity(row.pr_url);
+      if (row.outcome.state === "closed") { if (last.result === "fail" && pr) told.add(pr); continue; }
+      if (row.outcome.state !== "merged" || last.result !== "pass") continue;
+      v.changes++;
+      const result = resultOf(settledOf(row.outcome, row.stayed));
+      if (result === "taken_back" || result === "repaired") { v[result]++; kinds.add(row.category); }
+      else if (result === "merged_not_read") v.not_read++;
+      else if (row.stayed === true) v.stood++;
+      else v.too_early++;
+    }
+    v.told_apart = told.size;
+    v.kinds = [...kinds].sort();
+    v.say = sayOf(v);
+    return v;
+  }).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The checks of one repository beside the rows of its card; null with no run record. */
+export async function checksPart(repoDir: string, rows: readonly CardRow[], env: NodeJS.ProcessEnv = process.env): Promise<ChecksPart | null> {
+  const got = await checkRuns(repoDir, env);
+  return got && { rows: checkValues(rows, got.runs), receipts_read: got.read, receipts_not_read: got.not_read, complete: got.complete };
+}
+
+/** The part of the printed card and of the page: what did not hold, what never told two changes apart, and a count of the rest. */
+function checkLines(c: ChecksPart | undefined, name: (s: string) => string): string[] {
+  if (!c || (!c.rows.length && !c.receipts_not_read && c.complete)) return [];
+  const out = ["Checks, by what became of the changes they passed"];
+  const shown = [...c.rows.filter(didNotHold), ...c.rows.filter(neverTold)];
+  for (const v of shown) out.push(`  ${name(v.name)}: ${clean(v.say)}`);
+  const rest = c.rows.length - shown.length, short = Math.max(0, ...c.rows.map((v) => v.changes));
+  if (c.rows.length && c.rows.every((v) => v.changes < KEPT_MIN)) out.push(`  Not enough yet: ${short} of ${KEPT_MIN} changes`);
+  if (rest) out.push(`  ${rest} ${shown.length ? "more " : ""}check${rest === 1 ? "" : "s"}`);
+  if (c.receipts_not_read) out.push(`  ${c.receipts_not_read} receipt${c.receipts_not_read === 1 ? " was" : "s were"} not read, so ${c.receipts_not_read === 1 ? "it is" : "they are"} not counted.`);
+  if (!c.complete) out.push("  The run record is not complete, so checks may be missing.");
+  return out;
+}
+
 /** The card of one repository, or null when it has neither a Loki record nor a remote. */
 export async function scorecard(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<(Scorecard & { rows: CardRow[] }) | null> {
   const p = await cardParts(repoDir, env, now);
-  return p && cardOf(p);
+  return p && cardWithChecks(repoDir, p, env);
+}
+async function cardWithChecks(repoDir: string, p: CardParts, env: NodeJS.ProcessEnv): Promise<Scorecard & { rows: CardRow[] }> {
+  const checks = await checksPart(repoDir, p.rows, env);
+  return { ...cardOf(p), ...(checks ? { checks } : {}) };
 }
 
 /** Sends a repository's rows to the Hub, which adds the cards of an organisation and a company up. The names of the files a person edited stay here. */
@@ -470,6 +563,8 @@ export function renderScorecard(c: Scorecard): string {
     out.push(`  kept (reviewed or checked, and stood): ${l.kept.text}; merged, not reviewed: ${l.unreviewed}; reviews not read: ${l.reviews_not_read}; cost per kept change: ${money(l.cost_per_kept_usd)}${l.unpriced ? ` (${l.unpriced} changes have no measured cost)` : ""}; questions per change: ${l.asks_per_change ?? "none yet"}; minutes to an answer: ${l.minutes_to_answer === null ? "none asked" : Math.round(l.minutes_to_answer)}`);
     out.push(`  reverted: Loki ${share(l.revert.loki.reverted, l.revert.loki.merged)}${l.revert.loki.upper === null ? "" : `, at most ${(l.revert.loki.upper * 100).toFixed(1)}% at 95%`}; people ${share(l.revert.human.reverted, l.revert.human.merged)}: ${l.revert.say}`);
   }
+  const checks = checkLines(c.checks, clean);
+  if (checks.length) out.push("", ...checks);
   return `${out.join("\n")}\n`;
 }
 
@@ -479,7 +574,7 @@ export function renderScorecard(c: Scorecard): string {
 const codeName = (s: string): string => `\`${clean(s).replace(/`/g, "?")}\``;
 const kindWords = (k: CardLine["category"]): string => (k === "all" ? "All changes" : k === "unknown" ? "Kind not read" : k);
 
-/** One markdown page from the cards --json prints: nothing is counted again here. No path, link, run id or issue text goes in. */
+/** One markdown page from the cards --json prints: nothing is counted again here. No link, run id or issue text goes in, and no path but what a check is named by. */
 export function scorecardPage(cards: readonly (Scorecard & { rows: readonly CardRow[] })[], notRefreshed = 0): string {
   const out = ["# What stayed and what it cost", "", "Changes that Loki, an automated coding tool, opened as pull requests and that have since closed."];
   const short: string[] = [];
@@ -509,6 +604,8 @@ export function scorecardPage(cards: readonly (Scorecard & { rows: readonly Card
       }
       if (people.length) out.push("", "Beside the changes people made in this repository over the same time:", "", ...people);
     }
+    const [head, ...checks] = checkLines(c.checks, codeName);
+    if (head) out.push("", `${head}:`, "", ...checks.map((x) => `- ${x.trim()}`));
     if (c.outcomes_read.n < c.outcomes_read.of) short.push(`${name}: what became of ${c.outcomes_read.of - c.outcomes_read.n} of ${c.outcomes_read.of} pull requests could not be read.`);
     if (c.open) short.push(`${name}: pull requests still open, so in no figure: ${c.open}.`);
   }
@@ -582,7 +679,7 @@ export async function runScorecard(argv: readonly string[], o: { env?: NodeJS.Pr
       if (r.failed) process.stderr.write(`loki report scorecard: ${key}: ${r.failed}; showing what is stored\n`);
     }
     const p = await cardParts(dir, env);
-    if (p) cards.push(cardOf(p));
+    if (p) cards.push(await cardWithChecks(dir, p, env));
     if (p && has("--send")) sent.push(await sendParts(p, env));
   }
   if (has("--send")) {
