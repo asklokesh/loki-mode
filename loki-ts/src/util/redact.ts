@@ -1,9 +1,10 @@
 // Token redaction for one-line terminal output. Patterns ported from autonomy/lib/proof_redact.py
 // (order matters: specific before generic). ponytail: tokens and Bearer only; full proof redaction stays in Python.
 /** TEN-SECURITY-25: key=value, key: value and JSON "key": "value" for names ending in password, passwd, secret, token or api_key. The name must END with the
- *  keyword as its own segment so max_tokens, token_count and tokens: stay readable. A match starts only where no name char precedes it (linear on long a_a_a runs, never mid-word
+ *  keyword as its own segment so max_tokens, token_count and tokens: stay readable. The name before the keyword is one character class, not a repeated group: bun 1.4 runs
+ *  a repeated group of segments many times slower past some length. A match starts only where no name char precedes it (linear on long a_a_a runs, never mid-word
  *  as in mytoken=1) and consumes leading and repeated separators, so --password=, --db-password=, _token= and __SECRET= still redact. Values already redacted ([REDACTED...]) are skipped, which keeps the rule idempotent. */
-const ASSIGNMENT = /((?<![A-Za-z0-9_.-])[_.-]*(?:[A-Za-z0-9]+[_.-]+)*(?:password|passwd|secret|token|api[_-]?key|apikey)["']?\s*[:=]\s*)((?:"(?!\[REDACTED)(?:\\.|[^"\\\n])+")|(?:'(?!\[REDACTED)(?:\\.|[^'\\\n])+')|(?!["']|\[REDACTED)[^\s"',;&]+)/gi;
+const ASSIGNMENT = /((?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]*[_.-])?(?:password|passwd|secret|token|api[_-]?key|apikey)["']?\s*[:=]\s*)((?:"(?!\[REDACTED)(?:\\.|[^"\\\n])+")|(?:'(?!\[REDACTED)(?:\\.|[^'\\\n])+')|(?!["']|\[REDACTED)[^\s"',;&]+)/gi;
 /** Values that are identifiers, not secrets, shared by GLUED_ASSIGNMENT and CAMEL_ASSIGNMENT (bare values only): ALL_CAPS with a leading letter and at least one underscore (RIGHT_PAREN_TOKEN; digits-only and underscore-free uppercase values such as ABCDEFGHJKLMNPQRSTUV are candidate secrets), PascalCase (KeyObject), and a kebab or snake
  *  name of 2+ lowercase segments ending in a resource word (autonomi-secrets). Each must span the whole value, so a dot or any other character makes it a candidate secret. A single
  *  lowercase word (correcthorse) is NOT an identifier. Accepted residual: a PascalCase passphrase (CorrectHorseBattery) reads as an identifier and stays readable. Segments are separator-delimited, so every alternative is linear. */
@@ -13,7 +14,7 @@ const KEYWORDS = ["password", "passwd", "secret", "token"].map(ci).join("|") + `
 /** A name that ends in the keyword with no separator (MYTOKEN=, xtoken=, 9token=) redacts only when the value looks like a credential (16+ of [A-Za-z0-9_-]), so mytoken=1 stays readable.
  *  Same name-start guard as ASSIGNMENT keeps it linear; the value is never an already-redacted marker, which keeps the rule idempotent. The keyword is case-insensitive via explicit
  *  classes (not the i flag) so the IDENT exemption stays case-sensitive; a bare IDENT value (nextToken: RIGHT_PAREN_TOKEN, existingSecret=autonomi-secrets) stays readable. */
-const GLUED_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[_.-]*(?:[A-Za-z0-9]+[_.-]+)*[A-Za-z0-9]*(?:${KEYWORDS})["']?\s*[:=]\s*(?:["'](?=[A-Za-z0-9_-]{16})|(?!["'])(?!${IDENT})(?=[A-Za-z0-9_-]{16})))[A-Za-z0-9_-]{16,}[^\s"',;&]*`, "g");
+const GLUED_ASSIGNMENT = new RegExp(String.raw`((?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:${KEYWORDS})["']?\s*[:=]\s*(?:["'](?=[A-Za-z0-9_-]{16})|(?!["'])(?!${IDENT})(?=[A-Za-z0-9_-]{16})))[A-Za-z0-9_-]{16,}[^\s"',;&]*`, "g");
 /** camelCase and privateKey names ASSIGNMENT cannot see (adminPassword, clientSecret, refreshToken, privateKey, private_key): the name ends in Password, Secret, Token
  *  (#738: a 12-character refreshToken value was below GLUED_ASSIGNMENT's 16) or private key; maxTokens and nextToken: RIGHT_PAREN_TOKEN stay readable. Floor: 8 characters bare
  *  (the NIST 800-63B minimum password length; keeps "password: none", "secret=true" readable), 6 when the value has a digit (hunter2, abc123: a digit makes a short value a likely password,

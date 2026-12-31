@@ -924,6 +924,20 @@ await leg("X4 a step's output is masked in every common spelling of the value", 
   eq([r.code, r.stdout.includes(v), r.stdout.includes(Buffer.from(v).toString("base64")), r.stdout.includes("[S]"), r.stderr.trim()], [0, false, false, true, ""], "masked, and the caller's other variables are not passed on");
   yes(!secrets.maskValues(`q=${encodeURIComponent(v)}`, { S: v }).includes(encodeURIComponent(v)), "url form");
 });
+const { findBrowser, visitForAccess } = await import(src("util/own_browser.ts"));
+const br1 = "BR1 the browser of this computer reads a page under a long TMPDIR", browser = findBrowser().browser;
+if (!browser) lines.push(`SKIP ${br1}: no browser on this computer`); // nothing to read with: said, never counted as read
+else await leg(br1, async () => {
+  const long = join(T, "a-temporary-folder-with-a-name-as-long-as-some-build-machines-give-it-0123456789"), was = process.env["TMPDIR"];
+  mkdirSync(long, { recursive: true });
+  const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("<html lang=\"en\"><title>t</title><body>ok</body></html>", { headers: { "content-type": "text/html" } }) });
+  process.env["TMPDIR"] = long;
+  try {
+    let why = "";
+    const read = await visitForAccess(browser, `http://127.0.0.1:${srv.port}/`, 60_000, (said: string) => { why = said; });
+    eq([read !== null, why], [true, ""], "the page was read");
+  } finally { if (was === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = was; srv.stop(true); }
+});
 await leg("X5 canary: with values stored and a build moved, no session may read the store and no record, event, statement or output holds a value", async () => {
   const dir = mkRepo({ targets: [target({ database: { provider: "rehearsal" }, read_only_checks: ["check.sh"] })] });
   put(dir, { "check.sh": 'echo "token is $PROBE_TOKEN"; curl -fsS "$LOKI_LIVE_URL/" >/dev/null\n' });
@@ -2444,6 +2458,10 @@ await leg("D10 a computer with no browser that starts says nothing about the liv
 const piped = target({ provider: "pipeline", pipeline: { workflow: "deploy.yml", repo: "acme/shop", watch_s: 1, poll_s: 1 } });
 await leg("P1 production starts and watches the company's workflow with a short-lived token given to that step only", async () => {
   process.env["AMBIENT"] = "from-the-shell";
+  // the last line asks that this process never holds a token: one the caller's own shell exports would answer for it
+  const callers = process.env["GH_TOKEN"];
+  delete process.env["GH_TOKEN"];
+  try {
   const dir = mkRepo({ targets: [piped] });
   seal(dir);
   sayYes(dir);
@@ -2455,6 +2473,7 @@ await leg("P1 production starts and watches the company's workflow with a short-
   yes(log[0]!.startsWith(`workflow run deploy.yml --repo acme/shop -f environment=preview -f commit=${head(dir)} -f action=deploy -f loki_id=ship-`), log[0]!);
   yes(log.every((l) => l.includes(`token=${CANARY} config=0 other=none`)), "the stored token, an empty gh config and nothing else of the caller's");
   eq(process.env["GH_TOKEN"], undefined, "this process never holds it");
+  } finally { if (callers !== undefined) process.env["GH_TOKEN"] = callers; }
 });
 await leg("P1g an existing pipeline needs an operator for rollback until it can guard the active installation", async () => {
   const dir = mkRepo({ targets: [piped] }), original = head(dir);
