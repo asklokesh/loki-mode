@@ -669,7 +669,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
-      {c.mark === "Live" && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
+      {(c.mark === "Live" || c.mark === "Held" || c.mark === "Taken back") && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {typeof image === "string" && image ? <p className="lk-long">Recorded image <code>{image}</code> <CopyButton small text={image} what="image digest" />. The Hub has not read the image that is serving.</p> : null}
@@ -1109,7 +1109,7 @@ function Hold({ turn, off, children }: { turn: number; off: boolean; children: R
 /** The page, pure in its props. */
 export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, onReceipt, after = null, tab = "now", open = null, at = null, incident = null, incidentRepo = null, commitPin, targetPin, onOpen = () => undefined, noPlace = [], lead: given = null, earlier }: DeploysViewProps) {
   const turn = earlier?.turn ?? 0, off = earlier?.off ?? false;
-  const old = earlier?.failed ? <div className="lk-pad"><Note tone="warn">Could not read again: {earlier.failed} What is shown was read earlier and may be old, so nothing can be decided from it. <Button small onClick={onRetry}>Try again</Button></Note></div> : null;
+  const old = earlier?.failed ? <div className="lk-pad"><Note tone="warn">Could not read again: {/[.!?]$/.test(earlier.failed) ? earlier.failed : `${earlier.failed}.`} What is shown was read earlier and may be old, so nothing can be decided from it. <Button small onClick={onRetry}>Try again</Button></Note></div> : null;
   const lead = old || given ? <>{old}{given}</> : null;
   const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
