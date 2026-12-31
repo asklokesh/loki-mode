@@ -1888,6 +1888,9 @@ pu2="$(rb '
 import { resolveCap } from "./src/e10ext/budget_cap.ts"; import { mkdtempSync, writeFileSync, rmSync } from "node:fs"; import { join } from "node:path"; import { tmpdir } from "node:os";
 const d = mkdtempSync(join(tmpdir(), "loki-pu-")); try { writeFileSync(join(d, "loki.yaml"), "budgets:\n  per_run_usd: 50\n"); writeFileSync(join(d, "loki.yml"), "budgets:\n  per_run: 2\n"); console.log((resolveCap(null, d, {}) as { usd?: number }).usd); } finally { rmSync(d, { recursive: true, force: true }); }')"
 [ "$pu2" = 2 ] && ok "budgets.per_run in either file wins over per_run_usd" || bad "per_run over two files: $pu2"
+# loki backlog hands a child the smaller of the two names. Plant: run_cap returns budgets.per_run_usd first.
+bc="$(cd "$ROOT/autonomy/lib" && python3 -B -c 'import backlog as b; print(b.run_cap({"per_run": 2, "per_run_usd": 50}, {}), b.run_cap({"per_run": 9, "per_run_usd": 4}, {}), b.run_cap({"per_run_usd": 5}, {}), b.run_cap({"per_run": 2, "per_run_usd": 50}, {"LOKI_BUDGET_PER_RUN_USD": "50"}))' 2>&1)"
+[ "$bc" = "2 4 5 50" ] && ok "loki backlog never lets one cap name raise the other" || bad "backlog per-run cap: $bc"
 # The keys a run reads pass the schema. Plant: drop pr.author from schemas/loki-yaml.schema.json.
 mkdir -p "$T/read-keys"
 printf 'budgets:\n  run_cap_s: 60\npr:\n  author: bot\nverify:\n  install_deps: false\n' > "$T/read-keys/loki.yaml" # the loki.yaml schema is read by that file name
