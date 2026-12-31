@@ -2,7 +2,7 @@
 // New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { dbOf, hashOf, isPgUrl, openCurrentReadOnly, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
@@ -287,16 +287,25 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   return 0;
 }
 
+/** Whether the process with this number on this computer has the file open (Linux /proc). The same path names another store in another container. */
+function holdsOpen(pid: unknown, file: string): boolean {
+  if (!Number.isInteger(pid)) return false;
+  try {
+    const want = realpathSync(file);
+    return readdirSync(`/proc/${pid}/fd`).some((f) => { try { return readlinkSync(`/proc/${pid}/fd/${f}`) === want; } catch { return false; } });
+  } catch { return false; }
+}
+
 const BY_HAND = "loki control backup on the Hub's computer";
 /** A Hub open to other computers (every container install) serves no route that writes files on its machine. On that machine the same copy is taken from
- *  the store file, which whoever runs this must be able to read and write. The Hub at the loopback address has to name the same file as its store, so a
- *  forwarded port never gets a copy of some other store. The store is not migrated: a newer command leaves an older running Hub's tables as they are.
+ *  the store file, which whoever runs this must be able to read and write. The Hub at the loopback address has to name the same file as its store, and its
+ *  process has to hold that file open here: a forwarded port to another Hub, or one that cannot be checked, gets no copy. The store is not migrated: a newer command leaves an older running Hub's tables as they are.
  *  null: not this computer's Hub, so its answer stands. */
 async function copyHere(to: string, withKeys: boolean, filesOnly: boolean, url: string, env: NodeJS.ProcessEnv): Promise<number | null> {
   const store = storeAt(env);
   if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.test(url) || isPgUrl(store) || !existsSync(store)) return null;
-  const health = await fetch(`${url.replace(/\/$/, "")}/health`, { headers: hubHeaders(env, url) }).then((r) => r.json()).catch(() => null) as { db?: unknown } | null;
-  if (typeof health?.db !== "string" || resolve(health.db) !== resolve(store)) return null;
+  const health = await fetch(`${url.replace(/\/$/, "")}/health`, { headers: hubHeaders(env, url) }).then((r) => r.json()).catch(() => null) as { db?: unknown; pid?: unknown } | null;
+  if (typeof health?.db !== "string" || resolve(health.db) !== resolve(store) || !holdsOpen(health.pid, store)) return null;
   const taken = [`${to}.files`, ...(filesOnly ? [] : [to, `${to}.sha256`, `${to}.keys`])].find((f) => existsSync(f));
   if (taken) return fail("backup", `${taken} exists already; a copy is never written over a file`);
   // nothing is copied out of, or written into, a store a newer Loki changed

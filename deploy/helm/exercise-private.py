@@ -584,7 +584,7 @@ class Drill:
         self.apply(WORK_NS, self.pod(WORK_NS, "drill-open", ["sleep", "infinity"]))
         self.wait_ready(WORK_NS, "pod/drill-open")
         shared = [f"{ip}:80", f"{api}:443", f"{model}:8080"]
-        control = self.probe(WORK_NS, "drill-open", "control", shared)
+        control = self.probe(WORK_NS, "drill-open", "control", [*shared, f"{model}:443"])
         worker = self.pods(WORK_NS, "app.kubernetes.io/component=worker")[0]["metadata"]["name"]
         denied = self.probe(WORK_NS, worker, "denied", [*shared, f"{hub}:47821"])
         hub_denied = self.probe(HUB_NS, "deploy/hub-autonomi-controlplane", "denied", [f"{ip}:80", f"{api}:443", f"{model}:443"])
@@ -601,7 +601,7 @@ class Drill:
         return [json.loads(line) for line in self.run("docker", "logs", name).splitlines() if line.startswith("{")]
 
     def what_left(self):
-        """Every connection and name of the product's own pods for the whole run, against the allowlist. Read before the denial probes."""
+        """Every IPv4 connection and name of the product's own pods up to this point, against the allowlist. Read before the denial probes."""
         services = {s["spec"]["clusterIP"]: f"{s['metadata']['namespace']}/{s['metadata']['name']}" for s in json.loads(self.kube("get", "svc", "-A", "-o", "json"))["items"]}
         for p in json.loads(self.kube("get", "pods", "-A", "-o", "json"))["items"]:
             if not p["spec"].get("hostNetwork") and p["status"].get("podIP"):
@@ -644,7 +644,8 @@ class Drill:
                  f"{dropped} packets dropped, {capture['restartCount']} capture restarts, {len(unknown)} unattributed senders" + (": " + "; ".join(sorted(outside))[:300] if outside else ""))
         model = self.model_log()
         calls = [r for r in model if "path" in r and r.get("method") == "POST"]
-        self.row("model stand-in used, no call elsewhere", bool(calls) and not external and not outside,
+        # "nothing elsewhere" says no more than the capture saw, so a capture with a gap fails this row too
+        self.row("model stand-in used, no call elsewhere", whole and len(sources) == 3 and sources <= watched and bool(calls) and not external and not outside,
                  f"{len(calls)} model requests at the stand-in; {len(names)} names asked, {len(external)} outside the cluster" + (": " + ", ".join(external)[:200] if external else ""))
 
     # ---- one team restored ----
@@ -739,7 +740,7 @@ def main():
             drill.network()
             step = "the restore"
             drill.restore()
-        except Exception as error:  # a step that could not be measured is a failed row, never a missing one
+        except Exception as error:  # the step that could not be measured is a failed row, and the steps after it are not run
             drill.row(step, False, f"not measured: {str(error)[:700]}")
         drill.table()
         return 0 if drill.rows and all(r[1] == "PASS" for r in drill.rows) else 1

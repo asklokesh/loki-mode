@@ -1215,10 +1215,11 @@ from the checkout. On a kind cluster of its own it installs the Hub with
 gateway) and two workers with `values-worker-only.yaml` and
 `worker.privateServices`. The Hub gateway, git host, model endpoint and the
 server outside the cluster are stand-ins. It then removes a member whose work
-is running, reads a packet capture of every connection and name of the product's
-pods against the allowlist, tries forbidden destinations with a control for each
-listener, and deletes one organisation and puts it back with the documented
-backup and restore commands. It ends with a table and removes what it made.
+is running, reads a packet capture of every IPv4 connection and name of the
+product's pods against the allowlist, tries forbidden destinations with a control
+for each listener, then deletes one organisation, restores it with the documented
+backup and restore commands and compares what came back. It ends with a table and
+removes what it made.
 
 What it does not show: a real model, git host or identity provider; a cluster
 with more than one node or another network plugin; a restore over a damaged
