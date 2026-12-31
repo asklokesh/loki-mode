@@ -14,7 +14,7 @@ export function failingLocations(raw: string, cwd: string, repoDir: string): str
     const m = /^(.+?)\(\d+,\d+\): error TS\d+:/.exec(line) ?? /^(.+?):\d+:\d+ - error TS\d+:/.exec(line) ?? /^(.+?):\d+:\d+: .*\berror\b/.exec(line);
     if (m) { files.add(m[1]!); located++; errors++; continue; }
     if (/\berror TS\d+:/.test(line)) { errors++; continue; } // tsc error without a file
-    if (/^\S/.test(line) && /^[^\s:]+\.[cm]?[jt]sx?$/.test(line.trim())) { header = line.trim(); continue; } // eslint stylish file header
+    if (/^\S/.test(line)) { header = /^[^:]+\.[cm]?[jt]sx?$/.test(line.trim()) ? line.trim() : null; continue; } // eslint stylish file header; any other line ends it
     if (/^\s+\d+:\d+\s+error\b/.test(line)) { errors++; if (header) { files.add(header); located++; } }
   }
   if (errors === 0 || located !== errors) return null;
@@ -58,7 +58,7 @@ export function testSpans(content: string): TestSpan[] {
 }
 
 /** Assertion-bearing lines: the number a replacement may never lower. */
-export const assertionCount = (content: string): number => content.split("\n").filter((l) => /\b(?:expect|assert\w*|should|fail)\s*[(.]|\bself\.assert\w*\(|^\s*assert\b|\bt\.(?:is|true|ok|equal|deepEqual|throws)\b|\bpytest\.(?:raises|fail)\b|\bt\.(?:Error|Fatal)f?\(/.test(l)).length;
+export const assertionCount = (content: string): number => content.split("\n").filter((l) => /\b(?:expect|assert\w*|should|fail)\s*[(.]|\bself\.assert\w*\(|^\s*assert\b|\bt\.(?:is|true|ok|equal|deepEqual|throws)\b|\bpytest\.(?:raises|fail)\b|\bt\.(?:Error|Fatal)f?\(|\bassert\w*!\s*[([{]/.test(l)).length;
 
 /** Null when the edit from `before` to `after` lies entirely inside the body of the one test `name` (same set and order of test definitions, same definition lines); else the reason. */
 export function editScopeViolation(before: string, after: string, name: string): string | null {

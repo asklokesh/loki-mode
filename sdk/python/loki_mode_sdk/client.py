@@ -36,6 +36,25 @@ class UnknownPrDecision(TypedDict):
     merge_authorized: Literal[False]
 
 
+# The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
+_DONE = frozenset((
+    "ok", "saved", "updated", "removed", "delivered", "published", "done", "added", "lifted", "claimed",
+    "stopped", "cancelled", "queued", "already queued", "started", "accepted", "recorded", "revoked", "trusted", "allowed",
+    "verified", "made", "pushed", "armed", "posted", "registered", "deleted", "asked", "paused", "running",
+    "requeued", "deferred", "bound", "sealed", "settled", "leased", "permanently_voided", "repeat", "unchanged", "deduped",
+    "undone",
+))
+# These kinds record a stage, a checkpoint name or a digest where the result word goes: the row itself is the done action.
+_NO_WORD = frozenset(("queue.stage", "queue.checkpoint", "queue.finish_receipt"))
+
+
+def _succeeded(a: Dict[str, Any]) -> bool:
+    result = str(a.get("result"))
+    if len(result) == 3 and result.isdigit():  # run.answer and chat.answer record the HTTP status
+        return result.startswith("2")
+    return result in _DONE or a.get("kind") in _NO_WORD
+
+
 class AutonomiError(Exception):
     """Base exception for Autonomi API errors."""
 
@@ -211,24 +230,13 @@ class AutonomiClient:
                 pass
 
             raise error_cls(message, status_code=exc.code, response_body=response_body)
+        except OSError as exc:  # no answer at all: unreachable, refused, timed out
+            raise AutonomiError(f"{method} {path} got no answer: {exc}", status_code=0) from exc
 
     def _get(
         self, path: str, params: Optional[Dict[str, Any]] = None
     ) -> Optional[Dict[str, Any]]:
         return self._request("GET", path, params=params)
-
-    def _post(
-        self, path: str, data: Optional[Dict[str, Any]] = None
-    ) -> Optional[Dict[str, Any]]:
-        return self._request("POST", path, data=data)
-
-    def _put(
-        self, path: str, data: Optional[Dict[str, Any]] = None
-    ) -> Optional[Dict[str, Any]]:
-        return self._request("PUT", path, data=data)
-
-    def _delete(self, path: str) -> None:
-        self._request("DELETE", path)
 
     # -- status --------------------------------------------------------------
 
@@ -418,7 +426,7 @@ class AutonomiClient:
                     resource_type="",
                     resource_id=str(a.get("target") or ""),
                     user_id=a.get("actor"),
-                    success=a.get("result") == "ok",
+                    success=_succeeded(a),
                 ))
             nxt = page.get("next_cursor") if isinstance(page, dict) else None
             cursor = str(nxt) if nxt is not None else None

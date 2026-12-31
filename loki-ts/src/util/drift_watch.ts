@@ -68,11 +68,11 @@ export function countsOf(lines: readonly OutsideLine[], session: string, credent
 function planOf(seat: SessionSeat): WatchPlan | undefined {
   const git = (args: string[]): string[] | undefined => {
     const r = safeGitSpawn(seat.cwd, args, { encoding: "utf8" });
-    return r.status === 0 ? r.stdout.split("\n").filter(Boolean) : undefined;
+    return r.status === 0 ? r.stdout.split("\0").filter(Boolean) : undefined;
   };
   const editedSince = (base: string): string[] | undefined => {
-    const changed = git(["diff", "--name-only", "--no-renames", base, "--", ".", ":(exclude).loki"]);
-    const added = git(["ls-files", "--others", "--exclude-standard", "--full-name", "--", ".", ":(exclude).loki"]);
+    const changed = git(["diff", "--name-only", "-z", "--no-renames", base, "--", ".", ":(exclude).loki"]);
+    const added = git(["ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ".", ":(exclude).loki"]);
     return changed && added ? [...new Set([...changed, ...added])] : undefined;
   };
   try {

@@ -51,7 +51,7 @@ TypeScript, such as healing; runs go to the Loki 10 engine.
 - CLI commands: `loki start`, `loki verify`, `loki spec`, `loki grill`,
   `loki heal` / `loki modernize heal`, `loki preview` / `loki dashboard open`,
   `loki deploy`, `loki docker`, `loki mcp`, `loki memory`, `loki plan`,
-  `loki quickstart`, `loki demo`, `loki status`, `loki stop`, `loki doctor`.
+  `loki tour`, `loki status`, `loki stop`, `loki doctor`.
 - `.loki/` filesystem state files (session, queue, memory, checkpoints,
   findings, healing artifacts) that all other components read and write.
 
@@ -220,7 +220,7 @@ skill file.
   `production.md`, `troubleshooting.md`, `agents.md`, `artifacts.md`,
   `patterns-advanced.md`, `parallel-workflows.md`, `github-integration.md`,
   `memory.md`, `documentation.md`, `compound-learning.md`,
-  `magic-modules.md`, `mirofish-integration.md`.
+  `magic-modules.md`.
 
 **Dependencies:**
 - Referenced by `SKILL.md` and read at runtime by the orchestrator.
@@ -261,10 +261,9 @@ PRD templates per project archetype. Used to bootstrap specs.
   `ai-chatbot.md`, `chrome-extension.md`, `mobile-app.md`, `game.md`,
   `data-pipeline.md`, `web-scraper.md`, `dashboard.md`, `npm-library.md`,
   `static-landing-page.md`, `simple-todo-app.md`, `full-stack-demo.md`.
-- `clusters/` - Grouped template clusters.
 
 **Dependencies:**
-- Consumed by `loki quickstart` and `loki start`.
+- Consumed by `loki start`.
 
 ---
 

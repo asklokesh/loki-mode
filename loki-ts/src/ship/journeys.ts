@@ -833,9 +833,16 @@ export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { mo
       { attempt, measured: sha256(JSON.stringify(s.at[commit])), seen });
   }
   if (a.observeOnly) {
+    // a confirmed journey that changed or left the file was not run above; say so, or the count below reads as all of them
+    const file = readFile(repoDir);
+    if (file.bad) return { observed, confirmed: attempted, shown_to_fail: 0, passing: 0, may: false, reasons: [UNREADABLE] };
+    const left = [...lines].filter(([id, line]) => {
+      const j = file.journeys.find((x) => x.id === id);
+      return isConfirm(line) && (!j || stateOf(repoDir, j, line).state === "changed");
+    }).map(([id]) => `${id}: not run, its definition or check changed since it was confirmed.`);
     return { observed, confirmed: attempted, shown_to_fail: 0, passing: 0, may: false, reasons: [
       `${observed} of ${attempted} confirmed journeys passed at the supplied address. This is diagnostic only. Run the check without --url to collect evidence.`,
-      ...(attempted ? notes : [NONE_CONFIRMED]),
+      ...(attempted ? notes : left.length ? [] : [NONE_CONFIRMED]), ...left,
     ] };
   }
   const answer = journeysAnswer(repoDir, a.at, env, a.observations);

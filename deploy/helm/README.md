@@ -213,6 +213,10 @@ Run [the check](#check-before-an-install-or-an-upgrade) first. Copy the Hub firs
 manifests only, not the database. A Hub from this version on refuses to start on a store a newer version changed; **13.121.1 and earlier do not check**, and
 will start and write to it. Restore the copy before you roll back to one of those.
 
+From this version on, when the first new Hub of a release starts and changes the database, the older Hubs stop, so that they write nothing more, and the
+rollout replaces them. Until it does, Kubernetes may start an older one again, and it refuses to start. Earlier versions do not stop: they keep running and
+writing until the rollout ends them.
+
 A repository assigned to an organisation before this version keeps its earlier history with that organisation: no record says what was moved. Taking the
 repository out returns none of it and holds its open work; deleting that organisation deletes it (the dry run counts it first).
 

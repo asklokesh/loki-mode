@@ -393,6 +393,7 @@ export function setupCfgDeclaresDeps(text: string): boolean {
  *  and for declaredRuntimeRequirements (SYSTEM-PROVIDES-DEPS), so a file that marks a repo as declaring an environment always keeps the
  *  system-interpreter hold there too. */
 const PY_MANIFEST = /^(?:[\w.-]*requirements[\w.-]*\.(?:txt|in)|Pipfile(?:\.lock)?|poetry\.lock|uv\.lock|pdm\.lock|environment\.ya?ml|conda\.ya?ml)$/i;
+const PY_REQ_DIR = /(?:^|\/)requirements\/[^/]*\.(?:txt|in)$/i; // requirements/base.txt declares dependencies too
 export function declaresPythonEnv(root: string, ref: string): boolean {
   const on = setupDepsOn();
   const MANIFEST = { test: (b: string): boolean => PY_MANIFEST.test(b) || (!on && /^setup\.py$/i.test(b)) }; // knob off: any setup.py, as before SETUP-DEPS
@@ -402,7 +403,7 @@ export function declaresPythonEnv(root: string, ref: string): boolean {
   try {
     for (const f of safeGit(root, ["ls-tree", "-r", "-z", "--name-only", ref]).split("\0").filter(Boolean)) {
       const b = f.slice(f.lastIndexOf("/") + 1);
-      if (MANIFEST.test(b)) return true;
+      if (MANIFEST.test(b) || PY_REQ_DIR.test(f)) return true;
       if (DEPS[b] && DEPS[b]!(safeGit(root, ["show", `${ref}:${f}`]))) return true;
     }
     return false;

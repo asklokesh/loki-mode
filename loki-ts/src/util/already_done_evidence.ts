@@ -144,6 +144,7 @@ export function citationOf(text: string, dir: string, files: readonly string[]):
     }
     if (!file || !at) continue;
     let lines: string[]; try { lines = readFileSync(join(dir, file), "utf8").split("\n"); } catch { return { ok: false, reason: `${file} could not be read` }; }
+    if (lines.at(-1) === "") lines.pop(); // the newline that ends the file starts no line
     if (at > lines.length || to > lines.length || to < at) return { ok: false, reason: `${file} has ${lines.length} lines, and line ${Math.max(at, to)} was cited` };
     if (!out.includes(file)) out.push(file);
     if (code.length < SNIP_MAX) code.push(`${file}:${at}\n${lines.slice(at - 1, Math.max(to, at - 1 + SNIP_LINES)).slice(0, 2 * SNIP_LINES).join("\n").slice(0, 1200)}`);
