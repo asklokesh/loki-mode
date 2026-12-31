@@ -1,0 +1,21 @@
+{
+  "id": "notion",
+  "title": "Notion",
+  "address": "https://mcp.notion.com/mcp",
+  "fields": [],
+  "client": [
+    "document",
+    "register"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": null,
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs on their own use an MCP token."
+  },
+  "approve": "A Notion workspace owner allows the connection or the token.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}
