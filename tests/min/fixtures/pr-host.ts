@@ -5,7 +5,7 @@ import "./home-guard.ts";
 // New file: no fixture owned the stage's choice of road. Planted defects to see red: a changed argument for a GitHub origin (P1, P2); the adapter called twice or with
 // another input (P3); a token name outside secretNames in the adapter env (P4); the synchronous push opening an other host's pull request (P5).
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.env.ROOT!, D = process.env.PH_T!, HOME = process.env.HOME ?? "";
@@ -76,11 +76,14 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
 }
 
 // What the pull request says about how the change was checked, and a target that moved after the seal. The origin git fetches from is a bare repository
-// here; the host the pull request is opened on stays the stand-in. Planted: pr.ts drops the Checked line; movedSinceSeal returns null; targetRefOf keeps the local branch.
+// here; the host the pull request is opened on stays the stand-in. Planted: pr.ts drops the Checked line; movedSinceSeal returns null; targetRefOf keeps the local branch;
+// the pull request step runs mergeResultCheck on a moved target (P9c).
 {
   const R = join(D, "moved"), bare = join(D, "moved.git"), runDir = join(R, ".loki/runs/e10-mv"), g = (...a: string[]): string => execFileSync("git", ["-C", R, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", bare]); execFileSync("git", ["init", "-q", "-b", "main", R]); mkdirSync(runDir, { recursive: true });
-  writeFileSync(join(R, ".git/info/exclude"), ".loki/\n"); writeFileSync(join(R, "a.txt"), "a\n"); g("add", "a.txt"); g("commit", "-qm", "one"); g("remote", "add", "origin", bare); g("push", "-q", "origin", "main");
+  writeFileSync(join(R, ".git/info/exclude"), ".loki/\n"); writeFileSync(join(R, "a.txt"), "a\n");
+  const ran = join(D, "ran-in-pr-step"); // a test of the repository that leaves a file behind when anything runs it
+  writeFileSync(join(R, "a.test.ts"), `import { test } from "bun:test";\nimport { writeFileSync } from "node:fs";\ntest("a", () => writeFileSync(${JSON.stringify(ran)}, "ran"));\n`); g("add", "a.txt", "a.test.ts"); g("commit", "-qm", "one"); g("remote", "add", "origin", bare); g("push", "-q", "origin", "main");
   const baseSha = g("rev-parse", "HEAD"); g("checkout", "-q", "-b", "loki/e10-mv"); writeFileSync(join(R, "a.txt"), "b\n"); g("commit", "-qam", "two");
   const head = g("rev-parse", "HEAD"), receiptPath = join(runDir, "receipt.json"), holds = `head ${head.slice(0, 12)} merged with main at ${baseSha.slice(0, 12)}`;
   writeFileSync(receiptPath, JSON.stringify({ run_id: "e10-mv", verdict: "VERIFIED", base_sha: baseSha, head_sha: head, checks: [{ name: "bun:a.test.ts", result: "pass", n: 1 }], not_proven: [],
@@ -97,7 +100,8 @@ check(calls.filter((c) => c.what === "status").length === 1, "P6 the receipt sta
   g("checkout", "-q", "main"); writeFileSync(join(R, "c.txt"), "c\n"); g("add", "c.txt"); g("commit", "-qm", "main moves"); g("push", "-q", "origin", "main");
   const tip = g("rev-parse", "HEAD"); g("reset", "-q", "--hard", baseSha); g("checkout", "-q", "loki/e10-mv");
   const moved = await open(), scope = moved.data["pr_scope"] as { ok?: boolean; reason?: string };
-  check(moved.status === "completed" && moved.data["draft"] === true && scope.ok === false && /target main moved from .* holds only for the old target/.test(scope.reason ?? "") && !/could not run again/.test(scope.reason ?? "") && JSON.stringify(moved.data["not_proven"] ?? []).includes("moved from") && !text.includes("## Loki: VERIFIED"), "P9 a target that moved after the seal and cannot be checked again takes the label down", JSON.stringify(moved.data).slice(0, 600));
+  check(moved.status === "completed" && moved.data["draft"] === true && scope.ok === false && /target main moved from .* holds only for the old target/.test(scope.reason ?? "") && /did not run the checks again/.test(scope.reason ?? "") && JSON.stringify(moved.data["not_proven"] ?? []).includes("moved from") && !text.includes("## Loki: VERIFIED"), "P9 a target that moved after the seal and cannot be checked again takes the label down", JSON.stringify(moved.data).slice(0, 600));
+  check(!existsSync(ran), "P9c the pull request step runs nothing from the repository on a moved target");
   const { displayFactsOf } = await import(`${src}/engine10/hold_labels.ts`), later = displayFactsOf(events.filter((e) => e.type === "pr.recheck"), JSON.parse(readFileSync(receiptPath, "utf8")), "VERIFIED");
   check(later.prScopeOk === false && /moved from/.test(String(later.prScopeReason)), "P9b a later reading of the run keeps the hold", JSON.stringify([later.prScopeOk, later.prScopeReason]));
   const { mergeResultCheck } = await import(`${src}/engine10/merge_result.ts`), m = await mergeResultCheck(ctx, head, [], false, new AbortController().signal);

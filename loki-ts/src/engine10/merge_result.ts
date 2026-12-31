@@ -54,9 +54,9 @@ function targetRefOf(repoDir: string, intake: Record<string, unknown> | undefine
   if (tipOf(repoDir, `refs/remotes/${remote}`) === null) return target;
   return tipOf(repoDir, target) === null || isBehind(repoDir, target, `refs/remotes/${remote}`) ? remote : target;
 }
-/** The pull request step's look: has the target moved off the commit the sealed, passed merge check names? null: it has not, or nothing was checked. A
- *  moved target gets the same check again on its new tip when `rerun`; `held` says why the label does not hold there, null when it does. */
-export async function movedSinceSeal(ctx: RunContext, receipt: Record<string, unknown> | null, rerun: boolean, signal: AbortSignal): Promise<{ target: string; from: string; to: string | null; check: MergeCheck | null; held: string | null } | null> {
+/** The pull request step's look: has the target moved off the commit the sealed, passed merge check names? null: it has not, or nothing was checked. `held`
+ *  says why the label does not hold on a moved target. Nothing from the repository runs here: this step's process holds the run's credentials. */
+export function movedSinceSeal(ctx: RunContext, receipt: Record<string, unknown> | null): { target: string; from: string; to: string | null; held: string | null } | null {
   const sealed = receipt?.["merge_check"] as Partial<MergeCheck> | undefined;
   if (sealed?.result !== "pass" || typeof sealed.target_sha !== "string" || typeof sealed.head !== "string") return null;
   const ref = targetRefOf(ctx.repoDir, ctx.outputs().intake as Record<string, unknown> | undefined);
@@ -64,15 +64,8 @@ export async function movedSinceSeal(ctx: RunContext, receipt: Record<string, un
   const unread = ref.startsWith("origin/") && !fetchTarget(ctx.repoDir, ref), to = tipOf(ctx.repoDir, ref);
   const at = { target: nameOf(ref).replace(/^refs\/heads\//, ""), from: sealed.target_sha };
   if (to === sealed.target_sha && !unread) return null;
-  if (to === null || to === sealed.target_sha) return { ...at, to: null, check: null, held: null }; // not read again: said, and the label stays what it was for the named commit
-  const passed = (Array.isArray(receipt!["checks"]) ? (receipt!["checks"] as { name?: unknown; result?: unknown }[]) : []).filter((c) => c.result === "pass").map((c) => ({ name: String(c.name) }));
-  // the pull request stage's context has no test detector of its own, and may lack the run's starting commit
-  const base = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha;
-  const full = { ...ctx, baseSha: ctx.baseSha || String(base ?? ""), tests: ctx.tests ?? { detect: async () => (await import("./testmap.ts")).buildTestMap(ctx.repoDir) } } as RunContext;
-  let again: Awaited<ReturnType<typeof mergeResultCheck>> = null, failed = "Loki did not run the checks again on the new commit";
-  if (rerun) try { again = await mergeResultCheck(full, sealed.head, passed, true, signal); } catch (e) { failed = `the checks could not run again on the new commit (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; }
-  const holds = again !== null && again.check.result === "pass" && again.notes.length === 0;
-  return { ...at, to, check: holds ? again!.check : null, held: holds ? null : again?.notes[0] ?? (again ? "the change does not merge there with checks that pass" : failed) };
+  if (to === null || to === sealed.target_sha) return { ...at, to: null, held: null }; // not read again: said, and the label stays what it was for the named commit
+  return { ...at, to, held: "Loki did not run the checks again on the new commit" };
 }
 /** Runs the passing checks of the last verify on the merge of `head` with the target as it is now. `notes` hold the label (they are empty when the merge
  *  result holds too). `run` false: only the merge itself is looked at, because the label is held already. Null when the run has no target. */

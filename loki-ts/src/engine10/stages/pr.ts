@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"; import { dirname, join } from "node:path";
 import { proveTable } from "./prove.ts";
 import { explainChange, explainSection } from "../explain.ts"; import { labelAsks } from "../proof_rerun.ts";
-import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, defaultBudgetsOn, pushArgv, RETIRED_LABELS } from "../types.ts";
+import { type EventType, type PushArgs, type PushRefusal, type RunContext, type Stage, type StageResult, type Verdict, pushArgv, RETIRED_LABELS } from "../types.ts";
 import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSection, findingRows, holesSection, noteLines, prBody, provenByTests, changedRows, readingInputs, readingOrder, readingRows, undoLine, readPrTemplate, receiptProof, type PrBodySection, signOffSay, signedLine } from "../pr_body.ts"; import { builderNameOf, SECTION } from "../../util/reviewer_brief.ts"; import { fragmentNoticeLine, reviewProfile, titleInForm } from "../../project_model/conventions.ts"; import { evidenceSection, settingsTarget } from "../../features/visual_evidence.ts"; import { beforeAfterBlock } from "../../integrations/before_after.ts";
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
@@ -497,13 +497,12 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const mg = prMergeGate(ctx.repoDir, ctx.runDir, `refs/heads/${ctx.branch}`, scopeGate.scope.target, seal.not_proven ?? []); // BASE-SYNC (#762): the target may have moved during the run; prScopeGate fetched it
   const sealedReceipt = (() => { try { return seal.receipt_path ? JSON.parse(readFileSync(seal.receipt_path, "utf8")) as Record<string, unknown> : null; } catch { return null; } })();
   let verdict: Verdict = (mg.hold || scanGap) && scopeGate.verdict === "VERIFIED" ? "NOT_PROVEN" : scopeGate.verdict;
-  // The seal checked the merge with the target as it was then. A target that moved since gets the same check again (never past a stage limit a person turned on), and a label it does not support is not carried.
-  const movedNote: string[] = []; let rechecked: import("../merge_result.ts").MergeCheck | null = null, movedHold: string | null = null;
+  // The seal checked the merge with the target as it was then. A target that moved since holds the label: what was checked is not what would land.
+  const movedNote: string[] = []; let movedHold: string | null = null;
   if (verdict === "VERIFIED") {
-    const m = await (await import("../merge_result.ts")).movedSinceSeal(ctx, sealedReceipt, !defaultBudgetsOn(), signal);
+    const m = (await import("../merge_result.ts")).movedSinceSeal(ctx, sealedReceipt);
     const at = m ? `${m.target} moved from ${m.from.slice(0, 12)}${m.to ? ` to ${m.to.slice(0, 12)}` : ""} after the run was sealed` : "";
     if (m?.held) { movedHold = `the pull request target ${at}: ${m.held}, so the label holds only for the old target`; verdict = "NOT_PROVEN"; ctx.emit("pr.recheck", "pr", { held: movedHold }); }
-    else if (m?.check) { rechecked = m.check; ctx.emit("pr.recheck", "pr", { merge_check: m.check }); movedNote.push(`- ${quoteSafe(`${at}: the checks ran again on the merge with it and passed.`)}`); }
     else if (m) movedNote.push(`- ${quoteSafe(`${m.target} could not be read again before this was opened: the label holds for it at ${m.from.slice(0, 12)}.`)}`);
   }
   const notProven = collapseNotProven([...(scanGap && !(seal.not_proven ?? []).includes(scanNote!) ? [scanNote!] : []), ...(movedHold ? [movedHold] : []), ...mg.notProven, ...scopeGate.notProven, ...(seal.not_proven ?? [])]); // FC-OUTCOME-FLOOD: display only; receipt.json keeps the full list
@@ -557,7 +556,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const last: LastCheck = !ctx.noDeep && (verdict === "VERIFIED" || verdict === "NOT_PROVEN") && !otherHost(pinnedOrigin) ? "running" : null, atPr = [...runEvents, { type: "pr.opened", stage: "pr", data: { draft } }, { type: "run.completed", stage: null, ts: new Date().toISOString(), data: { verdict, not_proven: scanNote && !notProven.includes(scanNote) ? [scanNote, ...notProven] : notProven, cost_usd: typeof usd === "number" ? usd : null } }], merge = readMergeState(ctx.runDir);
   const known = { prExists: true, prScopeOk: prScope.ok !== false, prScopeReason: prScope.reason ?? null }, dl0 = verdict === "NOT_PROVEN" ? displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }) : null;
   const advice: Record<string, ItemAdvice> | null = dl0 ? await endOfRunAdvice({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "pr", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) }, dl0, notProven) : null; // JUDGE: the end-of-run advice replaces the fixed next step per open item (display only, null keeps the fixed sentences)
-  const result = runResultOf({ runId: ctx.runId, events: atPr, receipt: rechecked ? { ...sealedReceipt, merge_check: rechecked } : sealedReceipt, mergeState: merge, last, facts: { ...known, ...(advice ? { advice } : {}) }, repoDir: ctx.repoDir });
+  const result = runResultOf({ runId: ctx.runId, events: atPr, receipt: sealedReceipt, mergeState: merge, last, facts: { ...known, ...(advice ? { advice } : {}) }, repoDir: ctx.repoDir });
   const brief = heldRun ? null : briefOf(planEv?.data["brief"]), asmIn = (ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions;
   // what rests on a private source (a linked ticket, a knowledge note) stays off a public repository, or one whose visibility cannot be read
   const restsOnPrivate = (a: unknown): boolean => PRIVATE_SAYS.some((w) => String(a).endsWith(`(evidence: ${w})`));

@@ -19,7 +19,7 @@ export function checkedWords(receipt: Record<string, unknown> | null, label: str
   const given = label === "VERIFIED" || label === "ALREADY_SATISFIED";
   return `${review ?? "not reviewed"}; ${given && typeof v.proved_by === "string" && v.proved_by !== "none" ? `proved by ${v.proved_by}` : given ? "no single check is recorded as the proof" : "no proof stands behind this label"}`;
 }
-/** The head and target a VERIFIED label holds for (merge_result.ts valid_for), once the merge there passed. A later recheck of a moved target replaces the sealed one. */
+/** The head and target a VERIFIED label holds for (merge_result.ts valid_for), once the merge there passed. */
 export function holdsForWords(receipt: Record<string, unknown> | null, label: string): string | null {
   const m = receipt?.["merge_check"] as { result?: unknown; valid_for?: unknown } | undefined;
   return label === "VERIFIED" && m?.result === "pass" && typeof m.valid_for === "string" ? m.valid_for : null;
