@@ -85,7 +85,11 @@ const out: string[] = [];
 const running = new Set<string>();
 const END_S = process.env.LOKI_TEST_PG ? 900 : 240; // on Postgres every store is a database made and migrated for its leg: 238 s for the whole file on a busy machine
 setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${[...running].join("; ")}: did not finish within ${END_S} s`); process.exit(1); }, END_S * 1000).unref();
-const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(() => { running.add(name); }).then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`)).finally(() => running.delete(name));
+// LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
+const ONLY = new RegExp(process.env.LOKI_LEG ?? "");
+// A SQLite error also prints its extended code and where it was thrown: "disk I/O error" alone does not say which file operation failed.
+const why = (e: Error & { code?: string }): string => `${e.message}${e.code?.startsWith("SQLITE_") ? ` [${e.code}] ${e.stack?.split("\n").slice(1, 6).map((l) => l.trim()).join(" <- ")}` : ""}`;
+const leg = (name: string, f: () => void | Promise<void>) => !ONLY.test(name) ? Promise.resolve() : Promise.resolve().then(() => { running.add(name); }).then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${why(e)}`)).finally(() => running.delete(name));
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const captured: string[] = [];
@@ -748,7 +752,9 @@ await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated
 
 // ---------- routes ----------
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
-const mk = (o: { queue?: boolean; tenancy?: boolean; token?: string; loopbackOnly?: boolean } = {}) => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); return createApp({ dbPath: migrated(join(dir, "control.db")), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ...o }); };
+// A start of picked issues lists the open pull requests with gh. Without a stand-in that is the real gh over the network, and a machine with no sign-in answers 502.
+const ghNoPulls = async (argv: string[]) => argv[0] === "pr" && argv[1] === "list" ? { code: 0, stdout: "[]", stderr: "" } : { code: 1, stdout: "", stderr: "stub" };
+const mk = (o: { queue?: boolean; tenancy?: boolean; token?: string; loopbackOnly?: boolean } = {}) => { const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true }); return createApp({ dbPath: migrated(join(dir, "control.db")), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: ghNoPulls as never, ...o }); };
 const call = async (a: { app: { fetch: (r: Request, e: unknown) => Promise<Response> | Response } }, method: string, path: string, o: { tok?: string; body?: unknown; headers?: Record<string, string>; peer?: string } = {}) => {
   const headers: Record<string, string> = { host: "127.0.0.1", ...(o.tok ? { authorization: `Bearer ${o.tok}` } : {}), ...(o.body !== undefined ? { "content-type": "application/json" } : {}), ...(o.headers ?? {}) };
   const r = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), o.peer ? { requestIP: () => ({ address: o.peer }) } : LOOP);
@@ -2802,6 +2808,7 @@ fi
             await noWrite("a changed installation cannot inherit repair consent");
           } finally { writeFileSync(pointer, savedPointer); }
           eq((await correction.send("apply")).status, 409, "an interrupted service reply stays unconfirmed");
+          eq([correction.counts.attempts, correction.counts.writes], [1, 1], "the interrupted reply followed exactly one attempt and one write");
           const pending = (await plan()).body.observation?.measurement?.incident;
           if (!pending?.repair) throw new Error("Missing paired repair reference");
           const decision = pending.repair;
@@ -3790,9 +3797,9 @@ fi
                 }
                 const decision = order.dispatch(selected);
                 return Response.json(decision, { status: decision.result === "refused" ? 409 : 200, headers: { "Cache-Control": "no-store" } });
-              } catch {
-                // A held attempt is not evidence of a confirmed cancellation.
-                return Response.json({ held: true, reason: "dispatch_unconfirmed" },
+              } catch (e) {
+                // A held attempt is not evidence of a confirmed cancellation. The error says why it was held.
+                return Response.json({ held: true, reason: "dispatch_unconfirmed", error: e instanceof Error ? e.message : String(e) },
                   { status: 409, headers: { "Cache-Control": "no-store" } });
               }
             }
@@ -4405,7 +4412,7 @@ fi
             eq([reopenedWindow?.sha256, (await requestHistory()).outcome_history],
               [afterReport.sha256, undefined], "owner journal survives restart and pending operator history remains withheld");
             const originalRead = await postObservation(repairWindow);
-            eq([originalRead.status, originalRead.body.observation?.measurement?.record], [200, reopenedWindow.record],
+            eq([originalRead.status, originalRead.body.observation?.measurement?.record, originalRead.body.error], [200, reopenedWindow.record, undefined],
               "an identical retry restores only the original admitted window");
             hub.close(); hub = openOwner(); db = hub.db.$client;
             const learned = (await getPlan("staging")).body;
