@@ -18,6 +18,7 @@ import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_P
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { exposureWords } from "./deploy.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -259,7 +260,7 @@ const keysFrom = (t: TargetSpec): string | null => {
   return f ? `the Kubernetes Secret ${f.kubernetes_secret}${f.namespace ? ` in ${f.namespace}` : ""}${f.context ? ` (context ${f.context})` : ""}, read for ${(f.steps ?? ["deploy"]).join(", ")}` : null;
 };
 /** blocked: what is missing before this build can go there, one sentence each; next: the step a person can take now; there: the build is there and runs. */
-interface PlanRow { target: string; target_sha256: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
+interface PlanRow { target: string; target_sha256: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; /** the declared exposure limit, and whether it can be enforced */ exposure?: string; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
 
 /** `loki deploy plan`: what each deploy would change, read only. No yes is asked, no line is written to the ship record, nothing is stored. */
 async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -271,7 +272,8 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   const rows: PlanRow[] = [];
   for (const t of targets) {
     for (const e of t.environments.filter((x) => !only || x === only)) {
-      const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null };
+      const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null,
+        ...(e === "production" && t.exposure ? { exposure: exposureWords(t, DEPLOY_ADAPTERS[t.provider])! } : {}) };
       const no = (note: string, more: { unsupported?: true } = {}): void => void rows.push({ ...row, ok: false, changes: [], note, ...more });
       const refusal = adapterRefusal("deploy", t.provider, env);
       if (refusal) { no(refusal); continue; }
@@ -307,6 +309,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
     for (const r of rows) {
       out(`${r.target} ${r.environment} (${r.provider}), build ${short(r.commit)}:`);
       out(`  Target SHA-256 ${r.target_sha256}`);
+      if (r.exposure) out(`  ${r.exposure}`);
       if (r.unsupported || r.unlisted) out(`  ${r.note}`);
       else if (!r.ok) out(`  no plan: ${r.note}`);
       else if (!r.blocked.includes(REHEARSAL_CHANGED)) {
@@ -333,6 +336,7 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   const via = a.get("--via");
   const setup = yesTo(listed);
   const writes = a.has("--preview-writes");
+  if (where === "production" && listed.exposure) out(exposureWords(listed, DEPLOY_ADAPTERS[listed.provider])!);
   if (writes && (where !== "preview" || !listed.preview_writes || c || via || !a.get("--sha256"))) throw new Usage("--preview-writes needs a preview target with approved check hashes and the --sha256 from its plan. It cannot approve a build or be sent via another service.");
   if (a.get("--sha256") !== null && a.get("--sha256") !== setup.setup) throw new Error("The target differs from the reviewed configuration. Read the plan again before approving.");
   if (via !== null && !p.policy.approvers.some((x) => x.name === by)) throw new Error(`${by} is not a named approver for ${target}, so no yes was recorded`);
