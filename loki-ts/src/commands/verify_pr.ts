@@ -1525,6 +1525,7 @@ export function callerCheck(baseDir: string, headDir: string, changed: readonly 
         const lost = !now ? ["it is removed or can no longer be called"] : [
           ...Object.keys(was.inputs).filter((k) => !Object.hasOwn(now.inputs, k)).map((k) => `input "${k}" is removed`),
           ...Object.entries(now.inputs).filter(([k, need]) => need && !was.inputs[k]).map(([k]) => `input "${k}" is now required`),
+          ...Object.keys(was.secrets).filter((k) => !Object.hasOwn(now.secrets, k)).map((k) => `secret "${k}" is removed`),
           ...Object.entries(now.secrets).filter(([k, need]) => need && !was.secrets[k]).map(([k]) => `secret "${k}" is now required`),
           ...was.outputs.filter((k) => !now.outputs.includes(k)).map((k) => `output "${k}" is removed`),
         ];
@@ -1552,7 +1553,7 @@ export function callerCheck(baseDir: string, headDir: string, changed: readonly 
 }
 
 /** The connected repositories as this machine's person may read them; null when none is connected or the read was refused. */
-async function connectedWorkflows(repo: string, env: NodeJS.ProcessEnv): Promise<WorkflowView | null> {
+export async function connectedWorkflows(repo: string, env: NodeJS.ProcessEnv): Promise<WorkflowView | null> {
   const [{ openLayer }, { knowledgeOn }] = await Promise.all([import("../knowledge/knowledge.ts"), import("../util/knowledge.ts")]);
   if (!knowledgeOn(env)) return null;
   let layer: Awaited<ReturnType<typeof openLayer>> = null;

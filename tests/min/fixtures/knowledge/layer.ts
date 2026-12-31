@@ -889,6 +889,26 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const unconnected = callerCheck(base, head, [CALLED], "o/r", null, "main");
   cell("with_no_repository_to_read_a_removed_input_is_a_note_only", unconnected.holds.length === 0 && unconnected.notes.some((x: string) => x.includes('input "env" is removed') && x.includes("loki knowledge add")), unconnected);
 
+  const withSecret = join(tmp, "kl", "wf-secret-base"), without = join(tmp, "kl", "wf-secret-head");
+  put(withSecret, { [CALLED]: "on:\n  workflow_call:\n    secrets:\n      token: { required: false }\njobs: {}\n" });
+  put(without, { [CALLED]: "on:\n  workflow_call:\njobs: {}\n" });
+  const dropped = callerCheck(withSecret, without, [CALLED], "o/r", null, "main");
+  cell("with_no_repository_to_read_a_removed_secret_is_said_too", dropped.holds.length === 0 && dropped.notes.some((x: string) => x.includes('secret "token" is removed')), dropped);
+
+  const { connectedWorkflows } = await at("commands/verify_pr.ts");
+  const wfEnv = { HOME: join(tmp, "kl", "wf-connected-home"), PATH: "/usr/bin:/bin" };
+  const none = await connectedWorkflows("o/r", wfEnv);
+  const l = (await openLayer(wfEnv, { create: true }))!;
+  await l.k.sync(l.k.connect(repo("caller-held", { ".github/workflows/ci.yml": caller })));
+  l.close();
+  const read = await connectedWorkflows("o/r", wfEnv), off = await connectedWorkflows("o/r", { ...wfEnv, LOKI_KNOWLEDGE: "0" });
+  const l3 = (await openLayer(wfEnv, { create: true }))!;
+  l3.k.store.replace(l3.k.connect("github:acme/secret").id, { readers: [LOCAL], items: [], ttl_s: 1 });
+  l3.close();
+  await Bun.sleep(2100); // age is counted in whole seconds
+  const refused = await connectedWorkflows("o/r", wfEnv);
+  cell("nothing_connected_knowledge_off_and_a_refused_read_give_no_view", none === null && read?.callers.length === 1 && off === null && refused === null, { none, read, off, refused });
+
   const old = layer();
   await old.sync(old.connect(repo("caller-old", { ".github/workflows/ci.yml": caller })));
   // a checkout's rights are read again at each question, so the snapshot that runs out here is a host's
