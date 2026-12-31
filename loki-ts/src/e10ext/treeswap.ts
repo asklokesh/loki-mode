@@ -67,12 +67,16 @@ function diffAgainstBase(root: string, base: string, excludes: string[]): Status
 
 function untrackedFiles(root: string, excludes: string[]): string[] {
   const raw = safeGit(root, ["ls-files", "-z", "--others", "--exclude-standard", "--", ...pathspecs(excludes)]);
-  // A virtualenv below the root (packaging/pypi/.venv, made by intake or a session) is the environment, never the change, as the root's own already is:
-  // its interpreter link is absolute, and Python before 3.13 puts no .gitignore in it, so reading it ended the engine with the work done and no receipt.
+  const inVenv = venvFiles(root, excludes);
+  return raw.split("\0").filter((p) => p.length > 0 && !inVenv(p));
+}
+
+/** True for a file of a virtualenv at or below the root (packaging/pypi/.venv, made by intake or a session): the environment, never the change. Its
+ *  interpreter link is absolute, and Python before 3.13 puts no .gitignore in it, so reading it ended the engine with no receipt and `git add -A` takes all of it. */
+export function venvFiles(root: string, excludes: string[] = DEFAULT_EXCLUDES): (path: string) => boolean {
   const seen = new Map<string, boolean>();
   const venv = (dir: string): boolean => seen.get(dir) ?? seen.set(dir, existsSync(join(root, dir, "pyvenv.cfg"))).get(dir)!;
-  const inVenv = (p: string): boolean => p.split("/").slice(0, -1).some((s, i, all) => (s === ".venv" || s === "venv") && excludes.includes(s) && venv(all.slice(0, i + 1).join("/")));
-  return raw.split("\0").filter((p) => p.length > 0 && !inVenv(p));
+  return (p) => p.split("/").slice(0, -1).some((s, i, all) => (s === ".venv" || s === "venv") && excludes.includes(s) && venv(all.slice(0, i + 1).join("/")));
 }
 
 // ---- safe filesystem access ----------------------------------------------

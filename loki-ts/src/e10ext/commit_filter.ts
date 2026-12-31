@@ -2,7 +2,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { untouchedSinceIntake } from "./preexisting_dirty.ts"; import { untouchedUntracked } from "../features/untouched_untracked.ts";
-import { installOwned } from "../project_model/install.ts"; import { LOCKFILE_RE as LOCKFILE, MANIFEST, toolchainOutputs } from "../util/lock_ecosystems.ts"; export { LOCKFILE, MANIFEST };
+import { installOwned } from "../project_model/install.ts"; import { venvFiles } from "./treeswap.ts"; import { LOCKFILE_RE as LOCKFILE, MANIFEST, toolchainOutputs } from "../util/lock_ecosystems.ts"; export { LOCKFILE, MANIFEST };
 import { runFormattersRecord, type FormatRecord } from "../runner/repo_profile.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { commitWallEnabled } from "../util/check_result.ts";
@@ -29,6 +29,7 @@ export function dropSet(repoDir: string, staged: Staged[], preexistingDirty: unk
   const owned = installOwned(repoDir, installCreated, env), made: object = (installCreated as { files?: object } | null | undefined)?.files ?? {}, tc = toolchainOutputs(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha); // FC-DEPS-NOT-INSTALLED: what the install made and the run left alone is dropped; an edited one is the run's change, lockfile rule included
   const art = buildArtifactDropEnabled(env) ? buildArtifacts(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha, task) : new Set<string>(); // GB
   if (runOutputDropEnabled(env)) for (const f of runOutputs(repoDir, staged.filter(({ st }) => st === "A").map(({ f }) => f), baseSha, task)) art.add(f); // RO
+  const inVenv = venvFiles(repoDir); for (const { f } of staged) if (inVenv(f)) art.add(f); // the snapshot never reads a virtualenv, so nothing in one was judged and none of it is delivered
   return staged.concat(untouchedSinceIntake(repoDir, preexistingDirty, env).map((f) => ({ st: "L", f })), untouchedUntracked(repoDir, untrackedBlobs, env).map((f) => ({ st: "L", f })), staged.filter(({ f }) => owned(f)).map(({ f }) => ({ st: "L", f }))).filter(({ st, f }) => f.startsWith(".loki/") || f.startsWith(".loki-knowledge/") || st === "L" || WALL_FILE.test(f) || (st === "A" && (tc.has(f) || art.has(f))) || ((st === "A" || st === "M") && !Object.hasOwn(made, f) && LOCKFILE.test(f) && !manifestChanged(staged, f) && !taskWantsLockChange(task, f)));
 }
 
