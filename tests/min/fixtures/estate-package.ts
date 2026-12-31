@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Guard legs for the `package` deploy target (loki-ts/src/ship/adapters/change_package.ts). Hermetic: a throwaway git repository under the work dir.
 // Usage: bun estate-package.ts <repo root> <work dir>. Prints "OK <leg>" or "NO <leg>".
 import { spawnSync } from "node:child_process";
