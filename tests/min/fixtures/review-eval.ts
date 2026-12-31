@@ -91,6 +91,18 @@ const old = mine(15, true), young = mine(13, true), unread = mine(15, false);
 const healthy = (r: { cases: { kind: string }[] }): number => r.cases.filter((x) => x.kind === "healthy").length;
 say("E8 only a reviewed change 14 days old is a healthy case", healthy(old) === 1 && healthy(young) === 0 && young.left_out.young > 0 && healthy(unread) === 0 && unread.left_out.unreviewed > 0, [old.left_out, young.left_out, unread.left_out]);
 
+// A diff too long to be one argument (Linux bounds one at 128 KiB) still reaches the reviewer: it goes on stdin.
+{
+  const big = join(TMP, "big-diff"), gitIn = (...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd: big, encoding: "utf8" }).trim();
+  mkdirSync(big, { recursive: true });
+  gitIn("init", "-q"); writeFileSync(join(big, "a.txt"), "one\n"); gitIn("add", "-A"); gitIn("commit", "-qm", "base");
+  const base = gitIn("rev-parse", "HEAD"); writeFileSync(join(big, "a.txt"), "a changed line of text\n".repeat(12_000)); gitIn("commit", "-qam", "big");
+  const stub = join(big, "reviewer.sh"), had = process.env.LOKI_CLAUDE_CLI;
+  writeFileSync(stub, "#!/bin/sh\ncat >/dev/null\nexit 7\n", { mode: 0o755 }); process.env.LOKI_CLAUDE_CLI = stub;
+  const r = await ev.reviewCase(big, { id: "big", kind: "healthy", base, head: gitIn("rev-parse", "HEAD") }, "B", 1, null);
+  if (had === undefined) delete process.env.LOKI_CLAUDE_CLI; else process.env.LOKI_CLAUDE_CLI = had;
+  say("E12 a diff over 128 KiB reaches the reviewer", r.reason === "the reviewer exited 7", r.reason);
+}
 // H1 to H6: the reviews the pull requests had. gh is canned; "claude" on this path only leaves a mark, and arm H must leave none.
 const HR = join(TMP, "past"), BIN = join(TMP, "bin"), mark = join(TMP, "reviewer-ran");
 mkdirSync(HR, { recursive: true }); mkdirSync(BIN, { recursive: true });

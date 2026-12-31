@@ -3851,7 +3851,7 @@ await leg("forgetting a readiness row does not lower the count of attempts", asy
   const u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client;
   for (const [id, repo, state] of [["sc-1", "solo/a", "stopped"], ["sc-2", "solo/b", "done"], ["sc-3", "solo/c", "closed"]]) sq.query("insert into org_scans (id, org_id, owner, repo, state, started_at) values (?, '', 'solo', ?, ?, '2026-12-01T00:00:00Z')").run(id, repo, state);
   sq.query("insert into org_ready (org_id, owner, repo, state, scan_id, at) values ('', 'solo', 'solo/b', 'ready', 'sc-2', '2026-12-01T00:01:00Z')").run();
-  const want = { total: 3, running: 0, finished: 1, stopped: 1, closed_without_result: 1 };
+  const want = { total: 3, running: 0, finished: 1, stopped: 1, closed_without_result: 1, earlier: { total: 0, finished: 0, stopped: 0, closed_without_result: 0 } };
   eq((await call(u, "GET", "/v1/org/ready?owner=solo", { tok: OWNER })).json.attempts, want, "counted");
   eq((await call(u, "DELETE", "/v1/org/ready?repo=solo%2Fb", { tok: OWNER })).json.attempts, want, "still counted after the row is forgotten");
   u.close();

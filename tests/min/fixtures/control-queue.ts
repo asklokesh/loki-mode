@@ -662,7 +662,7 @@ await leg("Q92 PostgreSQL lost COMMIT reply invalidates the writer without a ret
   const { PgDatabase } = await import(join(CP, "db/pg.ts"));
   const calls: string[] = [];
   const pg = Object.assign(Object.create(PgDatabase.prototype), {
-    depth: 0,
+    depth: 0, mark: null,
     raw(sql: string) {
       calls.push(sql.split(" ")[0]!);
       if (sql === "commit") throw new Error("reply lost");

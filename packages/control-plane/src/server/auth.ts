@@ -194,6 +194,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/holes/rule", "org:read"], ["PUT", "/v1/holes/rule", "org:admin"], ["GET", "/v1/holes/report", "org:read"],
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],
+  ["POST", "/v1/org/tokens/:id/revoke", "machine"], // REMOTE_SCOPES gives an admin this on a Hub people sign in to
   ...(["GET", "POST", "PUT", "PATCH", "DELETE"] as const).map((m) => [m, "/scim/v2/*", "org:provision"] as const), // routes/scim.ts
   ["GET", "/v1/audit/statement", "org:admin"],
   ["GET", "/v1/tenancy", "machine"], // the switch and token counts, for `loki control status` (owner only)

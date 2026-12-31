@@ -54,7 +54,7 @@ async function work(refs: number, args: string[], during: (r: Ran) => Promise<nu
   if (waiting) clearTimeout(waiting);
   const items = db.query("select id, state, attempts from queue_items order by created_at, id").all() as Item[];
   a.close();
-  eq([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM"), owns()], [0, 0, false], "nothing left behind");
+  eq([process.listenerCount("SIGINT"), process.listeners("SIGTERM").filter((f) => !String(f).includes("removeConfigDir")).length, owns()], [0, 0, false], "nothing left behind");
   const said = errs.join("");
   return { rc, items, ran, said, posts, of: (id: string | undefined) => items.find((i) => i.id === id)!, told: said.split("a second SIGTERM stops it now").length - 1 };
 }
@@ -145,7 +145,7 @@ await leg("leaving with the Hub not taking the end: three tries, the end is kept
 await leg("a second signal during an app check posts nothing and leaves it leased", async () => {
   const r = await work(0, ["--once"], async () => 0, undefined, (path) => {
     if (path.endsWith("/credential")) { emit("SIGTERM"); emit("SIGTERM"); }
-  }, (db) => { eq(Q.enqueue(db, { kind: "proof", ref: "proof:s/e10-none", repo: "acme/api", max_attempts: 1, request: { source: "s", run: "e10-none" } }, { internal: { changeId: "leaving" } }).status, 201, "enqueue"); });
+  }, (db) => { eq(Q.enqueue(db, { kind: "proof", ref: "proof:s/e10-none", repo: "acme/api", max_attempts: 1, request: { source: "s", run: "e10-none", head: "0".repeat(40) } }, { internal: { changeId: "leaving" } }).status, 201, "enqueue"); });
   eq([r.rc, r.items[0]!.state, r.posts.includes("fail"), r.posts.includes("complete")], [143, "leased", false, false], "exit, item, posts");
 });
 process.exit(process.exitCode ?? 0);

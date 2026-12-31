@@ -210,6 +210,8 @@ export const LINE_CHECK_DIFF_MAX = 240_000; // a 9-item feature diff ran to 127K
 export const LINE_CHECK_ASK_GROUP = 40;
 /** The reviewer CLI gets its prompt as one argument, and Linux bounds one argument at 128 KiB (MAX_ARG_STRLEN): a review prompt stays under this many bytes. */
 export const REVIEW_ARG_BYTES = 120_000;
+/** A prompt too long to be one argument (a diff kept whole under the default budgets) goes to the reviewer CLI on stdin: `claude -p` reads it there. */
+export const onStdinWhenLong = <O extends object>(argv: string[], opts: O): [string[], O & { input?: string }] => Buffer.byteLength(argv[2]!) > REVIEW_ARG_BYTES ? [[...argv.slice(0, 2), ...argv.slice(3)], { ...opts, input: argv[2]! }] : [argv, opts];
 const REVIEW_READS_AT_ONCE = 4; // the parts of one review do not depend on each other: at most this many reviewer sessions in flight
 /** NO-LIMITS (#827): the diff in parts of at most `max` (measured by `size`), split by file: whole file sections packed in order, and a section larger than
  *  `max` split at line ends into pieces that each repeat the section's header (a longer line is split inside). Nothing is dropped. Pure. */
@@ -671,7 +673,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
       const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote, rp);
       const sessionId = `${costId}-${head.slice(0, 12)}-${j + 1}`;
       const r = await (p === "claude"
-        ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env }) // SESSION-KEEP (#827): the review agent gets no project secret
+        ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(...onStdinWhenLong(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env })) // SESSION-KEEP (#827): the review agent gets no project secret
         : ownProviderRead(ctx, prompt, head, sessionId, boxFor(ctx), live.signal).then((o) => { slot.sessionIds.push(sessionId); return o; })
       ).finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
       slot.outs.push({ stdout: r.stdout, stderr: r.stderr });
