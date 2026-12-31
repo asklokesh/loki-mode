@@ -1312,6 +1312,30 @@ await leg("with the queue off a yes to another agent's task starts it on this ma
     const said = (await rpc("SendMessage", msg("m6", "yes", { taskId: cut.id }))).result.task;
     ok(said.status.message.parts[0].text.startsWith("The start of this work was cut off."), "a claim a crash left behind does not ask for a yes");
     eq([items().length, begun, (await rpc("CancelTask", { id: cut.id })).result.status.state], [1, 1, "TASK_STATE_CANCELED"], "it starts nothing and can be cancelled");
+    // work the queue has forgotten. Plant: taskOf without the branch for an item that is gone
+    const gone = async (s: string, result: string | null): Promise<string> => {
+      sql.query("update a2a_tasks set state = ?, result = ?, item_id = 'qi-forgotten' where id = ?").run(s, result, cut.id);
+      return (await rpc("GetTask", { id: cut.id })).result.status.message.parts[0].text;
+    };
+    eq(await gone("TASK_STATE_COMPLETED", "VERIFIED"), "VERIFIED", "the kept result");
+    ok((await gone("TASK_STATE_WORKING", null)).includes("outcome is not known"), "never the quote again");
+    // a quiet stream says it is alive. Plant: the stream without its heartbeat
+    const beat = process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS;
+    process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS = "50";
+    try {
+      const r = await fetch(`${l.url}/v1/a2a`, { method: "POST", headers: { authorization: `Bearer ${ann}`, "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "SubscribeToTask", params: { id: cut.id } }) });
+      const reader = r.body!.getReader(), dec = new TextDecoder(), until = Date.now() + 3000;
+      let heard = "";
+      while (!heard.includes(": heartbeat") && Date.now() < until) {
+        const got = await Promise.race([reader.read(), Bun.sleep(3000).then(() => null)]);
+        if (!got || got.done) break;
+        heard += dec.decode(got.value);
+      }
+      await reader.cancel();
+      ok(heard.includes(": heartbeat"), `heartbeat: ${heard.slice(0, 200)}`);
+    } finally {
+      if (beat === undefined) delete process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS; else process.env.LOKI_CONTROL_STREAM_HEARTBEAT_MS = beat;
+    }
   } finally { l.stop(); }
 });
 await leg("one press opens a change once: not with the switch off, for a token or under a stop, and the preview ends with its work", async () => {
