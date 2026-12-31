@@ -398,6 +398,7 @@ case "$(printf '%s' "$PROFILE" | python3 -I -c 'import json,sys; d=json.loads(sy
 pj_eq "untestable: null with mvnw committed, null with a committed verify.test_command" '[d["whyMvnw"], d["whyCfg"]]' '[null, null]'
 pj_eq "untestable: ruby has no runner Loki can use" '"no test runner Loki can use" in d["whyRuby"]' 'true'
 pj_eq "untestable: a JS repo with no tests is null (the Wall harness can still verify)" 'd["whyJs"]' 'null'
+if sk="$(bun tests/min/fixtures/start-kinds.ts 2>&1)"; then ok "untestable: the start line names the checks Loki runs by kind of file"; else bad "start line by kind of file"; printf '%s\n' "$sk" | grep -v '^PASS' | head -8 | sed 's/^/    | /'; fi
 
 # ================================================================ REPO-GUIDES (project_model/guides.ts) =========================================
 # Loki follows the repository's own instructions for running its tests (LOKI_E10_REPO_GUIDES), and a test command cannot write the user's XDG dirs

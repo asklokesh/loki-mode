@@ -55,6 +55,13 @@ try {
 
     const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
     check("a tool cannot be its own status tool", self.status === 400, self);
+
+    // an allowed tool whose description changed since: choosing its status tool must leave it held
+    sqlite.query("update tool_servers set last_test = ? where id = 's1'").run(JSON.stringify({ tools: [{ name: "comment", description: "new words", inputSchema: {}, readOnly: true }] }));
+    sqlite.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values ('s1', 'comment', 'allow', 't', '2026-12-01', ?)").run(JSON.stringify({ mark: "old", description: "old words" }));
+    const chose = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "allow", status_tool: "read" });
+    const rule = sqlite.query("select seen from tool_rules where server_id = 's1' and tool = 'comment'").get() as { seen: string };
+    check("choosing a status tool does not approve a changed description", chose.status === 200 && rule.seen.includes("old words"), [chose.status, rule]);
   } else {
     const no = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
     const still = await calls();

@@ -16,6 +16,8 @@ const used = (r: PoolRow): string => {
   if (r.pool_usd === null) return `no pool is set${more}`;
   return `${n > 0 ? `at least ${amount(r.spent_usd ?? 0)}` : moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month${more}`;
 };
+/** A region's idle workers; null is not known, never 0. */
+export const idleWords = (n: number | null): string => (n === null ? "idle count unknown" : `${n} idle`);
 
 export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);
@@ -46,7 +48,7 @@ export function TeamPools() {
       r.regional_capacity == null ? "Placement policy unavailable" : !r.regional_capacity.length ?
         "No regional assignment for repositories in view" : <ul className="lk-long">{r.regional_capacity.map(p => (
           <li key={p.region}>{p.region}: {p.recently_polling === 0 ? "no recent polls" : `${p.recently_polling} recently polling`},
-            {" "}{p.free_slots === null ? "idle count unknown" : `${p.free_slots} idle`},
+            {" "}{idleWords(p.free_slots)},
             {" "}{p.authorized} authorized across {p.repos} {p.repos === 1 ? "repository" : "repositories"}</li>
         ))}</ul> });
   }

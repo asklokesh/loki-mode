@@ -7,6 +7,9 @@ deployment does not answer for you. The pods are running, `/health` returns
 200, and nothing is happening. Three things can start a build, and you have to
 set up at least one of them deliberately.
 
+To choose between a laptop, a team server, Kubernetes and a disconnected site, see
+[deployment-modes.md](deployment-modes.md).
+
 - [The shape of a deployment](#the-shape-of-a-deployment)
 - [Path 1: a GitHub webhook](#path-1-a-github-webhook)
 - [Path 2: manual enqueue](#path-2-manual-enqueue)
@@ -2157,7 +2160,7 @@ Read this before choosing a `provider`. No provider reads the bytes that serve a
 
 Where the last column says no, Loki records the environment as held or unconfirmed and a person decides whether to run `loki deploy rollback`. With a `database` of `postgres` or `neon`, a schema write whose outcome is unknown is held and never run again. A write with no recorded result can be closed by a named approver (see Schema changes).
 
-**See what serves, and turn automatic recovery on.** `serving` asks the target and changes nothing. `recovery` is off until a named approver turns it on:
+**See what serves, and turn automatic recovery on.** `serving` asks the target and changes nothing there. For a production target with `numbers` or `availability` it also reads each once and keeps the reading. `recovery` is off until a named approver turns it on:
 
 ```bash
 loki deploy serving --target web --environment staging
