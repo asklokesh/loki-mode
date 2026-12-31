@@ -517,8 +517,10 @@ await leg("Q6 fence: heartbeat, complete and fail need the lease token and a lea
   eq(Q.cancel(db, l2.body.item.id).status, 409, "cancel finished");
   eq(Q.heartbeat(db, "q-none", { lease_token: "x" }).status, 404, "unknown item");
 });
+// routes/queue.ts and, once split (scripts/dev/split-hub-routes.ts), its queue_*.ts modules
+const queueSource = (): string => readdirSync(join(CP, "server/routes")).filter((f) => /^queue(_\w+)?\.ts$/.test(f)).map((f) => readFileSync(join(CP, "server/routes", f), "utf8")).join("\n");
 await leg("Q14 review N2: the lease token hash is compared in constant time", () => {
-  const src = readFileSync(join(CP, "server/routes/queue.ts"), "utf8");
+  const src = queueSource();
   ok(/!sameHash\(sha\(token\), r\.lease_token_sha256\)/.test(src) && /timingSafeEqual\(x, y\)/.test(src) && !/sha\(token\) !== r\.lease_token_sha256/.test(src), "held() compares with timingSafeEqual");
 });
 await leg("Q7 expiry: an expired lease returns the item to queued with one more loss and no attempt used (old token now 409), and the third loss holds it for a person (13.5.0)", () => {
@@ -589,7 +591,7 @@ await leg("G4b C4 the short pause between two tries does not start the stretch a
   eq(endOf(db).held_cause, "not_now_24h", "held");
 });
 await leg("G5 C3 the comparison with the last checkpoint is gone", () => {
-  ok(!readFileSync(join(CP, "server/routes/queue.ts"), "utf8").includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
+  ok(!queueSource().includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
 });
 await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), the holder renews it while nobody else took it (13.4.0), release is 409 and the item is queued with one loss; complete by that last holder is still taken; once another took it, the heartbeat is 409", () => {
   for (const how of ["heartbeat", "release", "complete"] as const) {

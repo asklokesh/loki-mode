@@ -502,6 +502,11 @@ if (CHECK && alreadySplit.every(Boolean)) {
   process.exit(passed ? 0 : 1);
 }
 if (alreadySplit.some(Boolean)) stop("part of the split is already on disk; start from unsplit files (git checkout the three files and remove the new ones), or use --check");
+// --check compares with a commit, and undoing a split restores files from it: uncommitted work would fail the one and be lost to the other
+if (!CHECK) {
+  const dirty = execFileSync("git", ["-C", ROOT, "status", "--porcelain"], { encoding: "utf8" }).trimEnd();
+  if (dirty) stop(`the working tree has uncommitted changes; commit or stash them first. Nothing was written.\n${dirty}`);
+}
 const plans = FAMILIES.map((f) => plan(f, diskRead(f.facade) ?? stop(`${f.facade} is missing`)));
 const files = new Map(plans.flatMap((p) => [...p.files]));
 const passed = prove(plans, (p) => files.get(p) ?? diskRead(p), diskRead);
