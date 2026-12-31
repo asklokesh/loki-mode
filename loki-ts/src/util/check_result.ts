@@ -819,29 +819,33 @@ export function javaSummary(raw: string): JavaSummary | null {
     const executed = ev.filter((e) => e.s !== "SKIPPED").length;
     return executed > 0 && (gr ? bad.length === 0 : bad.length > 0) ? { executed, failed: bad.length, ids: [...new Set(bad.map((e) => e.id))] } : null;
   }
-  return toolSummary(ls); // returned from here so testCount and failIds read these tools through the same path
+  return dotnetSummary(raw) ? null : toolSummary(ls); // returned from here so testCount and failIds read these tools through the same path; a dotnet report owns its output
 }
 /** A later trailer of another runner: the report above it was printed by a test of that runner, so it is not a closing report. */
-const OTHER_TRAILER = /^(?:=+ )?\d+ (?:passed|failed)\b.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|\u2139) (?:pass|fail) \d|^test result: |^Ran \d+ tests? (?:across|in) |^\s*\d+ passing \(/;
+const OTHER_TRAILER = /^(?:=+ )?\d+ (?:passed|failed)\b.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|\u2139) (?:pass|fail) \d|^test result: |^Ran \d+ tests? (?:across|in) |^\s*\d+ (?:passing|passed) \(|^\s*\d+ failing\b|^\s*\d+ tests? (?:passed|failed)\s*$|^\s*(?:Passed|Failed)!\s+- /;
 const closes = (ls: readonly string[], i: number): boolean => !ls.slice(i + 1).some((l) => OTHER_TRAILER.test(l));
 const agree = (r: readonly JavaSummary[]): boolean => r.every((x) => x.executed === r[0]!.executed && x.failed === r[0]!.failed);
 /** A run where every test counted as failed also did not execute stays unread, so its failure is never turned into "ran 0 tests". */
 const readable = (r: JavaSummary): JavaSummary | null => (r.executed === 0 && r.failed > 0 ? null : r);
 /** CTest, XCTest and Swift Testing, bazel test: the counts of the tool's own closing report. null = none, an unclosed or contradicted one, or two that disagree
- *  (also two tools in one output): unmeasured, never a pass. */
+ *  (also two tools in one output, one of them unread): unmeasured, never a pass. */
 function toolSummary(ls: readonly string[]): JavaSummary | null {
-  const found = [ctestReport(ls), swiftReport(ls), bazelReport(ls)].flatMap((r) => r ?? []);
-  return found.length === 1 ? readable(found[0]!) : null;
+  const found = toolReports(ls);
+  return found.length === 1 && found[0] !== "unread" ? readable(found[0]!) : null;
 }
+const toolReports = (ls: readonly string[]) => [ctestReport(ls), swiftReport(ls), bazelReport(ls)].flatMap((r) => r ?? []);
+/** A tool's report: null when the output holds none, "unread" when it holds one that cannot be read. */
+type ToolReport = JavaSummary | "unread" | null;
 /** ctest: "N% tests passed, F tests failed out of T", closed by "Total Test time" with only label timings between. Not Run, Skipped and Disabled tests did not execute. */
-function ctestReport(ls: readonly string[]): JavaSummary | null {
+function ctestReport(ls: readonly string[]): ToolReport {
   const SUM = /^\d+% tests passed, (\d+) tests? failed out of (\d+)$/;
   const all = ls.flatMap((l, i) => (SUM.test(l) ? [i] : [])), closed = all.filter((i) => {
     const next = ls.slice(i + 1).find((l) => l.trim() && !/^(?:Label|Subproject) Time Summary:$|=\s+[\d.]+ sec\*proc\b/.test(l));
     return next?.startsWith("Total Test time (real) =") === true;
   });
   const last = closed[closed.length - 1];
-  if (last === undefined || !closes(ls, last) || ls.slice(last + 1).some((l) => /^\s*\d+\/\d+ Test\s+#\d+:/.test(l))) return null;
+  if (!all.length) return null;
+  if (last === undefined || !closes(ls, last) || ls.slice(last + 1).some((l) => /^\s*\d+\/\d+ Test\s+#\d+:/.test(l))) return "unread";
   const reports = closed.map((i) => {
     const m = SUM.exec(ls[i]!)!, didNot = new Set<string>(), bad: string[] = [];
     let part = "";
@@ -855,7 +859,10 @@ function ctestReport(ls: readonly string[]): JavaSummary | null {
     }
     return { executed: Math.max(0, +m[2]! - didNot.size), failed: +m[1]!, ids: [...new Set(bad)] };
   });
-  return agree(reports) ? reports[reports.length - 1]! : null;
+  if (!agree(reports)) return "unread";
+  // equal counts may name different tests: every name is kept, and none when a report names fewer than it counts (a short list could excuse a new failure)
+  const ids = reports.every((r) => r.ids.length >= r.failed) ? [...new Set(reports.flatMap((r) => r.ids))] : [];
+  return { ...reports[reports.length - 1]!, ids };
 }
 const XCTEST_SUM = /^\s*Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? \(\d+ unexpected\)/;
 const SWIFT_TESTING_SUM = /^\s*(?:\S{1,4}\s+)?Test run with (\d+) tests?(?: in \d+ suites?)? (passed|failed) after [\d.]+ seconds(?: with (\d+) (?:known )?(?:issues?|warnings?)(?: \(including (\d+) known issues?\))?)?\.$/;
@@ -863,7 +870,7 @@ const SWIFT_TESTING_SUM = /^\s*(?:\S{1,4}\s+)?Test run with (\d+) tests?(?: in \
 const XCODEBUILD_MARK = /^Command line invocation:$|^Testing started|\bxcodebuild\b|\/DerivedData\/|\.xcresult\b|^\*\* BUILD |^=== BUILD TARGET /;
 /** swift test and xcodebuild test: XCTest's "Executed" line under its root suite ("All tests" or "Selected tests") plus Swift Testing's "Test run with" line,
  *  since one run prints both. Skipped tests did not execute. */
-function swiftReport(ls: readonly string[]): JavaSummary | null {
+function swiftReport(ls: readonly string[]): ToolReport {
   const xc: JavaSummary[] = [], st: JavaSummary[] = [], at: number[] = [], errors: string[] = [];
   let prev = "", sawXc = false, sawSt = false, earlierFailed = false;
   const skippedSt = ls.filter((l) => /^\s*(?:\S{1,4}\s+)?Test (?!run with )(?!Case ).+ skipped(?:\.|: .*)?$/.test(l)).length;
@@ -882,36 +889,40 @@ function swiftReport(ls: readonly string[]): JavaSummary | null {
     }
     if (s) {
       const issues = s[3] === undefined ? null : Math.max(0, +s[3] - +(s[4] ?? 0));
-      if (s[2] === "failed" && !issues) return null;
+      if (s[2] === "failed" && !issues) return "unread";
       st.push({ executed: Math.max(0, +s[1]! - skippedSt), failed: s[2] === "failed" ? issues! : 0, ids: [] });
       at.push(i);
     }
     if (l.trim()) prev = l;
   }
-  if (!at.length || (sawXc && !xc.length) || (sawSt && !st.length) || !agree(xc) || !agree(st) || !closes(ls, at[at.length - 1]!)) return null;
+  if (!sawXc && !sawSt) return null;
+  if (!at.length || (sawXc && !xc.length) || (sawSt && !st.length) || !agree(xc) || !agree(st) || !closes(ls, at[at.length - 1]!)) return "unread";
   const x = xc[xc.length - 1], s = st[st.length - 1], failed = (x?.failed ?? 0) + (s?.failed ?? 0);
-  if (earlierFailed && failed === 0) return null;
+  if (earlierFailed && failed === 0) return "unread";
   const verdicts = new Set(ls.flatMap((l) => /^\*\* TEST (SUCCEEDED|FAILED) \*\*$/.exec(l)?.[1] ?? []));
-  if ((verdicts.size || ls.some((l) => XCODEBUILD_MARK.test(l))) && (verdicts.size !== 1 || (verdicts.has("FAILED") && failed === 0))) return null;
+  if ((verdicts.size || ls.some((l) => XCODEBUILD_MARK.test(l))) && (verdicts.size !== 1 || (verdicts.has("FAILED") && failed === 0))) return "unread";
   return { executed: (x?.executed ?? 0) + (s?.executed ?? 0), failed, ids: x?.ids ?? [] };
 }
-/** bazel test: "Executed X out of Y tests: P tests pass, ..." with its fail parts. X counts what ran now; a result above that came from the cache. A part not known here leaves the run unread. */
-function bazelReport(ls: readonly string[]): JavaSummary | null {
+/** bazel test: "Executed X out of Y tests: P tests pass, ..." with its fail parts. X counts what ran now; a result above that came from the cache. A part not known here
+ *  leaves the run unread, and so does a green run that ran nothing now: cached results alone are no executed proof. */
+function bazelReport(ls: readonly string[]): ToolReport {
   const all = ls.flatMap((l, i) => { const m = /^(?:INFO: )?Executed (\d+) out of \d+ tests?: (.+)\.$/.exec(l); return m ? [{ i, ran: +m[1]!, parts: m[2]!.split(/, | and /) }] : []; });
-  if (!all.length || !closes(ls, all[all.length - 1]!.i)) return null;
+  if (!all.length) return null;
+  if (!closes(ls, all[all.length - 1]!.i)) return "unread";
   const ids = [...new Set(ls.flatMap((l) => /^((?:\/\/|@)\S+)\s+(?:\(cached\) )?(?:FAILED|TIMEOUT)\b/.exec(l)?.[1] ?? []))];
   const reports: JavaSummary[] = [];
   for (const { ran: now, parts } of all) {
     let ok = 0, bad = 0, unbuilt = 0;
     for (const p of parts) {
       const m = /^(\d+) (?:tests? )?(?:(pass(?:es)?|(?:(?:is|are) )?flaky)|(fails? to (?:build|analyze))|(fails?(?: locally| remotely)?)|(?:was|were) skipped)$/.exec(p);
-      if (!m) return null;
+      if (!m) return "unread";
       if (m[2]) ok += +m[1]!; else if (m[3]) unbuilt += +m[1]!; else if (m[4]) bad += +m[1]!;
     }
     const executed = ok + bad;
+    if (now === 0 && bad + unbuilt === 0 && executed > 0) return "unread";
     reports.push({ executed, failed: bad + unbuilt, ids, cached: Math.max(0, executed - now) });
   }
-  return agree(reports) ? reports[reports.length - 1]! : null;
+  return agree(reports) ? reports[reports.length - 1]! : "unread";
 }
 /** HV1-03b: the plain-javac runner for a Java repo with no build tool. It compiles src/main/java plus the one test file, runs the test class, and counts the "PASS <name>" / "FAIL <name>" lines the test printed, ending with the summary line javaSummary reads. The test's own exit status is kept, and the wrapper exits 1 when it counted any FAIL line (a test that printed FAIL but exited 0 is still red). */
 const JAVAC_WRAPPER = `set -u
@@ -968,7 +979,7 @@ export function testCount(raw: string, path?: string, ok?: boolean): number | nu
 /** The failed count in a runner's own last summary line, 0 when it prints none (failCount: pytest, jest, vitest, node; here mocha, bun, playwright, ava, unittest, cargo, ctest, XCTest, Swift Testing, bazel). */
 function summaryFailed(out: string): number {
   const last = (re: RegExp): number => +([...out.matchAll(re)].pop()?.[1] ?? 0);
-  return (failCount(out) ?? 0) || last(/^\s*(\d+) (?:failing|fail|failed|tests? failed)\s*$/gm) || last(/^FAILED \((?:failures|errors)=(\d+)/gm) || last(/^test result: FAILED\. \d+ passed; (\d+) failed/gm) || (toolSummary(out.split("\n").map((l) => l.trimEnd()))?.failed ?? 0);
+  return (failCount(out) ?? 0) || last(/^\s*(\d+) (?:failing|fail|failed|tests? failed)\s*$/gm) || last(/^FAILED \((?:failures|errors)=(\d+)/gm) || last(/^test result: FAILED\. \d+ passed; (\d+) failed/gm) || Math.max(0, ...toolReports(out.split("\n").map((l) => l.trimEnd())).map((r) => (r === "unread" ? 0 : r.failed))); // a counted failure stands beside an unread report
 }
 /** SUITE-NOTICES: the first line of a suite's output that says a test or a check failed, whatever the exit code; null when none does. */
 export function saysFailure(raw: string): string | null {

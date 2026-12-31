@@ -632,6 +632,7 @@ console.log([m.tookS(d, "aaa", "pytest -q"), m.tookS(d, "bbb", "pytest -q"), m.t
 [ "$TKO" = "190 null null true true" ] && ok "commands timed: a suite measured on the revision is timed, another revision and a cut run are not, the brief says the time and is unchanged without one" || bad "commands timed: got '$TKO' want '190 null null true true'"
 
 # The closing reports of CTest, XCTest, Swift Testing and bazel test (util/check_result.ts toolSummary). Unit level, no tool needed.
-while IFS= read -r l; do case "$l" in PASS\ *) ok "suite counts: ${l#PASS }" ;; *) [ -n "$l" ] && bad "suite counts: ${l#FAIL }" ;; esac; done <<< "$(bun "$ROOT/tests/min/fixtures/suite-counts.ts" "$ROOT" 2>&1)"
+sc="$(bun "$ROOT/tests/min/fixtures/suite-counts.ts" "$ROOT" 2>&1)" && [[ "$sc" == *"PASS "* ]] || bad "suite counts: the driver did not finish"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "suite counts: ${l#PASS }" ;; *) [ -n "$l" ] && bad "suite counts: ${l#FAIL }" ;; esac; done <<< "$sc"
 
 finish

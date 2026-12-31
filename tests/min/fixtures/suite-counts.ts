@@ -100,7 +100,13 @@ Executed 0 out of 3 tests: 3 tests pass.
 `;
 eq("bazel pass", read(bazelPass, true), ["pass", 1, null]);
 eq("bazel fail", [...read(bazelFail, false), failIds(bazelFail)], ["fail", 2, null, ["//calc:sub_test"]]);
-eq("bazel with every result cached", read(bazelCached, true), ["pass", 3, "3 of 3 results came from the cache"]);
+eq("bazel with every result cached ran nothing", read(bazelCached, true)[0], "not_run");
+eq("bazel with some results cached says how many", read(bazelCached.replace("Executed 0 out", "Executed 1 out"), true), ["pass", 3, "2 of 3 results came from the cache"]);
+const ctestOf = (name: string): string => `67% tests passed, 1 tests failed out of 3\n\nTotal Test time (real) =   0.02 sec\n\nThe following tests FAILED:\n\t  2 - ${name} (Failed)\n`;
+eq("two ctest reports keep every failed name", failIds(ctestOf("new_regression") + ctestOf("preexisting")), ["new_regression", "preexisting"]);
+eq("an unread ctest report beside a bazel one is not dropped", testCount(`${ctestFail}${ctestPass}${bazelPass}`), null);
+const dotnet = "Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 2 ms - Calc.dll (net8.0)\n";
+eq("a printed report of another tool does not replace dotnet's", testCount(`${bazelPass}${dotnet}`), 2);
 
 eq("pytest as before", testCount("===== 3 passed, 1 skipped in 0.12s ====="), 3);
 eq("jest as before", testCount("Test Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\n"), 4);
