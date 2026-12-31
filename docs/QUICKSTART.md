@@ -8,7 +8,7 @@ cd your-repo                              # 2. go to a project
 loki "add rate limiting to /api/login"    # 3. say what you want
 ```
 
-At a terminal, Loki asks before it installs the model program or signs in, and the default answer is no. There is no default spend cap, with an API key or on a subscription login: a run stops when it is done or makes no progress. Set one with `--max-cost <usd>`.
+At a terminal, Loki asks before it installs the model program (Claude Code) or signs in, and the default answer is no. With an API key and no current Claude Code CLI, the first run downloads the agent program (about 400 MB, once) without asking. There is no default spend cap, with an API key or on a subscription login: a run stops when it is done or makes no progress. Set one with `--max-cost <usd>`.
 
 Loki runs on Bun, and the npm package brings it. You also need Node.js 20+, git and curl, and for issue refs and pull requests the GitHub CLI (`gh`, logged in with `gh auth login`). Python 3.8+ and jq are optional. Claude Code (`claude`) is the default provider, and you can set it up yourself:
 
