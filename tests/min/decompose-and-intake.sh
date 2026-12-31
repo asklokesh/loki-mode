@@ -1049,6 +1049,12 @@ const q = (o: Record<string, unknown>) => ({ question: "Should \"expired\" sessi
     && !se.runPickedChoice(a[0]!) && lines === 1 && titleOnly === 0 && cx.thinRoute("claude", "text", lines, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", titleOnly, null, "sonnet", { LOKI_E10_WORK_ROAD: "1" }) && !cx.thinRoute("claude", "text", lines, null, "haiku", { LOKI_E10_WORK_ROAD: "1" }),
     { a, sec, lines, titleOnly });
 }
+// Leg 16: a stated line past the line limit, in a reading with no brief, gets a line no check can meet for its end. Plant: plan.ts adds it only with a brief.
+{ reply = { ...base, assumptions: [], questions: [], acceptance: [{ line: "the export keeps " + "every column, ".repeat(25) + "and TAILWORD", source: "stated", from: "" }] };
+  const ctx = mk("long-line"); await pl.understandFor(ctx, { source: "text" }, "fix the export", null, null);
+  const f = join(ctx.runDir, "promise.json"), lines = existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")).lines as { line: string; check: string }[]) : [];
+  res("ASK16 long stated line, no brief: its end is held as a line with no check", lines.some((l) => l.check === "none" && l.line.includes("TAILWORD")), lines);
+}
 // Leg 2: an attended question: the worker emits the numbered choices and waits; the person's pick (choice 2, not the default) is recorded as answered and
 // does not hold the label.
 { reply = { ...base, assumptions: [], questions: [q({ default_reason: "the request does not say" })] }; process.env["LOKI_INTENT_TTY"] = "1";
@@ -1242,7 +1248,7 @@ ASKTS
 ASK="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" W="$T/ask-once" bun --no-env-file --config=/dev/null "$T/ask-once.ts" 2>&1)"; ASKRC=$?
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$ASK"
 ASKMISS=""; ASKLAST="no leg"
-for n in 1 2 3 4 6 7 8 9 10 11 12 13 14 15; do
+for n in 1 2 3 4 6 7 8 9 10 11 12 13 14 15 16; do
     case "$ASK" in *"PASS ASK$n "*|*"FAIL ASK$n "*) ASKLAST="ASK$n" ;; *) ASKMISS="$ASKMISS ASK$n" ;; esac
 done
 [ -z "$ASKMISS" ] && [ "$ASKRC" = 0 ] || bad "RELEASE A ask-once driver stopped (exit $ASKRC) after $ASKLAST; legs with no result:${ASKMISS:- none}; $(grep -m1 -A1 -E '^[A-Za-z]*Error|^error' <<< "$ASK" | tr '\n' ' ' | cut -c1-300)"
@@ -1448,6 +1454,25 @@ const at = (p, s, env = {}) => [m.proveApplies(p, o(s), env), m.proveNotes(p, o(
 console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {})].join(" "));' 2>&1)"
 [ "$pvsc" = "true/1/0 false/0/0 false/0/0 false/0/0 false/0/0" ] \
     && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude needs the stage's record (no record caps it); a text goal, opencode, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
+# The base commit still counts after the first pass: an ask that passes there stays unproved when a later run passes on head again, an ask first proved by a
+# later run is run on base then, and a resumed run keeps the notes of the run that listed the asks. Plants: recheckProve reads a.reason again; drops
+# againstBase; prover.done written without notes.
+PVB="$T/pv-base"; mkdir -p "$PVB/repo" "$PVB/run" "$PVB/run2"
+(cd "$PVB/repo" && git init -q && git -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base && : > fixed)
+pvb="$(ROOT="$ROOT" PVB="$PVB" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT, B = process.env.PVB, m = await import(R + "/loki-ts/src/engine10/stages/prove.ts"), w = await import(R + "/loki-ts/src/util/withheld.ts");
+const fs = await import("node:fs"), repo = B + "/repo", sha = (await import("node:child_process")).execFileSync("git", ["-C", repo, "rev-parse", "HEAD"]).toString().trim();
+const scripts = (runDir) => { const d = w.withheldPath(runDir, "prove"); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + "/setup.sh", "exit 0\n"); fs.writeFileSync(d + "/teardown.sh", "exit 0\n"); fs.writeFileSync(d + "/ask-1.sh", "exit 0\n"); fs.writeFileSync(d + "/ask-2.sh", "test -f fixed\n"); fs.writeFileSync(d + "/ask-3.sh", "exit 0\n"); return d; };
+const ctx = (runDir) => ({ runDir, repoDir: repo, baseSha: sha, runId: "r", clock: { now: () => Date.now() }, emit: () => {}, outputs: () => ({ intake: { task: "x" } }) });
+scripts(B + "/run");
+const ask = (id, base) => ({ id, text: "ask " + id, command: "", cmd_line: "", head: { exit: 1, tail: "" }, base, result: "not proved", reason: "exit 1" });
+const rec = { status: "ran", asks: [ask("1", { exit: 0, tail: "" }), ask("2", "base not run"), ask("3", "base not run")], rounds: [], notes: [], leftovers: [], endpoints: [], tree_restored: [], iteration_ids: [], tree_fp: "old", base: "run", dir: "" };
+const out = await m.recheckProve(ctx(B + "/run"), rec, 120, new AbortController().signal);
+const d = scripts(B + "/run2"); fs.writeFileSync(d + "/prover.done", JSON.stringify({ asks: [{ id: "2", text: "ask 2" }], notes: ["not proved: more than 1 asks"], iteration_ids: ["r-prove"] }) + "\n");
+const again = await m.proveStage.run(ctx(B + "/run2"), new AbortController().signal);
+console.log(out.asks.map((a) => a.result).join(","), out.base, again.data.notes.includes("not proved: more than 1 asks"), again.data.iteration_ids.join(","));' 2>&1)"
+[ "$pvb" = "not proved,proved,not proved run true r-prove" ] \
+    && ok "prove base: a later head run keeps the base result, runs base for an ask it proves first, and a resume keeps the notes" || bad "prove base and resume: $pvb"
 # The pull request body's prove table (stages/prove.ts proveTable, written into the "What was asked, and what proved it" section by pr.ts resultBody): ask, command, result.
 pvpr="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
