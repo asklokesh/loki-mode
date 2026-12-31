@@ -30,7 +30,7 @@ import { mutationAllowed } from "./memory.ts";
  *  Hub starts the runs itself; why_not says why it does not. */
 export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null };
   /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner). */
-  headline: string; by_owner: { owner: string; repos: number; open: number }[];
+  headline: string; by_owner: ReturnType<typeof byOwner>;
   blockers?: { repo: string; needs: string[] }[] };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
@@ -118,6 +118,8 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   if (seen.held?.kind === "waits_merge" && !whole) return []; // nothing went wrong and it is not theirs to decide
   if (seen.held?.kind === "amount") return whole ? [{ ...base, kind: "hold", why: `${seen.held.why} Raise the amount or take it off to go on.`, actions: [look, ...stop] }] : [];
   const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
+  // an owner said no before more of theirs started: nothing has run there, so nothing can stand
+  if (seen.held?.kind === "owner_no") return [{ ...base, kind: "hold", why: seen.held.why, actions: [go("start_again", "Send them anyway", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" })] }];
   if (seen.held?.kind === "waits_merge") {
     // the library is verified and not merged: its dependents wait, and the person may let them go before the merge
     const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && (i.state === "none" || i.state === "waiting") && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;

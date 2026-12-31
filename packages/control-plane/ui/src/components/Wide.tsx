@@ -11,7 +11,7 @@ import { href, withQuery } from "../lib/router";
 import { useLive } from "../lib/touch";
 import {
   beforeGo, boardSentence, changeScope, changeWay, daysOpen, eventSentence, getWide, getWideDiff, getWideEvents, getWideItems, isOver, lastTry, leftSentence, LEFT_WORD, letGo, listWide, lookAgain, markReady, PLACE_ORDER, PLACE_WORD, prOf, progressParts, scopeSentence,
-  stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, plural } from "../lib/wide";
+  stageSentence, whyGroups, STAGE_WORD, stateWord, stopWide, undoWide, whoName, type AfterEnd, type ItemQuery, type UndoLine, type WideEvent, type WideItem, type WideView, type OwnerRow, plural } from "../lib/wide";
 import { Button, Checkbox, Fold, PageHead, Select, SidePanel, TextArea, TextField, Tip, vars } from "./Controls";
 import { Empty, ErrorNote, FactList, Loading, Note, Time, proofWord } from "./Status";
 import { DataTable, FilterBar, usePhone, type Column } from "./Table";
@@ -100,7 +100,8 @@ function Grid<R>({ label, columns, rows, rowId }: { label: string; columns: Colu
   const phone = usePhone(); // on a phone a table of figures keeps its columns and scrolls in its own box
   return <div className="lk-scroll" tabIndex={0} aria-label={label}><DataTable<R> label={label} columns={columns} rows={rows} rowId={rowId} wrap figures={phone} /></div>;
 }
-const ChoiceOptions = (first: string): { value: string; label: string }[] => [{ value: "", label: first }, { value: "again", label: "Try again" }, { value: "leave_out", label: "Leave it out" }, { value: "stand", label: "Let it stand" }];
+/** ownerNo: the hold after an owner said no. Nothing has run in those, so nothing can stand. */
+const ChoiceOptions = (first: string, ownerNo = false): { value: string; label: string }[] => [{ value: "", label: first }, { value: "again", label: ownerNo ? "Send it anyway" : "Try again" }, { value: "leave_out", label: "Leave it out" }, ...(ownerNo ? [] : [{ value: "stand", label: "Let it stand" }])];
 
 function Progress({ v }: { v: WideView }): ReactElement {
   const p = progressParts(v.counts);
@@ -357,7 +358,13 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const [pick, setPick] = useState<Record<string, Pick>>({});
   const { busy, said, act } = useAct(done);
   const r = useItems(id, { place: "in", state: "ended" }, tick);
-  const by = new Map(r.items.map((i) => [i.repo, i]));
+  // after an owner's no, the ones to decide about have not started
+  const ownerNo = v.held?.kind === "owner_no";
+  const none = useItems(id, { place: "in", state: "none" }, tick), waiting = useItems(id, { place: "in", state: "waiting" }, tick);
+  const by = new Map([...r.items, ...(ownerNo ? [...none.items, ...waiting.items] : [])].map((i) => [i.repo, i]));
+  // a reader held to some repositories is not told which owner; the owners of the held ones stand in
+  const theirs = new Set(v.held?.owner !== undefined ? [v.held.owner] : repos.flatMap((x) => by.get(x)?.owners ?? []));
+  const closed = ownerNo ? r.items.filter((i) => lastTry(i)?.pr_state === "closed" && i.owners.some((o) => theirs.has(o))) : [];
   const set = (repo: string, o: Partial<Pick>): void => setPick((p) => ({ ...p, [repo]: { ...(p[repo] ?? { do: "", note: "" }), ...o } }));
   const all = (d: AfterEnd | ""): void => setPick(Object.fromEntries(repos.map((x) => [x, { do: d, note: pick[x]?.note ?? "" }])));
   const undecided = repos.filter((x) => !pick[x]?.do);
@@ -367,8 +374,8 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const cannot = v.can.start ? "Only the person who asked, or an admin, can decide this." : v.can.why_not;
   const columns: Column<string>[] = [
     { key: "repo", label: "Repository", cell: (repo) => <span className="lk-long">{repo}</span> },
-    { key: "label", label: "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{i ? <Label i={i} /> : <None />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
-    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose")} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
+    { key: "label", label: ownerNo ? "Where it is" : "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{!i ? <None /> : ownerNo ? stateWord(i) : <Label i={i} />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
+    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose", ownerNo)} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
     { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField kind="text" label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
   ];
   return (
@@ -379,10 +386,11 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
           <Select label={`The same choice for the ${g.repos.length} that share this reason`} value="" options={ChoiceOptions(`Choose for all ${g.repos.length}`)} onChange={(d) => some(g.repos, d as AfterEnd | "")} />
         </div>
       )) : null}
+      {closed.map((i) => <p key={i.repo} className="lk-f2 lk-sm">The owner of {i.repo} said: {lastTry(i)?.owner_said ? <q>{lastTry(i)!.owner_said}</q> : "nothing, no comment was left."}</p>)}
       {repos.length ? <Grid label="Repositories that need a decision" columns={columns} rows={repos} rowId={(x) => x} /> : null}
       {can ? (
         <div className="lk-acts">
-          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
+          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all", ownerNo)} onChange={(d) => all(d as AfterEnd | "")} /> : null}
           <Button kind="main" disabled={busy || undecided.length > 0} onClick={() => void act(async () => { await letGo(id, { items: repos.map((x) => ({ repo: x, do: pick[x]!.do as AfterEnd, ...(pick[x]!.do === "again" && pick[x]!.note.trim() ? { note: pick[x]!.note.trim() } : {}) })) }); setPick({}); return "Let it go on."; })}>Go on</Button>
         </div>
       ) : <p className="lk-f2 lk-sm">{cannot}</p>}
@@ -528,7 +536,8 @@ function Board({ id, v, tick, done }: { id: string; v: WideView; tick: number; d
   const said_no = rows.filter((x) => x.t.pr_state === "closed");
   const open = rows.filter((x) => x.t.pr_state === "open");
   if (rows.length === 0 && !v.by_owner?.length) return null;
-  const owner: Column<{ owner: string; repos: number; open: number }>[] = [{ key: "owner", label: "Owner", cell: (o) => o.owner }, { key: "repos", label: "Repositories", w: 140, num: true, cell: (o) => o.repos }, { key: "open", label: "Open now", w: 140, num: true, cell: (o) => o.open }];
+  const figure = (key: "merged" | "said_no" | "not_started", label: string): Column<OwnerRow> => ({ key, label, w: 120, num: true, cell: (o) => o[key] ?? <None text="unknown" /> });
+  const owner: Column<OwnerRow>[] = [{ key: "owner", label: "Owner", cell: (o) => o.owner }, { key: "repos", label: "Repositories", w: 140, num: true, cell: (o) => o.repos }, figure("merged", "Merged"), { key: "open", label: "Open now", w: 140, num: true, cell: (o) => o.open }, figure("said_no", "Said no"), figure("not_started", "Not started")];
   const openCols: Column<Pair>[] = [
     { key: "repo", label: "Repository", cell: (x) => <span className="lk-long">{x.i.repo}</span> }, { key: "owner", label: "Owner", w: 160, cell: (x) => owned(x.i.owners) },
     { key: "pr", label: "Pull request", w: 200, cell: (x) => <><Pr t={x.t} />{x.t.pr_draft ? <Hint> draft</Hint> : null}</> },
@@ -574,10 +583,20 @@ function LeftBlock({ id, v, done }: { id: string; v: WideView; done: () => void 
   );
 }
 
-/** Stop is always the last thing on the page and never the main button. */
-function StopBlock({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
+/** Stop is always the last thing on the page and never the main button. A stopped change says here who stopped it and why, and can go on. */
+export function StopBlock({ id, v, done }: { id: string; v: WideView; done: () => void }): ReactElement | null {
   const { busy, said, act } = useAct(done);
   const [why, setWhy] = useState<string | null>(null);
+  if (v.stage === "stopped") {
+    return (
+      <Sect title="Stopped">
+        <p className="lk-say">{v.stopped ? `Stopped by ${whoName(v.stopped.by)} ${ago(v.stopped.at)}: ${v.stopped.reason}` : "Who stopped it is not known."}</p>
+        {v.can.whole && v.can.start ? <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { await letGo(id, {}); return "Going on."; })}>Go on</Button></div>
+          : <p className="lk-f2 lk-sm">{v.can.whole ? v.can.why_not : "Only the person who asked, or an admin, can let it go on."}</p>}
+        <Said said={said} />
+      </Sect>
+    );
+  }
   if (!v.can.whole || isOver(v.stage)) return null;
   return why === null ? <div className="lk-acts"><Button kind="plain" onClick={() => setWhy("")}>Stop this change</Button></div> : (
     <div className="lk-sect">
