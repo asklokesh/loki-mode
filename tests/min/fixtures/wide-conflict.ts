@@ -2,12 +2,13 @@ import "./home-guard.ts";
 // An open pull request of a wide change that must take in its base (wide/local_deps.ts askedOf; integrations/github.ts mergeState):
 // `bun wide-conflict.ts <repo root> <work dir>` prints "PASS <leg>" or "FAIL <leg>". The host is the stand-in forge; its merge read is
 // GitHub's own, over a stand-in gh that gives the two words. The machine's starts are recorded, nothing runs.
+// The legs give askedOf to the machine themselves; no product deps do yet (the last leg).
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!), SRC = join(ROOT, "loki-ts/src");
-const { askedOf } = await import(join(SRC, "wide/local_deps.ts"));
+const { askedOf, localDeps } = await import(join(SRC, "wide/local_deps.ts"));
 const machine = await import(join(SRC, "wide/machine.ts"));
 const records = await import(join(SRC, "wide/record.ts"));
 const { standInForge } = await import(join(SRC, "integrations/git_plain.ts"));
@@ -130,5 +131,10 @@ await leg("a review comes before the conflict, and the conflict before the red c
   await s.settle();
   await s.settle();
   eq(s.briefs.length, 1, "one try for both");
+});
+// Until a start can go on with the open pull request, giving askedOf to the machine would open a second one. Plant: set `unanswered` in either deps.
+await leg("neither the command nor the Hub gives the machine what is asked", async () => {
+  eq(localDeps({ PATH: process.env.PATH, HOME: process.env.HOME }).unanswered, undefined, "loki wide");
+  eq(readFileSync(join(ROOT, "packages/control-plane/src/server/wide_deps.ts"), "utf8").includes("unanswered"), false, "the Hub");
 });
 process.exit(failed ? 1 : 0);
