@@ -1048,7 +1048,12 @@ await leg("an imported finding whose fix failed or was cancelled is open again",
     sql.query("update queue_items set state = ? where id = 'q-stuck'").run(end);
     eq(await state(), "open", end);
   }
-  sql.query("delete from queue_items where id = 'q-stuck'").run();
+  // Plants: the queue's retention deleting the row without opening its finding.
+  sql.query("update queue_items set finished_at = '2000-01-01T00:00:00.000Z' where id = 'q-stuck'").run();
+  const next = await api(q, "POST", "/v1/queue/items", OWNER, { kind: "scan", ref: "scan:stuck/lib", repo: "stuck/lib" });
+  eq([next.status, sql.query("select id from queue_items where id = 'q-stuck'").all()], [201, []], "an enqueue prunes the old item");
+  eq(await state(), "open", "after its item is pruned");
+  sql.query("delete from queue_items where id = ?").run(next.json.item.id);
 });
 await leg("imported findings follow a repository that moves to another organisation", async () => {
   const sarif = { version: "2.1.0", runs: [{ tool: { driver: { name: "lint" } }, results: [{ ruleId: "r1", message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }] }] };

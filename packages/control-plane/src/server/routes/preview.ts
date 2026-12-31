@@ -53,6 +53,10 @@ const alive = (pid: number): boolean => {
 /** Whether the command that holds a live row has ended. A process number says something only on the machine that gave it: on a store that several Hubs
  *  share, `why` names that machine while the row is live, and another machine's row is left to it. */
 export const commandGone = (shared: boolean, host: string | null, pid: number | null): boolean => !!pid && (!shared || !host || host === hostname()) && !alive(pid);
+/** What is said of a live row that this Hub leaves to another machine. That machine may be gone for good (a replaced container), and then only a
+ *  person's stop ends the row. */
+const heldElsewhere = (shared: boolean, p: Preview): string | null => shared && p.pid && p.why && p.why !== hostname()
+  ? `The computer ${p.why} holds this preview. If it is gone, press Stop it, then open the preview again.` : null;
 /** The commands this process started and that still run. Each leads its own process group, and no other number is ever signalled. */
 const own = new Set<number>();
 /** The command of a preview gets what is passed here and no other name of the Hub's environment. */
@@ -179,8 +183,10 @@ export function mount(ctx: RouteCtx): void {
     const starting = !!(work && w) && shownRows.some((p) => p.state === "starting");
     const last = work && w ? shownRows[0] : undefined;
     const no = work && w ? openNo(sqlite, org, w, work) : null;
+    const live = work && w ? all.find((p) => p.work === work && sees(p.repo) && (p.state === "starting" || p.state === "up")) : undefined;
     return {
       previews, points, say,
+      held_say: live ? heldElsewhere(sqlite instanceof PgDatabase, live) : null,
       of: w ? { source: w.source, run: w.run, pr: w.pr } : null,
       running: up ? {
         id: up.id, address: up.address, by: up.by, at: up.at, data: up.data, commit: up.commit_sha,
@@ -225,14 +231,15 @@ export function mount(ctx: RouteCtx): void {
       syncWork(db);
       const w = workOf(sqlite, org, work);
       if (!w || (w.repo && !sees(normRepo(w.repo)))) return bad(c, "No such work.", "no_work", 404);
-      const there = sqlite.query(`select id from previews where org_id = ? and work = ? and ${LIVE} order by at desc limit 1`).get(org, work) as { id: string } | null;
-      if (there) return c.json({ id: there.id, say: "The change is starting on the Hub's computer." });
+      const there = sqlite.query(`select * from previews where org_id = ? and work = ? and ${LIVE} order by at desc limit 1`).get(org, work) as Preview | null;
+      if (there) return c.json({ id: there.id, say: heldElsewhere(sqlite instanceof PgDatabase, there) ?? "The change is starting on the Hub's computer." });
       const stop = openNo(sqlite, org, w, work);
       if (stop) return bad(c, stop, "not_started", 409);
       const repo = normRepo(w.repo!), dir = checkoutOf(db, repo)!, commit = commitOf(w)!;
       const id = `prv-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.start:${id}`);
       // The row is written before the start, so a second press meets it, also one on another Hub of this store. Until the command runs it holds this
-      // Hub's own process, so a Hub that stopped halfway leaves no preview that starts for ever.
+      // Hub's own process, so a Hub that stopped halfway leaves no preview that starts for ever. On a shared store that holds only for a Hub that comes
+      // back under the same host name: under another one the row stays until a person stops it (heldElsewhere says so).
       const row = sqlite.query(`insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha, pid, why) select ?, ?, ?, ?, '', 'starting', ?, ?, ?, ?, ? where not exists (select 1 from previews where org_id = ? and work = ? and ${LIVE})`)
         .run(id, org, work, repo, actorLabel(), new Date().toISOString(), commit, process.pid, hostname(), org, work);
       if (row.changes !== 1) return bad(c, "This change is already starting.", "starting", 409);
