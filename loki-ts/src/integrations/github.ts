@@ -396,9 +396,13 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "reviews"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const list = (r.json as { reviews?: { author?: { login?: unknown }; state?: unknown; body?: unknown }[] } | null)?.reviews;
+      const list = (r.json as { reviews?: { id?: unknown; author?: { login?: unknown }; state?: unknown; body?: unknown }[] } | null)?.reviews;
       if (!Array.isArray(list) || list.some((v) => !v || typeof v.state !== "string" || !/^(APPROVED|CHANGES_REQUESTED|COMMENTED|PENDING|DISMISSED)$/.test(v.state) || ((v.state === "APPROVED" || v.state === "CHANGES_REQUESTED") && !text(v.author?.login, 100)))) return { ok: false, reason: "gh pr view returned an incomplete review list", retryable: true, unsure: true };
-      return { ok: true, value: list.map((v) => ({ by: text(v.author?.login, 100), state: v.state === "APPROVED" ? "approved" as const : v.state === "CHANGES_REQUESTED" ? "changes" as const : "comment" as const, body: text(v.body, 20_000) })) };
+      const rows = list.map((v) => ({ by: text(v.author?.login, 100), state: v.state === "APPROVED" ? "approved" as const : v.state === "CHANGES_REQUESTED" ? "changes" as const : "comment" as const, body: text(v.body, 20_000), ...(typeof v.id === "string" ? { id: text(v.id, 100) } : {}) }));
+      if (!a.writers) return { ok: true, value: rows };
+      const { canWrite } = await import("../util/pr_lessons.ts"), seen = new Map<string, boolean>(), value: ((typeof rows)[number] & { writes?: boolean })[] = [];
+      for (const v of rows) value.push(v.state !== "changes" ? v : { ...v, writes: !/\[bot\]$/i.test(v.by) && (await canWrite((args) => gh(args, t.env), t.slug, v.by, seen)) });
+      return { ok: true, value };
     },
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);

@@ -89,7 +89,7 @@ const forgejo: RestDialect = {
   },
   async reviews(w, id) {
     const r = await pages(w, `/pulls/${id}/reviews`); if (!r.ok) return r;
-    return { ok: true, value: r.value.map((v) => ({ by: hostText(obj(v["user"])["login"], 100), state: v["state"] === "APPROVED" ? "approved" as const : v["state"] === "REQUEST_CHANGES" ? "changes" as const : "comment" as const, body: hostText(v["body"], 20_000) })) };
+    return { ok: true, value: r.value.map((v) => ({ by: hostText(obj(v["user"])["login"], 100), state: v["state"] === "APPROVED" ? "approved" as const : v["state"] === "REQUEST_CHANGES" ? "changes" as const : "comment" as const, body: hostText(v["body"], 20_000), id: String(v["id"] ?? ""), writes: v["official"] === true })) };
   },
   async merge(w, id) {
     const r = await w.get(`/pulls/${id}`); if (!r.ok) return r;
