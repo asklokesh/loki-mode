@@ -180,7 +180,7 @@ function perFileRunnerCount(out: string): number | null {
   return m ? +m[1]! + +m[2]! + +(m[3] ?? 0) : null;
 }
 /** FC-69: the ONE ANSI stripper every tool-output parser reads through (CSI, 8-bit CSI, OSC; CRLF folded to LF). */
-export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\r\n?/g, "\n");
+export const stripAnsi = (s: string): string => s.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/(?:\u001b\[|\u009b)[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\u001b[()][0-9A-Za-z]/g, "" /* the character set half of a terminfo reset, which older rustup prints between "error:" and its words */).replace(/\r\n?/g, "\n");
 /** The runner's own trailer: the last 12 non-empty lines. Earlier lines are test output and never a summary (forged-summary guard, M1). */
 const tailLines = (out: string): string[] => out.split("\n").filter((x) => x.trim()).slice(-12);
 /** A line shaped like a summary that testCount reads, wherever it stands. A stream holding one is never ignored beside the other stream's count. */
@@ -1110,12 +1110,15 @@ export function lineVerdict(out: string, ok: boolean, file: string, runner: stri
   if (fails) return { result: "fail", count: LINE_FALLBACK_COUNT };
   return ok && passes > 0 ? { result: "pass", n: passes, count: LINE_FALLBACK_COUNT } : null;
 }
+/** True when rustup's error is all that ran: nothing on stdout, its "error:" line comes first, and no line is cargo's own report of a target that ran. A failing test can print rustup's words. */
+const rustupSpokeAlone = (text: string, stdout = ""): boolean => { const l = text.split("\n").filter((x) => x.trim() && !/^(?:info|warning): /.test(x)); return !stdout.trim() && /^error: /.test(l[0] ?? "") && !l.some((x) => /^error: (?:(?:test|doctest|bench) failed|\d+ targets? failed)|^running \d+ tests?\b/.test(x)); };
 /** One attempt of one check. static = lint/typecheck/scan (exit code decides, no count). test = a test runner: pass needs n>0. */
 export function classifyCheck(i: ClassifyInput): Classified {
   if (i.missing) return { result: "not_run", reason: "tool not found on PATH" };
   if (i.cut) return { result: "not_run", reason: "timed out or aborted" };
   if (i.kind === "static") return { result: i.ok ? "pass" : "fail" };
   const text = stripAnsi(i.out);
+  if (!i.ok && spawnFailedTool(text, 1) === "cargo" && rustupSpokeAlone(text, i.streams?.stdout)) return { result: "not_run", reason: `cargo could not be started${installHint("cargo", text)}` }; // rustup had no toolchain to start: the full suite names the command that fixes it and never reads as a failed test
   // Go: the count comes from text a test can forge, so it is never trusted. Exit 0 is never a pass from parsing; a failed run is a
   // fail only when the output shows real failure evidence, else unconfirmed. A parse problem never fails the code and never passes.
   if (i.runner === "go") { // chosen from the command, never from output text a test can print

@@ -57,6 +57,8 @@ Run `loki onboard pilot-summary FILE` on the anonymized observations. Set `sourc
 }
 ```
 
+Run `loki onboard pilot-summary --this-machine` to summarize the connect and first question attempts recorded on this machine, failed and abandoned ones included. It assigns no cohort.
+
 The report includes each cohort's enrollment, unfinished reasons, median among completed useful attempts and count of useful results strictly under 600 seconds. For the ready cohort, a majority of **all** enrolled participants must reach a useful result under 600 seconds to establish the ten-minute median target conservatively. Report cohort sizes and unfinished reasons with any approved pilot outcome.
 
 The summary runs locally on the supplied file. Setup completion, a bundled sample and a passed prerequisite check are intermediate milestones. Aggregate usage reporting groups activation by coarse time buckets and does not provide the enrollment or elapsed times for this pilot.
