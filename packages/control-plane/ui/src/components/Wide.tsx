@@ -368,7 +368,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const set = (repo: string, o: Partial<Pick>): void => setPick((p) => ({ ...p, [repo]: { ...(p[repo] ?? { do: "", note: "" }), ...o } }));
   const all = (d: AfterEnd | ""): void => setPick(Object.fromEntries(repos.map((x) => [x, { do: d, note: pick[x]?.note ?? "" }])));
   const undecided = repos.filter((x) => !pick[x]?.do);
-  const groups = whyGroups(repos.map((x) => by.get(x)).filter((i): i is WideItem => !!i));
+  const groups = ownerNo ? [] : whyGroups(repos.map((x) => by.get(x)).filter((i): i is WideItem => !!i)); // nothing ended in these
   const some = (list: string[], d: AfterEnd | ""): void => setPick((p) => ({ ...p, ...Object.fromEntries(list.map((x) => [x, { do: d, note: p[x]?.note ?? "" }])) }));
   const can = v.can.start && (v.can.whole || v.needs.length > 0); // somebody held to some repositories has a card only when the whole hold is theirs
   const cannot = v.can.start ? "Only the person who asked, or an admin, can decide this." : v.can.why_not;
