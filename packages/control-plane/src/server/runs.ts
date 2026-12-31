@@ -266,7 +266,7 @@ export function fullTitleOf(d: Record<string, unknown> | undefined | null): stri
 }
 // A run with no run.completed yet is running: add its live fields (stage, files) from the stored events.
 /** #760 F2: the event types the display label reads (hold_labels.ts displayFactsOf). */
-export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed", "reading.order", "estate.reach"];
+export const DISPLAY_TYPES = ["stage.completed", "proof.rerun", "receipt.sealed", "pr.opened", "run.completed", "run.resumed", "log.sealed", "reading.order"];
 /** What the display label is read from: the run's lines up to the seal of its end, so a line added afterwards never lifts a label. The advice on an item moves no label. */
 const displayFacts = (evs: readonly EventEnvelope[], receipt: Receipt | null = null): ReturnType<typeof displayFactsOf> => ({ ...displayFactsOf(sealedPrefix(evs), receipt, "NOT_PROVEN"), advice: adviceFromEvents(evs) });
 /** displayFacts for a stored run. The lines of a run whose label was lowered by its receipt (underReceipt) still say VERIFIED, so what holds it is read from that receipt, or, when it is gone, from what the row kept. */
@@ -526,11 +526,14 @@ export function reachView(evs: Parameters<typeof promiseView>[0]) {
   const named = Array.isArray(d["systems"]) ? rows(d["systems"], text) : null;
   const systems = named && (named.length || !(d["systems"] as unknown[]).length) ? named : null;
   const c = obj(d["counts"]);
+  const notRead = (v: unknown) => rows(v, (x) => { const r = shaped(x, ["kind", "file", "why"]); return r && { kind: r.kind, file: r.file, line: r.line, why: r.why }; });
   return {
     systems,
-    counts: { units: n(c?.["units"]), dependents: n(c?.["dependents"]), unread: n(c?.["unread"]) },
+    counts: { units: n(c?.["units"]), dependents: n(c?.["dependents"]), unread: n(c?.["unread"]), elsewhere: n(c?.["elsewhere"]) },
     needs_yes: rows(d["needs_yes"], (x) => { const r = shaped(x, ["why", "what", "detail"]); return r && { why: r.why, what: r.what, detail: r.detail }; }),
-    unread: rows(d["unread"], (x) => { const r = shaped(x, ["kind", "file", "why"]); return r && { kind: r.kind, file: r.file, line: r.line, why: r.why }; }),
+    unread: notRead(d["unread"]),
+    // unchanged files that were not read, so a use in them is not seen; the event carries the first 40 and counts.elsewhere all
+    elsewhere: d["elsewhere"] === undefined ? [] : notRead(d["elsewhere"]),
     removed: rows(d["removed"], text),
     units: rows(d["units"], unit),
     left_out,

@@ -23,13 +23,14 @@ export const correctionFor = (line: string): string => CORRECTIONS.find(([head])
 type Said = { t: string; bad: boolean };
 
 export interface ReachDependent { id: string; via: string; file: string; line: number | null; certain: boolean }
+export interface ReachUnread { kind: string; file: string; line: number | null; why: string }
 export interface ReachUnit { system: string; id: string; kind: string; file: string; line: number | null; change: string; dependents: ReachDependent[]; more: number }
 /** server runs.ts reachView: what the run read after the build, or only the plan stage's counts from before it. */
 export type Reach =
   | { before_build: { systems: number | null; touched: number | null; dependents: number | null; unread: number | null } }
   | {
-    systems: string[] | null; counts: { units: number | null; dependents: number | null; unread: number | null };
-    needs_yes: { why: string; what: string; detail: string }[]; unread: { kind: string; file: string; line: number | null; why: string }[];
+    systems: string[] | null; counts: { units: number | null; dependents: number | null; unread: number | null; elsewhere: number | null };
+    needs_yes: { why: string; what: string; detail: string }[]; unread: ReachUnread[]; elsewhere: ReachUnread[];
     removed: string[]; units: ReachUnit[]; left_out: number;
   };
 
@@ -63,9 +64,11 @@ function ReachSection({ reach }: { reach: Reach }) {
     );
   }
   if (reach.systems && !reach.systems.length) return null;
+  const elsewhere = Math.max(reach.counts.elsewhere ?? 0, reach.elsewhere.length);
+  const notRead = (label: string, rows: readonly ReachUnread[]) => <ListRows label={label}>{rows.map((r, i) => <ListRow key={i} title={at(r.file, r.line)} facts={words(r.kind, r.why)} />)}</ListRows>;
   return (
     <Section title={title}>
-      {reach.systems === null ? <p className="lk-f2">The readers stopped, so what this change reaches is unknown.</p> : null}
+      {reach.systems === null ? <p className="lk-f2">{reach.needs_yes.length ? "What this change reaches is unknown." : "The readers stopped, so what this change reaches is unknown."}</p> : null}
       <p className="lk-f2">Units: {known(reach.counts.units)}. Dependents: {known(reach.counts.dependents)}. Not read: {known(reach.counts.unread)}.</p>
       {reach.needs_yes.length ? (
         <>
@@ -97,7 +100,14 @@ function ReachSection({ reach }: { reach: Reach }) {
       ) : null}
       {reach.unread.length ? (
         <Folded label="Not read" count={reach.unread.length} open>
-          <ListRows label="Not read">{reach.unread.map((r, i) => <ListRow key={i} title={at(r.file, r.line)} facts={words(r.kind, r.why)} />)}</ListRows>
+          {notRead("Not read", reach.unread)}
+        </Folded>
+      ) : null}
+      {elsewhere ? (
+        <Folded label="Not read in unchanged files" count={elsewhere} open>
+          <p className="lk-f3">These were not read, so a use in them is not shown.</p>
+          {notRead("Not read in unchanged files", reach.elsewhere)}
+          {elsewhere > reach.elsewhere.length ? <p className="lk-f3">and {elsewhere - reach.elsewhere.length} more</p> : null}
         </Folded>
       ) : null}
       {reach.left_out > 0 ? <p className="lk-f3">{reach.left_out} rows not shown</p> : null}

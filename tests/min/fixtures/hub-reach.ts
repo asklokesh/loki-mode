@@ -50,4 +50,9 @@ const html = seen(full({ units: [unit], needs_yes: [{ why: "job", what: "nightly
 check("the job row says no job is started", html.includes("A job definition changed. Loki starts, reorders or reruns no job"));
 check("Needs a person's yes comes first and Not read is open", html.indexOf("Needs a person") < html.indexOf("dbo.orders") && html.includes("x.cbl:4"));
 
+const away = seen(full({ counts: { units: 1, dependents: 0, unread: 0, elsewhere: 41 }, units: [unit], elsewhere: [{ kind: "sql", file: "db/big.sql", line: null, why: "too large" }] }));
+check("files not read elsewhere are shown, with how many are left out", away.includes("Not read in unchanged files") && away.includes("db/big.sql") && away.includes("and 40 more"));
+const removedOnly = seen(full({ systems: null, needs_yes: [{ why: "removed", what: "db/orders.sql", detail: "the tree before the change was not read" }], removed: ["db/orders.sql"] }));
+check("unknown with a stated reason does not say the readers stopped", removedOnly.includes("What this change reaches is unknown.") && !removedOnly.includes("readers stopped"));
+
 process.exit(bad ? 1 : 0);
