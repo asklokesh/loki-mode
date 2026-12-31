@@ -1,6 +1,6 @@
 import "./home-guard.ts";
 // Comments on a waiting pull request, as the Needs you card reads them (routes/needs.ts wroteOf), with a stand-in gh. No network.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { actorStore } from "../../../packages/control-plane/src/server/actor.ts";
 import { checksOf, withWritten, wroteOf } from "../../../packages/control-plane/src/server/routes/needs.ts";
@@ -160,7 +160,8 @@ try {
   if (JSON.stringify(work?.proof) !== want || JSON.stringify(need?.proof) !== want) throw new Error(`work ${JSON.stringify(work?.proof)} needs ${JSON.stringify(need?.proof)}`);
   if (need.lines?.label !== "VERIFIED" || need.lines?.sig !== "not_checked") throw new Error(`lines: ${JSON.stringify(need.lines)}`);
   if (!String(need.short).includes("signature not checked here")) throw new Error(`short: ${need.short}`);
-  const defined = ["work_index.ts", "routes/needs.ts", "routes/work.ts"].filter((f) => readFileSync(join(server, f), "utf8").includes("const PROOF_WORDS"));
+  const needsFiles = readdirSync(join(server, "routes")).filter((f) => /^needs(_\w+)?\.ts$/.test(f)).map((f) => `routes/${f}`);
+  const defined = ["work_index.ts", ...needsFiles, "routes/work.ts"].filter((f) => readFileSync(join(server, f), "utf8").includes("const PROOF_WORDS"));
   if (defined.join() !== "work_index.ts") throw new Error(`PROOF_WORDS is defined in: ${defined.join()}`);
   close();
   console.log(`PASS ${LABEL_LEG}`);
