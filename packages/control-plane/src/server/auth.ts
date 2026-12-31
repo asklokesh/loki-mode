@@ -151,6 +151,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/org/invites", "org:admin"], ["POST", "/v1/org/invites", "org:admin"], ["DELETE", "/v1/org/invites/:id", "org:admin"],
   ["GET", "/v1/org/members", "org:read"],
   ["GET", "/v1/org/tokens", "org:admin"],
+  ["POST", "/v1/org/tokens/:id/revoke", "org:admin"],
   // #860: roles and sign-in. An admin gives roles in their own organisation; the provider's settings name a file or variable of this machine, so the owner's
   ["PUT", "/v1/org/members/:user", "org:admin"],
   ["DELETE", "/v1/org/members/:user", "org:admin"],
@@ -487,7 +488,6 @@ const REMOTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: string, sc
   // #998: a signed-in person asks for what their own organisation knows (routes/knowledge.ts); on a loopback Hub these read this machine for its owner
   ["GET", "/v1/knowledge/connect", "org:admin"], ["GET", "/v1/knowledge/connect/:id", "org:admin"], ["POST", "/v1/knowledge/connect", "org:admin"],
   ["GET", "/v1/knowledge", "org:read"], ["GET", "/v1/knowledge/find", "org:read"], ["GET", "/v1/knowledge/facts", "org:read"], ["POST", "/v1/knowledge/facts/:id/terms", "org:admin"], ["GET", "/v1/knowledge/report", "org:read"], ["GET", "/v1/knowledge/drift", "org:read"], ["POST", "/v1/knowledge/mcp", "org:read"],
-  ["POST", "/v1/org/tokens/:id/revoke", "org:admin"],
   // the next ten: each starts work
   ["POST", "/v1/playbooks/:id/run", "work:start"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/proposals/:id/decide", "work:start"], ["POST", "/v1/book/edits/:id/decide", "work:start"], ["POST", "/v1/a2a", "work:start"], ["POST", "/v1/preview/points/:id/decide", "work:start"], ["POST", "/v1/talk", "work:start"], ["POST", "/v1/looks", "work:start"], ["GET", "/v1/runs/:source/:run/app-proof/run", "runs:read"], ["POST", "/v1/runs/:source/:run/app-proof/run", "work:start"], ["DELETE", "/v1/runs/:source/:run/app-proof/run", "work:start"]];
 const SCOPE_RANK: Record<Scope, number> = { "org:read": 1, "queue:stats": 1, "runs:read": 2, "runs:ingest": 3, "queue:work": 3, "queue:enqueue": 3, "org:provision": 3, "runs:write": 4, "work:start": 4, "fleet:stop": 4, "org:admin": 5, machine: 6 };
