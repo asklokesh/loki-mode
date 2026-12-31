@@ -7788,9 +7788,27 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     yes((await ruled()).includes("a different repository under this name"), "the delivery rules are blocked too");
     writeFileSync(reply, '{"allow_auto_merge":true}'); // the host gives no id
     yes(!(await ruled()).includes("a different repository"), "no host id");
-    writeFileSync(file, kept); // no id recorded
-    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_other"}');
+    // a record made with no id (a spec or text-goal run) takes the first one the host gives, by either road // plant: otherRepository without keepHostId
+    const noId = JSON.stringify({ ...JSON.parse(kept), node_id: null }), recorded = (): unknown => JSON.parse(readFileSync(file, "utf8")).node_id;
+    writeFileSync(file, noId);
+    writeFileSync(reply, '{"allow_auto_merge":true}');
+    await ruled();
+    eq(recorded(), null, "an answer without an id changes nothing");
+    rmSync(file);
+    (await import(src("util/repo_record.ts"))).keepHostId(dir, "R_first");
+    yes(!existsSync(file), "a missing record.json is not made by keeping the id");
+    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_first"}');
+    writeFileSync(file, noId);
     yes(!(await ruled()).includes("a different repository"), "no recorded id");
+    eq(recorded(), "R_first", "the delivery rules step records it");
+    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_second"}');
+    writeFileSync(log, "");
+    const later = await armByPerson(dir, "7", sha, "Dana");
+    eq([later.ok, later.say.includes("a different repository"), (await ruled()).includes("a different repository"), recorded(), readFileSync(log, "utf8").includes("pr merge")], [false, true, true, "R_first", false], "a different id afterwards holds both");
+    writeFileSync(file, noId);
+    eq([(await armByPerson(dir, "7", sha, "Dana")).ok, recorded()], [true, "R_second"], "the first arm records it");
+    eq((await disarmByPerson(dir, "7", "Dana")).ok, true, "and is taken back");
+    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_other"}');
     writeFileSync(file, JSON.stringify({ ...JSON.parse(kept), node_id: "R_other" })); // the same id: the arm below goes through
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
     eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
