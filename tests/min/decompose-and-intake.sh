@@ -34,7 +34,7 @@
 #            "not run here"; a failing setup is NOT PROVEN and teardown runs; a script that passes on base is not evidence; no script and a timeout are
 #            NOT PROVEN with the PR kept; a port held before setup is "port was not ours"; SIGINT during an ask leaves no recorded id alive and a resume reuses
 #            the prover's files; the harness stops a recorded id teardown forgot; the prover's brief has the issue and the fixed list, not the implementer's
-#            reply; its cost is in run.completed; the PR table comes first; a text goal, opencode and the opt-out never meet the stage. Data the
+#            reply; its cost is in run.completed; the PR table comes first; a text goal and the opt-out never meet the stage. Data the
 #            prover's own runs left never reaches the harness's clean pass. Repair (LOKI_E10_PROVE_REPAIR): two resumes that fix nothing leave
 #            NOT PROVEN; one that fixes the ask gives VERIFIED; =0 sends nothing back.
 #   milestones: `loki start prd.md` on a two-milestone PRD in a folder with no remote runs each milestone as its own local run, in order, the
