@@ -492,5 +492,8 @@ export async function lookAgain(rec: WideRecord, k: Knowledge, who: Reader): Pro
     if (places === 0) continue;
     repos.push({ repo: r.repo, places, what: whyLeft(byRepo.get(r.repo)) });
   }
+  // A repository of the change that is no longer connected has no read at all: it was not searched.
+  const answered = new Set(reads.map((r) => r.repo));
+  for (const repo of byRepo.keys()) if (!answered.has(repo)) unread.push(repo);
   return { at: new Date().toISOString(), places: repos.reduce((n, r) => n + r.places, 0), repos, unread };
 }

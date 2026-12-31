@@ -540,6 +540,11 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   say("W5 with no sign nothing counts as searched", blind.unread?.length === 40, blind.unread);
   const off = await local.localDeps({ ...process.env, HOME: join(co, "no-layer-home") }).look!(rec);
   say("W5 with nothing connected every repository of the change is unread", off.unread?.length === rec.items.length, off.unread);
+  const extra = { ...rec, items: [...rec.items, { ...rec.items[0]!, repo: "removed-01" }] } as Rec;
+  const again = await openLayer(process.env, { create: false });
+  let removed: any;
+  try { removed = await scopeMod.lookAgain(extra, again!.k, ME); } finally { again?.close(); }
+  say("W5 a repository that is no longer connected is unread", removed.unread?.includes("removed-01") === true, removed.unread);
   const withLeft = { ...rec, left: { at: found.at, places: 0, repos: [], unread: ["gone-01"] } } as Rec;
   const line = cnt.headline(withLeft);
   say("W5 the headline says one could not be read and does not claim clean", line.includes("1 repository could not be read") && !line.includes("No place with the old way"), line);
@@ -567,7 +572,7 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   const name = "login-credentials", lib = item(r, "oldlog");
   lib.repo = name; lib.folder = join(co, name);
   for (const w of r.waves) w.repos = w.repos.map((x) => (x === "oldlog" ? name : x));
-  await settle(r, { ...d, start: async (_rec, it) => ({ refused: `Loki would not start in ${it.repo} (${it.folder}): the build failed` }) });
+  await settle(r, { ...d, start: async (_rec, it) => ({ refused: `Loki would not start in ${it.repo} (${it.folder}): the build failed. ${it.repo} is no longer a connected repository.` }) });
   say("W8 a refusal that only names the repository ends that try and holds nothing for the machine", item(r, name).tries[0]?.ended_at != null && r.held?.kind !== "machine", [r.stage, r.held, item(r, name).tries]);
 }
 
