@@ -173,7 +173,7 @@ exit code and output summary. Paths must be inside the project root.
 ```bash
 loki mcp                       # launch over stdio (default)
 loki mcp --transport http      # launch over HTTP, bound to 127.0.0.1:8421
-loki mcp --read-only           # offer only the 18 read tools
+loki mcp --read-only           # offer only the 21 read tools
 loki mcp lsp                   # language-server proxy (symbols, references, diagnostics)
 loki mcp install --client cursor --print
 loki mcp --help

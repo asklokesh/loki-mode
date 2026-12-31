@@ -11,11 +11,16 @@ import { DataTable, type Column } from "./Table";
 
 /** A pool is an amount a person typed; what was spent is a cost. */
 const amount = (v: number): string => `$${v.toFixed(2)}`;
+/** The runs behind a team's figure for the month, as rows. */
+export const teamRuns = (team: string, month: string, today: string, org?: string): string =>
+  `#montrics?period=dates&from=${month}-01&to=${today}&team=${encodeURIComponent(team)}${org ? `&org=${encodeURIComponent(org)}` : ""}`;
 const used = (r: PoolRow): string => {
   const n = r.unpriced_runs ?? 0, more = n > 0 ? `, ${n} ${n === 1 ? "run has" : "runs have"} no full price` : "";
   if (r.pool_usd === null) return `no pool is set${more}`;
   return `${n > 0 ? `at least ${amount(r.spent_usd ?? 0)}` : moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month${more}`;
 };
+/** A region's idle workers; null is not known, never 0. */
+export const idleWords = (n: number | null): string => (n === null ? "idle count unknown" : `${n} idle`);
 
 export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);
@@ -46,7 +51,7 @@ export function TeamPools() {
       r.regional_capacity == null ? "Placement policy unavailable" : !r.regional_capacity.length ?
         "No regional assignment for repositories in view" : <ul className="lk-long">{r.regional_capacity.map(p => (
           <li key={p.region}>{p.region}: {p.recently_polling === 0 ? "no recent polls" : `${p.recently_polling} recently polling`},
-            {" "}{p.free_slots === null ? "idle count unknown" : `${p.free_slots} idle`},
+            {" "}{idleWords(p.free_slots)},
             {" "}{p.authorized} authorized across {p.repos} {p.repos === 1 ? "repository" : "repositories"}</li>
         ))}</ul> });
   }
@@ -67,12 +72,12 @@ export function TeamPools() {
         : <DataTable label="Team budgets" columns={columns} rows={data.teams} rowId={(r) => r.team} openId={open ?? undefined} onPeek={(r) => setOpen(r.team)} wrap />}
       {data.can.set && data.teams.length ? <div><Button small disabled={saving.busy} aria-label={`Save spend as a table, every team, ${data.month} (UTC)`}
         onClick={() => void saving.run(async () => { await downloadFile("/v1/cost/metering?by=team&period=month&format=csv", `loki-team-spend-${data.month}.csv`); return "Saved to your downloads."; })}>Save spend as a table</Button></div> : null}
-      {row ? <PoolPanel key={row.team} row={row} can={data.can.set} onClose={() => setOpen(null)} onSaved={show} onRefresh={load} /> : null}
+      {row ? <PoolPanel key={row.team} row={row} runs={teamRuns(row.team, data.month, new Date().toISOString().slice(0, 10), data.org)} can={data.can.set} onClose={() => setOpen(null)} onSaved={show} onRefresh={load} /> : null}
     </section>
   );
 }
 
-function PoolPanel({ row, can, onClose, onSaved, onRefresh }: { row: PoolRow; can: boolean; onClose: () => void; onSaved: (a: PoolsAnswer) => void; onRefresh: () => void }) {
+function PoolPanel({ row, runs, can, onClose, onSaved, onRefresh }: { row: PoolRow; runs: string; can: boolean; onClose: () => void; onSaved: (a: PoolsAnswer) => void; onRefresh: () => void }) {
   const [usd, setUsd] = useState(row.pool_usd === null ? "" : String(row.pool_usd)), [owner, setOwner] = useState(row.owner ?? "");
   const [confirm, setConfirm] = useState(false), [failed, setFailed] = useState(false);
   // what was read when the panel opened; a save names it, so a budget changed since is not overwritten
@@ -109,6 +114,7 @@ function PoolPanel({ row, can, onClose, onSaved, onRefresh }: { row: PoolRow; ca
       <section className="lk-sect"><h2>Shared monthly budget</h2>
         <p className="lk-f2 lk-long">{row.name} · {row.people} people · {row.repos} repositories</p>
         <p className="lk-f2">{used(row)}.</p>
+        <p className="lk-f2 lk-sm"><a className="lk-link lk-tap" href={runs}>Open these runs</a> This figure counts runs whose record was edited and Metrics leaves their money out, so the two can differ.</p>
         {can ? (
           <form className="lk-fields" onSubmit={(e) => { e.preventDefault(); if (ok && !busy && !failed && !confirm) void run(() => save().catch((e: unknown) => { if (!(e instanceof HttpError && e.status === 409)) setFailed(true); throw e; })); }}>
             <TextField kind="number" label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} required disabled={busy} onChange={(e) => { setUsd(e.target.value); }} width="s" />

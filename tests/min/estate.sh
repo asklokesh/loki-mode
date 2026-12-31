@@ -8,6 +8,7 @@ cd "$ROOT" || exit 2
 
 for f in "$ROOT"/tests/min/fixtures/estate*.ts; do
     name="$(basename "$f" .ts)"
+    [ "$name" != estate-region ] || continue # transform.sh runs it (TF17)
     echo "TEST: $name"
     mkdir -p "$T/$name"
     out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$f" "$ROOT" "$T/$name" 2>&1; echo "EXIT $?")"

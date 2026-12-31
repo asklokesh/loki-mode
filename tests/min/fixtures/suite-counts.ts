@@ -3,7 +3,7 @@ import "./home-guard.ts";
 // Usage: bun suite-counts.ts <repo root>   Prints PASS or FAIL lines.
 const root = process.argv[2]!;
 const { classifyCheck, testCount } = await import(`${root}/loki-ts/src/util/check_result.ts`);
-const { failIds } = await import(`${root}/loki-ts/src/engine10/failures.ts`);
+const { failIds, failedCount } = await import(`${root}/loki-ts/src/engine10/failures.ts`);
 
 const eq = (name: string, got: unknown, want: unknown): void => console.log(JSON.stringify(got) === JSON.stringify(want) ? `PASS ${name}` : `FAIL ${name}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
 /** result, count of executed tests, the count text */
@@ -50,6 +50,7 @@ Errors while running CTest
 `;
 eq("ctest pass", read(ctestPass, true), ["pass", 2, null]);
 eq("ctest fail, a printed summary mid-run is not read", [...read(ctestFail, false), failIds(ctestFail)], ["fail", 3, null, ["add", "mul"]]);
+eq("ctest, bazel: the failed count the base comparison reads", [failedCount(ctestFail), failedCount(ctestPass)], [2, 0]); // plant: failures.ts failedCount without javaSummary reads [null,null]
 eq("ctest with 2 Not Run", [...read(ctestNotRun, false), failIds(ctestNotRun)], ["fail", 3, null, ["mul", "div", "mod"]]);
 eq("ctest exit 0 with failures is no pass", read(ctestFail, true)[0], "not_run");
 eq("ctest cut before its closing line", testCount("100% tests passed, 0 tests failed out of 9\n"), null);
