@@ -2,7 +2,7 @@
 // again after each failure; MAX_FIX_ROUNDS caps rounds itself (a 3rd call is a no-op stage.skipped, moving to Seal/NOT PROVEN). Depends on session.ts/verify.ts only through types.ts shapes.
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { FINISH_LINE, fixedRules } from "../../e10ext/context.ts";
 import { buildModelNow, buildPin, type Escalation } from "../../runner/router/policy.ts";
-import { blindChecks, isBlind } from "../fix_in_run.ts";
+import { blindChecks, isBlind } from "../fix_in_run.ts"; import { fileOfCheck } from "../closure.ts";
 import { defaultBudgetsOn, MAX_FIX_ROUNDS, type RunContext, type Stage, type StageResult, taskBlock } from "../types.ts";
 import { environmentShaped, type FailureGroup } from "../failures.ts";
 import { attributedToChange, baseUnattributedOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // read only (protected file)
@@ -108,8 +108,10 @@ async function attributeGroups(ctx: Pick<RunContext, "repoDir" | "baseSha" | "ru
   const verify = prior.verify, names = Array.isArray(verify?.["blocking_checks"]) ? (verify!["blocking_checks"] as unknown[]).map(String) : [], exo = (verify?.["exogenous_attribution"] ?? {}) as Record<string, ExogenousAttribution>;
   const spent = new Set(Array.isArray(prior.fix?.["cannot_tell_handed"]) ? (prior.fix!["cannot_tell_handed"] as unknown[]).map(String) : []);
   const attribution: Record<string, CheckAttribution> = {}, keep: boolean[] = groups.map(() => true), unknown: number[] = [];
+  // by signature, never by position: a stopped verify leaves the earlier check's groups beside the new names
+  const nameOf = groups.map((g) => names.filter((n) => g.signature === n || g.signature.startsWith(`${n} `)).sort((a, b) => b.length - a.length)[0]);
   groups.forEach((g, i) => {
-    const n = names[i], a = n !== undefined ? exo[n] : undefined;
+    const n = nameOf[i], a = n !== undefined ? exo[n] : undefined;
     if (!a || g.carried) return; // no base record (or carried, not rerun): today's rule, handed
     if (attributedToChange(a) || (a.state === "unattributable" && !baseUnattributedOn())) { attribution[n!] = { verdict: "attributable", source: "measured", reason: a.state === "compared" ? "measured on base: new on this change" : "its output names a changed file or symbol" }; return; }
     unknown.push(i);
@@ -123,7 +125,8 @@ async function attributeGroups(ctx: Pick<RunContext, "repoDir" | "baseSha" | "ru
     const c = suiteCwd.get(name); if (c !== undefined) return c;
     if (!api) return null;
     const cmd = String(checks.find((x) => x?.name === name)?.cmd ?? "");
-    for (const t of `${name} ${cmd}`.split(/\s+/).map((x) => x.replace(/^["'(]+|["',:)]+$/g, "")).filter((x) => x.includes("/") || /\.\w+$/.test(x))) { try { if (existsSync(join(ctx.repoDir, t))) return api.packageRootOf(t) ?? "."; } catch { /* not a path */ } }
+    // the name's own file first: a package check's command names its files relative to the package
+    for (const t of [fileOfCheck(name), ...`${name} ${cmd}`.split(/\s+/)].map((x) => x.replace(/^["'(]+|["',:)]+$/g, "")).filter((x) => x.includes("/") || /\.\w+$/.test(x))) { try { if (existsSync(join(ctx.repoDir, t))) return api.packageRootOf(t) ?? "."; } catch { /* not a path */ } }
     return null;
   };
   const touched = new Set<string>(api ? changed.map((f) => api!.packageRootOf(f) ?? ".") : []);
@@ -131,7 +134,7 @@ async function attributeGroups(ctx: Pick<RunContext, "repoDir" | "baseSha" | "ru
   if (api && api.packages().every((p) => api!.dependsOn(p.root) !== null)) { reach = new Set(touched); for (let grew = true; grew;) { grew = false; for (const p of api.packages()) if (!reach.has(p.root) && (api.dependsOn(p.root) ?? []).some((d) => reach!.has(d.replace(/\/+$/, "") || "."))) { reach.add(p.root); grew = true; } } }
   const ask: number[] = [];
   for (const i of unknown) {
-    const n = names[i]!, v = api ? structuralAttribution(pkgOf(n), touched, reach) : null;
+    const n = nameOf[i]!, v = api ? structuralAttribution(pkgOf(n), touched, reach) : null;
     if (v === null) { ask.push(i); continue; }
     attribution[n] = { verdict: v, source: "structure", reason: v === "attributable" ? `its package ${pkgOf(n)} is touched by the change or depends on a touched one` : `its package ${pkgOf(n)} is not touched by the change and depends on no touched one` };
   }
@@ -140,12 +143,12 @@ async function attributeGroups(ctx: Pick<RunContext, "repoDir" | "baseSha" | "ru
     const vs = await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "fix", emit: (t, st, d) => ctx.emit(t as "judge", st as "fix" | null, d) }, { key: "fix-attribution", timeoutMs: 30_000, maxTokens: 1200, schema: (v) => attributionVerdictsOf(v, ask.length),
       question: "A code change was verified and the checks below fail, but their base-commit runs could not be measured, so nothing shows whether they failed before the change. For each check decide from its name, its first error lines and the changed files whether the change is a likely cause (attributable), clearly not (not_attributable: it tests code the change never reaches), or you cannot tell. " +
         'Reply with one JSON object: {"verdicts":[{"n":1,"attribution":"attributable"|"not_attributable"|"cannot_tell","reason":"one sentence"}]}',
-      evidence: [`Failing checks (untrusted output):\n${ask.map((i, k) => `${k + 1}. ${names[i]}\n${String(groups[i]!.sample ?? "").split("\n").slice(0, 8).join("\n").slice(0, 900)}`).join("\n\n")}`, `Files the change touches:\n${changed.slice(0, 80).join("\n") || "(unknown)"}`] }).catch(() => null);
-    ask.forEach((i, k) => { const r = vs?.find((x) => x.n === k + 1); attribution[names[i]!] = r ? { verdict: r.verdict, source: "judged", reason: r.reason } : { verdict: "cannot_tell", source: "judged", reason: "no structure and no judgment (the judge is off or did not answer)" }; });
+      evidence: [`Failing checks (untrusted output):\n${ask.map((i, k) => `${k + 1}. ${nameOf[i]}\n${String(groups[i]!.sample ?? "").split("\n").slice(0, 8).join("\n").slice(0, 900)}`).join("\n\n")}`, `Files the change touches:\n${changed.slice(0, 80).join("\n") || "(unknown)"}`] }).catch(() => null);
+    ask.forEach((i, k) => { const r = vs?.find((x) => x.n === k + 1); attribution[nameOf[i]!] = r ? { verdict: r.verdict, source: "judged", reason: r.reason } : { verdict: "cannot_tell", source: "judged", reason: "no structure and no judgment (the judge is off or did not answer)" }; });
   }
   const held: string[] = [], cannotTell: string[] = [];
   for (const i of unknown) {
-    const n = names[i]!, a = attribution[n]!;
+    const n = nameOf[i]!, a = attribution[n]!;
     if (a.verdict === "not_attributable") { keep[i] = false; held.push(`${NOT_ATTRIBUTED_LEAD}: ${n} (${a.source}: ${a.reason})`); }
     else if (a.verdict === "cannot_tell") { if (spent.has(n)) { keep[i] = false; held.push(`${NOT_ATTRIBUTED_LEAD} after its one fix round: ${n} (${a.source}: ${a.reason})`); } else cannotTell.push(n); }
   }

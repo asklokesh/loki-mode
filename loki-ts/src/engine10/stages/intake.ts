@@ -17,7 +17,7 @@ import { issueAcceptance } from "../../util/intent_card.ts"; import { fullSpecTe
 import { GUIDE_FILES, snapshotGuides } from "../../project_model/guides.ts"; import { filesAtRef, instructionRef, KNOW_DIR } from "../../e10ext/knowledge_facts.ts"; import { verifyCommandRows } from "../../project_model/package_suite.ts"; import { untestableReason } from "../testmap.ts";
 import { triageOfTask } from "../../features/triage.ts";
 import { confirmPreflightStop, preflightOverturnLine, readPreflight, type PreflightReport } from "../../features/issue_preflight.ts";
-export interface IntakeOptions { taskText?: string; issueJsonPath?: string; }
+export interface IntakeOptions { issueJsonPath?: string; }
 function git(repoDir: string, args: string[]): string { return safeGit(repoDir, args).trim(); }
 /** Tracked-only dirty check: untracked files never block Intake. */
 function dirtyTrackedFiles(repoDir: string): string[] {
@@ -60,7 +60,7 @@ export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: Inta
   // SEAL-ASSUME-02: ignore_snapshot is taken at each return below, after the baseline run (ensureProfile) and the dependency install (intakeDeps): the ignored files Loki itself produced are the start state, only the agent's changes are noted.
   const tree = git(ctx.repoDir, ["rev-parse", "HEAD^{tree}"]); excludeLokiDir(ctx.repoDir);
   const issueJsonPath = opts.issueJsonPath ?? process.env.LOKI_E10_ISSUE_JSON ?? join(ctx.runDir, "issue.json");
-  const taskText = opts.taskText ?? process.env.LOKI_E10_TASK_TEXT;
+  const taskText = process.env.LOKI_E10_TASK_TEXT;
   let source: "text" | "issue"; let taskSha256: string;
   let task = taskText ?? "", asked: { asked_sha256?: string; has_order_context?: true } = {};
   let alreadySatisfied = false;

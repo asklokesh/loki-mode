@@ -44,16 +44,15 @@ export function pruneCache(dir: string, prefix: string, keepPath: string, keep =
 const LEGACY_PREFIX: Record<string, string> = { "repomap-": "repomap2-" }; // the pre-producer-binding name; nothing reads it any more, so the first write removes them all
 const writeAndPrune = (path: string, dir: string, prefix: string, data: unknown): void => { writeJson(path, dir, data); pruneCache(dir, prefix, path); const old = LEGACY_PREFIX[prefix]; if (old) pruneCache(dir, old, path, 1); };
 // The producer fingerprint sits in the name next to the tree hash, so a builder change is a different key, not a bumped prefix.
-export const cacheFileName = (kind: "repomap" | "testmap", tree: string, fp: string = producerFingerprint()): string => `${kind}-${fp.slice(0, 16)}-${tree}.json`;
+const BUILDER_SETTINGS = ["LOKI_E10_REPOMAP_MAX_FILES", "LOKI_E10_PY_IMPORT_RESOLVE", "LOKI_E10_JS_IMPORT_RESOLVE", "LOKI_E10_EVIDENCE_PER_PACKAGE", "LOKI_E10_PYTEST_FALLBACK"] as const; // what the builders read from the environment: set, it is part of the key
+const settled = (fp: string): string => (BUILDER_SETTINGS.every((k) => !process.env[k]) ? fp : createHash("sha256").update(JSON.stringify([fp, ...BUILDER_SETTINGS.map((k) => process.env[k] ?? "")])).digest("hex"));
+export const cacheFileName = (kind: "repomap" | "testmap", tree: string, fp: string = producerFingerprint()): string => `${kind}-${settled(fp).slice(0, 16)}-${tree}.json`;
 export const readRepoMapCache = (dir: string, tree: string, fp: string = producerFingerprint()): RepoMap | null => readJson<RepoMap>(resolve(dir, cacheFileName("repomap", tree, fp)), isRepoMap);
 export const writeRepoMapCache = (dir: string, tree: string, map: RepoMap, fp: string = producerFingerprint()): void => writeAndPrune(resolve(dir, cacheFileName("repomap", tree, fp)), dir, "repomap-", map);
 export const readTestMapCache = (dir: string, tree: string, fp: string = producerFingerprint()): TestMap | null => readJson<TestMap>(resolve(dir, cacheFileName("testmap", tree, fp)), isTestMap);
 export const writeTestMapCache = (dir: string, tree: string, map: TestMap, fp: string = producerFingerprint()): void => writeAndPrune(resolve(dir, cacheFileName("testmap", tree, fp)), dir, "testmap-", map);
-/** TEN-SPEED-04: hit/miss counts for the tree-keyed builders below. */
-export const cacheStats = { hits: 0, misses: 0 };
 function viaCache<T>(hit: T | null, build: () => T, save: (m: T) => void): T {
-  if (hit) { cacheStats.hits++; return hit; }
-  cacheStats.misses++;
+  if (hit) return hit;
   const m = build();
   try { save(m); } catch { /* an unwritable cache only costs the next round a rebuild */ }
   return m;
