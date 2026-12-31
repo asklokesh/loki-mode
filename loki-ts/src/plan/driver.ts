@@ -2087,7 +2087,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     ...inv.excluded.map((f) => `  excluded ${f}: ${rec.inventory!.excluded[f]}`), ...inv.uncovered.slice(0, 50).map((f) => `  not covered ${f}`),
     `Old behaviour: ${oracleNote}`,
     `Time: ${secs(secsSince)} since the program was opened`,
-    ...ledgerText(goalLedger(o.repoDir, a.completing ? { ...rec, complete: true } : rec, judgedCosts(p.path)), false),
+    ...ledgerText(goalLedger(o.repoDir, a.completing ? { ...rec, complete: true, finished_at: rg.nowIso() } : rec, judgedCosts(p.path)), false),
     ...res.lines.trimEnd().split("\n"),
     ...(res.outcome === "VERIFIED" ? [] : [`Not higher because: ${res.caps[0] ?? "see the reasons above"}${res.caps.length > 1 ? ` (and ${res.caps.length - 1} more: ${res.caps.slice(1, 6).join("; ")})` : ""}`]),
   ];
