@@ -160,10 +160,11 @@ function compiles(nb: Notebook | null): boolean {
     return src.split("\n").some((l) => !/^\s*(?:$|[#%!])/.test(l));
   });
 }
+const language = (nb: Notebook | null): string => String(nb?.metadata?.language_info?.name ?? nb?.metadata?.kernelspec?.language ?? "").toLowerCase();
+const isPython = (nb: Notebook | null): boolean => /^(?:|i?python[\d.]*)$/.test(language(nb));
 async function notebook(e: Env, files: string[]): Promise<void> {
   const seen = files.filter((f) => present(e, f)).map((f) => ({ f, nb: notebookOf(join(e.ctx.repoDir, f)) }));
-  const language = (nb: Notebook | null): string => String(nb?.metadata?.language_info?.name ?? nb?.metadata?.kernelspec?.language ?? "").toLowerCase();
-  const python = seen.filter((n) => /^(?:|i?python[\d.]*)$/.test(language(n.nb)));
+  const python = seen.filter((n) => isPython(n.nb));
   const other = seen.filter((n) => !python.includes(n)).map((n) => n.f);
   if (other.length) e.na.push(`not checked: Loki runs no check for a notebook that is not Python: ${other.join(", ")}`);
   const empty = python.filter((n) => !compiles(n.nb)).map((n) => n.f);
@@ -216,21 +217,23 @@ function unchecked(e: Env): void {
 }
 
 const NOTEBOOK = /\.ipynb$/;
-/** One row per kind of file: how a path shows it, the tools one of which runs its check (none: Loki's own rules), and the check. */
-const KINDS: readonly { kind: string; has: (f: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
+/** One row per kind of file: how a path shows it, the tools one of which runs its check (none: Loki's own rules), and the check.
+ *  runs: false when the file's own content shows the check would not run, so nothing is promised for it. */
+const KINDS: readonly { kind: string; has: (f: string) => boolean; runs?: (path: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
   { kind: "Terraform", has: (f) => TF.test(f) && !f.endsWith(".json"), tools: ["terraform", "tofu"], run: async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); } },
   { kind: "Helm charts", has: (f) => CHART.includes(basename(f)), tools: ["helm"], run: helm },
-  { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), tools: ["kubectl"], run: kustomize },
-  { kind: "notebooks", has: (f) => NOTEBOOK.test(f), tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
+  { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), runs: (p) => !fetches(dirname(p)), tools: ["kubectl"], run: kustomize },
+  { kind: "notebooks", has: (f) => NOTEBOOK.test(f), runs: (p) => { const nb = notebookOf(p); return isPython(nb) && compiles(nb); }, tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
   { kind: "database migrations", has: (f) => MIGRATION_FILE.test(f) && !neverJudged(f), tools: [], run: migrations },
   { kind: "", has: () => false, tools: [], run: unchecked }, // names the kinds with no check
 ];
 
 /** Which kinds a list of repository files holds: those whose check can run here, those whose tool is not on PATH, and those with no check. Runs no tool. */
-export function kindsIn(files: readonly string[], env: NodeJS.ProcessEnv = process.env): { checked: string[]; tool_missing: { kind: string; tool: string }[]; no_check: string[] } {
+export function kindsIn(files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string): { checked: string[]; tool_missing: { kind: string; tool: string }[]; no_check: string[] } {
   const PATH = env["PATH"] ?? "", checked: string[] = [], tool_missing: { kind: string; tool: string }[] = [];
   for (const k of KINDS) {
-    if (!files.some(k.has)) continue;
+    const runs = (f: string): boolean => { try { return !k.runs || root === undefined || k.runs(join(root, f)); } catch { return false; } };
+    if (!files.some((f) => k.has(f) && runs(f))) continue;
     if (!k.tools.length || k.tools.some((t) => Bun.which(t, { PATH }))) checked.push(k.kind);
     else tool_missing.push({ kind: k.kind, tool: k.tools[0]! });
   }

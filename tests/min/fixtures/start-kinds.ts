@@ -35,6 +35,14 @@ is("a Dockerfile only", after(["Dockerfile"], path()), ". Loki has no check for 
 is("files the migration rules never judge are not named as checked", after(["db/schema.sql", "migrations/__init__.py", "migrations/env.py", "db/migrate/R__views.sql"], path()), "");
 is("a numbered migration is named", after(["migrations/0001_a.sql"], path()), ". On changed files Loki runs its checks for database migrations");
 is("JSON Terraform alone is not promised a check", after(["main.tf.json"], path("terraform")), "");
+const R = join(T, "repo"); mkdirSync(join(R, "nb"), { recursive: true }); mkdirSync(join(R, "k")); mkdirSync(join(R, "l"));
+writeFileSync(join(R, "nb/r.ipynb"), JSON.stringify({ metadata: { kernelspec: { language: "R" } }, cells: [{ cell_type: "code", source: "x <- 1" }] }));
+writeFileSync(join(R, "nb/py.ipynb"), JSON.stringify({ metadata: {}, cells: [{ cell_type: "code", source: "x = 1" }] }));
+writeFileSync(join(R, "k/kustomization.yaml"), "resources:\n  - https://example.invalid/base\n");
+writeFileSync(join(R, "l/kustomization.yaml"), "resources: []\n");
+const tools = path("python3", "kubectl");
+is("a notebook that is not Python and a remote kustomization are not promised", kindsIn(["nb/r.ipynb", "k/kustomization.yaml"], tools, R).checked, []);
+is("a Python notebook and a local kustomization are", kindsIn(["nb/r.ipynb", "nb/py.ipynb", "l/kustomization.yaml"], tools, R).checked, ["Kustomize", "notebooks"]);
 is("a Python repository with pytest prints nothing", said(["app.py", "tests/test_app.py"], path("python3"), ["pytest"]), null);
 const java = ["pom.xml", "src/A.java", "main.tf"], env = path("terraform");
 is("a missing stack tool keeps its sentence", [said(java, env), said(java, env)!.startsWith("mvn is not installed (")], [untestableReason([], java, env), true]);
