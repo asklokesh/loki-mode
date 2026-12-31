@@ -13,7 +13,7 @@ const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/s
 const { GoalReachView, reachFailure } = await import(join(ui, "src/components/GoalReach.tsx"));
 const { PlanView, PlanAnswers, planChoices } = await import(join(ui, "src/components/PlanStep.tsx"));
 const { HttpError } = await import(join(ui, "src/api.ts"));
-const { edgeText } = await import(join(lk, "edge_rules.ts"));
+const { edgeText, edgeAnswer } = await import(join(lk, "edge_rules.ts"));
 const { alternativesText } = await import(join(lk, "alternatives.ts"));
 
 let failed = 0;
@@ -82,5 +82,6 @@ leg("the buttons send the exact words", () => {
   found.find((p) => p.onSubmit)!.onSubmit({ preventDefault: () => undefined });
   press("Not applicable");
   eq(sent, [{ change: "pick A2" }, { change: "rule late_case: close it" }, { change: "not applicable late_case: close it" }], "sent words");
+  eq((sent as { change: string }[]).slice(1).map((s) => edgeAnswer(s.change)), [true, true], "the server reads the edge case words");
 });
 process.exit(failed ? 1 : 0);
