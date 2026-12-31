@@ -2,7 +2,7 @@
 // Binds loopback unless LOKI_CONTROL_HOST is set (the container image sets 0.0.0.0). It binds PORT or nothing: a taken port is never swapped for a
 // random one. It exits 3 then (the wrapper decides: the Hub already running there is used, or one plain sentence says who holds the port).
 // Second entry: with --ask-tools it only serves the read only Ask tools on stdio (ask/tools_server.ts); no Hub starts.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
 import { rehearsalCatalog } from "./rehearsal_catalog.ts";
@@ -113,6 +113,27 @@ if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {
     if (now !== born && !leaving) cannotWork(`its database file ${dbPath} was ${now === null ? "removed" : "replaced"} while it ran`);
   }, Number(process.env.LOKI_CONTROL_DB_CHECK_MS) || 5000).unref();
 }
+// A newer version may change the store while this Hub runs (a rolling update, a newer loki on the same file): an older Hub then writes rows that lack what
+// the newer one relies on, so it stops. A read that fails is no finding: the paths for a lost database own that case. It only reads.
+export function newerStoreCheck(o: { db: string; read: () => unknown; kept: boolean; running: string; installed: () => string; leaving: () => boolean; say: (line: string) => void; exit: (code: number) => void }): (() => void) | null {
+  if (o.db === ":memory:") return null;
+  const made = (): number | null => { try { return Number((o.read() as { m: unknown }).m ?? 0); } catch { return null; } };
+  let baseline = made();
+  return () => {
+    const now = made();
+    if (now === null || o.leaving()) return;
+    if (baseline === null) { baseline = now; return; }
+    if (now <= baseline) return;
+    o.say(`loki control: a newer version of Loki changed this Hub's data. This older Hub (${o.running}) stops so that it writes nothing more. Start the newer version.`);
+    // 75 only where a wrapper can start a different installed version; one that is still too old ends at openDb's refusal (exit 2), so there is no loop
+    const installed = o.installed();
+    o.exit(o.kept && installed !== "unknown" && installed !== o.running ? 75 : 2);
+  };
+}
+// read as app.ts reads them
+const readInstalled = (): string => { for (const f of [process.env.LOKI_VERSION_FILE, join(import.meta.dir, "../../../../VERSION")]) { try { if (f) return readFileSync(f, "utf8").trim() || "unknown"; } catch { /* next */ } } return "unknown"; };
+const newerStore = newerStoreCheck({ db: dbPath, read: () => hubDb!.query("select max(created_at) m from __drizzle_migrations").get(), kept: keeper !== null, running: process.env.LOKI_CONTROL_VERSION || readInstalled(), installed: readInstalled, leaving: service.leaving, say: (line) => console.error(line), exit: service.exit });
+if (newerStore) setInterval(newerStore, Number(process.env.LOKI_CONTROL_DB_CHECK_MS) || 5000).unref();
 // Bun ends a request that is silent for 10 seconds; a preview, a copy of a repository, an undo and a rollback take longer. 255 is the most it allows.
 const tls = loopbackBind ? undefined : tlsOf(process.env.LOKI_CONTROL_TLS_CERT, process.env.LOKI_CONTROL_TLS_KEY);
 const serve = (port: number) => Bun.serve({ port, idleTimeout: 255, hostname: process.env.LOKI_CONTROL_HOST || "127.0.0.1", fetch: app.fetch, ...(tls ? { tls } : {}) });
