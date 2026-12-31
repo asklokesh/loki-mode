@@ -591,8 +591,10 @@ async function hold(r: DeliveryRecord, deps: DeliverDeps, before: string, why: s
 function atLast(r: DeliveryRecord, deps: DeliverDeps, place?: { environment: Environment; target: string; commit: string }, attended = false) {
   if (place && deps.there(place.environment, place.target, place.commit) === true) return { hold: null, person: false };
   // A named yes is a person deciding this deploy now: it takes on who owns the paths and the way back. The spend hold stays.
+  // Owners are asked up to the merge and for unattended production: preview and staging have no named yes that could clear that hold.
+  const owners = !attended && (!place || place.environment === "production");
   return lastMoment({ spend: deps.state(),
-    ...(!attended && r.owners_pin && deps.ownersMoved ? { owners: deps.ownersMoved(r) } : {}),
+    ...(owners && r.owners_pin && deps.ownersMoved ? { owners: deps.ownersMoved(r) } : {}),
     recovery: place && !attended ? deps.recovery?.(r, place.environment, place.target, place.commit) ?? null : null });
 }
 

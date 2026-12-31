@@ -2041,7 +2041,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was) && owns();
     const partial = (limited as LimitedRecord | null)?.partial ? limited as LimitedRecord | null : null;
     if (partial) { // a share of users may be on it: held, never taken back or called live by itself
-      now = { commit: a.commit, state: "held", healthy: false, url: liveUrl(target, a.environment, deployed.url), provider_id: partial.loki_id };
+      now = { commit: a.commit, state: "held", healthy: false, url: liveUrl(target, a.environment, deployed.url),
+        // a rollback names what is installed: the full release has the deploy's own id once it may have written
+        provider_id: partial.full === "may have written" ? invocation : partial.loki_id };
       end = "held";
     } else if ((noPatch || target.provider === "gitops" || got.image_digest) && !attempted && step?.applied && owns() &&
         (noPatch ? await priorKubernetesCurrent() : !got.image_digest || !was?.commit || !provider.owns ||
@@ -2122,7 +2124,12 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (step?.left) say.push(SCHEMA_RECONCILE);
   else if (back?.automatic_previous_deploy && back.data.write_unconfirmed) say.push(`The automatic migration reversal is unconfirmed. Review the original SQLite database with loki deploy reconcile-data --automatic --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT before considering a separate application acceptance.`);
-  else if ((limited as LimitedRecord | null)?.partial) say.push(`it waits for a named person to take it back: loki deploy rollback --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT`);
+  else if ((limited as LimitedRecord | null)?.partial) {
+    const run = limited as unknown as LimitedRecord;
+    say.push(`it waits for a named person to take it back: loki deploy rollback --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT`);
+    if (run.full === "may have written")
+      say.push(`Loki cannot tell whether ${invocation} or the limited run's ${run.loki_id} is installed. The rollback names ${invocation}; if your pipeline refuses it, roll back to ${run.prior.slice(0, 12)} in the pipeline yourself.`);
+  }
   else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment, id)}`);
   // Last, so no decision or way back waits for it. It reports only.
   if (checks && checks.health.status === "healthy" && end !== "rolled back") {

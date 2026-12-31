@@ -491,8 +491,9 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
 /** A provider that can put a build in front of a share of users only. One without `limited` cannot enforce a limit. */
 export type LimitedProvider = DeployProvider & { limited?(r: DeployRequest, percent: number): Promise<DeployResult> };
 export interface LimitedStage { percent: number; policy: NonNullable<ReturnType<typeof trialPolicy>>; url: string }
-/** What the limited stage did, kept with the move. partial: a share of users may still be on this build. */
-export interface LimitedRecord { limit_percent: number; prior: string; loki_id: string; partial: boolean; trial: Awaited<ReturnType<typeof observeTrial>> | null }
+/** What the limited stage did, kept with the move. partial: a share of users may still be on this build. full: the full release was sent and was not
+ *  confirmed; absent when it was never sent. */
+export interface LimitedRecord { limit_percent: number; prior: string; loki_id: string; partial: boolean; full?: "not written" | "may have written"; trial: Awaited<ReturnType<typeof observeTrial>> | null }
 
 function unenforceable(target: TargetSpec, provider: LimitedProvider | undefined): string | null {
   if (!provider?.limited) return `${target.provider} here cannot send only a share of users to a new build`;
@@ -541,7 +542,9 @@ export async function limitedRelease(provider: LimitedProvider, request: DeployR
   const why = await recheck();
   if (why) return stopped(first, `Not released to everyone. ${why}`);
   const full = await provider.deploy(request);
-  return full.ok ? { result: full, record } : stopped(full, `The full release was not confirmed: ${full.note}.`);
+  if (full.ok) return { result: full, record };
+  record.full = full.unsure ? "may have written" : "not written";
+  return stopped(full, `The full release was not confirmed: ${full.note}.`);
 }
 
 /** `loki deploy --execute --target NAME`: the same move as `loki deploy to`, with the flags of this command. */

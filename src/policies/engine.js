@@ -859,8 +859,8 @@ function watchFieldErrors(t, at) {
     if (!isMap(x) || unknownKeys(x, ['limit_percent', 'window_s'], at).length || typeof x.limit_percent !== 'number' || !(x.limit_percent > 0 && x.limit_percent < 100) ||
         (x.window_s !== undefined && !isSeconds(x.window_s)))
       errors.push(at + '.exposure requires limit_percent above 0 and below 100, and may set window_s');
-    if ((t.provider !== 'kubernetes' && t.provider !== 'pipeline') || !Array.isArray(t.environments) || t.environments.indexOf('production') === -1)
-      errors.push(at + '.exposure requires provider kubernetes or pipeline with a production environment');
+    if (t.provider !== 'pipeline' || !Array.isArray(t.environments) || t.environments.indexOf('production') === -1)
+      errors.push(at + '.exposure requires provider pipeline with a production environment');
   }
   const s = t.service;
   if (s !== undefined) {

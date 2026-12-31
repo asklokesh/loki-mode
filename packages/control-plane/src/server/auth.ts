@@ -395,7 +395,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/wide/:id/stop", "runs:write"],
   ["POST", "/v1/wide/:id/undo", "runs:write"],
   // the production release (routes/ship.ts): this machine's own ship records, so the owner's
-  ["GET", "/v1/ship/history", "machine"],
+  ["GET", "/v1/ship/history", "machine"], ["GET", "/v1/ship/services", "machine"], ["GET", "/v1/ship/affected", "runs:read"],
   ["GET", "/v1/ship/incidents", "runs:read"], ["POST", "/v1/ship/incidents/ack", "runs:write"],
   ["POST", "/v1/ship/incidents/escalate", "runs:write"],
   ["GET", "/v1/ship/look-after", "machine"], ["POST", "/v1/ship/look-after", "machine"],
