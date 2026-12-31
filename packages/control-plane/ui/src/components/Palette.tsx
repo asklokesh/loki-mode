@@ -113,7 +113,7 @@ export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onCl
     <Dialog title="Search or do anything" onClose={onClose}>
       <div className="lk-view" data-testid="palette">
         <input ref={inp} onKeyDown={onKey} role="combobox" aria-autocomplete="list" aria-expanded={!!items.length} aria-controls={id} aria-activedescendant={active} className="lk-in" value={q} onChange={(e) => { setQ(e.target.value); select(""); }} placeholder="Search work, repositories and actions" type="text" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
-        <div className="lk-search-meta">
+        <div className="lk-line lk-sm lk-f2 lk-search-meta">
           <span role="status" aria-atomic="true">{pending ? "Searching work..." : failed
             ? (items.length ? "Work search unavailable. Other matches shown." : "Work search unavailable.")
             : items.length ? `${items.length} ${items.length === 1 ? "match" : "matches"}` : "No matches"}</span>

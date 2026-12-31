@@ -43,12 +43,13 @@ cmd_edit() {
     _sha="$(git rev-parse HEAD 2>/dev/null || true)"
     _LOKI_EDIT_COST_FILE="$(mktemp 2>/dev/null || true)"
     export _LOKI_EDIT_COST_FILE
+    # autonomy/loki runs with errexit: a failed pass is read here, so it must not end the shell before its message and summary.
     if [ "$_q" = true ] || [ "$_j" = true ]; then
-        _out="$(_cmd_edit_run "$@" 2>&1)"; _rc=$?
+        _out="$(_cmd_edit_run "$@" 2>&1)" && _rc=0 || _rc=$?
         # Failures and usage errors stay visible even when quiet.
         if [ "$_rc" -ne 0 ]; then printf '%s\n' "$_out" >&2; fi
     else
-        _cmd_edit_run "$@"; _rc=$?
+        set +e; ( set -e; _cmd_edit_run "$@" ); _rc=$?; set -e
     fi
     _cost=""
     if [ -n "${_LOKI_EDIT_COST_FILE:-}" ]; then
@@ -160,8 +161,7 @@ _cmd_edit_run() {
 
     local start_s out rc
     start_s="$(date +%s)"
-    out="$(LOKI_NO_BROWSER=1 bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${args[@]}" </dev/null 2>&1)"
-    rc=$?
+    out="$(LOKI_NO_BROWSER=1 bash "$(dirname "${BASH_SOURCE[0]}")/lib/bun-entry.sh" internal model-call claude "${args[@]}" </dev/null 2>&1)" && rc=0 || rc=$?
     local elapsed=$(( $(date +%s) - start_s ))
 
     local parsed
