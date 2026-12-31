@@ -3,6 +3,7 @@
 // Nothing here runs init, plan, apply or install, logs in, or is meant to reach a network or a cluster. A static pass is never executed proof (it has no test count).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { MIGRATION_FILE } from "../ship/change.ts";
 import { migrationFindings } from "./migration_rules.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
 import type { RunContext } from "./types.ts";
@@ -50,8 +51,9 @@ async function terraform(e: Env, files: string[]): Promise<void> {
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
 }
 
+const CHART = ["Chart.yaml"];
 async function helm(e: Env): Promise<void> {
-  const dirs = owners(e, ["Chart.yaml"]);
+  const dirs = owners(e, CHART);
   const PATH = e.opts.path ?? process.env["PATH"] ?? "";
   for (const dir of dirs) {
     const name = `lint:helm:${dir}`;
@@ -168,8 +170,8 @@ function migrations(e: Env): void {
   e.na.push(...found.notChecked);
 }
 
-const DBT = "a dbt SQL model";
-function uncheckedKind(e: Env, f: string): string | null {
+const DBT = "a dbt SQL model", DBT_MARKER = "dbt_project.yml";
+function uncheckedKind(f: string, dbt: () => boolean): string | null {
   const b = basename(f);
   if (/^Dockerfile(?:\..+)?$|\.dockerfile$/i.test(b)) return "a Dockerfile";
   if (/(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$|(?:^|\/)\.circleci\/config\.yml$|(?:^|\/)(?:\.gitlab-ci\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|Jenkinsfile)$/.test(f)) return "a CI workflow file";
@@ -179,23 +181,38 @@ function uncheckedKind(e: Env, f: string): string | null {
   if (f.endsWith(".pbxproj")) return "an Xcode project file";
   if (f.endsWith(".storyboard")) return "a storyboard";
   if (b === "AndroidManifest.xml") return "AndroidManifest.xml";
-  return f.endsWith(".sql") && owner(e.ctx.repoDir, f, ["dbt_project.yml"]) !== null ? DBT : null;
+  return f.endsWith(".sql") && dbt() ? DBT : null;
 }
 function unchecked(e: Env): void {
   const kinds = new Map<string, string[]>();
-  for (const f of e.changed) { const k = uncheckedKind(e, f); if (k) kinds.set(k, [...(kinds.get(k) ?? []), f]); }
+  for (const f of e.changed) { const k = uncheckedKind(f, () => owner(e.ctx.repoDir, f, [DBT_MARKER]) !== null); if (k) kinds.set(k, [...(kinds.get(k) ?? []), f]); }
   for (const [kind, files] of kinds) e.na.push(`not checked: Loki runs no check for ${kind}: ${files.join(", ")}`);
 }
 
-/** One row per kind of file. */
-const KINDS: readonly ((e: Env) => void | Promise<void>)[] = [
-  async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); },
-  helm,
-  kustomize,
-  async (e) => { const f = e.changed.filter((p) => p.endsWith(".ipynb")); if (f.length) await notebook(e, f); },
-  migrations,
-  unchecked,
+const NOTEBOOK = /\.ipynb$/;
+/** One row per kind of file: how a path shows it, the tools one of which runs its check (none: Loki's own rules), and the check. */
+const KINDS: readonly { kind: string; has: (f: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
+  { kind: "Terraform", has: (f) => TF.test(f), tools: ["terraform", "tofu"], run: async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); } },
+  { kind: "Helm charts", has: (f) => CHART.includes(basename(f)), tools: ["helm"], run: helm },
+  { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), tools: ["kubectl"], run: kustomize },
+  { kind: "notebooks", has: (f) => NOTEBOOK.test(f), tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
+  { kind: "database migrations", has: (f) => MIGRATION_FILE.test(f), tools: [], run: migrations },
+  { kind: "", has: () => false, tools: [], run: unchecked }, // names the kinds with no check
 ];
+
+/** Which kinds a list of repository files holds: those whose check can run here, those whose tool is not on PATH, and those with no check. Runs no tool. */
+export function kindsIn(files: readonly string[], env: NodeJS.ProcessEnv = process.env): { checked: string[]; tool_missing: { kind: string; tool: string }[]; no_check: string[] } {
+  const PATH = env["PATH"] ?? "", checked: string[] = [], tool_missing: { kind: string; tool: string }[] = [];
+  for (const k of KINDS) {
+    if (!files.some(k.has)) continue;
+    if (!k.tools.length || k.tools.some((t) => Bun.which(t, { PATH }))) checked.push(k.kind);
+    else tool_missing.push({ kind: k.kind, tool: k.tools[0]! });
+  }
+  const projects = new Set(files.filter((f) => basename(f) === DBT_MARKER).map((f) => dirname(f)));
+  const inDbt = (f: string): boolean => { for (let d = dirname(f); ; d = dirname(d)) { if (projects.has(d)) return true; if (d === "." || d === dirname(d)) return false; } };
+  const no_check = new Set(files.map((f) => uncheckedKind(f, () => inDbt(f))).filter((k): k is string => k !== null));
+  return { checked, tool_missing, no_check: [...no_check] };
+}
 
 /** Runs the checks that fit the changed files and returns what was not checked, for not_applicable. Takes runLintChecks' list and options.
  *  `all` is every changed file of the run: a new migration's order and reversal are read across all of them, also on a round that lints only what changed since. */
@@ -204,6 +221,6 @@ export async function runKindChecks(
 ): Promise<{ na: string[] }> {
   const { api: _api, keep: _keep, untouched: _untouched, base: _base, all = changed, ...runOpts } = opts;
   const e: Env = { ctx, changed, all, signal, checks, opts: runOpts, na: [] };
-  for (const kind of KINDS) await kind(e);
+  for (const k of KINDS) await k.run(e);
   return { na: e.na };
 }
