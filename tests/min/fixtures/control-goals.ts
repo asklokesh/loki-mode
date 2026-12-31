@@ -2182,7 +2182,8 @@ try {
           workspace_checks: { ...settled.workspace_checks, members: [settled.workspace_checks.members[0], { id: peer.repo, base: changed, head: changed }] } }];
         await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
         await rehearse.waitFor({ state: "detached" });
-        await page.getByRole("button", { name: /^(Refresh evidence|Review local targets)$/ }).press("Enter");
+        // the old evidence goes the moment the refresh starts, with its button disabled: a press then is lost. Wait for the panel of the new record.
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
         await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
         eq(reads, [work.assignment_sha256, work.assignment_sha256], "changing both displayed peer heads cannot reuse the original receiver digest");
         eq(posts.length, start, "reviewing a receiver never writes");
@@ -2249,7 +2250,8 @@ try {
         await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
         await order.waitFor({ state: "detached" });
         eq(await page.getByRole("button", { name: "Rehearse local preview" }).count(), 0, "goal refresh clears a previously valid local approval");
-        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        // the button stays disabled until the refreshed goal is in, and a press on it then is lost
+        await page.getByRole("button", { name: "Refresh evidence", disabled: false }).press("Enter");
         await order.waitFor();
         rehearsalRead = () => ({ ...preview, protected_members: [{ ...preview.protected_members[0]!, head: "f".repeat(40) }] });
         await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
