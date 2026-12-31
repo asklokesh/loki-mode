@@ -3253,6 +3253,19 @@ await leg("a goal handed over and started again refuses a second handover of the
   u.close();
 });
 
+await leg("the team table counts a team's own organisation, as its page does, for a repository two organisations list", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), db = u.db, at = "2026-12-10T00:00:00Z";
+  tenants(db);
+  const { metering } = await import(join(CP, "server/routes/cost.ts"));
+  ten.createTeam(db, { orgId: "acme", id: "core" }); ten.createTeam(db, { orgId: "beta", id: "web" });
+  db.insert(schema.teamRepos).values([{ orgId: "acme", teamId: "core", repo: "acme/api" }, { orgId: "beta", teamId: "web", repo: "acme/api" }]).run();
+  const sq = db.$client;
+  sq.query("insert into runs (source_id, run_id, org_id, origin_repo, started_at, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', 'r1', 'acme', 'acme/api', ?, 2, 0, 1, 1, 0, 0, 0, 0)").run(at);
+  const rows = metering(db, "team", "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z").rows.map((r: Record<string, unknown>) => [r.team, r.runs]);
+  eq(rows, [["acme/core", 1]], "the other organisation's team of the same repository counts none of it");
+  u.close();
+});
+
 await leg("what is said after a removal or an upgrade is what happened", async () => {
   const u = mk({ token: OWNER, tenancy: true }), db = u.db, sq = db.$client, own = ten.ownerOrg(db)!, at = new Date().toISOString();
   ten.addProjectRepos(db, { orgId: own, repos: ["me/solo"] });
