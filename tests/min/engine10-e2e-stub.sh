@@ -849,6 +849,25 @@ PY
           writeFileSync(dir+"/spec.snapshot.md",text+"\n");
           assert.equal(await run(),4);
           assert.equal(seen,1);
+          // Plants: run_outputs.ts resumeFlag sending a changed provider to cannotResume (exit 4, and a start then begins again from the base).
+          let said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(id,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}}),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("--provider "+st.provider) && said.includes("--fresh"), said);
+          // Plants: the same words for `loki answer`, which has no --provider and whose blocked run --resume does not take.
+          const bid="e10-spec-blocked", bdir=REPO+"/.loki/runs/"+bid;
+          mkdirSync(bdir);
+          const blocked=new SupervisorLog(bdir+"/events.jsonl",bid);
+          blocked.append("run.started",null,st);
+          blocked.append("stage.completed","intake",intake);
+          blocked.append("run.completed",null,{verdict:"SPEC_CONFLICT"});
+          blocked.sealLog(true);
+          said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(bid,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}},"keep the old names"),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("LOKI_PROVIDER="+st.provider+" loki answer "+bid) && !said.includes("--resume"), said);
           assert.equal(await main(["--resume",id,"--spec","foo.md"]),2);
           assert.equal(await resumeMain([id,"--spec=foo.md"]),2);
         ') || exit 1
@@ -1535,10 +1554,21 @@ else
     echo "SKIP: python legs (pytest not installed)"
 fi
 
+# The last check is detached. deep.started is in events.jsonl before the run returns, so with none recorded, or none of those processes alive, nothing
+# is left to write the addendum or move the checkout: wait for the addendum or for that, then for the worker (the first pid) to exit.
+deep_pids() { python3 -I -c 'import json,sys; print(*[json.loads(l)["data"]["pid"] for l in open(sys.argv[1]) if "\"deep.started\"" in l])' "$1/events.jsonl" 2>/dev/null; }
+deep_alive() { local p; for p in $1; do kill -0 "$p" 2>/dev/null && return 0; done; return 1; }
+deep_wait() { # deep_wait <run dir>
+    local i pids pid
+    pids="$(deep_pids "$1")"; pid="${pids%% *}"
+    for i in $(seq 1 450); do [ -f "$1/receipt-addendum-1.json" ] && break; deep_alive "$pids" || break; sleep 0.2; done
+    for i in $(seq 1 150); do [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+}
+
 # L003: one review per run, before seal. PR runs push to a local bare origin (engine10-push.sh local mode, no
 # network); the detached deep worker is awaited. run_pr <label> <basered: none|stable|new> [env...] -> REPO, RUNDIR, D, OUT
 run_pr() {
-    local label="$1" basered="$2" i pid; shift 2
+    local label="$1" basered="$2"; shift 2
     D="$T/pr-$label"; REPO="$D/repo"; mkdir -p "$D"
     git init -q --bare -b main "$D/origin.git"
     cp -R "$FIX/repo" "$REPO"
@@ -1562,9 +1592,7 @@ run_pr() {
         LOKI_E10_PLAN=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$@" \
         ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" "$TASK" 2>&1)"
     RUNDIR="$REPO/.loki/runs/$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
-    for i in $(seq 1 90); do [ -f "$RUNDIR/receipt-addendum-1.json" ] && break; sleep 1; done
-    pid="$(python3 -I -c 'import json,sys; print(next((json.loads(l)["data"]["pid"] for l in open(sys.argv[1]) if "\"deep.started\"" in l), ""))' "$RUNDIR/events.jsonl" 2>/dev/null)"
-    for i in $(seq 1 30); do [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    deep_wait "$RUNDIR"
 }
 # pr_facts -> "<pr.opened> <draft> <deep.started> <review sessions> <council files+events> <verdict> <cost sum == receipt to the cent> <addendum status_state>"
 pr_facts() {
@@ -2820,7 +2848,7 @@ prb_state() { # the user's side of the checkout: nothing here may differ after a
         "$(git -C "$1" status --porcelain --untracked-files=all | grep -v '\.loki/' | tr '\n' '|')"
 }
 prb_run() {
-    local label="$1" setup="$2" i pid; shift 2
+    local label="$1" setup="$2" i; shift 2
     D="$T/prb-$label"; REPO="$D/repo"; mkdir -p "$D"
     git init -q --bare -b main "$D/origin.git"
     cp -R "$FIX/repo" "$REPO"
@@ -2856,10 +2884,8 @@ prb_run() {
     RC=$?
     RUNDIR="$REPO/.loki/runs/$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
     if [ -f "$RUNDIR/events.jsonl" ] && grep -q '"pr.opened"' "$RUNDIR/events.jsonl"; then # the detached deep verify holds the checkout until it ends
-        for i in $(seq 1 90); do [ -f "$RUNDIR/receipt-addendum-1.json" ] && break; sleep 1; done
-        pid="$(python3 -I -c 'import json,sys; print(next((json.loads(l)["data"]["pid"] for l in open(sys.argv[1]) if "\"deep.started\"" in l), ""))' "$RUNDIR/events.jsonl" 2>/dev/null)"
-        for i in $(seq 1 30); do [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || break; sleep 1; done
-        for i in $(seq 1 20); do [ "$(git -C "$REPO" symbolic-ref -q --short HEAD)" = "loki/$(basename "$RUNDIR")" ] || break; sleep 1; done
+        deep_wait "$RUNDIR"
+        for i in $(seq 1 100); do [ "$(git -C "$REPO" symbolic-ref -q --short HEAD)" = "loki/$(basename "$RUNDIR")" ] && deep_alive "$(deep_pids "$RUNDIR")" || break; sleep 0.2; done
     fi
     PRB_AFTER="$(prb_state "$REPO")"
 }
@@ -5048,7 +5074,7 @@ ISOA_BEFORE="$(iso_state "$ISOA/repo")"
 ISOA_OUT="$(iso_run "$ISOA" done --)"; ISOA_WT="$(iso_wt "$ISOA_OUT")"
 ISOA_REC="$(sed -n -e 's/^Worktree: removed after the pull request opened; receipt kept at \(.*receipt\.json\)$/\1/p' -e 's/^Worktree: .* is checked and removed once the background deep verify ends; receipt kept at \(.*receipt\.json\)$/\1/p' <<< "$ISOA_OUT")"
 ISOA_ID="$(basename "$ISOA_WT")"; ISOA_RD="${ISOA_WT%/worktrees/*}"
-for i in $(seq 1 120); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && grep -q "\"ev\":\"end\",\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null && break; sleep 1; done # the reaper removes it once the detached deep verify ends
+for i in $(seq 1 600); do [ -n "$ISOA_WT" ] && [ ! -e "$ISOA_WT" ] && grep -q "\"ev\":\"end\",\"run_id\":\"$ISOA_ID\"" "$ISOA_RD/runs.jsonl" 2>/dev/null && break; sleep 0.2; done # the reaper removes it once the detached deep verify ends
 ISOA_AFTER="$(iso_state "$ISOA/repo")"
 [[ "$ISOA_OUT" == *$'\nrc=0' ]] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ISOA_OUT" && [ "$(git -C "$ISOA/origin.git" for-each-ref refs/heads/loki/ | grep -c 'refs/heads/loki/e10-')" = 1 ] \
     && ok "ISOLATION a: an isolated run is VERIFIED and pushes its run branch for the pull request" || { bad "ISOLATION a: the run did not finish VERIFIED with a pushed branch"; printf '%s\n' "$ISOA_OUT" | tail -12 | sed 's/^/    | /'; }
@@ -5172,7 +5198,7 @@ ISOE_P="$(iso_e_facts plain "$ISOE/repo/.loki/runs")"; ISOE_M="$(iso_e_facts man
     && [ ! -e "$ISOE/home-managed/.loki/checkouts" ] \
     && ok "ISOLATION e: the managed run worked in <record>/worktrees/<run id> of a bare mirror.git, wrote its start line (kind managed, issue 7) and issue record, released its lease, and made no ~/.loki/checkouts clone" \
     || { bad "ISOLATION e: managed record: run '$ISOE_MID'"; cat "$ISOE_REC/runs.jsonl" 2>&1 | sed 's/^/    | /'; tail -4 "$ISOE/managed.err" | sed 's/^/    | /'; }
-for i in $(seq 1 120); do grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null && [ ! -e "$ISOE_REC/worktrees/$ISOE_MID" ] && break; sleep 1; done
+for i in $(seq 1 600); do grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\"" "$ISOE_REC/runs.jsonl" 2>/dev/null && [ ! -e "$ISOE_REC/worktrees/$ISOE_MID" ] && break; sleep 0.2; done
 grep -q "\"ev\":\"end\",\"run_id\":\"$ISOE_MID\".*\"worktree\":\"removed\"" "$ISOE_REC/runs.jsonl" 2>/dev/null && [ ! -e "$ISOE_REC/worktrees/$ISOE_MID" ] && git -C "$ISOE_REC/mirror.git" rev-parse -q --verify "refs/heads/loki/$ISOE_MID" >/dev/null \
     && python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r["status"]=="pr_open" else 1)' "$ISOE_REC/issues/7.json" \
     && ok "ISOLATION e: once its deep verify ends, the managed run's pushed worktree is removed through the checks (one end line: removed), issue 7 reads pr_open, and loki/<run id> stays in the mirror" \
@@ -5186,7 +5212,7 @@ mkdir -p "$ISOE/home-many"
     LOKI_START_RUN_CAP_USD=1.5 LOKI_START_PARALLEL=2 timeout 400 bash "$ROOT/bin/loki" start acme/fixture#7 acme/fixture#8 --parallel 2 --max-cost 3 > "$ISOE/many.out" 2> "$ISOE/many.err"); echo "$?" > "$ISOE/many.rc"
 ISOF_OUT="$(cat "$ISOE/many.out" "$ISOE/many.err" 2>/dev/null)"
 ISOF_REC="$ISOE/home-many/.loki/repos/github.com/acme/fixture"
-for i in $(seq 1 120); do [ "$(grep -c '"ev":"end"' "$ISOF_REC/runs.jsonl" 2>/dev/null)" -ge 2 ] && break; sleep 1; done
+for i in $(seq 1 600); do [ "$(grep -c '"ev":"end"' "$ISOF_REC/runs.jsonl" 2>/dev/null)" -ge 2 ] && break; sleep 0.2; done
 ISOF="$(python3 -I - "$ISOF_REC" <<'PY'
 import json, os, sys
 rec = sys.argv[1]
@@ -7857,7 +7883,7 @@ else {
   const body = fresh.url ? await (await fetch(fresh.url)).text() : "";
   const there = (f: string) => existsSync(join(fresh.dir, f));
   fresh.stop();
-  await new Promise((r) => setTimeout(r, 1500));
+  for (let i = 0; i < 30 && await fetch(fresh.url ?? "http://127.0.0.1:3000").then(() => true).catch(() => false); i++) await new Promise((r) => setTimeout(r, 50)); // until it stops answering
   const after = await fetch(fresh.url ?? "http://127.0.0.1:3000").then(() => "still up").catch(() => "stopped");
   say("F1", [fresh.command, body.includes("Todo App"), there("package.json"), there(".env"), there("app.db"), fresh.database.startsWith("fresh:"), after].join("|"));
 }

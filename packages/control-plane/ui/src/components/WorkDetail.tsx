@@ -42,6 +42,9 @@ import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
 import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
+import { Tries } from "./Tries";
+import { RequestTimeline } from "./Proposals";
+import { CustomerEffect } from "./CustomerEffect";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "Loki's own run checks each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
@@ -857,6 +860,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
             {!edited && !distrusted && !app && !merged ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {shipped}
           </div> : null}
+          {workId ? <><Tries workId={workId} />{/* a run with no files, pull request or merge made no change to affect anyone; read again when it ends, not on every tick */}
+            {files.length || prNow || merged ? <CustomerEffect tick={r.ended_at ?? ""} run={{ source_id: r.source_id, run_id: r.run_id }} /> : null}
+            <RequestTimeline key={workId} id={workId} /></> : null}
           {r.diff_stat || fold === "change" ? <div ref={changes} tabIndex={-1} role="group" aria-label="Changes"><Folded label="See what changed" open={fold === "change"}>
             {r.diff_stat ? <ChangeView workId={workId} expectedHead={r.diff_stat.head} mayReview={canActHere} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "See the pull request", short: "Pull request" } : undefined} />
               : <p className="lk-f2">The files this run changed are not measured on this Hub.</p>}
@@ -1001,7 +1007,7 @@ export function StopRun({ source, run, small, button = true, open, onOpen, onCha
   return (
     <span className="lk-line" onClick={(e) => e.stopPropagation()}>
       {button && !stopped ? <Button kind={small ? "plain" : "harm"} icon="stop" small={small} busy={busy} onClick={(e) => { e?.preventDefault(); e?.stopPropagation(); show(true); }}>Stop</Button> : null}
-      {after ? <span className="lk-sm">{after.t}</span> : null}
+      {after ? <span className="lk-sm" role="status">{after.t}</span> : null}
       {shown && !stopped ? <ConfirmDialog title="Stop this run?" say="Loki stops working on it. What it wrote so far is not deleted, and the log is kept. Nothing is merged." verb="Stop the run" busy={busy} onConfirm={go} onClose={() => show(false)} /> : null}
     </span>
   );
@@ -1190,6 +1196,13 @@ function actionForRun(action: NeedAction, source: string, run: string): boolean 
 function ActionBtn({ a, primary, onChanged, openHref, sw, onRetry }: { a: NeedAction; primary: boolean; onChanged: () => void; openHref: string; sw: StartWatch; onRetry: () => void }) {
   const [asking, setAsking] = useState(false), [vals, setVals] = useState<Record<string, string>>({});
   const { busy, said, act } = useAct(onChanged);
+  // the button gives way to its form and back, so the focus goes with it and never falls to the page
+  const form = useRef<HTMLDivElement>(null), trigger = useRef<HTMLSpanElement>(null), was = useRef(false);
+  useEffect(() => {
+    if (asking) form.current?.focus();
+    else if (was.current) trigger.current?.querySelector("button")?.focus();
+    was.current = asking;
+  }, [asking]);
   if (a.instead) return <p className="lk-f2">{a.instead}</p>;
   const kind = primary && a.id !== "stop" ? "main" : a.id === "stop" ? "harm" : "quiet";
   if (a.id === "ask_again" && a.body?.["kind"] === "work") return <Button kind={kind} onClick={() => dispatchEvent(new Event("loki-new-work"))}>{a.label}</Button>;
@@ -1200,10 +1213,10 @@ function ActionBtn({ a, primary, onChanged, openHref, sw, onRetry }: { a: NeedAc
   if (a.id === "start_again") return <Button kind={kind} busy={sw.busy} onClick={onRetry}>{a.label}</Button>;
   const ready = a.ask.every((f) => !f.required || (vals[f.name] ?? "").trim() !== "");
   const go = (): void => void act(() => doAction(a, vals)).then(() => setAsking(false));
-  if (!asking && (a.ask.length > 0 || a.confirm)) return <><Button kind={kind} onClick={() => setAsking(true)}>{a.label}</Button><Say said={said} /></>;
+  if (!asking && (a.ask.length > 0 || a.confirm)) return <><span ref={trigger}><Button kind={kind} onClick={() => setAsking(true)}>{a.label}</Button></span><Say said={said} /></>;
   if (!asking) return <><Button kind={kind} busy={busy} onClick={go}>{a.label}</Button><Say said={said} /></>;
   return (
-    <div className="lk-sect">
+    <div ref={form} tabIndex={-1} role="group" aria-label={a.label} className="lk-sect">
       {a.confirm ? <p>{a.confirm}</p> : null}
       {a.ask.map((f) => <TextArea key={f.name} label={f.label} value={vals[f.name] ?? ""} maxLength={500} onChange={(e) => setVals((v) => ({ ...v, [f.name]: e.target.value }))} />)}
       <div className="lk-line"><Button kind={kind} busy={busy} disabled={!ready} reason="Fill in what is asked first" onClick={go}>{a.label}</Button><Button disabled={busy} onClick={() => setAsking(false)}>Cancel</Button></div>

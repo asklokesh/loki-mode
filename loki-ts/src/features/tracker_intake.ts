@@ -124,21 +124,30 @@ interface JiraLink { type?: { inward?: string; outward?: string }; inwardIssue?:
 interface JiraComment { author?: { accountId?: string; displayName?: string }; body?: unknown; created?: string }
 interface LinearLinked { identifier?: string; title?: string }
 interface LinearComment { body?: string; createdAt?: string; user?: { id?: string; name?: string } | null }
+interface LinearComments { nodes?: LinearComment[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } }
 async function fetchLinear(ref: Extract<TrackerRef, { source: "linear" }>, f: FetchFn, env: NodeJS.ProcessEnv): Promise<TrackerIssue> {
   const key = need(env, "LINEAR_API_KEY", "; Linear intake needs LINEAR_API_KEY");
-  const res = await f(env.LOKI_LINEAR_URL || "https://api.linear.app/graphql", {
-    method: "POST",
-    headers: { Authorization: key, "Content-Type": "application/json" },
-    body: JSON.stringify({ query: "query($id: String!) { issue(id: $id) { identifier title description url labels { nodes { name } } parent { identifier title } relations(first: 10) { nodes { type relatedIssue { identifier title } } } comments(first: 100) { nodes { body createdAt user { id name } } } } }", variables: { id: ref.key } }),
-  });
+  const post = (body: unknown): Promise<Response> => f(env.LOKI_LINEAR_URL || "https://api.linear.app/graphql", { method: "POST", headers: { Authorization: key, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const res = await post({ query: "query($id: String!) { issue(id: $id) { identifier title description url labels { nodes { name } } parent { identifier title } relations(first: 10) { nodes { type relatedIssue { identifier title } } } comments(first: 100) { nodes { body createdAt user { id name } } pageInfo { hasNextPage endCursor } } } }", variables: { id: ref.key } });
   if (res.status === 401) throw new Error(`Linear rejected the credentials (HTTP 401); check LINEAR_API_KEY`);
   if (!res.ok) throw new Error(`Linear returned HTTP ${res.status} for ${ref.key}`);
-  const j = (await res.json()) as { data?: { issue?: { identifier?: string; title?: string; description?: string | null; url?: string; labels?: { nodes?: { name?: string }[] }; comments?: { nodes?: LinearComment[] }; parent?: LinearLinked | null; relations?: { nodes?: { type?: string; relatedIssue?: LinearLinked | null }[] } } | null }; errors?: { message?: string }[] };
+  const j = (await res.json()) as { data?: { issue?: { identifier?: string; title?: string; description?: string | null; url?: string; labels?: { nodes?: { name?: string }[] }; comments?: LinearComments; parent?: LinearLinked | null; relations?: { nodes?: { type?: string; relatedIssue?: LinearLinked | null }[] } } | null }; errors?: { message?: string }[] };
   const is = j.data?.issue;
   if (!j.data && j.errors?.length) throw new Error(`Linear returned errors for ${ref.key}; check LINEAR_API_KEY: ${j.errors[0]?.message ?? "unknown"}`);
   if (!is) throw new Error(`Linear issue ${ref.key} not found${j.errors?.[0]?.message ? `: ${j.errors[0].message}` : ""}`);
   const labels = (is.labels?.nodes ?? []).map((l) => l?.name).filter((n): n is string => typeof n === "string" && n !== "");
-  const { trusted, excluded } = pickTrusted(is.comments?.nodes, (c) => c.user?.id,
+  // every page of comments: a later page that cannot be read fails the intake, as the first one does, never a silent part of the thread
+  const comments = [...(is.comments?.nodes ?? [])];
+  for (let pi = is.comments?.pageInfo; pi?.hasNextPage;) {
+    const after = pi.endCursor;
+    const more = await post({ query: "query($id: String!, $after: String) { issue(id: $id) { comments(first: 100, after: $after) { nodes { body createdAt user { id name } } pageInfo { hasNextPage endCursor } } } }", variables: { id: ref.key, after } });
+    if (!more.ok) throw new Error(`Linear returned HTTP ${more.status} reading the comments of ${ref.key}`);
+    const page = ((await more.json()) as { data?: { issue?: { comments?: LinearComments } | null } }).data?.issue?.comments;
+    if (!page || !after || page.pageInfo?.endCursor === after) throw new Error(`Linear did not return the rest of the comments of ${ref.key}`);
+    comments.push(...(page.nodes ?? []));
+    pi = page.pageInfo;
+  }
+  const { trusted, excluded } = pickTrusted(comments, (c) => c.user?.id,
     (c) => ({ author: c.user?.name || c.user?.id || "", association: "LOKI_LINEAR_STEER_ACTORS", created_at: c.createdAt ?? "", body: c.body ?? "" }), steerActors(env, "linear"));
   return withIssueContext<TrackerIssue>({
     source: "linear", provider: "linear", number: 0,

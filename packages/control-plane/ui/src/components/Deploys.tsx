@@ -605,7 +605,8 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
 }
 
 function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fence }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean; fence: DecisionFence; onReceipt?: OnDecisionReceipt }) {
-  const [all, setAll] = useState(false), phone = usePhone();
+  const [all, setAll] = useState(false), phone = usePhone(), record = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (all) record.current?.focus(); }, [all]); // "Show all" goes away once pressed
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const current = !historical && c.mark === "Live" ? currentPaymentDeployment(c.now, lines) : null;
   const moves = lines.filter(l => l.trusted && (l.kind === "deploy" || l.kind === "rollback") && l.id === c.now?.deploy);
@@ -735,7 +736,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open {a.name} in {env}</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>
-          <div role="list">{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
+          <div role="list" ref={record} tabIndex={-1}>{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
           {lines.length > SHOWN && !all ? <Button small onClick={() => setAll(true)}>Show all {lines.length}</Button> : null}
         </details>
       ) : null}
@@ -1162,7 +1163,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const heldCols: Column<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = [
     { key: "what", label: "Held", cell: (h) => <span className="lk-line"><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
     { key: "age", label: "Held since", w: 124, num: true, cell: (h) => <Time at={h.a ? h.a.cells[h.env!].at : h.change!.latest.at} /> },
-    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
+    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small aria-label={`Open ${h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}`} onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
   ];
 
   const matrixCols: Column<App>[] = [

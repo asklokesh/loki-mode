@@ -330,8 +330,8 @@ else
     [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'model' <<< "$OUT" \
         && ok "a new model is refused before any resumed call" || bad "a changed model resumed the run (rc=$RC)"
     resume_pinned --provider opencode
-    [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'provider' <<< "$OUT" \
-        && ok "a provider switch needs a new run" || bad "a changed provider resumed the run (rc=$RC)"
+    [ "$RC" -eq 2 ] && [ ! -s "$D/resume.log" ] && grep -q -- '--provider claude' <<< "$OUT" \
+        && ok "a provider switch is refused and says how to go on or start over" || bad "a changed provider resumed the run or said no next step (rc=$RC)"
     resume_pinned
     [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -q '^implement .* model=sonnet ' "$D/resume.log" \
         && ok "a plain resume passes the stored model to the CLI" || bad "resume lost the run's requested model (rc=$RC)"

@@ -3737,7 +3737,8 @@ await leg("the dollars of a judge call are a part of building, and a judge event
   const t = mk(), events = runEvents("judge-run", { repo: "acme/api", verdict: "VERIFIED" });
   events.splice(events.length - 1, 0, ev("judge-run", 0, "cost", { session_id: "s1", usd: 1 }, "implement"), ev("judge-run", 0, "judge", { key: "k1", usd: 0.25 }, "implement"), ev("judge-run", 0, "judge", { key: "k2", usd: 0 }, "implement"));
   await ingestNow(t, "srcJudge", "judge-run", events);
-  eq((await call(t, "/v1/montrics/stages")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
+  // the period around the day ts() dates its events: with none, the Hub reads the last 30 days of the real clock
+  eq((await call(t, "/v1/montrics/stages?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
   const { localStages } = await import(join(ROOT, "loki-ts/src/measures/local.ts")); // loki stats stages counts what the Hub counts
   const here = join(T, "judge-local"), log = join(here, ".loki/runs/judge-run");
   mkdirSync(log, { recursive: true });

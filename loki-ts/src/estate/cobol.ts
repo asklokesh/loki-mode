@@ -21,12 +21,12 @@ const FOLDERS: Readonly<Record<string, Kind>> = {
   COBOL: "program", CBL: "program", COB: "program", COBSRC: "program", COPYBOOK: "copybook", COPYBOOKS: "copybook", COPYLIB: "copybook", CPYLIB: "copybook", CPY: "copybook", DCLGEN: "copybook",
   JCL: "jcl", JCLLIB: "jcl", CNTL: "jcl", PROCLIB: "jcl",
 };
-const NOT_READ: Readonly<Record<string, string>> = {
+export const NOT_READ: Readonly<Record<string, string>> = {
   ".asm": "assembler", ".hlasm": "assembler", ".mlc": "assembler", ".pli": "PL/I", ".pl1": "PL/I", ".rexx": "REXX", ".rex": "REXX", ".ezt": "Easytrieve", ".bms": "a BMS map", ".mfs": "an IMS screen format",
   ".csd": "CICS definitions", ".dbd": "an IMS database definition", ".psb": "an IMS program view",
 };
 
-function kindOf(path: string): Kind | null {
+export function kindOf(path: string): Kind | null {
   const ext = extname(path).toLowerCase();
   if (ext) return KINDS[ext] ?? null;
   return FOLDERS[basename(dirname(path)).toUpperCase().split(".").at(-1)!] ?? null;
