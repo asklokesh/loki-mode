@@ -49,6 +49,10 @@ writeFileSync(join(R, "g/kustomization.yaml"), "generators:\n  - ../../../../../
 writeFileSync(join(R, "o/kustomization.yaml"), "resources:\n  - a\n  - b\n"); symlinkSync(".", join(R, "o/a")); symlinkSync(".", join(R, "o/b"));
 is("a remote resource in a later document and a path out of the repository are not promised", kindsIn(["m/kustomization.yaml", "g/kustomization.yaml"], tools, R).checked, []);
 is("links that loop back are read once", kindsIn(["o/kustomization.yaml"], tools, R).checked, ["Kustomize"]);
+mkdirSync(join(R, "u")); mkdirSync(join(R, "d/github.com/o/r"), { recursive: true });
+writeFileSync(join(R, "u/kustomization.yaml"), "Resources:\n  - https://example.invalid/base\n");
+writeFileSync(join(R, "d/kustomization.yaml"), "resources:\n  - github.com/o/r\n");
+is("a key in another case and an address that is also a folder are not promised", kindsIn(["u/kustomization.yaml", "d/kustomization.yaml"], tools, R).checked, []);
 is("a Python repository with pytest prints nothing", said(["app.py", "tests/test_app.py"], path("python3"), ["pytest"]), null);
 const java = ["pom.xml", "src/A.java", "main.tf"], env = path("terraform");
 is("a missing stack tool keeps its sentence", [said(java, env), said(java, env)!.startsWith("mvn is not installed (")], [untestableReason([], java, env), true]);

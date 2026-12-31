@@ -73,12 +73,15 @@ async function helm(e: Env): Promise<void> {
 
 const KUSTOMIZATION = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
+/** What kustomize reads as an address before it looks on disk. */
+const ADDRESS = /^[a-z][\w+.-]*:|:\/\/|^git@|^(?:github|gitlab|bitbucket)\.(?:com|org)[/:]|\?ref=/i;
 /** True when building `dir` would fetch something or leave the repository: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
 function fetches(dir: string, root: string, seen = new Set<string>()): boolean {
   const at = inside(root, dir); // by real path, so links that loop back are read once
   if (at === null) return true;
   if (seen.has(at)) return false;
   seen.add(at);
+  dir = at; // ".." is taken from the folder a link really leads to
   const file = KUSTOMIZATION.map((n) => join(dir, n)).find((p) => existsSync(p));
   if (file !== undefined && inside(root, file) === null) return true;
   const raw = read(file ?? "");
@@ -86,16 +89,18 @@ function fetches(dir: string, root: string, seen = new Set<string>()): boolean {
   // several documents in one file parse to a list: every one of them is read
   try { docs = [Bun.YAML.parse(raw) ?? {}].flat() as Record<string, unknown>[]; } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
-  const field = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined);
+  // kustomize reads its keys without regard to case
+  const field = (v: unknown, k: string): unknown[] => (v !== null && typeof v === "object" ? Object.entries(v).filter(([n]) => n.toLowerCase() === k.toLowerCase()).flatMap(([, x]) => list(x)) : []);
   const refs: { ref: unknown; plugin?: boolean }[] = [];
-  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((ref) => ({ ref })));
-  for (const k of ["generators", "transformers", "validators"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((ref) => ({ ref, plugin: true })));
-  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((v) => ({ ref: field(v, "path") })));
-  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of docs.flatMap((doc) => list(field(doc, k)))) refs.push(...["files", "envs", "env"].flatMap((f) => list(field(g, f))).map((ref) => ({ ref })));
+  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...docs.flatMap((doc) => field(doc, k)).map((ref) => ({ ref })));
+  for (const k of ["generators", "transformers", "validators"]) refs.push(...docs.flatMap((doc) => field(doc, k)).map((ref) => ({ ref, plugin: true })));
+  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...docs.flatMap((doc) => field(doc, k)).map((v) => ({ ref: field(v, "path")[0] })));
+  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of docs.flatMap((doc) => field(doc, k))) refs.push(...["files", "envs", "env"].flatMap((f) => field(g, f)).map((ref) => ({ ref })));
   return refs.some(({ ref, plugin }) => {
     if (typeof ref !== "string") return false;
     if (ref.includes("\n")) return ref.includes("://"); // inline configuration
     const v = ref.replace(/^[\w.-]+=/, ""), local = join(dir, v);
+    if (ADDRESS.test(v)) return true;
     if (!existsSync(local)) return REMOTE.test(v);
     if (inside(root, local) === null) return true;
     if (statSync(local).isDirectory()) return fetches(local, root, seen);
@@ -174,7 +179,9 @@ function compiles(nb: Notebook | null): boolean {
 const language = (nb: Notebook | null): string => String(nb?.metadata?.language_info?.name ?? nb?.metadata?.kernelspec?.language ?? "").toLowerCase();
 const isPython = (nb: Notebook | null): boolean => /^(?:|i?python[\d.]*)$/.test(language(nb));
 async function notebook(e: Env, files: string[]): Promise<void> {
-  const seen = files.filter((f) => present(e, f)).map((f) => ({ f, nb: notebookOf(join(e.ctx.repoDir, f)) }));
+  const out = files.filter((f) => present(e, f) && inside(e.ctx.repoDir, join(e.ctx.repoDir, f)) === null);
+  if (out.length) e.na.push(`not checked: these notebooks link outside the repository: ${out.join(", ")}`);
+  const seen = files.filter((f) => present(e, f) && !out.includes(f)).map((f) => ({ f, nb: notebookOf(join(e.ctx.repoDir, f)) }));
   const python = seen.filter((n) => isPython(n.nb));
   const other = seen.filter((n) => !python.includes(n)).map((n) => n.f);
   if (other.length) e.na.push(`not checked: Loki runs no check for a notebook that is not Python: ${other.join(", ")}`);
