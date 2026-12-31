@@ -1,7 +1,7 @@
 // The door a run's sessions reach a company's allowed tools through: a loopback MCP server the queue worker starts for one run. New file: a per
 // run server that holds a run token; mcp/server.ts and mcp/registry.ts own Loki's own published tools and this registers nothing there. The token
 // lives in this process only: a session gets the address (random path) and never the token or a server's key. It lists what
-// GET /v1/tools/allowed answers and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
+// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again first) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
 //   https://modelcontextprotocol.io/specification/2025-11-25/basic/transports (streamable HTTP, Origin check)
 //   https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 import { randomBytes } from "node:crypto";
@@ -12,8 +12,8 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 export const TOOL_DOOR_ENV = "LOKI_TOOL_DOOR_URL";
 interface Allowed { server_id: string; server: string; name: string; description: string; input_schema?: Record<string, unknown> }
 
-async function allowedTools(hubUrl: string, runToken: string): Promise<Allowed[]> {
-  const res = await fetch(`${hubUrl}/v1/tools/allowed`, { headers: { authorization: `Bearer ${runToken}` }, redirect: "manual" });
+async function allowedTools(hubUrl: string, runToken: string, fresh = false): Promise<Allowed[]> {
+  const res = await fetch(`${hubUrl}/v1/tools/allowed${fresh ? "?fresh=1" : ""}`, { headers: { authorization: `Bearer ${runToken}` }, redirect: "manual" });
   if (!res.ok) {
     const why = ((await res.json().catch(() => ({}))) as { error?: unknown }).error;
     throw new Error(`the Hub answered ${res.status}${typeof why === "string" ? `: ${why}` : ""}`);
@@ -74,7 +74,7 @@ export async function toolDoorFor(runEnv: NodeJS.ProcessEnv, hubUrl: string, ite
   const none = { stop: async (): Promise<void> => {} }, runToken = runEnv["LOKI_CONTROL_TOKEN"];
   if (!runToken) return none;
   try {
-    if (!(await allowedTools(hubUrl, runToken)).length) return none;
+    if (!(await allowedTools(hubUrl, runToken, true)).length) return none;
     const door = await startToolDoor({ hubUrl, runToken, itemId });
     runEnv[TOOL_DOOR_ENV] = door.url;
     return door;
