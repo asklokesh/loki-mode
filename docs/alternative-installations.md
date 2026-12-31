@@ -67,7 +67,7 @@ mv loki-mode-${VERSION} ~/.claude/skills/loki-mode
 
 ## Setup requirements (LM-001)
 
-This is the authoritative statement of what Loki Mode needs to run a first task. It mirrors one shared table, `autonomy/lib/setup-requirements.json`. `loki doctor`, `loki doctor --requirements`, `loki doctor --json` (key `requirements`), `loki setup`, and the runtime "provider CLI missing" errors all read that table, so wording and fixes match.
+This is the authoritative statement of what Loki Mode needs to run a first task. It mirrors one shared table, `autonomy/lib/setup-requirements.json`. `loki doctor`, `loki doctor --requirements`, `loki doctor --json` (key `requirements`), and the runtime "provider CLI missing" errors all read that table, so wording and fixes match.
 
 Normal repository build dependencies (the toolchain of the project you point Loki at) are not Loki overhead and are not listed.
 
@@ -83,7 +83,7 @@ A first task is ready when every required "All paths" item is present and at lea
 ### Execution paths
 
 - Claude Code CLI path: the default. `loki start` runs the `claude` binary you installed and logged in with `claude auth login`. `loki chat` (with the claude provider) and `loki edit` call the `claude` CLI directly.
-- Anthropic API-key path (Agent SDK, no `claude` CLI): `loki "<goal>"` needs only Anthropic credentials (for example `ANTHROPIC_API_KEY`), the `@anthropic-ai/claude-agent-sdk` package with its platform binary (not installed with Loki: fetched once on first use, see [The Agent SDK is fetched on first use](#the-agent-sdk-is-fetched-on-first-use)), and Bun. No `claude` CLI and no extra setting: the engine runs every session on the bundled SDK unless `LOKI_E10_INVOKER=cli`. `loki start ./prd.md` runs the same engine for a PRD of any size (one over 100000 bytes is handed over as its file, and the sessions read it from there). A provider CLI on PATH is still needed by `loki demo` and `loki quickstart` (their provider check runs before the run starts), and by the `--workspace` / `--deploy` front end. `--engine legacy` is refused in one line: the bash loop was removed.
+- Anthropic API-key path (Agent SDK, no `claude` CLI): `loki "<goal>"` needs only Anthropic credentials (for example `ANTHROPIC_API_KEY`), the `@anthropic-ai/claude-agent-sdk` package with its platform binary (not installed with Loki: fetched once on first use, see [The Agent SDK is fetched on first use](#the-agent-sdk-is-fetched-on-first-use)), and Bun. No `claude` CLI and no extra setting: the engine runs every session on the bundled SDK unless `LOKI_E10_INVOKER=cli`. `loki start ./prd.md` runs the same engine for a PRD of any size (one over 100000 bytes is handed over as its file, and the sessions read it from there). A provider CLI on PATH is still needed by the `--workspace` / `--deploy` front end. `--engine legacy` is refused in one line: the bash loop was removed.
 - opencode CLI path: `opencode` replaces the `claude` CLI for `loki start --provider opencode` and reaches any model, including OpenRouter (see [opencode with OpenRouter](#opencode-with-openrouter)). Loki never silently substitutes a different provider than the one requested.
 - Removed: cline and aider. Selecting one exits 2 with one line naming the ones Loki supports.
 
