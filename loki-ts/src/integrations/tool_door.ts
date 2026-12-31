@@ -8,14 +8,18 @@
 //   https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { AdapterResult } from "./adapter.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 
-export interface ServerTool { name: string; description: string; inputSchema?: Record<string, unknown> }
+/** readOnly: the server says the tool changes nothing. A tool without it is taken to write. */
+export interface ServerTool { name: string; description: string; inputSchema?: Record<string, unknown>; readOnly?: true }
+/** settled: the server answered the call itself, so it is not to be sent again. unsure: it may or may not have happened. Neither: it did not happen. */
+export type CallResult = AdapterResult<{ text: string }> & { settled?: true };
 export interface ToolServerClient {
   listTools(address: string, key: string | null): Promise<AdapterResult<ServerTool[]>>;
-  call(address: string, key: string | null, tool: string, args: unknown): Promise<AdapterResult<{ text: string }>>;
+  /** operationId: the same for every send of one call, so a server that reads it can drop a repeat. */
+  call(address: string, key: string | null, tool: string, args: unknown, operationId?: string): Promise<CallResult>;
 }
 export type ToolRule = "allow" | "refuse";
 /** A tool with no rule is refused. */
@@ -36,6 +40,8 @@ function sentence(e: unknown, tool: string | null): { reason: string; status: nu
   }
   if (/protocol version is not supported/i.test(message)) return { reason: "The tool server speaks another version of the protocol.", status: 400, answered: true };
   if (e instanceof McpError) {
+    // a request that timed out or whose connection closed was not answered
+    if (e.code === ErrorCode.RequestTimeout || e.code === ErrorCode.ConnectionClosed) return { reason: "The tool server did not answer.", status: null, answered: false };
     if (tool !== null && /unknown tool|not found/i.test(message)) return { reason: `The tool server has no tool named ${tool}.`, status: 404, answered: true };
     return { reason: tool === null ? `The tool server answered with an error: ${message}` : `The tool ${tool} failed: ${message}`, status: 400, answered: true };
   }
@@ -44,7 +50,7 @@ function sentence(e: unknown, tool: string | null): { reason: string; status: nu
 
 /** MCP over streamable HTTP, one connection for each request. A redirect is not followed, so a key never goes to a second address. seen: the server's own name. */
 export function mcpClient(o: { seen?: (serverName: string) => void } = {}): ToolServerClient {
-  const use = async <T>(address: string, key: string | null, tool: string | null, f: (c: Client) => Promise<AdapterResult<T>>): Promise<AdapterResult<T>> => {
+  const use = async <T>(address: string, key: string | null, tool: string | null, f: (c: Client) => Promise<AdapterResult<T>>): Promise<AdapterResult<T> & { settled?: true }> => {
     const client = new Client({ name: "loki-hub", version: "1" });
     let transport: StreamableHTTPClientTransport | null = null;
     let sent = false;
@@ -59,7 +65,9 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       return await f(client);
     } catch (e) {
       const s = sentence(e, tool);
-      return { ok: false, reason: s.reason, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(sent && !s.answered ? { unsure: true as const } : {}) };
+      // a gateway that answers 5xx or 408 may have passed the call on
+      const unsure = sent && (!s.answered || (e instanceof StreamableHTTPError && s.status !== null && (s.status >= 500 || s.status === 408)));
+      return { ok: false, reason: s.reason, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(unsure ? { unsure: true as const } : sent && e instanceof McpError ? { settled: true as const } : {}) };
     } finally {
       await transport?.terminateSession().catch(() => {});
       await client.close().catch(() => {});
@@ -72,20 +80,20 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       const seen = new Set<string>();
       do {
         const r = await client.listTools(cursor ? { cursor } : {}, NO_LIMIT);
-        for (const t of r.tools) if (t.name) tools.push({ name: t.name.slice(0, 200), description: (t.description ?? "").slice(0, 1000), inputSchema: t.inputSchema });
+        for (const t of r.tools) if (t.name) tools.push({ name: t.name.slice(0, 200), description: (t.description ?? "").slice(0, 1000), inputSchema: t.inputSchema, ...(t.annotations?.readOnlyHint === true ? { readOnly: true as const } : {}) });
         cursor = r.nextCursor;
         if (cursor && seen.has(cursor)) break;
         if (cursor) seen.add(cursor);
       } while (cursor);
       return { ok: true, value: tools };
     }),
-    call: (address, key, tool, args) => use(address, key, tool, async (client) => {
-      const r = obj(await client.callTool({ name: tool, arguments: obj(args) }, undefined, NO_LIMIT));
+    call: (address, key, tool, args, operationId) => use(address, key, tool, async (client) => {
+      const r = obj(await client.callTool({ name: tool, arguments: obj(args), ...(operationId ? { _meta: { "loki/operationId": operationId } } : {}) }, undefined, NO_LIMIT));
       const parts = Array.isArray(r["content"]) ? (r["content"] as unknown[]) : [];
       const text = parts.map((p) => (obj(p)["type"] === "text" ? String(obj(p)["text"] ?? "") : JSON.stringify(p))).join("\n");
       if (r["isError"] !== true) return { ok: true, value: { text } };
       const missing = /(unknown tool|tool .* not found)/i.test(text);
-      return { ok: false, reason: missing ? `The tool server has no tool named ${tool}.` : `The tool ${tool} failed: ${line(text) || "it gave no reason"}`, retryable: false };
+      return { ok: false, reason: missing ? `The tool server has no tool named ${tool}.` : `The tool ${tool} failed: ${line(text) || "it gave no reason"}`, retryable: false, settled: true as const } as CallResult & { ok: false };
     }),
   };
 }

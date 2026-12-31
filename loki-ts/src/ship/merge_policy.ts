@@ -17,6 +17,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { githubAppId } from "../integrations/adapter.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
+import { classSetting, mergeLimit } from "../util/grants.ts";
 import { readOutcomes, recordDir as recordDirOf, repoId, withGate, writeAtomic, type RunOutcome } from "../util/repo_record.ts";
 import { isSettled, kept, settledOf, takenBack } from "../measures/kept.ts";
 import type { CardRow } from "../metrics/scorecard.ts";
@@ -274,6 +276,16 @@ function guardedFile(repoDir: string, from: string, head: string, files: readonl
   return null;
 }
 
+/** The computed risk tier of a change, which no environment setting lowers; null when it could not be measured. */
+function tierOf(repoDir: string, from: string, head: string): RiskTier | null {
+  try {
+    const patch = safeGit(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--no-color", "--no-ext-diff", "-U0", from, head, "--", ".", ":(exclude).loki"]);
+    return classifyRisk(diffFilesFromPatch(patch, criticalRules(repoDir, from)), {}, { gate: true }).computed;
+  } catch {
+    return null;
+  }
+}
+
 /** Whether this commit may merge without a reviewer under the team's own policy, with a sentence for each thing against it. */
 export type HeadChecks = { red: string[]; running: string[] } | null;
 const UNNAMED = "its name was not read";
@@ -327,6 +339,9 @@ export async function mergeAnswer(p: Place, base: string, head: string, checks?:
   }
   const guarded = guardedFile(p.repoDir, from, head, change.files);
   if (guarded) reasons.push(guarded);
+  const dataClass = classSetting(p.policy.data_class);
+  const limited = mergeLimit(dataClass, dataClass === null ? null : tierOf(p.repoDir, from, head));
+  if (limited) reasons.push(limited);
   const evidence = await mergeEvidence(p.repoDir, p.recordDir, base, head);
   if (evidence.why) reasons.push(evidence.why);
   const asked = evidence.asked;
