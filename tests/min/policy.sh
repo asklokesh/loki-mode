@@ -941,6 +941,10 @@ done
 [ -s "$M/.loki/policy/events.jsonl" ] && [ ! -e "$WT/.loki/policy/events.jsonl" ] && ok "item 3: decisions made in the linked worktree are recorded in the main checkout" || bad "item 3: decision log location"
 o="$(cd "$M" && node -e 'process.stdout.write(require(process.argv[1]).PolicyEngine.policyRoot(process.argv[2]))' "$ROOT/src/policies/engine.js" "$WT/sub" 2>&1)"
 [ "$o" = "$(cd "$M" && pwd -P)/sub" ] && ok "item 3: engine policyRoot maps a linked worktree subdirectory to the same path in the main checkout" || bad "item 3 policyRoot: '$o'"
+mkdir -p "$WT/sub/.git/objects"; : > "$WT/sub/.git/HEAD" # a .git folder git does not take for a repository: the answer stays git's
+o="$(cd "$M" && node -e 'process.stdout.write(require(process.argv[1]).PolicyEngine.policyRoot(process.argv[2]))' "$ROOT/src/policies/engine.js" "$WT/sub" 2>&1)"
+[ "$o" = "$(cd "$M" && pwd -P)/sub" ] && ok "item 3: a part-made .git folder inside a linked worktree does not move the policy root" || bad "item 3 part-made .git: '$o'"
+rm -rf -- "${WT:?}/sub/.git"
 o="$(cd "$WT" && PATH="$T/oldgit:$PATH" bash -c '. "$1"; _policy_root "$2"' _ "$T/root-fn.sh" "$WT/sub" 2>&1)"
 [ "$o" = "$(cd "$M" && pwd -P)/sub" ] && ok "item 3: _policy_root on a git without --path-format (it echoes the flag) still finds the main checkout by hand" || bad "item 3 old git root: '$o'"
 mkdir -p "$WT/.loki" && printf '%s' '{"actions":{"merge":"allow"}}' > "$WT/.loki/policies.json"
