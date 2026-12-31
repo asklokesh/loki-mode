@@ -829,6 +829,10 @@ await leg("R6 review M1: on a non-loopback bind the queue is not mounted without
 });
 
 // ---------- loki queue (CLI) ----------
+// A leg that removes the newest audit row to stage a fault writes one after it: a Postgres writer that finds the newest row gone takes the
+// store for one that went back (db/pg.ts), and stops all work.
+const pastRemoved = (db: { query: (sql: string) => { run: (...a: unknown[]) => unknown } }) =>
+  db.query("insert into actions(ts,actor,kind,target,result) values (?,'fixture','fixture.removed','fixture','ok')").run(new Date().toISOString());
 const git = (cwd: string, ...a: string[]) => { const p = Bun.spawnSync(["git", ...a], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }); if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); };
 const checkout = (name: string, origin = "https://github.com/acme/api.git") => { const d = join(T, name); mkdirSync(d, { recursive: true }); git(d, "init", "-q"); git(d, "remote", "add", "origin", origin); return d; };
 async function withCheckoutReplacement(path: string, name: string, exercise: () => Promise<void>, metadataOnly = false, origin?: string) {
@@ -3165,6 +3169,7 @@ fi
         const written = waits();
         eq(written.length, 2, "one wait for each round");
         db.query("delete from actions where id=?").run(written[1]!.id);
+        pastRemoved(db);
         const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md"), shownPlan = readFileSync(markdown);
         writeFileSync(markdown, "Replaced plan\n");
         try { eq([(await ask()).body.state, waits().length], ["reconcile", 1], "a changed held plan writes no wait"); }

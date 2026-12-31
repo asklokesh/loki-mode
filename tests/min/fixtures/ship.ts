@@ -103,9 +103,17 @@ chmodSync(join(STUB, "gh"), 0o755);
 process.env["PATH"] = `${STUB}:${process.env["PATH"]}`;
 
 const only = process.env["SHIP_LEGS"];
+// SHIP_PART=p/k (delivery.sh, when scripts/local-ci.sh splits the suite): every k-th leg from the p-th. Each leg is named, so --shard-check sees one that was in no part.
+const share = only ? null : /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env["SHIP_PART"] ?? "");
+let listed = 0;
 const lines: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
   if (only && !only.split(",").some((x) => name.startsWith(x))) return;
+  if (share) {
+    lines.push(`LEG_LISTED ${name}`);
+    if (listed++ % Number(share[2]) !== Number(share[1]) - 1) return;
+    lines.push(`LEG_RAN ${name}`);
+  }
   try {
     await f();
     lines.push(`PASS ${name}`);
