@@ -51,13 +51,7 @@ spec:
             matchLabels:
               loki.role: box
   egress:
-    - to:
-        - namespaceSelector: {}
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
+    {{- include "autonomi.dnsRule" . | nindent 4 }}
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

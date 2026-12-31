@@ -4,7 +4,7 @@
 // ChecksView is pure in its props, so tests/min/fixtures/control-checks.ts draws every state from fixed data; Checks loads, and owns the keys.
 // The address holds the state: #checks?repo=owner/name&show=tested&pr=owner/name#12.
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { getJourneys, getRepos, getWork, HttpError, type JourneysState } from "../api";
+import { getJourneys, getRepos, getWorkIndex, HttpError, type JourneysState } from "../api";
 import { ago, plainScope } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
@@ -515,11 +515,11 @@ function ChecksRead({ tick, repo }: { tick: number; repo?: string }) {
   const query = repo ? { ...(route.query ?? {}), repo } : route.query ?? {}, all = useSyncExternalStore(onReads, currentReads, currentReads);
   const [worked, setWorked] = useState<string[] | null>(null), [knownError, setKnownError] = useState<string | null>(null);
   const [added, setAdded] = useState<string[]>(savedRepos), [now, setNow] = useState(Date.now), [again, setAgain] = useState(0);
-  // The repositories added here, the last one first, then the ones Loki has worked in, the most runs first: only the first ten are read.
+  // The repositories added here, the last one first, then the ones Loki has worked in, the most pieces of work first: only the first ten are read.
   useEffect(() => {
     if (repo) { setWorked([repo]); return; }
     let alive = true;
-    getWork({ limit: 1 }).then((w) => { if (alive) { setWorked((w.facets?.repos.values ?? []).map((r) => r.value).filter((r) => OWNER_NAME.test(r))); setKnownError(null); } })
+    getWorkIndex({ limit: 1 }).then((w) => { if (alive) { setWorked((w.facets?.repos ?? []).map((r) => r.value).filter((r) => OWNER_NAME.test(r))); setKnownError(null); } })
       .catch((e: unknown) => { if (alive) setKnownError((e as Error).message || "Could not load the repositories."); });
     return () => { alive = false; };
   }, [tick, again, repo]);

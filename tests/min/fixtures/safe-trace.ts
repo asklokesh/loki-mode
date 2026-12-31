@@ -219,8 +219,9 @@ try {
 
   // Resumed before the run span was ever sent: one run span, not two.
   const dirU = newRun(join(base, "u"), "run-11"), once = join(base, "once-out");
-  const last = ev("run.completed", 44, null, { verdict: "VERIFIED" }, "run-11");
-  writeFileSync(join(dirU, "events.jsonl"), `${[...eventsOf("run-11").slice(0, -1), ev("run.resumed", 40, null, {}, "run-11"), last].map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const before = [...eventsOf("run-11").slice(0, -1), ev("run.resumed", 40, null, {}, "run-11")];
+  const last = ev("run.completed", 44, null, { verdict: "VERIFIED" }, "run-11"); // made after the lines before it: its seq is the log's highest, as a real line's is
+  writeFileSync(join(dirU, "events.jsonl"), `${[...before, last].map((e) => JSON.stringify(e)).join("\n")}\n`);
   process.env["LOKI_TRACE_FILE"] = once;
   for (let n = 0; n < 2; n++) { send.onAppended(last, dirU); await send.flushTrace({ runDir: dirU, runId: "run-11" }); }
   check(readFileSync(join(once, "traces.jsonl"), "utf8").split("\n").filter(Boolean).flatMap((l) => JSON.parse(l).resourceSpans[0].scopeSpans[0].spans).filter((s: any) => s.name === "loki.run").length === 1, "a run resumed before its run span was sent is sent once");

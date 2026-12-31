@@ -288,6 +288,24 @@ for c in quick plan proof resume steer review trigger merge workspace magic cost
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
 done
+# Every registered command and subcommand answers `--help` and `loki help <path>`: exit 0, some text, nothing written in the folder or HOME.
+help_paths="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; console.log(n); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED" && !["help", "internal", "__complete"].includes(c.name)) walk(c, "");')"
+cat >"$T/help-one.sh" <<'EOF'
+d="$(mktemp -d "$2/h.XXXXXX")" && mkdir "$d/home" "$d/cwd" && cd "$d/cwd" || exit 1
+for form in "$3 --help" "help $3"; do
+    out="$(env -u CI HOME="$d/home" LOKI_TELEMETRY_DISABLED=true BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bash "$1/bin/loki" $form </dev/null 2>&1)"; rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$out" ] || echo "[$form: exit $rc]"
+done
+left="$(find "$d/home" "$d/cwd" -mindepth 1 | head -3)"; [ -z "$left" ] || echo "[$3: wrote ${left##*/}]"
+EOF
+mkdir -p "$T/help-all"
+help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" "$ROOT" "$T/help-all" {} 2>&1 | tr '\n' ' ')"
+[ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
+# From source (a clone with a stale dist): two commands died on a circular import before reading their arguments.
+for c in deploy rollback; do
+    LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" run bin/loki "$c" --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "loki $c --help loads from source" || bad "loki $c --help from source exited $rc"
+done
 
 # ---- Removed commands (registry class REMOVED) exit 2 with their migration line ----
 rm_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; for (const c of REGISTRY) if (c.cls === "REMOVED") for (const n of [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]) console.log(n + "|" + c.migrate)')"
@@ -2052,12 +2070,12 @@ ob --run >"$T/onboard-refusal"; ob_rc=$?
 mkdir -p "$T/obpr" && git -C "$T/obpr" init -q && git -C "$T/obpr" remote add origin https://github.com/acme/app.git
 ob_pr="$(cd "$T/obpr" && ROOT="$ROOT" bun --no-env-file -e '
 const { runOnboardPr } = await import(`${process.env.ROOT}/loki-ts/src/commands/onboard.ts`);
-const go = (scopes) => {
+const go = (scopes, argv = ["--require"], extra = {}, readable = true) => {
   const writes = []; let said = "";
   const gh = (a) => {
     const c = a.join(" "), ok = (out) => ({ ok: true, out, err: "" }), no = { ok: false, out: "", err: "no" };
-    if (c.startsWith("api -X") || c.startsWith("pr create")) { writes.push(c); return ok("https://github.com/acme/app/pull/1"); }
-    if (c === "api -i repos/acme/app") return ok(`HTTP/2.0 200 OK\r\n${scopes}\r\n{"permissions":{"push":true}}`);
+    if (a.includes("POST") || a.includes("PUT") || c.startsWith("api -X") || c.startsWith("pr create")) { writes.push(c); return ok("https://github.com/acme/app/pull/1"); }
+    if (c === "api -i repos/acme/app") return readable ? ok(`HTTP/2.0 200 OK\r\n${scopes}\r\n{"permissions":{"push":true}}`) : no;
     if (c.startsWith("api user")) return ok("octo");
     if (c.startsWith("api repos/acme/app --jq")) return ok("main\tacme");
     if (c.startsWith("api repos/acme/app/git/ref/")) return ok("a".repeat(40));
@@ -2065,15 +2083,47 @@ const go = (scopes) => {
     return no;
   };
   const put = (s) => { said += s; };
-  const rc = runOnboardPr(["--require"], { repoDir: process.cwd(), env: { PATH: process.env.PATH, HOME: process.env.HOME }, gh, out: put, err: put });
+  const rc = runOnboardPr(argv, { repoDir: process.cwd(), env: { PATH: process.env.PATH, HOME: process.env.HOME, ...extra }, gh, out: put, err: put });
   return { rc, writes, said };
 };
-const u = go(""), c = go("X-OAuth-Scopes: repo, read:org\r\n");
-const good = u.rc === 0 && u.said.includes("cannot be read") && u.said.includes("Opened the onboarding pull request") && u.writes.some((w) => w.startsWith("pr create"))
-  && c.rc === 1 && c.writes.length === 0 && c.said.includes("the repo scope reaches every repository") && c.said.includes("nothing was changed");
-console.log(good ? "held" : JSON.stringify({ u, c }));
+const classic = "X-OAuth-Scopes: repo, read:org\r\n";
+const u = go(""), c = go(classic), e = go(classic, [], { LOKI_GITHUB_ACCESS: "repo" });
+const blind = go("", [], {}, false), strict = go("", ["--require"], {}, false), dry = go(classic, ["--dry-run"]);
+const refused = (r) => r.rc === 1 && r.writes.length === 0 && r.said.includes("the repo scope reaches every repository") && r.said.includes("nothing was changed");
+const opened = (r) => r.rc === 0 && r.said.includes("Opened the onboarding pull request") && r.writes.some((w) => w.startsWith("pr create"));
+const good = opened(u) && u.said.includes("cannot be read") && refused(c) && refused(e) && opened(blind)
+  && strict.rc === 1 && strict.writes.length === 0 && strict.said.includes("could not be read") && strict.said.includes("nothing was changed")
+  && dry.rc === 0 && dry.writes.length === 0 && dry.said.startsWith("The code host sign-in for acme/app has the scopes: repo, read:org.") && dry.said.includes("\nWould open a pull request on acme/app");
+console.log(good ? "held" : JSON.stringify({ u, c, e, blind, strict, dry }));
 ' 2>&1)"
 [ "$ob_pr" = held ] && ok "onboard pr --require opens with an unstated reach and says it cannot be read; a classic repo scope writes nothing" || bad "onboard pr --require: $ob_pr"
+# What the host states about a sign-in (runner/github_token.ts codeHostAccess). Plant: drop the read: filter, the name match of an installation, or return an access for an unreadable repository.
+ob_reach="$(ROOT="$ROOT" bun --no-env-file -e '
+const { codeHostAccess } = await import(`${process.env.ROOT}/loki-ts/src/runner/github_token.ts`);
+const of = (scopes, app, readable = true) => codeHostAccess("acme/app", (a) => a[1] === "-i"
+  ? { ok: readable, out: readable ? `HTTP/2.0 200 OK\r\n${scopes === null ? "" : `X-OAuth-Scopes: ${scopes}\r\n`}Server: x\r\n\r\n{"permissions":{"push":true}}` : "", err: "" }
+  : { ok: app !== null, out: app ?? "", err: "" });
+const n = (r) => [r.kind, r.wider.length];
+const got = [n(of("repo", null)), n(of("read:org", null)), n(of("", null)), n(of(null, "1\tAcme/App")), n(of(null, "2\tacme/app")), n(of(null, "1\tacme/other")), n(of(null, null)), of(null, null, false)];
+const want = [["classic", 1], ["classic", 0], ["classic", 0], ["app_installation", 0], ["app_installation", 1], ["app_installation", 1], ["not_listed", 0], null];
+console.log(JSON.stringify(got) === JSON.stringify(want) ? "held" : JSON.stringify(got));
+' 2>&1)"
+[ "$ob_reach" = held ] && ok "code host reach: a classic write scope, or an installation beyond the one repository, is wider; read scopes and an empty list are not; unstated is not_listed; unreadable is nothing" || bad "code host reach: $ob_reach"
+# loki onboard access, the real command with a stand-in gh: a wide sign-in exits 0 unless asked to refuse, then 2; the token is never printed.
+mkdir -p "$T/obacc"
+printf '%s\n' '#!/bin/sh' 'printf "HTTP/2.0 200 OK\r\nX-OAuth-Scopes: repo\r\nX-Seen: %s\r\n\r\n{\"permissions\":{\"push\":true}}\n" "$GH_TOKEN"' >"$T/obacc/gh" && chmod +x "$T/obacc/gh"
+obacc() { (cd "$obd/empty" && PATH="$T/obacc:$PATH" GH_TOKEN=ghp_fixtureSecret0000000000000000000000 run "$ROOT/bin/loki" onboard access acme/app "$@" </dev/null); }
+ob_a0="$(obacc)"; ob_r0=$?
+ob_a1="$(obacc --require)"; ob_r1=$?
+ob_a2="$(LOKI_GITHUB_ACCESS=repo obacc --json)"; ob_r2=$?
+[ "$ob_r0/$ob_r1/$ob_r2" = 0/2/2 ] && [[ "$ob_a0" == *"wider: the repo scope"* && "$ob_a0" != *Refused* && "$ob_a1" == *"Refused: this sign-in reaches further than acme/app."* ]] \
+    && [[ "$ob_a0$ob_a1$ob_a2" != *ghp_fixtureSecret* ]] && python3 -I -c '
+import json,sys
+r=json.loads(sys.argv[1])
+assert set(r)=={"repo","kind","scopes","repository_count","role","wider","say","required","refused"}
+assert (r["repo"],r["kind"],r["scopes"],r["repository_count"],r["role"],len(r["wider"]),r["required"],r["refused"])==("acme/app","classic",["repo"],None,["push"],1,True,True)
+' "$ob_a2" \
+    && ok "onboard access exits 0 on a wide sign-in, 2 when asked to refuse it, gives the --json fields and prints no token" || bad "onboard access ($ob_r0/$ob_r1/$ob_r2): $ob_a0 $ob_a2"
 # ---- LANE 9 legs end ----
 
 # ---- LAUNCH lane legs (#856) ----
@@ -2685,6 +2735,29 @@ for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig
 printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
 sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
 [ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
+
+# A help page offers no setting the config map says nothing reads (config-map.sh is the record of removed settings).
+gh_help="$(run bin/loki github help)"
+dead="$(sed -n 's/.*|\(LOKI_GITHUB_[A-Z_]*\)|.*nothing reads it.*/\1/p' "$ROOT/autonomy/lib/config-map.sh")"
+named=""; for v in $dead; do [[ "$gh_help" =~ (^|[^A-Z_])$v([^A-Z_]|$) ]] && named="$named $v"; done
+[ -n "$dead" ] && [[ "$gh_help" == *"loki github"* ]] && [ -z "$named" ] && ok "github help offers no setting that nothing reads" || bad "github help offers removed settings:$named"
+# The worktree sandbox needs jq: without it the command says so (planted: drop need_jq from start_worktree_sandbox).
+jq_out="$(PATH=/nonexistent /bin/bash -c 'log_error() { echo "$*"; }; eval "$(/usr/bin/sed -n "/^need_jq() {/,/^}/p" "$1")"; need_jq' _ "$ROOT/autonomy/sandbox.sh" 2>&1)"; jq_rc=$?
+[ "$jq_rc" = 1 ] && [[ "$jq_out" == *"needs jq"* ]] && /usr/bin/sed -n '/^start_worktree_sandbox() {/,/^}/p' "$ROOT/autonomy/sandbox.sh" | /usr/bin/grep -q 'need_jq || return 1' && ok "the worktree sandbox says when jq is missing" || bad "sandbox without jq: rc=$jq_rc $jq_out"
+
+# "help" and "-h" that are a value or literal text reach the command; arguments before --help still get a help page.
+# Planted: drop the flag scan in bin/loki (stop prints help and stops nothing); renderCommandHelp without the prefix walk.
+for args in "stop --all --reason help" "steer -- help" "steer -- -h"; do
+    out="$(cd "$T" && LOKI_CONTROL=0 bash "$ROOT/bin/loki" $args </dev/null 2>&1)"
+    [[ "$out" != *"Usage: loki ${args%% *} "*"[options]"* && "$out" != "loki ${args%% *} - "* ]] && ok "loki $args is not read as a request for help" || bad "loki $args printed help: ${out:0:120}"
+done
+# Planted: `help <command> <more>` rewritten to `<command> <more> --help` runs memory forget, which reads no --help.
+out="$(cd "$T" && bash "$ROOT/bin/loki" help memory forget prl-1 </dev/null 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "loki memory forget - "* ]] && ok "loki help with an argument prints a page and runs nothing" || bad "loki help memory forget prl-1: rc=$rc ${out:0:120}"
+for args in "rollback to cp-1 --help" "lessons approve prl-1 --help"; do
+    out="$(cd "$T" && bash "$ROOT/bin/loki" $args </dev/null 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && [[ "$out" == *"${args%% *}"* ]] && ok "loki $args prints help" || bad "loki $args: rc=$rc ${out:0:120}"
+done
 
 echo "TEST: one way to each setting: config set answers with what a run reads"
 # Plant: in autonomy/loki let cmd_config_set save provider or budget to settings.json again; the first two legs fail.

@@ -256,7 +256,11 @@ export function parseSpec(text: string, file?: string): ParsedSpec {
 export function loadSpecFile(path: string): LoadedSpec {
   let raw: string;
   try { raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path)); }
-  catch { throw new SpecError(1, "cannot read the spec file as UTF-8", path); }
+  catch (e) {
+    // a file that is not there, or cannot be opened, is not an encoding fault
+    const code = (e as NodeJS.ErrnoException).code;
+    throw new SpecError(1, code === "ENOENT" ? "cannot read the spec file: it is not there" : code?.startsWith("E") && !code.startsWith("ERR_") ? `cannot read the spec file (${code})` : "cannot read the spec file as UTF-8", path);
+  }
   return { ...parseSpec(raw, path), sha256: sha256Hex(raw), path, raw };
 }
 
@@ -380,7 +384,7 @@ export async function generateSpec(o: GenerateOpts): Promise<GeneratedSpec> {
     stage: "plan", brief: specJsonBrief(o.task, jsonPath), tier: "fast", iterationId: `spec-${slug}`,
     limitS: o.limitS ?? 90, signal: o.signal ?? new AbortController().signal, cwd: o.repoDir, outputs: [jsonPath], // HARNESS-OUTPUTS
   });
-  if (res.killed || res.exit !== 0) throw new Error(`spec session failed (exit ${res.exit ?? "killed"})`);
+  if (res.killed || res.exit !== 0) throw new Error(`spec session failed (exit ${res.exit ?? "killed"}); check the provider with: loki doctor`);
   let parsed: unknown;
   try { parsed = JSON.parse(readFileSync(jsonPath, "utf8")); } catch { throw new Error("the model did not write valid JSON (schema check failed)"); }
   const bad = checkCriteriaJson(parsed);

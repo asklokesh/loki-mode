@@ -1326,6 +1326,23 @@ await leg("what happened while events out was off is not sent when it comes on",
     eq([got.some((e) => e.subject === "while-on"), got.some((e) => e.subject === "while-off")], [true, false], "only what came after");
   } finally { to.stop(true); }
 });
+// Plant: postPublic in loki-ts/src/integrations/a2a.ts asking the name itself again (request to host instead of to.ip), or without its own end of a late send.
+await leg("what the Hub sends goes to the address that was checked, follows no redirect and ends when it is late", async () => {
+  const { postPublic } = await import(join(ROOT, "loki-ts/src/integrations/a2a.ts")), key = join(T, "send.key"), crt = join(T, "send.crt"), tlsWas = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2", "-subj", "/CN=made-up"], { stdio: "ignore" });
+  const seen: string[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: { key: readFileSync(key, "utf8"), cert: readFileSync(crt, "utf8") }, fetch: async (r) => {
+    seen.push(`${r.headers.get("host")!.split(":")[0]} ${await r.text()}`);
+    if (r.url.endsWith("/late")) await Bun.sleep(5000);
+    return new Response(null, r.url.endsWith("/away") ? { status: 302, headers: { location: "http://127.0.0.1:1/" } } : { status: 204 });
+  } });
+  const url = (path: string) => `https://name.invalid:${to.port}/${path}`, checked = async () => ({ ok: true as const, ip: "127.0.0.1" });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    eq([await postPublic(url("in"), {}, "one", undefined, checked), await postPublic(url("away"), {}, "two", undefined, checked), seen], [{ status: 204 }, { status: 302 }, ["name.invalid one", "name.invalid two"]], "sent to the checked address under its own name");
+    eq([await postPublic(url("late"), {}, "three", AbortSignal.timeout(200), checked).catch((e: Error) => e.message), await postPublic(url("in"), {}, "four", AbortSignal.abort(), checked).catch((e: Error) => e.message)], ["no answer in time", "no answer in time"], "a late send ends");
+    ok("refused" in await postPublic("https://10.0.0.1/", {}, "five"), "a private address is refused");
+  } finally { if (tlsWas === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = tlsWas; to.stop(true); }
+});
 await leg("Decide the same takes an earlier decision over, under the presser's name, and never for an agent", async () => {
   const d = hub(false), agent = svc(d, "acme", "d-admin"), first = person(d, "acme", "d-first", "admin"), second = person(d, "acme", "d-second", "admin");
   try {
