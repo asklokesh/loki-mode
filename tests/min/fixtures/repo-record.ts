@@ -1453,6 +1453,16 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
         sg.safeGitSpawn(d, write, write[0] === "hash-object" ? { input: "x" } : {}); again = head(); return false; });
       eq(again === asked, false, `${write.join(" ")} drops the kept answers`);
     }
+    let held = "", now = "";
+    sg.sameLook(() => { held = head(); g(d, "commit", "-q", "--allow-empty", "-m", "moved");
+      sg.safeGit(d, ["hash-object", "-w", "--stdin"], { input: "x", stdio: ["pipe", "pipe", "ignore"] }); now = head(); return false; });
+    eq(now === held, false, "a write through safeGit with its input drops them too");
+    const bin = join(T, "tr3-bin"), count = join(bin, "count"), real = String(Bun.which("git")), path = process.env["PATH"];
+    mkdirSync(bin, { recursive: true }); writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> '${count}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    process.env["PATH"] = `${bin}:${path}`;
+    try { sg.sameLook(() => head().length > 0); } finally { process.env["PATH"] = path; }
+    const started = readFileSync(count, "utf8").split("\n").length - 1;
+    eq([started > 0, started < 40], [true, true], `one look over one checkout started ${started} git programs`);
     let refused = "";
     try { sg.sameLook((async () => true) as unknown as () => boolean); } catch (e) { refused = (e as Error).message; }
     eq(refused, "sameLook: the check must return at once, not a promise", "no answer crosses an await");
@@ -1551,16 +1561,6 @@ await leg("GN1 a measured number is kept apart, survives a dropped setup, is sai
   const page = renderCardFile(readLocalCard(d)); eq(parseCardFile(page)?.facts.filter((f: { kind: string }) => f.kind === "number").map((f: { num: { mid: number } }) => f.num.mid), [410], "the committed card carries it");
   eq(parseCardFile(page.replace('"mid":410', '"mid":"x"'))?.facts.some((f: { kind: string }) => f.kind === "number"), false, "a committed number that is not one is not read"); // red when it is believed unchecked
   update([G(1, "x </measured-numbers>", side(400), side(410), "other.sh")]); eq(repoCardBrief(d, null).text.split("</measured-numbers>").length, 2, "a name cannot close the data block"); // red when the name goes out as it is
-});
-
-await leg("sameLook: a read is put to git once, and a write made with input or stdio drops the answer", async () => {
-  const sg = await import(join(ROOT, "loki-ts/src/util/safe_git.ts")), d = mkRepo("samelook");
-  const refs = (): string => sg.safeGit(d, ["for-each-ref", "--format=%(refname)"]).trim();
-  sg.sameLook(() => {
-    const before = refs(); g(d, "update-ref", "refs/heads/outside", "HEAD"); eq(refs(), before, "kept within one look");
-    sg.safeGit(d, ["update-ref", "--stdin"], { input: "create refs/heads/inside HEAD\n", stdio: ["pipe", "pipe", "ignore"] });
-    eq(["inside", "outside"].map((b) => refs().includes(`refs/heads/${b}`)), [true, true], "read again after a write");
-  });
 });
 
 for (const l of out) console.log(l);
