@@ -256,14 +256,16 @@ function mainframe(repo: string, head: Map<string, Entry>, files: ChangedFile[],
       gone.set(name, !there.has(name));
       sources.push({ member: name, path: f.path, removed: f.removed });
     } else if (other) not.push(`${f.path} is not in members.txt: ${other} is not read`);
-    else if (tree && cobol.kindOf(f.path) === "maybe") not.push(`${f.path} is not in members.txt: no COPY that was read names it`);
+    else if (tree && cobol.kindOf(f.path) === "maybe") not.push(`${f.path} is not in members.txt: ${seen.reach === undefined ? "whether it is a member is unknown, because the code could not be read" : "no COPY that was read names it"}`);
   }
   const again = new Map<string, { how: string; certain: boolean; path: string }>();
   const programs = new Map(seen.units.filter((u) => u.kind === "program").map((u) => [u.id, u.file]));
   for (const u of seen.reach?.units ?? []) {
     for (const d of u.dependents) {
       const file = programs.get(d.id);
-      const how = d.via === "includes" || d.via === "calls" ? "recompile" : u.system === "sql" ? "bind check" : null;
+      // for a table only its readers and writers need a bind, not their callers; a name only spoken of (`table:`, a dataset) is not a source
+      const how = u.system === "sql" ? (d.via === "reads" || d.via === "writes" ? "bind check" : null)
+        : (d.via === "includes" || d.via === "calls") && !/^(table|dataset):/.test(u.id) ? "recompile" : null;
       if (!how || !file || !head.has(file)) continue;
       const name = member(file), before = name ? again.get(name) : undefined;
       if (name && !gone.has(name)) again.set(name, { how: before?.how === "recompile" ? "recompile" : how, certain: d.certain || (before?.certain ?? false), path: file });
@@ -415,14 +417,20 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   try {
     const sealed = await (await import("../environments.ts")).verifiedReceipt(r.repoDir, r.recordDir, r.commit);
     if ("why" in sealed) not.push(`no VERIFIED run receipt for this commit: ${sealed.why}`);
-    else run = { verdict: "VERIFIED", run_id: sealed.run_id, receipt_sha256: sealed.sha256 };
+    else {
+      run = { verdict: "VERIFIED", run_id: sealed.run_id, receipt_sha256: sealed.sha256 };
+      if (base) not.push(`the run receipt covers that run's own change, which may be less than everything since ${base.slice(0, 12)} in this package`);
+    }
   } catch (e) {
     not.push(`the run receipt of this commit could not be checked: ${said(e)}`);
   }
   // With no system read nothing was looked at, so an empty list would not be an answer.
   const reach = now?.reach ?? null, needs = reach?.systems?.length ? reach.needs_yes : null;
   if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || (reach?.systems ? "no system Loki reads was found in the change" : "the systems the change reaches are not known")}`);
-  if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
+  if (reach) {
+    try { out.set("reach.json", JSON.stringify(reach, null, 2) + "\n"); }
+    catch (e) { not.push(`reach.json could not be written: ${said(e)}`); }
+  }
 
   const manifest: Manifest = {
     schema: SCHEMA, commit: r.commit, base,

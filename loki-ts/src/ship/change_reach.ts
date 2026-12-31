@@ -71,7 +71,7 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
 
   const usesOf = linksTo(now);
   /** What uses a unit, then what uses that, each id followed once (again if a certain way to it turns up later). */
-  const reached = (of: string): Dependent[] => {
+  const reached = (of: string, on = true): Dependent[] => {
     const rows = new Map<string, Dependent>(), seen = new Map<string, boolean>([[of, true]]);
     const queue = [{ id: of, certain: true, all: true }];
     for (const at of queue) { // grows while it is walked
@@ -81,7 +81,7 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
         if (!held) rows.set(key, { id: d.id, via: d.via, file: d.file, line: d.line, certain, ...(at.id === of ? {} : { through: at.id }) });
         else if (certain) held.certain = true;
         const before = seen.get(d.id);
-        if (before === undefined || (certain && !before)) {
+        if (on && (before === undefined || (certain && !before))) {
           seen.set(d.id, certain);
           queue.push({ id: d.id, certain, all: ALIASES.test(d.unit?.kind ?? "") });
         }
@@ -106,7 +106,8 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
     for (const name of programs) say("cobol", `program:${name}`, "program", f.path, "deleted");
     for (const kind of ["copybook", "proc", "jcl-include"]) say("cobol", `${kind}:${stem}`, kind, f.path, "deleted");
   }
-  const byId = new Map(found.map((f) => [f.unit.id, reached(f.unit.id)]));
+  // A name a file only speaks of (a dataset, `table:`) is not followed on: on a large estate that walk would list most of it for every changed program.
+  const byId = new Map(found.map((f) => [f.unit.id, reached(f.unit.id, !NAMED_ONLY.test(f.unit.kind) && !f.unit.id.startsWith("table:"))]));
   for (const x of spoken) {
     const held = found.findIndex((f) => f.unit.id === x.unit.id);
     if (held >= 0 && !NAMED_ONLY.test(found[held]!.unit.kind)) continue;
