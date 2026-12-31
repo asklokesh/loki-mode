@@ -1303,7 +1303,7 @@ export interface WatchedNumber { name: string; unit: string | null; direction: "
 export interface Availability { target: number; ratio: number | null; samples: number; window_s: number; state: "met" | "not met" | "unknown"; note: string }
 export interface AccessPageFinding { page: string; rule: string; element: string; detail: string }
 export interface AccessReading { build: string | null; at: string; pages: { page: string; state: "read" | "not_a_page" | "not_read"; note: string }[]; findings: AccessPageFinding[] }
-export interface KeptAccessibility { last: AccessReading; before: AccessReading | null; compared: { build: string | null; new: AccessPageFinding[] } | null; cannot_judge: readonly string[] }
+export interface KeptAccessibility { last: AccessReading; before: AccessReading | null; compared: { build: string | null; new: AccessPageFinding[]; not_compared: string[] } | null; cannot_judge: readonly string[] }
 export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null }; numbers?: WatchedNumber[]; availability?: Availability }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {

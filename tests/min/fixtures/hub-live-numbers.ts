@@ -24,6 +24,8 @@ const over = checks({ numbers: [num] });
 say("a number over its limit reads Failed", over.includes("Failed p95 latency: 250 ms, limit at most 200"), over);
 const lost = checks({ numbers: [{ ...num, direction: "min", value: null, state: "unknown", note: "the address did not answer" }] });
 say("an unknown number reads Not checked, unknown and why, never 0", lost.includes("Not checked p95 latency: unknown ms, limit at least 200. The address did not answer."), lost);
+const spike = checks({ numbers: [{ ...num, value: 100, note: "p95 latency: 900 ms then 100 ms, past the limit" }] });
+say("a number over only in an earlier sample says so", spike.includes("Failed p95 latency: 100 ms, limit at most 200. 900 ms then 100 ms, past the limit."), spike);
 const none = checks({ availability: { target: 0.99, ratio: null, samples: 1, answered: 1, window_s: 0, at: "", state: "unknown", drift: null, note: "" } });
 say("unknown availability reads Not checked", none.includes("Not checked unknown of 1 health sample answered over 0 seconds, target 99%"), none);
 const near = checks({ availability: { target: 1, ratio: 0.999999, samples: 9, answered: 8, window_s: 60, at: "", state: "not met", drift: null, note: "" } });
@@ -46,6 +48,15 @@ say("no page read is not checked, never no findings", unread.includes("Accessibi
 const stale = draw(kept, "cccccccccc");
 say("a reading of another build says this build was not checked, and passes nothing", stale.includes("This build was not checked. The last reading was of build bbbbbbb.") && !stale.includes("Nothing new") && !stale.includes("No findings") && !stale.includes("img."), stale);
 
+const limit = "a style sheet was not loaded, so contrast is unknown";
+const part = draw({ ...kept, last: { ...kept.last, findings: [], pages: [{ ...kept.last.pages[0], note: limit }] }, compared: { ...kept.compared, new: [], not_compared: ["/checkout"] } });
+say("pages not compared and a page read in part are said", part.includes("Nothing new on the pages both builds read.") && part.includes("not compared: /checkout") && part.includes(`Read in part: / (${limit})`), part);
+const apart = draw({ ...kept, compared: { ...kept.compared, new: [], not_compared: ["/"] } });
+say("no page in common never reads as nothing new", apart.includes("nothing was compared") && !apart.includes("Nothing new"), apart);
+const older = text(renderToStaticMarkup(createElement(Accessibility, { kept, build: "bbbbbbbbbb", at: "2026-12-31T00:00:00Z" })));
+say("a reading older than the latest change says so", older.includes("This reading is older than the latest change recorded here."), older);
+say("a live build that is not known has no reading of its own", draw(kept, null).includes("This build was not checked."));
+
 // The Hub: each current place carries the reading, null where there is none, and a secret in a note does not leave it.
 const repo = join(T, "repo");
 mkdirSync(join(repo, ".loki"), { recursive: true });
@@ -53,6 +64,7 @@ execFileSync("git", ["init", "-q", repo]);
 execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/live.git"]);
 const { shipRecordDir, appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+process.env.LOKI_RECORD_LOOKUP = "0"; // no host is asked about the scratch repository
 const record = shipRecordDir(repo), secret = `ghp_${"a1".repeat(18)}`;
 for (const target of ["web", "api"]) appendShip(record, { id: newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), environment: "production", target,
   commit: "b".repeat(40), by: "owner", data: { end: "accepted", now: { commit: "b".repeat(40), state: "live", healthy: true, url: null }, checks: { ...base, numbers: [{ ...num, note: `the monitor refused ${secret}` }] } } });
