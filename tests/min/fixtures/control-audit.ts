@@ -303,6 +303,25 @@ await leg("a run whose sessions were not all priced is counted as unknown spend:
   ten.createTeam(t.db, { orgId: "acme", id: "t" }); ten.addTeamRepos(t.db, { orgId: "acme", teamId: "t", repos: ["acme/api"] });
   eq(caps.teamSpent(t.db, "acme", "t", NOW).unpriced, 1, "unknown"); t.close();
 });
+await leg("a team budget grants a second start what a running run's set-aside leaves, previews as before, and refuses by name a run whose cost cannot be known", async () => {
+  const t = mk(); orgs(t); const sql = t.db.$client, who = { person: "mia", repo: "acme/api" }, at = "2027-03-10T00:00:00.000Z";
+  ten.createTeam(t.db, { orgId: "acme", id: "t" }); ten.addTeamRepos(t.db, { orgId: "acme", teamId: "t", repos: ["acme/api"] });
+  sql.query("insert into team_pools (org_id,team,usd,owner,by,at) values ('acme','t',10000000,'ada','ada','1')").run();
+  const grant = (run: string, usd: number | null) => caps.checkCaps(t.db, who, NOW, { run, usd });
+  const running = (run: string) => call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: run, events: [ev(run, 0, "run.started", at, { origin_repo: "acme/api", actor: "mia" })] } });
+  const named = (run: string) => new RegExp(`cost of ${run} is not fully known`).test(caps.checkCaps(t.db, who, NOW).stop ?? "");
+  grant("r1", 4); eq((await running("r1")).status, 200, "r1 reports, with no cost yet");
+  const seen = caps.previewTeam(t.db, "acme", "t", 5, 30, NOW)!;
+  eq([seen.spent, seen.reached], [null, null], "the preview takes no set-aside for a cost");
+  const second = grant("r2", 8); eq([second.stop, second.left_usd], [null, 6], "what is left after the set-aside");
+  sql.query("update team_pools set usd = 100000000 where org_id = 'acme'").run();
+  for (const [field, undo, why] of [["ended_at = started_at", "ended_at = null", "ended with no cost"], ["total_sessions = 1", "total_sessions = 0", "a session with no price"], ["tampered = 1", "tampered = 0", "tampered"], ["conflict = 1", "conflict = 0", "conflicting"]]) {
+    sql.query(`update runs set ${field} where run_id = 'r1'`).run(); eq(named("r1"), true, why);
+    sql.query(`update runs set ${undo} where run_id = 'r1'`).run(); eq(named("r1"), false, `${why}, put right`);
+  }
+  grant("open", null); eq((await running("open")).status, 200, "a run with no limit reports");
+  eq(named("open"), true, "started with no limit, so nothing stands for its cost"); t.close();
+});
 await leg("the Hub alone grants: parts of one goal with a limit are never promised the same dollars, a part kept out only by its running siblings waits, and no cap refuses nothing", async () => {
   const t = mk(); orgs(t); const part = (run: string, usd: number | null = 8) => caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, NOW, { run, usd, group: "prog-a" });
   eq([part("p0", null).stop, caps.listCaps(t.db, "acme", NOW).reserved], [null, []], "no cap, nothing held");

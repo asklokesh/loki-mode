@@ -694,6 +694,21 @@ In those modes:
 
 `job` mode (one build per release, no longer the default from chart 0.2.0) ignores `worker.hubQueue`.
 
+## A change package for SAP, Salesforce or mainframe
+
+Loki does not write to these systems. A target with the `package` provider writes the change to a folder that a person carries to production. In `.loki/policies.json`:
+
+```json
+{ "production": { "targets": [ { "name": "erp", "provider": "package", "environments": ["production"], "approvers": ["NAME"] } ] } }
+```
+
+The deploy prints the folder. Read `README.txt` in it first: the changed files, the list to import from (`package.xml` and `destructiveChanges.xml` for Salesforce, `objects.txt` for SAP, `members.txt` for mainframe), what needs a person's yes, what was not read, which checks are recorded, what was not checked, and the way back. `manifest.json` and `reach.json` hold the same for tools.
+
+- The first package of an environment holds every file of the repository, not only one change.
+- No Apex test, validation deploy, ABAP Unit test or ATC check is run by the package. Run them in your own system before the import.
+- After the release, record it with `loki deploy accept`, using the command the deploy printed.
+- Save what the system holds before you import. `loki deploy rollback` writes a package back only to an earlier release that a named person accepted or that Loki recorded as live and healthy. Loki judges health from the target's `url`; for a target without one the health stays recorded as not measured, and only the person's acceptance makes that release a way back.
+
 ## Single node (Docker Compose)
 
 ```bash

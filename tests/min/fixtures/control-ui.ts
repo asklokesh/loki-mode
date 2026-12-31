@@ -5127,6 +5127,38 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         try { const w = (await ph.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth }))) as { inner: number; scroll: number }; if (w.scroll > w.inner) wrong.push(`sideways scroll at 375: ${w.scroll} > ${w.inner}`); } finally { await ph.close(); }
         if (wrong.length) throw new Error(wrong.slice(0, 8).join(" ;; "));
       });
+      // Plants: Limits counts the filter list to decide whose team budgets to read (the Hub's owner gets their own under another organisation's name); askCaps drops `own`
+      // (a company reader sees their own caps under another organisation); max_open 0 is read as no limit; a team filter adds the none-set line beside a reached cap.
+      await leg("montrics limits: whose they are under an organisation filter, a reached cap under a team filter, and an organisation limit of 0", async () => {
+        const hubOwner = { kind: "owner", actor: "owner", org: "local" };
+        const reader = { kind: "user", actor: "ada", org: "local", user: "ada", role: "admin", scopes: ["org:read", "org:admin"], held_to: null, company: { id: "c", role: "reader" } };
+        let me: unknown = hubOwner;
+        const cap = (subject: string) => ({ scope: "person", subject, usd: 5, spent_usd: 6, unpriced_runs: 0, reached: true });
+        const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q) => {
+          const u = new URL(q.url), org = u.searchParams.get("org");
+          if (u.pathname === "/v1/whoami") return json(me);
+          if (u.pathname === "/v1/montrics") { const page = await montricsAs(u)!.json() as { filters: object }; return json({ ...page, filters: { ...page.filters, orgs: ["beta"] }, names: { orgs: { local: "Home Org", beta: "Beta Org" }, teams: {} } }); }
+          if (u.pathname === "/v1/org/caps") return json({ org: org ?? "local", month: "2026-12", caps: [cap(org ? "bo@beta" : "lee@home")] });
+          if (u.pathname === "/v1/teams/pools") return json({ teams: [{ team: "core", name: "Core", pool_usd: 500, spent_usd: 1, unpriced_runs: 0 }] });
+          if (u.pathname === "/v1/queue/settings") return json({ settings: { halted: false, reason: null, max_open: null }, ...(org ? { org: { max_open: 0 } } : {}) });
+          return fixed.fetch(q);
+        } });
+        const limits = async (who: unknown, query: string, ...ready: string[]): Promise<string> => {
+          me = who;
+          const p = await open(`http://127.0.0.1:${hub.port}/#montrics${query}`, 1280, "light", "[data-testid=montrics-limits]");
+          try {
+            for (const t of ready) await p.waitForSelector(`[data-testid=montrics-limits] >> text=${t}`); // each is drawn only once who is signed in and the reads are back
+            return (await p.evaluate(() => document.querySelector("[data-testid=montrics-limits]")!.textContent)) as string;
+          } finally { await p.close(); }
+        };
+        const has = (t: string, yes: string[], no: string[]) => { for (const w of yes) ok(t.includes(w), `"${w}" is missing: ${t}`); for (const w of no) ok(!t.includes(w), `"${w}" is shown: ${t}`); };
+        try {
+          has(await limits(hubOwner, "", "Limits shown for Home Org.", "Team Core", "Choose an organisation"), ["Limits shown for Home Org.", "lee@home", "No Hub-wide limit on open queue items is set.", "Choose an organisation to see its own limit."], ["bo@beta"]);
+          has(await limits(hubOwner, "?org=beta", "Team budgets are shown for your own organisation only.", "bo@beta", "takes at most"), ["Limits shown for Beta Org.", "bo@beta", "Team budgets are shown for your own organisation only.", "Beta Org takes at most 0 open queue items."], ["Team Core", "lee@home"]);
+          has(await limits(reader, "?org=beta", "Spending limits and team budgets are shown for your own organisation only."), ["Spending limits and team budgets are shown for your own organisation only."], ["lee@home", "bo@beta", "Team Core"]);
+          has(await limits(hubOwner, "?team=quiet", "Limits shown for Home Org.", "lee@home"), ["(limit reached)", "Spending limits are for the whole organisation and are not split by team."], ["No spending limit", "Team Core"]);
+        } finally { hub.stop(true); }
+      });
       // Night leg (13.22.0). Plant: Learning.tsx posts twice, or does not read again, and the counts differ.
       await leg("learning U5 U6 U8: by keyboard, Try it and Allow each post once, show the server's sentence and read again; a 409 shows the server's sentence; no sideways scroll at 375 px", async () => {
         const p = await open(`${F}#repo/acme%2Fapi/knowledge`, 375, "light", '[data-testid="learned-note"]');
