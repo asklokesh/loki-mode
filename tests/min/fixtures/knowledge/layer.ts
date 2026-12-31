@@ -831,6 +831,8 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   down = true;
   const failed = await broken.sync(broken.store.source(bs.id));
   cell("an_error_answer_from_the_tracker_removes_nothing", !failed.ok && failed.note.includes("try later") && broken.store.items(bs.id).length === 2, failed);
+  const kept = broken.store.source(bs.id);
+  cell("a_failed_read_stays_on_its_source", !!kept.note?.includes("try later") && kept.synced_at !== null && broken.map().sources.find((x: any) => x.id === bs.id)?.note === kept.note, kept);
 }
 
 // ---- the document store ----

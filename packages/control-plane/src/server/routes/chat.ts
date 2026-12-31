@@ -421,7 +421,21 @@ export function mount(ctx: RouteCtx): void {
       // an end that was itself the merge is not told a second time; an end said long ago has no merge left to tell
       const unmerged = sql().query("select l.* from chat_lines l join chat_lines e on e.org_id = l.org_id and e.id = l.id || ':end:say' where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and l.item_id is not null and e.at >= ? and e.text not like 'The work ended: merged.%' and not exists (select 1 from chat_lines g where g.org_id = l.org_id and g.id = l.id || ':merged:say')")
         .all(org(), a.name, new Date(Date.now() - MERGE_NEWS_MS).toISOString()) as Line[];
-      if (unmerged.length || open.some((l) => !l.item_id!.startsWith("here-"))) syncWork(db);
+      // a question said in a thread is closed there once the work stops waiting on it, however it was answered
+      const asked = sql().query("select l.*, e.id ask_id from chat_lines e join chat_lines l on l.org_id = e.org_id and e.id like l.id || ':ask:%:say' where l.org_id = ? and l.adapter = ? and l.kind = 'start' and l.work is not null and e.id not like '%:closed:say' and e.at >= ? and not exists (select 1 from chat_lines c where c.org_id = e.org_id and c.id = substr(e.id, 1, length(e.id) - 4) || ':closed:say')")
+        .all(org(), a.name, followSince(a.name)) as (Line & { ask_id: string })[];
+      // a merge a yes armed here says in its thread that it went in; a thread whose start says that already is not told twice
+      const armed = sql().query("select l.* from chat_lines l where l.org_id = ? and l.adapter = ? and l.kind = 'merge' and l.work is not null and l.at >= ? and exists (select 1 from actions x where x.org_id = l.org_id and x.kind = 'chat.merge' and x.target = l.id and x.result = 'armed') and not exists (select 1 from chat_lines g where g.org_id = l.org_id and g.id = l.id || ':merged:say') and not exists (select 1 from chat_lines s where s.org_id = l.org_id and s.adapter = l.adapter and s.channel = l.channel and s.thread = l.thread and s.kind = 'start' and s.work = l.work)")
+        .all(org(), a.name, followSince(a.name)) as Line[];
+      if (asked.length || armed.length || unmerged.length || open.some((l) => !l.item_id!.startsWith("here-"))) syncWork(db);
+      for (const l of asked) {
+        const key = l.ask_id.slice(0, -":say".length);
+        const now = workEndSay(sql(), org(), l.work!)?.asks;
+        if ((now && key.endsWith(askKey(now)) && !answerStands(db, now.source, now.run)) || !due(key)) continue;
+        if (await say(a, l, `${key}:closed`, "Loki is no longer waiting on the question above, so no answer is needed here.")) { tries.delete(key); tie(a, l, l.id, l.work!, l.item_id!); continue; }
+        const n = tries.get(key)?.n ?? 0;
+        tries.set(key, { n: n + 1, next: Date.now() + 30_000 * 2 ** n });
+      }
       for (const l of open) {
         const key = `${l.id}:end`;
         let how: string | null = null;
@@ -440,7 +454,7 @@ export function mount(ctx: RouteCtx): void {
         if (!due(key)) continue;
         if (how !== null) await tell(a, l, key, `${how} ${pageOf(l.work!)}`);
       }
-      for (const l of unmerged) {
+      for (const l of [...unmerged, ...armed]) {
         const key = `${l.id}:merged`;
         if (!due(key)) continue;
         const end = workEndSay(sql(), org(), l.work!);
@@ -482,7 +496,7 @@ export function mount(ctx: RouteCtx): void {
     if (queueSettings(sql()).halted) return refuse("halted", HALTED);
     if (stoppedFor(sql(), { org: org(), run })) return refuse("stopped", "This work is stopped, so nothing was answered. Answer again after a person lifts the stop.");
     // the run may have gone on and stopped on another question since the person read this thread: an answer counts only for a question said here
-    const said = sql().query("select 1 from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'say' and id like ? limit 1").get(org(), a.name, m.channel, m.thread, `%${askKey(asks)}:say`);
+    const said = sql().query("select id from chat_lines where org_id = ? and adapter = ? and channel = ? and thread = ? and kind = 'say' and id like ? limit 1").get(org(), a.name, m.channel, m.thread, `%${askKey(asks)}:say`) as { id: string } | null;
     if (!said) return refuse("not_asked_here", `The question Loki waits on now was not asked in this thread, so nothing was answered. Read it and answer on the Hub: ${linkTo(source, run)}`);
     const bad = badAnswer(source, run, words, false);
     if (bad) return refuse("bad_answer", `Your answer was not kept: ${bad.body.error}.`);
@@ -504,6 +518,8 @@ export function mount(ctx: RouteCtx): void {
         : status !== 200 ? `Your answer was not kept: ${String(body.error)}.`
           : body.resumed === true || body.queued ? "Thank you. Loki goes on with that answer."
             : `Your answer is kept, but the run did not go on: ${typeof stopped === "string" ? stopped : "this Hub cannot start it here. Resume it where it runs"}`;
+    // the person who answered here has heard what became of it, so the question is not closed a second time
+    if (status === 200) fresh(a.name, `post:${said.id.slice(0, -":say".length)}:closed:say`);
     await say(a, m, id, heard);
     return true;
   };
@@ -536,8 +552,16 @@ export function mount(ctx: RouteCtx): void {
     await takeMention(hub, { id, trace, text: m.text }, who, (text, kind) => say(a, m, id, text, kind), { yes: () => startPlanned(a, m, id), plan: (match) => planFor(a, m, id, match), merge: (match) => offerMerge(a, m, id, match), yesMerges: () => newestOf(a, m)?.kind === "merge", where: (words) => planWhere(a, m, id, words), answer: (words) => answerHere(a, m, id, who.userId!, words) });
   };
   /** Records an event before anything is done with it; false for one already seen, however it came in. */
-  const fresh = (adapter: string, eventId: string): boolean =>
+  const claim = (adapter: string, eventId: string): boolean =>
     sql().query("insert into chat_seen(org_id, adapter, event_id, at) values(?,?,?,?) on conflict do nothing").run(org(), adapter, eventId, new Date().toISOString()).changes > 0;
+  // the first event or post of an adapter leaves a mark: a question or a merge from before it gets no later word, so an upgrade posts nothing old into a channel
+  const fresh = (adapter: string, eventId: string): boolean => { claim(adapter, "followups-since"); return claim(adapter, eventId); };
+  const followSince = (adapter: string): string => {
+    claim(adapter, "followups-since");
+    const marked = (sql().query("select at from chat_seen where org_id = ? and adapter = ? and event_id = 'followups-since'").get(org(), adapter) as { at: string }).at;
+    const cutoff = new Date(Date.now() - MERGE_NEWS_MS).toISOString();
+    return marked > cutoff ? marked : cutoff;
+  };
   const eventIdOf = (raw: string): string => {
     try { const id = (JSON.parse(raw) as { event_id?: unknown } | null)?.event_id; if (typeof id === "string" && id) return id.slice(0, 200); } catch { /* not JSON: named by its bytes */ }
     return createHash("sha256").update(raw).digest("hex");
@@ -666,7 +690,9 @@ export function mount(ctx: RouteCtx): void {
       if (badUser) return c.json({ error: badUser, code: "bad_chat_user" }, 400);
       if (method === "put" && name === null) return c.json({ error: "No one person of this organisation has that id, email or name.", code: "no_person" }, 400);
       if (method === "put") sql().query("insert into chat_people(org_id, adapter, chat_user, person, by, at) values(?,?,?,?,?,?) on conflict(org_id, adapter, chat_user) do update set person = excluded.person, by = excluded.by, at = excluded.at").run(org(), adapter, user, name, actorLabel(), new Date().toISOString());
-      else sql().query("delete from chat_people where org_id = ? and adapter = ? and chat_user = ?").run(org(), adapter, user);
+      // a removal that removed nothing is said as such: a mistyped id must not read as a person who lost their access
+      else if (sql().query("delete from chat_people where org_id = ? and adapter = ? and chat_user = ?").run(org(), adapter, user).changes === 0)
+        return c.json({ error: "No person is matched to that chat user, so nothing was removed.", code: "not_matched" }, 404);
       act(method === "put" ? "match" : "unmatch", user, "ok", traceOfAct(null, `chat-people:${adapter}:${user}`));
       return peopleAnswer(c);
     });

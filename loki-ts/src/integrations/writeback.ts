@@ -1,16 +1,16 @@
-// B6: opt-in Jira / Linear write-back. One shared call serves every intake origin and phase (started, blocked, done, failed): a comment with the outcome,
-// plus an optional status move on started, blocked or done (LOKI_JIRA_{STARTED,BLOCKED,DONE}_TRANSITION ids, LOKI_LINEAR_{STARTED,BLOCKED,DONE}_STATE state ids).
+// B6: opt-in Jira / Linear write-back. One shared call serves every intake origin and phase (started, blocked, done, failed, stopped): a comment with the outcome,
+// plus an optional status move on started, blocked or a proven done (LOKI_JIRA_{STARTED,BLOCKED,DONE}_TRANSITION ids, LOKI_LINEAR_{STARTED,BLOCKED,DONE}_STATE state ids).
 // Off unless the env config is complete (no network call otherwise). Failures warn on stderr and never change a verdict or exit code. Tokens are never logged.
 // A3: this file is the Jira and Linear adapter (adapter.ts TicketingAdapter) and the one ticketing dispatch the core calls. With LOKI_OUTBOX unset and no
 // ServiceNow settings, writeBack makes exactly the calls it made before, in the same order, with the same warnings. LOKI_OUTBOX=1 routes each call through
 // the durable spool (util/outbox.ts): one attempt now, the rest retried with backoff by the next writeBack in any later process. ServiceNow (servicenow.ts)
 // joins only for a ServiceNow number in LOKI_WRITEBACK_ISSUE; a ServiceNow number never reaches Jira or Linear and a Jira key never reaches ServiceNow.
 import { randomUUID } from "node:crypto";
-import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure } from "./adapter.ts";
+import { type AdapterResult, type TicketRef, type TicketingAdapter, httpFailure, instanceOf, secretFingerprint, secureUrl, shown, thrownFailure, provenVerdict } from "./adapter.ts";
 import { serviceNowAdapter, serviceNowKeyOf, serviceNowWriteback } from "./servicenow.ts";
 import { type DeliverFor, type OutboxKind, type SpoolEntry, drain, enqueue, idempotencyKey, listSpool, outboxOn, spoolDir } from "../util/outbox.ts";
 
-export type WritebackPhase = "started" | "blocked" | "done" | "failed";
+export type WritebackPhase = "started" | "blocked" | "done" | "failed" | "stopped";
 export interface WritebackInput {
   verdict: string;
   prUrl: string | null;
@@ -25,14 +25,14 @@ export interface WritebackInput {
 type Env = Record<string, string | undefined>;
 const KEY_RE = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/;
 const TIMEOUT_MS = 10_000;
-const BODY_MS = 2_000; // a Linear response body read (outbox mode only)
+const BODY_MS = 2_000; // a Linear response body read
 
 /** Issue key: the origin ref, then LOKI_WRITEBACK_ISSUE, else (legacy opt-in only, see writeBack) the first KEY-123 reference in the brief. */
 export function issueKeyOf(task: string, env: Env = process.env, origin?: WritebackInput["origin"], useTask = true): string | null {
   return (origin?.ref ?? "").match(KEY_RE)?.[0] ?? (env.LOKI_WRITEBACK_ISSUE ?? "").match(KEY_RE)?.[0] ?? (useTask ? task.match(KEY_RE)?.[0] ?? null : null);
 }
 /** True for an update a person has something to do about: a question, a failure, a label below VERIFIED, or a pull request to review. */
-const needsPerson = (i: WritebackInput): boolean => i.phase === "blocked" || i.phase === "failed" || ((i.phase ?? "done") === "done" && (!!i.prUrl || !/^(?:VERIFIED|ALREADY_SATISFIED)$/.test(i.verdict)));
+const needsPerson = (i: WritebackInput): boolean => i.phase === "blocked" || i.phase === "failed" || ((i.phase ?? "done") === "done" && (!!i.prUrl || !provenVerdict(i.verdict)));
 export function commentText(i: WritebackInput): string {
   const said = outcomeText(i);
   return i.needsUrl && needsPerson(i) ? `${said}\nEverything waiting for you: ${i.needsUrl}` : said;
@@ -41,6 +41,7 @@ function outcomeText(i: WritebackInput): string {
   const phase = i.phase ?? "done";
   const reason = i.reason ? `Reason: ${i.reason}` : null;
   if (phase === "started") return "Loki started work on this issue.";
+  if (phase === "stopped") return ["Loki stopped work on this issue before it finished.", reason, i.prUrl ? `PR: ${i.prUrl}` : null].filter(Boolean).join("\n");
   if (phase === "blocked") return ["Loki is blocked and needs input.", reason].filter(Boolean).join("\n");
   if (phase === "failed") return [i.prUrl ? `Loki run failed; its committed work is in draft PR ${i.prUrl}.` : "Loki run failed without a PR.", reason].filter(Boolean).join("\n"); // FAILED-PR: a failed run with committed work opens a draft PR
   return [`Loki outcome: ${i.verdict}`, `PR: ${i.prUrl ?? "none"}`, `Receipt sha256: ${i.receiptSha256 ?? "unavailable"}`].join("\n");
@@ -85,15 +86,13 @@ export function jiraAdapter(env: Env = process.env, stop?: AbortSignal): Ticketi
   };
 }
 
-/** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. With LOKI_OUTBOX unset a
- *  200 counts as delivered and the body is never read, exactly as before A3 (so a stalled body costs nothing). With it on, a 200 counts only when the
- *  mutation's own success field is true (GraphQL reports errors with a 200), and the body read is bounded at BODY_MS. */
+/** Linear GraphQL (commentCreate, issueUpdate stateId). Settings: LOKI_LINEAR_TOKEN|LINEAR_API_KEY, optional LOKI_LINEAR_URL. A 200 counts only when the
+ *  mutation's own success field is true (GraphQL reports errors with a 200), with or without the spool; the body read is bounded at BODY_MS. */
 export function linearAdapter(env: Env = process.env, stop?: AbortSignal): TicketingAdapter {
   const token = () => env.LOKI_LINEAR_TOKEN ?? env.LINEAR_API_KEY;
   const gql = async (query: string, variables: Record<string, string>, field: string, what: string): Promise<AdapterResult> => {
     const r = await call(env.LOKI_LINEAR_URL ?? "https://api.linear.app/graphql", { method: "POST", headers: { "content-type": "application/json", authorization: token()! }, body: JSON.stringify({ query, variables }) }, what, outboxOn(env as NodeJS.ProcessEnv), stop);
     if (!r.ok) return r;
-    if (!outboxOn(env as NodeJS.ProcessEnv)) return { ok: true, value: undefined };
     let success: unknown = null, timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const body = await Promise.race([r.value.json(), new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error("body timeout")), BODY_MS); })]);
@@ -241,7 +240,7 @@ export async function writeBack(i: WritebackInput, env: Env = process.env): Prom
       if (key) {
         const envKind = env.LOKI_WRITEBACK_KIND, kind = i.origin?.kind ?? (envKind === "jira" || envKind === "linear" ? envKind : undefined); // LOKI_WRITEBACK_KIND carries the intake source when no origin is passed
         const text = await comment();
-        const P = (i.phase ?? "done").toUpperCase(), moves = P === "STARTED" || P === "BLOCKED" || P === "DONE"; // lifecycle states that move the ticket
+        const P = (i.phase ?? "done").toUpperCase(), moves = P === "STARTED" || P === "BLOCKED" || (P === "DONE" && provenVerdict(i.verdict)); // lifecycle states that move the ticket
         for (const [a, on, kindSkip, statusVar] of [[jira, jiraOn, "linear", `LOKI_JIRA_${P}_TRANSITION`], [linear, linearOn, "jira", `LOKI_LINEAR_${P}_STATE`]] as const) {
           if (!on || kind === kindSkip || kind === "github") continue;
           const ref: TicketRef = { system: a.system, key };

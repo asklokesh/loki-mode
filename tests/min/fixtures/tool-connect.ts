@@ -38,4 +38,35 @@ check(!JSON.stringify(sqlite.query("select * from actions").all()).includes("COD
 check(readToken(sqlite, org, "s1") === null, "a sign-in that failed keeps no token");
 const doc = await (await cp.app.request("http://127.0.0.1/auth/tools/client.json", { headers: { host: "127.0.0.1" } })).json() as Record<string, unknown>;
 check(doc["token_endpoint_auth_method"] === "none" && !("client_secret" in doc), "the client document holds no secret");
+
+// a server with no catalog entry whose key is forgotten is not then called without one; the tool server's address is closed, so nothing leaves this machine
+const { headersFor } = await import(join(ROOT, "packages/control-plane/src/server/routes/tool_connect.ts"));
+const { toolsCmd } = await import(join(ROOT, "loki-ts/src/commands/tools.ts"));
+const own = "http://127.0.0.1:1/mcp", row = () => sqlite.query("select * from tool_servers where id = 's2'").get() as Parameters<typeof headersFor>[1] & { state: string | null; uses: string | null };
+sqlite.query("insert into tool_servers (id, org_id, name, address, key_ref, added_by, at, writes, uses, last_test) values ('s2', ?, 'own', ?, 'env:SAMPLE_TOOL_KEY', 'owner', ?, 0, ?, ?)")
+  .run(org, own, new Date().toISOString(), JSON.stringify({ prefix: "https://tracker.example.test/", read: { tool: "get", arg: "url" }, write: null }),
+    JSON.stringify({ say: "1 tool listed by the server.", mark: "real", tools: [{ name: "comment", description: "d", readOnly: false }] }));
+sqlite.query("insert into tool_rules (server_id, tool, rule, by, at) values ('s2', 'comment', 'allow', 'owner', ?)").run(new Date().toISOString());
+// the server itself is passed on, or no caller counts as this computer and a forget is refused
+process.env["SAMPLE_TOOL_KEY"] = "made-up-for-this-suite"; // so the test below reaches the closed address and fails there
+const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: cp.app.fetch });
+let printed = "";
+const write = process.stdout.write.bind(process.stdout);
+const cli = async (...args: string[]): Promise<number> => {
+  printed = "";
+  process.stdout.write = ((s: string) => { printed += s; return true; }) as typeof process.stdout.write;
+  try { return await toolsCmd(args, process.env, { url: `http://127.0.0.1:${hub.port}` }); } finally { process.stdout.write = write; }
+};
+try {
+  await cli("list");
+  check(printed.includes("writes off") && printed.includes("allowed, but writes are off"), "the list says what a call would meet");
+  check((await cli("rule", "own", "--writes", "on")) === 0 && printed.includes("Allowed to write now: comment."), "turning writes on names what may write again");
+  check((await cli("test", "own")) === 1, "a failed test fails the command");
+  check((await cli("remove", "own", "--forget")) === 0, "the command line forgets a sign-in");
+  const after = await headersFor(sqlite, row());
+  check("no" in after && after.no.includes("forgotten") && row().state === "not_signed_in", "nothing is sent to a server whose key was forgotten");
+  check((await cli("add", "own", "http://127.0.0.1:2/mcp")) === 0 && row().uses === null, "a moved server keeps no link use");
+} finally {
+  hub.stop(true);
+}
 process.exit(0);

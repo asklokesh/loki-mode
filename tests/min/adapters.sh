@@ -53,7 +53,7 @@
 #   F11b. util/outbox.ts drainNow(): drop `unwritable.has(f)`; the F11 leg must fail (2 sends).
 #   S5b. util/outbox.ts takeLockFile(): skip the check that the moved file is the one judged (`if (readText(aside) !== l.text)` made never
 #        true); the S5b leg must fail (run 2026-12-09 on relprep-3c: red).
-#   L1. integrations/writeback.ts linearAdapter: drop the `if (!outboxOn(env)) return ok` line; the linear body leg must fail (10 s, a warning).
+#   L1. integrations/writeback.ts linearAdapter: return ok for a 200 without reading success; both Linear legs must fail (no warning).
 #   R1. writeback.ts ticketDeliverer: probe only on ctx.replay (drop `|| e.attempts > 0`); the F5 landed-then-503 leg must fail.
 #   R2. writeback.ts perform: drop `rearm: true`; the F3 dead-entry leg must fail.
 #   R3. outbox.ts drainNow(): drop the drainableDir check; the F6 drain-side leg must fail.
@@ -162,7 +162,15 @@ const JIRA = { LOKI_JIRA_URL: B, LOKI_JIRA_TOKEN: SECRETS.jira, LOKI_JIRA_EMAIL:
 // linear confirmation
 { mode = { linear: "false" }; const r = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql", LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-linc" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } }); keep(r.err);
   const legacy = await run({ LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }, { phase: "done", origin: { kind: "linear", ref: "ENG-4" } });
-  say(r.reqs.length === 1 && r.reqs[0]!.auth === SECRETS.linear && r.err === "writeback: Linear comment not confirmed; given up\n" && legacy.err === "", "linear: with the outbox on, success:false on a 200 is not confirmed; without it, the pre-A3 behaviour (no warning)"); mode = {}; }
+  say(r.reqs.length === 1 && r.reqs[0]!.auth === SECRETS.linear && r.err === "writeback: Linear comment not confirmed; given up\n" && legacy.err === "writeback: Linear comment not confirmed\n", "linear: success:false on a 200 is never counted as sent, with the outbox or without it"); mode = {}; }
+// a held outcome is said on the ticket and does not move it to done; a stopped run says it stopped
+{ mode = {}; const held = await run(JIRA, { phase: "done", verdict: "NOT_PROVEN", origin: { kind: "jira", ref: "OPS-12" } }); keep(held.err);
+  const stopped = await run(JIRA, { phase: "stopped", verdict: "NOT_PROVEN", reason: "the run was stopped", origin: { kind: "jira", ref: "OPS-12" } }); keep(stopped.err);
+  const text = (q: any) => q.body.body.content.map((x: any) => x.content[0].text).join("|");
+  say(held.reqs.length === 1 && held.reqs[0]!.path.endsWith("/comment") && text(held.reqs[0]) === "Loki outcome: NOT_PROVEN|PR: none|Receipt sha256: unavailable"
+    && stopped.reqs.length === 1 && text(stopped.reqs[0]) === "Loki stopped work on this issue before it finished.|Reason: the run was stopped", "held and stopped runs comment and leave the ticket status alone");
+  const sn = await run({ LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_TOKEN: SECRETS.sntoken, LOKI_WRITEBACK_ISSUE: "INC0010001", LOKI_SERVICENOW_DONE_STATE: "6" }, { phase: "done", verdict: "NOT_PROVEN" }); keep(sn.err);
+  say(sn.reqs.length === 2 && !("state" in sn.reqs[1]!.body), "servicenow: a held outcome sends the note with no state"); }
 
 // servicenow
 const SN = { LOKI_SERVICENOW_URL: B, LOKI_SERVICENOW_USER: "loki", LOKI_SERVICENOW_PASSWORD: SECRETS.snpass, LOKI_WRITEBACK_ISSUE: "INC0010001", LOKI_SERVICENOW_DONE_STATE: "6", LOKI_SERVICENOW_CHANGE: "1",
@@ -391,11 +399,11 @@ const SPOOL = { ...SN, LOKI_OUTBOX: "1", LOKI_SERVICENOW_CHANGE: "0", LOKI_JIRA_
   await ob.drain(dir, fake as any); fs.chmodSync(dir, 0o700); await ob.drain(dir, fake as any); keep(stderr);
   say(ch?.state === "dead" && ch.attempts === 1 && sends === 1, `F11: a 404 change create is final (${ch?.state}, ${ch?.attempts} attempt); an unwritable result is not resent (${sends} sends)`); }
 
-// Linear body: with LOKI_OUTBOX unset the body is not read (as before A3), so a stalled body costs nothing; with it on, the read is bounded
+// Linear body: the read is bounded with or without the outbox, and a body that never arrives is not counted as sent
 { const L = { LOKI_LINEAR_TOKEN: SECRETS.linear, LOKI_LINEAR_URL: B + "/graphql" }; mode = { stall: 1 };
   let t = Date.now(); const off = await run(L, { phase: "started", origin: { kind: "linear", ref: "ENG-9" } }); const offMs = Date.now() - t;
   t = Date.now(); const on = await run({ ...L, LOKI_OUTBOX: "1", LOKI_OUTBOX_DIR: T + "/spool-lin" }, { phase: "started", origin: { kind: "linear", ref: "ENG-9" } }); const onMs = Date.now() - t; mode = {};
-  say(offMs < 1500 && off.err === "" && onMs < 4500 && /Linear comment/.test(on.err), `linear body: off ${offMs} ms (${JSON.stringify(off.err)}), outbox ${onMs} ms (${JSON.stringify(on.err)})`); }
+  say(offMs < 4500 && /Linear comment response unreadable/.test(off.err) && onMs < 4500 && /Linear comment/.test(on.err), `linear body: off ${offMs} ms (${JSON.stringify(off.err)}), outbox ${onMs} ms (${JSON.stringify(on.err)})`); }
 
 // F5 (common case): a note PATCH that landed but answered 503 is probed on the retry, not posted again
 { const dir = T + "/spool-f5b"; mode = { landed503: 1, notes: "" };

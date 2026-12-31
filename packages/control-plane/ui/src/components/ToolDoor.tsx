@@ -34,7 +34,13 @@ export function ToolDoor() {
   const back = useRoute().query;
   const run = useCallback(async (f: () => Promise<ToolsAnswer>): Promise<boolean> => {
     setBusy(true);
-    try { setData(await f()); setError(null); return true; } catch (e) { setError(words(e)); return false; } finally { setBusy(false); }
+    try { setData(await f()); setError(null); return true; }
+    catch (e) {
+      setError(words(e));
+      // a refused action can still have changed a state (a test that found the sign-in gone), so the list is read again
+      await getTools().then(setData, () => undefined);
+      return false;
+    } finally { setBusy(false); }
   }, []);
   useEffect(() => { void run(getTools); }, [run]);
   // a sign-in finishes in another tab: read again when this one is looked at
@@ -209,13 +215,13 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
       <p className="lk-line">{edit ? <Switch label="Writes" checked={writes} disabled={busy} onChange={(v) => void run(() => setToolRule(s.id, { writes: v }))} /> : null}<span className="lk-f2">{writes ? "Writes are on." : "Writes are off. No write tool is allowed."}</span></p>
       {others.map(tool)}
       {edit ? <ToolUsesForm s={s} writes={writes} busy={busy} run={run} /> : null}
-      {change && !s.removed && (s.key_kept || s.signed_in) ? <p className="lk-f3 lk-sm">Forget deletes what the Hub keeps to sign in. Runs then stop using this tool, and no note is written to it, until someone signs in or adds a key again.</p> : null}
+      {change && !s.removed && (s.key_kept || s.signed_in || s.key_ref) ? <p className="lk-f3 lk-sm">Forget deletes what the Hub keeps to sign in. Runs then stop using this tool, and no note is written to it, until someone signs in or adds a key again.</p> : null}
       {change ? (
         <div className="lk-acts">
           {act}
           {/* the row offers Sign in there, and a server with a corrected key still has to be tested */}
           {!s.removed && s.state === "not_signed_in" && s.catalog ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
-          {s.removed ? null : <>{s.key_kept || s.signed_in ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
+          {s.removed ? null : <>{s.key_kept || s.signed_in || s.key_ref ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept || s.key_ref ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
         </div>
       ) : null}
     </SidePanel>
@@ -223,6 +229,9 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
 }
 
 function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: boolean; busy: boolean; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean> }) {
+  // what the Hub said about the last save, such as a tool that still has to be allowed
+  const [told, setTold] = useState<string | null>(null);
+  const save = (next: ToolUses | null): Promise<boolean> => { setTold(null); return run(async () => { const a = await setToolUses(s.id, next); setTold(a.said ?? null); return a; }); };
   // the Hub keeps the uses as JSON text and may answer it as it is
   const u = typeof s.uses === "string" ? (JSON.parse(s.uses) as ToolUses) : s.uses;
   const [v, setV] = useState({ prefix: u?.prefix ?? "", read: u?.read.tool ?? "", arg: u?.read.arg ?? "", write: u?.write?.tool ?? "", link: u?.write?.link_arg ?? "", text: u?.write?.text_arg ?? "" });
@@ -232,7 +241,7 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
   );
   const whole = !!v.prefix && !!v.read && !!v.arg && (!v.write || (!!v.link && !!v.text));
   return (
-    <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void run(() => setToolUses(s.id, { prefix: v.prefix, read: { tool: v.read, arg: v.arg }, write: v.write ? { tool: v.write, link_arg: v.link, text_arg: v.text } : null })); }}>
+    <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void save({ prefix: v.prefix, read: { tool: v.read, arg: v.arg }, write: v.write ? { tool: v.write, link_arg: v.link, text_arg: v.text } : null }); }}>
       <h3>Use for goals and notes</h3>
       {box("prefix", "Link prefix")}
       {choose("read", "Read tool", s.tools.filter((t) => t.read_only === true))}
@@ -242,6 +251,8 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
       {box("link", "Write argument for the link", !writes || !v.write)}
       {box("text", "Write argument for the text", !writes || !v.write)}
       <Button type="submit" busy={busy} disabled={!whole}>Save</Button>
+      {u ? <Button busy={busy} onClick={() => void save(null).then((ok) => { if (ok) setV({ prefix: "", read: "", arg: "", write: "", link: "", text: "" }); })}>Stop using for links</Button> : null}
+      {told ? <p className="lk-f2" role="status">{told}</p> : null}
     </form>
   );
 }

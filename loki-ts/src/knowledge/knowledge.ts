@@ -184,7 +184,13 @@ export class Knowledge {
   // ---- sync ----
   /** Reads a source again: its rights, then what changed in it. `full` reads everything a code host has, not only what changed. */
   async sync(source: SourceRow, o: { full?: boolean; drift?: boolean } = {}): Promise<SyncResult> {
-    const result = source.kind === "code" ? this.syncCode(source, o.full === true) : await this.syncRemote(source, o.full === true);
+    let result: SyncResult;
+    try {
+      result = source.kind === "code" ? this.syncCode(source, o.full === true) : await this.syncRemote(source, o.full === true);
+    } catch (e) {
+      this.store.noteLook(source.id, (e as Error).message); // a read that failed stays on the source; when it was last read does not move
+      throw e;
+    }
     if (o.drift !== false && (source.kind === "code" || source.kind === "documents")) driftReport(this.store, this.store.sources());
     this.store.audit(LOCAL, "knowledge.sync", source.name, result.ok ? "ok" : "failed", `${result.items} items, ${result.differences.length} differences${result.note ? `; ${result.note}` : ""}`);
     return { ...result, source: this.store.source(source.id)! };
@@ -287,7 +293,10 @@ export class Knowledge {
       reading = await this.read(source, since);
     } catch (e) {
       const note = (e as Error).message;
-      if (!(e instanceof NoAccess)) return { source, ok: false, note, items: this.store.items(source.id).length, differences: [] };
+      if (!(e instanceof NoAccess)) {
+        this.store.noteLook(source.id, note); // said on the source after a reload too, never shown as read
+        return { source, ok: false, note, items: this.store.items(source.id).length, differences: [] };
+      }
       // the place says this account may not read it: what was read before is removed, and nobody holds the source
       const differences = this.store.replace(source.id, { readers: [], items: [], ...ttl });
       this.store.setIdentity(LOCAL, source.id, []);

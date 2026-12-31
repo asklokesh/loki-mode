@@ -21,7 +21,7 @@ export const saveTool = (b: ToolSave): Promise<ToolsAnswer> => sendJson("PUT", "
 export const signInTool = (id: string): Promise<{ open: string }> => sendJson("POST", `${one(id)}/sign-in`, {});
 export const setToolRule = (id: string, b: { tool: string; rule: "allow" | "refuse" } | { writes: boolean } | { tool: string; seen: string }): Promise<ToolsAnswer> => sendJson("PUT", `${one(id)}/rules`, b);
 // this route answers only what it saved, so the whole list is read again
-export const setToolUses = (id: string, uses: ToolUses): Promise<ToolsAnswer> => sendJson("PUT", `${one(id)}/uses`, uses).then(getTools);
+export const setToolUses = (id: string, uses: ToolUses | null): Promise<ToolsAnswer & { said?: string }> => sendJson<{ say: string }>("PUT", `${one(id)}/uses`, uses ?? { prefix: null }).then(async (a) => ({ ...(await getTools()), said: a.say }));
 export const testTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `${one(id)}/test`, {});
 export const removeTool = (id: string): Promise<ToolsAnswer> => sendJson("DELETE", one(id), {});
 export const restoreTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `${one(id)}/restore`, {});
