@@ -150,9 +150,9 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
   const retry = onRetry ? <>{" "}<Button small onClick={onRetry}>Try again</Button></> : null;
   return (
     <Frame folded={folded} open={open}
-      side={rail ? <SideBar entries={MENU.map((m) => entry(m.id))} current={menu} org={org ?? { name: "Loki Hub" }}
-        onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
-        note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} /> : mast}
+      side={rail ? <SideBar entries={MENU.map((m) => entry(m.id))} current={menu}
+        onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} onStop={onStop} stopped={stopped} more={[...links, ...find]}
+        person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} /> : mast}
       top={rail || !titled || crumbs.length > 1 ? <TopBar banner={rail} crumbs={crumbs} titled={titled} onSearch={rail ? onSearch : undefined} unfold={folded && !narrow ? () => setFolded(false) : undefined} /> : null}
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />

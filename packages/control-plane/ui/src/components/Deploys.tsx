@@ -347,7 +347,8 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   const heldHeading = useRef<HTMLParagraphElement>(null), controls = useRef<HTMLDivElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   useEffect(() => {
-    if (!busy && fence.state === "held" && submitted.current) heldHeading.current?.focus();
+    // the read that follows an unconfirmed answer draws this again (Hold): the focus it dropped goes back to the answer
+    if (!busy && fence.state === "held" && (submitted.current || (!!kept.issue && document.activeElement === document.body))) heldHeading.current?.focus();
     // the pressed button was replaced while the Hub answered: a refusal puts the keyboard back on the controls it is said beside
     else if (!busy && said?.bad) controls.current?.focus();
   }, [busy, fence.state, said]);
@@ -1163,7 +1164,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
       {noPlace.length ? <h2>Apps with no place yet</h2> : null}
       {placed ? <Note tone="ok">{placed}</Note> : null}
       {noPlace.map((n) => (
-        <div key={n.repo} className="lk-field">
+        <div key={n.repo} className="lk-field lk-long">
           <p><a className="lk-link" href={href.repo(n.repo)}>{nameOf(n)}</a> needs a place to run.</p>
           {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : <p className="lk-f2 lk-sm">Ask the Hub owner to set up a place on the Hub computer.</p>}
         </div>

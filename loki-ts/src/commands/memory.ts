@@ -390,7 +390,10 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
       const i = argv.indexOf("--task");
       const task = i >= 0 ? (argv[i + 1] ?? "") : "";
       if (i >= 0 && (task === "" || task.startsWith("--"))) { process.stderr.write("Usage: loki memory brief [--task <text>]\n"); return 2; }
-      process.stdout.write((formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + (await orgKnowledgeBlock(process.cwd(), task))).trimStart());
+      const block = (formatLessonsForBrief(retrieveLessons(process.cwd(), task)) + (await orgKnowledgeBlock(process.cwd(), task))).trimStart();
+      // stdout stays exactly the block, which `loki chat` reads; with none, stderr says so rather than printing nothing at all.
+      process.stdout.write(block);
+      if (block === "") process.stderr.write("No brief: no lesson or connected knowledge applies here.\n");
       return 0;
     }
     case "search": {

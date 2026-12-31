@@ -95,7 +95,7 @@ def needs(j):
     m = re.search(r"^    needs: (.*)$", jobs.get(j, ""), re.M)
     return set(re.findall(r"[a-z][a-z0-9-]*", m.group(1))) if m else set()
 ends = {"publish-npm", "release", "update-homebrew", "publish-plugin", "publish-ts-sdk", "publish-python-sdk", "docker"}
-after = {"verify-npm-registry", "verify-sdk-registry", "publish-mcp-registry", "smoke-channels", "notify-slack"}
+after = {"verify-npm-registry", "recheck-npm-registry", "verify-sdk-registry", "publish-mcp-registry", "smoke-channels", "notify-slack"}
 done, docker = jobs.get("publishing-done", ""), jobs.get("docker", "")
 bad = []
 def want(name, good):
@@ -216,7 +216,8 @@ npm() {
         published = dict(line.split("=", 1) for line in output.read_text().splitlines())
         expected_outputs = {"outcome": result} if rc == 0 else {}
         if rc == 0 and result == "published":
-            expected_outputs["sha256"] = digest
+            expected_outputs.update(sha256=digest, version="1.2.3")
+            good = good and (base / "npm-accepted.json").read_text() == receipts[0] + "\n"
         good = good and published == expected_outputs
         if rc == 0:
             good = good and "npm " + result + " loki-mode@1.2.3." in note
@@ -298,6 +299,93 @@ globalThis.fetch = async (url, opts) => {
     read_case("bytes", error=mismatch)
     read_case("missing", error="Public metadata is pending.")
     read_case("archive-missing", error="Public archive is pending.")
+    want("the proved version is recorded as seen", (base / "npm-seen.txt").read_text() == "1.2.3\n" and
+         "id: proof\n" in jobs["verify-npm-registry"] and "name: npm-seen-${{ github.run_attempt }}-${{ steps.proof.outputs.version }}" in jobs["verify-npm-registry"]
+         and "name: npm-accepted-${{ steps.publish.outputs.version }}-${{ steps.publish.outputs.sha256 }}" in publish)
+    # The dist-tag script itself, offline: npm and curl are stand-ins, tags are two files. SERVED lists the versions whose tarball answers 200.
+    for tool in ("sort", "tail", "sleep"):
+        (tools / tool).symlink_to(pathlib.Path(shutil.which(tool)).resolve())
+    tags_stub = r"""
+npm() {
+    case "$1 $2 $3" in
+        "view loki-mode versions") printf '["1.0.0","1.1.0","1.2.0","1.3.0"]\n' ;;
+        "view loki-mode dist-tags.latest") printf '%s\n' "$(<latest)" ;;
+        "view loki-mode dist-tags.next") printf '%s\n' "$(<next)" ;;
+        "dist-tag add "*) printf '%s\n' "${3#loki-mode@}" > "$4"; echo "$4=${3#loki-mode@}" >> writes ;;
+        *) return 2 ;;
+    esac
+}
+curl() {
+    local url="${@: -1}" v
+    v="${url##*/loki-mode-}"; v="${v%.tgz}"
+    [[ "$v" != "$LATE" || -e asked ]] || { : > asked; printf 404; return 0; }
+    [[ "$v" != "$BLIP" || -e blipped ]] || { : > blipped; printf 503; return 0; }
+    [[ " $BROKEN " != *" $v "* ]] || { printf 503; return 0; }
+    [[ " $SERVED " == *" $v "* ]] && printf 200 || printf 404
+}
+"""
+    def tags_case(label, version, latest, nxt, served, rc, writes, broken="", late="", blip=""):
+        for mark in ("asked", "blipped"):
+            (base / mark).unlink(missing_ok=True)
+        (base / "latest").write_text(latest + "\n")
+        (base / "next").write_text(nxt + "\n")
+        (base / "writes").write_text("")
+        proc = subprocess.run(["bash", "-c", tags_stub + 'source "$SCRIPT" ' + version], cwd=tmp, capture_output=True, text=True, timeout=20,
+                              env=dict(env, SCRIPT=str(pathlib.Path("scripts/npm-dist-tags.sh").resolve()), SERVED=served, BROKEN=broken, LATE=late, BLIP=blip,
+                                       LOKI_DISTTAG_TRIES="2", LOKI_DISTTAG_SLEEP="0"))
+        got = sorted((base / "writes").read_text().split())
+        want("dist-tags " + label, proc.returncode == rc and got == sorted(writes))
+    tags_case("go to the highest served version", "1.3.0", "1.1.0", "1.1.0", "1.0.0 1.1.0 1.2.0 1.3.0", 0, ["latest=1.3.0", "next=1.3.0"])
+    tags_case("skip a version that answers 404", "1.2.0", "1.1.0", "1.3.0", "1.0.0 1.1.0 1.2.0", 0, ["latest=1.2.0"])
+    tags_case("never move back from a tag above the served ones", "1.2.0", "1.3.0", "1.3.0", "1.0.0 1.1.0 1.2.0", 0, [])
+    tags_case("report a run version that is not served", "1.3.0", "1.1.0", "1.3.0", "1.0.0 1.1.0 1.2.0", 1, ["latest=1.2.0"])
+    tags_case("wait for a tarball that appears on a later try", "1.3.0", "1.1.0", "1.3.0", "1.0.0 1.1.0 1.2.0 1.3.0", 0, ["latest=1.2.0", "latest=1.3.0"], late="1.3.0")
+    tags_case("ask again after one unanswered read", "1.3.0", "1.1.0", "1.1.0", "1.0.0 1.1.0 1.2.0 1.3.0", 0, ["latest=1.3.0", "next=1.3.0"], blip="1.3.0")
+    tags_case("refuse when the registry does not say", "1.3.0", "1.1.0", "1.1.0", "1.0.0 1.1.0", 1, [], broken="1.3.0")
+    # The look back at accepted versions, offline: the run records and the registry are synthetic.
+    again = jobs.get("recheck-npm-registry", "")
+    want("recheck holds no token and only reads the run records", "    permissions:\n      actions: read\n    steps:" in again and "secrets." not in again
+         and needs("recheck-npm-registry") == {"verify-npm-registry"} and "needs.verify-npm-registry.result == 'success'" in again)
+    program = shell(release_step(again, "Look again at accepted versions that were not seen")).split("<<'NODE'\n", 1)[1].split("\nNODE", 1)[0]
+    again_stub = r"""
+import { readFileSync } from "node:fs";
+const good = readFileSync("npm-tarball/loki-mode-1.2.3.tgz");
+const sha = createHash("sha256").update(good).digest("hex");
+const run = (over) => ({ head_branch: "main", repository_id: 1, head_repository_id: 1, head_sha: "a".repeat(40), ...over });
+const sent = (v, over = {}, digest = sha) => ({ name: "npm-accepted-" + v + "-" + digest, expired: false, workflow_run: run({ id: 7, ...over }) });
+const listed = [sent("1.0.0"), sent("1.0.1"), sent("1.0.2"), sent("1.0.3"), sent("1.0.4", { head_repository_id: 2 }),
+  sent("1.0.6", { id: 8 }), { name: "npm-seen-1-1.0.1", expired: false, workflow_run: run({ id: 8 }) },
+  { name: "npm-seen-1-1.0.3", expired: false, workflow_run: run({ id: 7 }) }];
+if (process.env.MODE === "bytes") listed.push(sent("1.0.5", {}, "b".repeat(64)));
+globalThis.fetch = async (url) => {
+  if (url.startsWith("https://api.github.invalid/")) return process.env.MODE === "api" ? new Response("", {status:403}) :
+    Response.json(url.includes("/workflows/release.yml/runs") ? { workflow_runs: [{ id: 7 }] } : { artifacts: listed });
+  const root = "https://registry.npmjs.org/loki-mode/";
+  const file = url.startsWith(root + "-/");
+  const v = file ? url.slice((root + "-/loki-mode-").length, -4) : url.slice(root.length);
+  if (v === "1.0.1") return new Response("", {status: file ? 404 : 200});
+  if (v === "1.0.2") return new Response("", {status:503});
+  if (v !== "1.0.0" && v !== "1.0.5") throw new Error("Unexpected read of " + v);
+  if (file) return new Response(good);
+  return Response.json({ version: v, gitHead: "a".repeat(40),
+    dist: { tarball: root + "-/loki-mode-" + v + ".tgz", integrity: "sha512-" + createHash("sha512").update(good).digest("base64") } });
+};
+"""
+    for mode in ("ok", "bytes", "api"):
+        summary.write_text("")
+        output.write_text("")
+        proc = subprocess.run([shutil.which("node"), "--input-type=module"], cwd=tmp, input=again_stub + program, capture_output=True, text=True,
+                              timeout=8, env=dict(env, MODE=mode, GITHUB_API_URL="https://api.github.invalid", GITHUB_REPOSITORY="o/r", GH_TOKEN="t"))
+        said = summary.read_text().splitlines()
+        lines = ["loki-mode@1.0.0: served, sha256 matches", "loki-mode@1.0.1: still missing", "loki-mode@1.0.2: unknown, HTTP 503"]
+        if mode == "ok":
+            good = proc.returncode == 0 and said == lines and output.read_text() == "seen=1.0.0\n" and "::warning::npm accepted loki-mode@1.0.1 " in proc.stdout
+        elif mode == "bytes":
+            good = (proc.returncode != 0 and said == lines + ["loki-mode@1.0.5: served, but it differs from what was published"] and
+                    output.read_text() == "seen=1.0.0\n" and "differs from the original publisher: 1.0.5" in proc.stderr)
+        else:
+            good = proc.returncode != 0 and not said and "Earlier versions are not checked." in proc.stderr
+        want("look back " + mode, good)
 for consumer, source in (("sbom_scan", "sbom_unpack"), ("sbom_upload", "sbom_scan")):
     want(consumer + " requires successful " + source, f"id: {consumer}\n        if: steps.{source}.outcome == 'success'" in pack)
 want("download only a successful upload", "steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != ''" in pack

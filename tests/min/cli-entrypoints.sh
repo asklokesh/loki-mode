@@ -324,6 +324,102 @@ for c in deploy rollback; do
     [ "$rc" -eq 0 ] && ok "loki $c --help loads from source" || bad "loki $c --help from source exited $rc"
 done
 
+# ---- Every registry command starts ----
+# Each path is run for real (bare, with a made-up word, and each flag its help names with the value left off) in a throwaway repository with
+# stand-in tools: no stack trace or shell error, an exit code docs/exit-codes.md names, a sentence, no hang, and no flag of its own called unknown.
+# Planted 2026-12-31: `local planted="$1"` as the first line of cmd_logs in autonomy/loki turns this red ("unbound variable").
+ES="$T/every-start"; mkdir -p "$ES/bin" "$ES/tpl"
+for t in claude opencode codex gemini gh kubectl docker podman npm brew curl ssh security xdg-open open; do
+    printf '#!/bin/sh\necho "%s: stand-in: not available" >&2\nexit 1\n' "$t" > "$ES/bin/$t"; chmod +x "$ES/bin/$t"
+done
+printf '{"name":"demo","version":"1.0.0"}\n' > "$ES/tpl/package.json"
+git -C "$ES/tpl" init -q -b main && git -C "$ES/tpl" add -A && git -C "$ES/tpl" -c user.name=t -c user.email=t@example.invalid commit -qm init
+# "command|flag" for every registry flag, "command|?" for one that takes a word, then "command" alone for each top-level command bash answers
+# (some of its flags only its help names).
+es_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; for (const f of c.flags ?? []) console.log(n + "|" + f.name); if (c.positionals?.length) console.log(n + "|?"); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED") { walk(c, ""); if (c.where !== "bun" && !["help", "start"].includes(c.name)) console.log(c.name); }')"
+es_bad="$(printf '%s\n' "$help_paths" | ES_REG="$es_reg" python3 -I -c '
+import os, re, shutil, signal, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+root, es = sys.argv[1], sys.argv[2]
+paths = [l.split() for l in sys.stdin.read().split("\n") if l.strip()]
+env = {"PATH": es + "/bin:" + os.environ["PATH"], "LANG": "C.UTF-8", "TMPDIR": es, "LOKI_TELEMETRY_DISABLED": "true", "LOKI_NO_UPDATE_CHECK": "1",
+       "LOKI_NO_BROWSER": "1", "LOKI_CONTROL": "0", "LOKI_CONTROL_URL": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
+       "HTTPS_PROXY": "http://127.0.0.1:9", "LOKI_NO_COMPLETIONS": "1", "BUN_RUNTIME_TRANSPILER_CACHE_PATH": es + "/bun-cache", "NO_PROXY": "127.0.0.1,localhost", "LOKI_TS_ENTRY": os.environ["LOKI_TS_ENTRY"]}
+# A flag that means something only beside another one.
+beside = {("control stop", "--lift"), ("control stop", "--org"), ("control stop", "--reason"), ("control stop", "--run"), ("control share", "--address"), ("control share", "--through"),
+          ("dashboard share", "--address"), ("dashboard share", "--through"), ("runs", "--commands"), ("undo", "--check"), ("undo", "--why"),
+          
+          ("control service", "--share"), ("dashboard service", "--share"), ("onboard org", "--only"), ("onboard org", "--stop"),
+          ("verify", "--repo"), ("verify", "--branch"), ("verify", "--writers"), ("knowledge standards", "--pack"), ("knowledge standards", "--paths"), ("knowledge standards", "--base")} | {("modernize", f) for f in ("--budget", "--cases", "--dry-run", "--json", "--no-pr", "--provider")} | {("doctor", f) for f in ("--off", "--on", "--test", "--yes-stand-in")}
+shell = re.compile(r"\n\s+at .+:\d+:\d+|\b(TypeError|ReferenceError|SyntaxError)\b|before initialization|Traceback \(most recent|unbound variable|command not found|syntax error near|Cannot find (module|package)|/autonomy/\S+: line \d+:")
+quiet = ("mcp", "acp", "__complete")
+def run(job):
+    i, args = job
+    d = "%s/j%d" % (es, i)
+    os.makedirs(d + "/home")
+    shutil.copytree(es + "/tpl", d + "/repo")
+    p = subprocess.Popen(["bash", root + "/bin/loki"] + args, cwd=d + "/repo", env=dict(env, HOME=d + "/home"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        out = p.communicate(timeout=60)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out, rc = p.communicate(), "hang"
+    shutil.rmtree(d, ignore_errors=True)
+    text = re.sub(r"\x1b\[[0-9;]*m", "", (out[0] + b"\n" + out[1]).decode("utf-8", "replace"))
+    return args, rc, text
+def flags_of(args, text):
+    n = " ".join(args[:-1])
+    found = set(re.findall(r"(?m)^ {1,8}(?:-\w, )?(--[a-z][a-z0-9-]+)", text))
+    for line in text.split("\n"):
+        m = re.search(r"loki " + re.escape(n) + r"(?![\w-])(.*)", line)
+        if m:
+            found.update(re.findall(r"--[a-z][a-z0-9-]+", m.group(1).split("#")[0]))
+    return sorted(found - {"--help"})
+reg = os.environ["ES_REG"].split("\n")
+own = [tuple(l.split("|")) for l in reg if "|" in l and not l.endswith("|?")]
+with ThreadPoolExecutor(8) as ex:
+    helps = list(ex.map(run, enumerate([l, "--help"] for l in reg if l and "|" not in l)))
+    jobs = list(paths) + [l[:-2].split() + ["nothing-here-42"] for l in reg if l.endswith("|?")]
+    jobs += [n.split() + [f] for n, f in own]
+    for args, rc, text in helps:
+        jobs += [args[:-1] + [f] for f in flags_of(args, text)]
+    # The local walkthrough builds three services and takes half a minute; docs/exit-codes.md records that it stops partway.
+    jobs = [list(x) for x in dict.fromkeys(tuple(j) for j in jobs) if x != ("tour", "--delivery")]
+    res = list(ex.map(run, enumerate(jobs, 1000)))
+bad = []
+for args, rc, text in res:
+    said = re.sub(r"loki: not repointing skill links[^\n]*", "", text).strip()
+    why = None
+    if rc not in (0, 1, 2, 3, 4, 5, 6, 64, 66):
+        why = "exit %s" % rc
+    elif shell.search(text):
+        why = shell.search(text).group(0).strip()[:60]
+    elif not said and args[0] not in quiet:
+        why = "nothing said, exit %s" % rc
+    for n, f in own:
+        if args == n.split() + [f] and (n, f) not in beside and re.search(r"(?i)unknown (?!or incomplete)[^\n]*" + f + r"(?![\w-])|unexpected argument \x27" + f + "\x27", text):
+            why = "its own flag is refused"
+    path = [a for a in args if a != "nothing-here-42" and not a.startswith("-")]
+    if args == path and len(path) > 1 and re.search(r"(?i)unknown ([a-z]+ )?(sub)?command:? \x27?(%s)\b" % re.escape(path[-1]), text):
+        why = "help lists a command that is refused"
+    if why:
+        bad.append("[loki %s: %s]" % (" ".join(args), why))
+print("ran=%d" % len(res))
+print(" ".join(bad[:12]))
+' "$ROOT" "$ES" 2>&1)"
+es_ran="$(printf '%s\n' "$es_bad" | sed -n 's/^ran=//p')"; es_bad="$(printf '%s\n' "$es_bad" | grep -v '^ran=' | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
+[ "${es_ran:-0}" -gt 600 ] && [ -z "$es_bad" ] && ok "every registry command starts: $es_ran runs, no crash, silence, hang or refused flag of its own" || bad "commands that broke on the way in (ran ${es_ran:-0}): ${es_bad:0:900}"
+# npm puts the bundled bun beside the package in a project folder and under npx; every resolver finds it there with no bun on PATH.
+HB="$T/hoisted/node_modules"; mkdir -p "$HB/loki-mode/loki-ts/dist" "$HB/@oven/bun-x/bin" "$T/hoisted/home"
+cp -R "$ROOT/bin" "$ROOT/autonomy" "$ROOT/providers" "$ROOT/VERSION" "$ROOT/SKILL.md" "$HB/loki-mode/"; : > "$HB/loki-mode/loki-ts/dist/loki.js"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo 1.4.0; exit 0; }\nshift 3; echo "BUN $*"\n' > "$HB/@oven/bun-x/bin/bun"; chmod +x "$HB/@oven/bun-x/bin/bun"
+hb() { (cd "$T/hoisted" && env -i PATH=/usr/bin:/bin HOME="$T/hoisted/home" DO_NOT_TRACK=1 LOKI_NO_COMPLETIONS=1 "$@" 2>&1); }
+if PATH=/usr/bin:/bin command -v bun >/dev/null 2>&1; then echo "  skip: bun is in /usr/bin here, so the bundled one cannot be the only one"; else
+    hb_got="$(hb bash "$HB/loki-mode/bin/loki" status | grep '^BUN')|$(hb bash "$HB/loki-mode/autonomy/lib/bun-entry.sh" version)|$(hb bash "$HB/loki-mode/autonomy/loki" receipt list | grep '^BUN')"
+    [ "$hb_got" = "BUN status|BUN version|BUN proof list" ] && ok "a bundled bun hoisted beside the package is found by bin/loki and by the bash CLI" || bad "hoisted bundled bun: $hb_got"
+fi
+
 # ---- Removed commands (registry class REMOVED) exit 2 with their migration line ----
 rm_reg="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; for (const c of REGISTRY) if (c.cls === "REMOVED") for (const n of [c.name, ...(c.aliases ?? []).filter((a) => !a.startsWith("-"))]) console.log(n + "|" + c.migrate)')"
 rm_tab="$(sed -n '/^_loki_removed_suffix() {/,/^}/p' "$ROOT/bin/loki" | sed -n "s/^        \([a-z0-9-]*\)) printf '%s' '.*/\1/p" | words)"
@@ -1580,7 +1676,7 @@ while IFS= read -r t; do
     esac
 done < <(run bin/loki help renamed | sed -n '/^Still work/,/^Removed/p' | sed -n 's/^  [a-z][a-z0-9-]*  *//p')
 # A start flag: run it with a value of its placeholder's kind on a goal, through the real bin/loki pre-processing and route.
-ht_val() { case "$1" in NAME) echo claude ;; ID) echo sonnet ;; USD) echo 5 ;; PROFILE) echo lean ;; DUR) echo 90m ;; FILE|PATH) echo prd.md ;; PRESET) echo healthcare ;; URL) echo http://localhost:1 ;; IMG) echo img ;; N|S|K) echo 3 ;; LEVEL) echo info ;; L) echo bug ;; '"TEXT"') echo '"use Postgres"' ;; *) echo "" ;; esac; }
+ht_val() { case "$1" in NAME) echo claude ;; ID) echo sonnet ;; TIER) echo small ;; USD) echo 5 ;; PROFILE) echo lean ;; DUR) echo 90m ;; FILE|PATH) echo prd.md ;; PRESET) echo healthcare ;; URL) echo http://localhost:1 ;; IMG) echo img ;; N|S|K) echo 3 ;; LEVEL) echo info ;; L) echo bug ;; '"TEXT"') echo '"use Postgres"' ;; *) echo "" ;; esac; }
 ht_flag() { # FLAG PLACEHOLDER
     case "$1" in
         --prd) ht_probe "$1" '"$L" start --prd prd.md --explain-route' "(prd.md)" ;;
@@ -1594,7 +1690,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
-        --provider|--model|--no-pr|--budget|--max-cost|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
+        --provider|--model|--session-model|--no-pr|--budget|--max-cost|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
         --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
         --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
@@ -2074,6 +2170,20 @@ assert {"Makefile","pyproject.toml","package.json","Cargo.toml"} <= set(r["skipp
 assert set(r["stacks"])=={"go","typescript"}
 assert all(c["source"]=="go.mod" for c in r["checks"])
 ' <<<"$ob_json" && ok "onboard skips malformed manifests, links and pipes" || bad "onboard skipped files"
+# Build tools no manifest reader covers: a fixed command per file, one solution named when a folder holds two, and no slow reading of a huge file.
+obh="$T/onboard-hints"; mkdir -p "$obh/Tests" "$obh/spec"
+touch "$obh/A.csproj" "$obh/B.sln" "$obh/pom.xml" "$obh/mix.exs" "$obh/Gemfile" "$obh/gradlew"
+echo 'alias(libs.plugins.kotlin.multiplatform)' >"$obh/build.gradle.kts"
+echo 'let p = Package(name: "x")' >"$obh/Package.swift"
+echo 'task "spec" do end' >"$obh/Rakefile"
+python3 -c 'import sys;open(sys.argv[1],"w").write("\n"*900000+"enable_testing()\n")' "$obh/CMakeLists.txt"
+obh_start=$SECONDS
+obh_json="$(cd "$obh" && run "$ROOT/bin/loki" onboard --json </dev/null)" && [ $((SECONDS - obh_start)) -lt 30 ] && python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert [c["command"] for c in r["checks"] if c["kind"]=="test"]==["mvn -B test","./gradlew allTests","dotnet test B.sln","swift test","mix test","bundle exec rake spec","cmake -B build && cmake --build build && ctest --test-dir build"]
+assert {"dotnet","swift","elixir","cmake","ruby","jvm"} <= set(r["stacks"]) and r["executed"] is False
+' <<<"$obh_json" && ok "onboard names a test command for other build tools" || bad "onboard build tool hints"
 ob_empty="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)" && [[ "$ob_empty" == *"No root test command"* && "$ob_empty" == *"loki tour"* ]] \
     && ok "empty folder has an offline next step" || bad "empty folder onboarding"
 ob_first="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)"; [[ "$ob_first" == *'first change: loki "<what to change>"'* ]] \
@@ -2625,6 +2735,10 @@ cm_port() { env -u LOKI_DASHBOARD_PORT PATH="$1:$PATH" bash -c '. "$1/autonomy/l
 printf 'dashboard:\n  port: 1234\n' > "$cm/a.yaml"
 v="$(cm_port "$cm/other" "$cm/a.yaml")"; [ "$v" = 1234 ] && ok "config: a yq that is not mikefarah is not used" || bad "config: foreign yq gave $v"
 v="$(cm_port "$cm/mike" "$cm/a.yaml")"; [ "$v" = false ] && ok "config: a false value is kept with yq" || bad "config: false became $v"
+# Plant: config-map.sh loki_config_unknown_keys removing "${scratch_json:-/dev/null}": as root that takes the device off the machine.
+mkdir -p "$cm/rmlog" && printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s"\n' "$cm/rm.args" > "$cm/rmlog/rm" && chmod +x "$cm/rmlog/rm"
+v="$(cm_port "$cm/rmlog:$cm/mike" "$cm/a.yaml")"
+[ -s "$cm/rm.args" ] && ! grep -qx /dev/null "$cm/rm.args" && ok "config: reading a config file never asks to remove /dev/null" || bad "config: rm was asked for: $(tr '\n' ' ' < "$cm/rm.args" 2>/dev/null)"
 printf 'LOKI_DASHBOARD_PORT="1234" \r\n' > "$cm/a.env"
 v="$(cm_port "$cm/other" "$cm/a.env")"; [ "$v" = 1234 ] && ok "config: a CRLF .env value loses the CR and its quotes" || bad "config: CRLF .env gave $(printf %q "$v")"
 printf 'dashboard:\n  port: a#b\n' > "$cm/b.yaml"; printf 'dashboard:\n  port: # none\n' > "$cm/c.yaml"

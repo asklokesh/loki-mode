@@ -602,7 +602,7 @@ console.log([x("tests/page/a.spec.ts"), x("tests/page/b.spec.ts"), x("tests/page
 [ "$RHR" = "- | tests/page/b.spec.ts | tests/page/c.spec.ts | tests/page/a.spec.ts" ] && ok "RW-02 J3 keeps an edited test whose own helper imports the changed package (one hop); a test with no such helper and a two-hop reach are still dropped; =0 restores the drop ($RHR)" || bad "RW-02 J3 helper reach gave: $RHR"
 # ---- end RW-02 ----
 SJ3="$ROOT/loki-ts/src/engine10/stages/seal.ts"
-grep -q 'const xpkg = scopeTestDropEnabled() ? crossPackageTestEdits(ctx.repoDir, staged.filter' "$SJ3" && grep -q 'const dropped = new Set(\[...drop.map(({ f }) => f), ...xpkg\])' "$SJ3" && grep -q 'const notes = \[...xpkg.map(crossPackageTestNote),' "$SJ3" && ok "J3 wiring: the commit stage resets the cross-package test edits before commit, keeps them out of the formatter pass and names each one" || bad "J3 wiring: the commit stage does not reset and name the cross-package test edits"
+grep -q 'const xpkg = scopeTestDropEnabled() ? crossPackageTestEdits(ctx.repoDir, staged.filter' "$SJ3" && grep -q 'const dropped = new Set(\[...drop.map(({ f }) => f), ...xpkg\])' "$SJ3" && grep -q 'const notes = \[...xpkg.map((f) => crossPackageTestNote(f) + ' "$SJ3" && ok "J3 wiring: the commit stage resets the cross-package test edits before commit, keeps them out of the formatter pass and names each one" || bad "J3 wiring: the commit stage does not reset and name the cross-package test edits"
 grep -q 'out.split("\\0").filter(Boolean), (() => { try { return readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return ""; } })()) : \[\]; // F2' "$SJ3" && ok "F2 wiring: the commit stage passes the kept proof script (runDir loki-proof.sh) to J3" || bad "F2 wiring: J3 is not given the kept proof script"
 
 run_engine "$TASK" E2E_STUB_MODE=done E2E_STUB_TEST_EDIT=delete # proof opt-out: the deleted assertion alone must cap, not the agent-only-proof rule
@@ -6695,7 +6695,7 @@ grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 41 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 41" # 31 plus the four line check votes legs of #934, the four implied-line legs and two spec legs
+[ "$(grep -c '^OK ' <<< "$out")" = 43 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 43" # 31 plus the four line check votes legs of #934, the four implied-line legs and two spec legs, the two review legs for an unpriced part and a quoted file name
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----

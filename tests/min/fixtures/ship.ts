@@ -654,13 +654,17 @@ await leg("E15b a package build a named person accepted is a way back, and is ne
   const dir = mkRepo({ targets: [target({ provider: "package", approvers: ["Dana"], url: undefined, health_path: undefined })] });
   const ask = { target: "web", environment: "preview", by: "Dana", reason: "return code 0" };
   const back = () => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], "preview");
+  const yes1 = () => sayYes(dir, head(dir), "preview"); // the target lists approvers, so each build needs a named yes first
+  yes1();
   eq((await move(dir, "preview")).end, "held", "a package applies nothing, so it waits for a person");
   const good = put(dir, { "app.js": "good" });
+  yes1();
   eq((await move(dir, "preview")).end, "held", "the second package");
   eq(back(), null, "a package nobody accepted is no way back");
   eq([(await envs.acceptHeld(place(dir), ask)).end, now(dir, "preview").healthy], ["accepted", false], "an acceptance measures no health");
   has((await move(dir, "staging")).refused, "nobody saw it answer", "an acceptance does not open the next environment");
   put(dir, { "app.js": "bad" });
+  yes1();
   await move(dir, "preview");
   eq((await envs.acceptHeld(place(dir), ask)).end, "accepted", "the third package");
   eq(back(), good, "the build accepted before this one");
@@ -1604,7 +1608,7 @@ await leg("M8i a half-stopped forward write closed by its move ID runs again onl
     eq([back.end, h.ran(down) - downs, await facts(dir, "preview")], ["held", 0, kept], JSON.stringify(back.say));
   }
 }));
-await leg("M8j an unknown reversal in a rollback of several steps is closed, accepted and rolled back again without repeating SQL", () => hosted(async (h) => {
+await leg("M8j an unknown reversal in a rollback of one step or several is closed, accepted and rolled back again without repeating SQL", () => hosted(async (h) => {
   const row = { "migrations/003_row.up.sql": "insert into users (id, name, email) values (9, 'z', 'z@x');\n", "migrations/003_row.down.sql": "delete from users where id = 9;\n" };
   const [one, two, three] = [M1["migrations/001_users.down.sql"], M2["migrations/002_email.down.sql"], row["migrations/003_row.down.sql"]];
   for (const [observed, lands] of [["complete", true], ["unchanged", false]] as const) {
@@ -1625,6 +1629,44 @@ await leg("M8j an unknown reversal in a rollback of several steps is closed, acc
     eq([taken.end, since()], ["accepted", [0, 1, 1]], `an acceptance runs none of it: ${JSON.stringify(taken)}`);
     const second = await roll();
     eq([second.end, since()], ["rolled back", [1, observed === "complete" ? 1 : 2, 1]], `${observed}: ${JSON.stringify(second.say)}`);
+  }
+  // One step: the only reversal is the one nobody confirmed. After the close it is accepted and built on, or rolled back at once.
+  const up = M1["migrations/001_users.up.sql"];
+  for (const [observed, lands, then] of [["complete", true, "accept"], ["unchanged", false, "accept"], ["complete", true, "roll back"], ["unchanged", false, "roll back"]] as const) {
+    const dir = await h.dir(), downs = h.ran(one), ups = h.ran(up), label = `one step, ${observed}, then ${then}`;
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], label);
+    h.lose(one, lands);
+    const roll = () => envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    const first = await roll();
+    eq([first.end, h.ran(one) - downs], ["held", 1], `${label}: ${JSON.stringify(first.say)}`);
+    yes((await h.close(dir, first.id, observed)).id, `${label}: closed`);
+    if (then === "roll back") {
+      // the build already went back, and nothing is under it: nothing runs
+      const second = await roll();
+      eq([second.ok, h.ran(one) - downs], [false, 1], `${label}: ${JSON.stringify(second)}`);
+      continue;
+    }
+    const taken = await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "checked" });
+    eq([taken.end, h.ran(one) - downs], ["accepted", 1], `${label}, an acceptance runs none of it: ${JSON.stringify(taken)}`);
+    // the next build ships the migration again only where its reversal happened
+    const next = await h.step(dir, { "later.txt": "later\n" });
+    eq([next.end, h.ran(up) - ups], ["accepted", observed === "complete" ? 2 : 1], `${label}: ${JSON.stringify(next)}`);
+  }
+  // Two steps, the newest one unconfirmed: the older one never ran back, so the build that ships both again must not run it again.
+  for (const [observed, lands] of [["complete", true], ["unchanged", false], ["repaired-applied", false]] as const) {
+    const dir = await h.dir(), mid = M2["migrations/002_email.up.sql"], top = row["migrations/003_row.up.sql"], ran = [h.ran(mid), h.ran(top)];
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], "two builds");
+    __setJudgeCallForTests(async () => ({ text: '{"action":"hold","reason":"a person must look"}', usd: 0, outcome: "ok" }));
+    await h.step(dir, M2, { ...process.env, LOKI_JUDGE: "on" });
+    __setJudgeCallForTests(null);
+    eq((await h.step(dir, row)).end, "accepted", "a build on the held one");
+    h.lose(three, lands);
+    const first = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    if (observed === "repaired-applied") await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (7, 'by hand')");
+    yes((await h.close(dir, first.id, observed)).id, `two steps, ${observed}: ${JSON.stringify(first.say)}`);
+    eq((await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "checked" })).end, "accepted", "taken");
+    const next = await h.step(dir, { "later.txt": "later\n" });
+    eq([next.end, h.ran(mid) - ran[0]!, h.ran(top) - ran[1]!], ["accepted", 1, observed === "complete" ? 2 : 1], `two steps, ${observed}: ${JSON.stringify(next)}`);
   }
 }));
 await leg("M8k an unknown reversal from an acceptance is closed, and the next acceptance runs it again only when it was closed as unchanged", () => hosted(async (h) => {
@@ -2023,6 +2065,29 @@ await leg("R12 automatic recovery is off until a named person turns it on, takes
     eq([on(), (await cli("--off")).code, on()], [true, 0, false], "off again");
   } finally {
     rehearsalRoutes.delete("/r12");
+  }
+  // the same for a local target: it holds and names the command while off, and takes back while on
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = probe.port;
+  probe.stop(true);
+  const here = mkRepo({ targets: [target({ provider: "local", environments: ["preview"], url: undefined, local: { start: [process.execPath, "server.js"], port } })], approvers: [{ name: "Dana" }] });
+  const first = put(here, { "server.js": 'const bad = require("node:fs").existsSync("broken");\nBun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT), fetch: () => new Response("x", { status: bad ? 500 : 200 }) });\n' });
+  const served = async () => (await fetch(`http://127.0.0.1:${port}/`)).status;
+  // the server takes a moment to listen, so it is asked more than once
+  Object.assign(process.env, { LOKI_DEPLOY_HEALTH_ATTEMPTS: "3", LOKI_DEPLOY_HEALTH_INTERVAL: "1" });
+  try {
+    eq((await move(here, "preview")).end, "accepted", "the earlier local build");
+    put(here, { broken: "1" });
+    const off = await move(here, "preview");
+    eq([off.end, await served()], ["held", 500], "a local target holds while off: " + off.say.join(" "));
+    has(off.say, "loki deploy recovery --target web --environment preview --on --by", "the command that turns it on, for a local target");
+    yes("say" in envs.setRecovery(place(here), { ...ask, on: true, by: "Dana" }), "turned on for the local target");
+    put(here, { broken: "2" });
+    const back = await move(here, "preview");
+    eq([back.end, await served(), now(here, "preview").commit], ["rolled back", 200, first], back.say.join(" "));
+  } finally {
+    Object.assign(process.env, { LOKI_DEPLOY_HEALTH_ATTEMPTS: "1", LOKI_DEPLOY_HEALTH_INTERVAL: "0" });
+    const { localDeploy } = await import(src("ship/adapters/local.ts"));
+    await localDeploy.remove({ target: place(here).policy.targets[0], environment: "preview", recordDir: place(here).recordDir });
   }
 });
 await leg("R7 a reversal that drops what was written into a new table says so, and a copy of the data from before it is kept", async () => {
@@ -2489,7 +2554,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
   const imported = await image("import", doc);
   eq(imported.code, 0, imported.err);
   for (const environment of ledger.ENVIRONMENTS)
-    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: environment === "production" ? 3600 : null });
   const log = join(HOME, "gh.log"), runs = join(HOME, "gh.runs"), ack = join(HOME, "gh.start");
   const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
   const before = starts().length;
@@ -2509,7 +2574,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
     const originalCalls = readFileSync(log, "utf8");
     const p = place(dir);
     ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-      target: "web", environment: "preview", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      target: "web", environment: "preview", commit, by: "Dana", data: { withdrawn: true } });
     has((await move(dir, "preview")).refused, "service owner", "a replacement decision blocks resume");
     sayYes(dir, commit, "preview");
     const clock = Date.now;
@@ -2542,7 +2607,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
       sayYes(dir, commit, "production");
       const p = place(dir);
       ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-        target: "web", environment: "production", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+        target: "web", environment: "production", commit, by: "Dana", data: { withdrawn: true } });
       has((await move(dir, "production")).refused, "service owner", "withdrawal blocks production dispatch");
       eq(starts().length, before + 2, "production has not dispatched");
       sayYes(dir, commit, "production");
@@ -3491,6 +3556,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
   const { requiredScope } = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
   const dir = mkRepo({ targets: [target({ approvers: ["Dana"] })] });
+  sayYes(dir, head(dir), "preview"); // a target that names an approver asks for a yes in every environment
   await move(dir, "preview");
   eq((await said(() => runDeployCli(["recovery", "--target", "web", "--environment", "preview", "--off", "--by", "Dana", "--dir", dir]))).code, 0, "a named approver says whether recovery is on");
   const cp = createApp({ dbPath: join(T, "ship-hub.db"), loopbackOnly: true, repoDir: dir });
@@ -3500,7 +3566,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
     eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
-    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true], ["recovery", true]]], "history");
+    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["yes", true], ["deploy", true], ["recovery", true]]], "history");
   } finally {
     void hub.stop(true);
     cp.close();
@@ -6307,7 +6373,10 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       const { planOutcomeState } = await import(src("plan/record.ts"));
       const stored = planOutcomeState({ path: join(home, ".loki/milestones", ask.program + ".json"), rec: JSON.parse(readFileSync(join(home, ".loki/milestones", ask.program + ".json"), "utf8")) });
       yes(stored.state === "confirmed", "the agreed outcome is readable");
-      eq((await measuredProgramOutcome(home, stored.outcome, process.env)).observation, "missed", "the collected miss is what the goal now reads");
+      const seen = await measuredProgramOutcome(home, stored.outcome, process.env);
+      eq(seen.observation, "missed", "the collected miss is what the goal now reads");
+      const { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
+      eq(goalBucket({ state: "finished", outcome_required: true, ledger: { outcome: seen } }), "needs", "the collected miss moves the finished goal to Needs");
       rmSync(inbox);
       await collectedCard(miss);
       const read = await programMeasurement(home, request, process.env, miss);
@@ -6325,7 +6394,15 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       ["awaiting_observation", missRecord, repair.reference], "operator report records the claim for the exact missed window");
     await held("claim alone leaves staging held");
     await rejects(() => programMeasurement(home, request, process.env, beforeRepair), /fresh window/i);
-    const corrected = await programMeasurement(home, request, process.env, await sample());
+    // The corrected, met window reaches the record through the collector, once.
+    writeFileSync(inbox, JSON.stringify(await sample()), { mode: 0o600 });
+    const collected = await collectProgramOutcome(home, ask.program, process.env);
+    yes(collected?.state === "admitted" && /recorded: met/.test(collected.say), "a fresh signed met window is admitted: " + JSON.stringify(collected));
+    const metJournal = readFileSync(ledger.shipFile(place(home).recordDir), "utf8");
+    await collectProgramOutcome(home, ask.program, process.env);
+    eq(readFileSync(ledger.shipFile(place(home).recordDir), "utf8"), metJournal, "the same met window adds no second journal line");
+    rmSync(inbox);
+    const corrected = await programMeasurement(home, request, process.env);
     eq([corrected.observation, corrected.measurement?.value, corrected.measurement?.prior_misses], ["met", 0, 1], "fresh correction preserves the miss");
     eq([corrected.measurement?.incident?.state, corrected.measurement?.incident?.miss, corrected.measurement?.incident?.restored_by],
       ["target_restored", missRecord, corrected.measurement?.record], "the independent reading closes the same incident");
@@ -9460,6 +9537,10 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, allowed_by: "Kim" }, current), /different repair/i, "a different allower cannot replace the record");
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "another-repair" }, current), /reference|repair/i, "conflicting repair claim");
   refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "recording a repair cannot qualify a prior good window");
+  // the outcome readers pass over a traffic line, even one that names this move and has no boundary
+  ledger.appendShip(root, { id: ledger.newShipId(new Date()), at: new Date().toISOString(), kind: "journey", target: boundary.target,
+    environment: boundary.environment, commit: "b".repeat(40), by: "Dana",
+    data: { act: "traffic_contain", step: "isolate", state: "done", move: boundary.move, program: "0123456789abcdef", reason: "cut", pid: process.pid } });
   const second = await liveWindow();
   let reads = 0;
   refused(() => admitOutcome(root, boundary, second, () => ++reads === 1),
@@ -9471,9 +9552,10 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   eq([incident?.state, incident?.miss, incident?.miss_sha256, incident?.repair?.reference, incident?.restored_by],
     ["target_restored", miss.record, miss.sha256, claim.reference, met.record], "recovery keeps the exact miss and repair reference");
   refused(() => admitOutcome(root, boundary, first, current), /consecutive generations/, "a prior miss cannot be replayed after recovery");
-  const unrelated = admitOutcome(root, other, window(other, 1, -5_000, 0), current);
+  refused(() => admitOutcome(root, other, window(other, 1, -5_000, 0), current), /belongs to another outcome boundary/,
+    "a second tenant cannot start at generation one on this move");
   eq(outcomeHistory(root, boundary), [miss, met], "a different tenant does not replace either observation");
-  eq(outcomeHistory(root, other), [unrelated], "the other tenant sees only its own boundary");
+  refused(() => outcomeHistory(root, other), /belongs to another outcome boundary/, "nor read this record as its own");
   const later = admitOutcome(root, boundary, await liveWindow(3), current);
   const renewed = measurementView(root, boundary, time(-12_000)).measurement!;
   eq([renewed.record, renewed.timing.goal_opened_at, renewed.timing.first_met_at,

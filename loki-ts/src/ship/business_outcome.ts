@@ -694,7 +694,9 @@ function localRepair(root: string, boundary: OutcomeBoundary, current: () => boo
       // the window last, immediately before the adapter's conditional write.
       if (!canAct()) return false;
       const decision = promotion(boundary, last);
-      return decision.state === "held" && decision.reason === "missed" && Date.now() >= instant(repair.reported_at);
+      // A miss holds a release however old it is, but only one still inside its window authorizes a write.
+      return decision.state === "held" && decision.reason === "missed" && Date.now() >= instant(repair.reported_at) &&
+        Date.now() < instant(last.report.ended_at) + boundary.max_age_s * 1000;
     };
     let writing = false;
     const binding: LocalOutcomeBinding = Object.freeze({ action_sha256: action, hold: hold.id, miss: last.record,

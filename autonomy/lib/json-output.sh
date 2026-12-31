@@ -18,8 +18,7 @@ loki_json_requested() {
 loki_json_wrap() {
     local name="$1" out rc
     shift
-    out="$("$@" 2>&1)"
-    rc=$?
+    out="$("$@" 2>&1)" && rc=0 || rc=$?
     LOKI_JW_NAME="$name" LOKI_JW_RC="$rc" LOKI_JW_OUT="$out" python3 -c '
 import json, os, re
 rc = int(os.environ["LOKI_JW_RC"])

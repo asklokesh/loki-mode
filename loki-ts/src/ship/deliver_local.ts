@@ -888,9 +888,7 @@ export function acceptedQueueEntry(q: QueueRequest, key: string, entry: string, 
   return Boolean(queueEntryEvidence(q, key, entry, env));
 }
 
-export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env),
-  /** The signed workspace order of a pull request. Only the file-only rehearsal reads it from another checkout. */
-  orderOf = (change: string, head: string) => workspaceMerge(repoDir, change, head, env, host)): DeliverDeps {
+export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env)): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
   const ask = { repoDir, pinnedOrigin, env };
   const record = shipRecordDir(repoDir, env);
@@ -1371,7 +1369,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
       if (!answer.may || answer.receipt_pin !== r.receipt_pin || answer.customer_pin !== r.customer_pin || answer.category !== r.category ||
           !current() || await armAuthority(r)) return changed();
-      const order = await orderOf(r.change, head);
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
       if (order.hold) return wait(order.hold, true);
       request.github = { pull: pr.pullRequestId, tip, authority, policy_source: grant.policy_source, requested_at: new Date().toISOString() };
       const leave = claimPolicy();
@@ -1564,7 +1562,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
-    mergeOrder: async (r, head) => (await orderOf(r.change, head)).hold ?? null,
+    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host)).hold ?? null,
     mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
     signLook: (r, look) => {
       const signed = signDeployRecord(lookBody(record, r, look));
@@ -1770,7 +1768,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
-      const order = await orderOf(r.change, head);
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
       if (order.hold) return no(order.hold);
       if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || directQueueBlocked(r))
         return suspend(r, "The direct merge permission changed before dispatch.");
@@ -2319,8 +2317,7 @@ export interface LocalRehearsalEntry {
 }
 
 type LocalRehearsal = import("./program_deploy.ts").LocalHost & {
-  /** source: the checkout that built the step. It holds the signed goal record, which a disposable worker clone does not. */
-  workers: ReadonlyMap<string, { dir: string; host: SourceControlAdapter; source?: string }>;
+  workers: ReadonlyMap<string, { dir: string; host: SourceControlAdapter }>;
 };
 
 /** The stand-in must retain the actual successful statuses for a completed merge.
@@ -2346,7 +2343,7 @@ function rehearsalStatuses(data: ReturnType<StandInForge["read"]>, entry: LocalR
 /** A fresh view for each admission, merge or rollout. Empty observations or an invalid
  * stamp mean stop. Capture the raw journal too, so a broken tail cannot disappear. */
 export function localRehearsalHost(queue: readonly LocalRehearsalEntry[], env: NodeJS.ProcessEnv) {
-  const workers = new Map(queue.map(({ pin, workerDir: dir, sourceDir: source, forge }) => [pin.name, { dir, source, host: forge.adapter }]));
+  const workers = new Map(queue.map(({ pin, workerDir: dir, forge }) => [pin.name, { dir, host: forge.adapter }]));
   // Observation must never register a checkout or initiate a host lookup.
   // A missing worker journal below means the handoff cannot be established.
   const entries = queue.map(e => ({ ...e, pin: { ...e.pin }, record: recordDir(repoId(e.workerDir), env),
@@ -2504,33 +2501,18 @@ export async function rehearseMergePass(home: string, ask: { program: string; co
       const check = async (act: "arm" | "post_answer", head: string): Promise<void> => {
         const fresh = await read(), p = fresh.pulls.find(x => x.pin.name === turn.name), row = p?.records[0];
         const key = (act === "arm" ? "arm:" + head : "post_answer:" + head + ":" + before.answers) + ":" + before.steps.length;
-        // The step keeps who owns the changed paths before it posts its answer. Only the pin read here again may differ.
-        const pin = act === "post_answer" && row ? deps.ownersPin?.(row, head) : undefined;
-        if (!row || !p || head !== turn.head || row.intent?.act !== act || row.intent.key !== key || pin === null ||
+        // The answer step writes the owners it asked about beside its intent: only the pin this head yields again may differ.
+        const pin = act === "post_answer" ? deps.ownersPin?.(structuredClone(before), head) : undefined;
+        if (!row || !p || head !== turn.head || row.intent?.act !== act || row.intent.key !== key ||
             !isDeepStrictEqual({ ...row, intent: null }, pin ? { ...before, owners_pin: pin } : before)) throw new Error(SHARED_PASS);
         if (act === "arm" && await historyHold(dir, before.category, env)) throw new Error(SHARED_PASS);
         p.records[0] = before;
         if (!fresh.pulls.every(fileOnly) || !isDeepStrictEqual(fresh.decide(), turn) || !fresh.current()) throw new Error(SHARED_PASS);
       };
-      // The goal record is in the checkout that built the step, so the signed order is read there, from the same file-only hosts.
-      // A pull request it does not know as a member of the goal is held.
-      const { source } = local.workers.get(turn.name)!, rehearsing = { ...env, GIT_ALLOW_PROTOCOL: "file" };
-      const orderOf = source === undefined ? undefined : async (change: string, head: string) => {
-        const { workspaceMergeHold } = await import("./program_deploy.ts");
-        const order = await workspaceMergeHold(source, change, head, rehearsing, {
-          host: (at) => {
-            const worker = [...local.workers.values()].find(w => w.source === at);
-            if (!worker) throw new Error(SHARED_PASS);
-            return { origin: originOf(at), adapter: worker.host };
-          },
-          baseTip: currentBase,
-        });
-        return order.member ? order : { member: false, hold: SHARED_PASS };
-      };
-      const deps = localDeps(dir, rehearsing, { ...host,
+      const deps = localDeps(dir, { ...env, GIT_ALLOW_PROTOCOL: "file" }, { ...host,
         setStatus: async a => { await check("post_answer", a.sha); return host.setStatus(a); },
         armMerge: async a => { await check("arm", a.head); return host.armMerge(a); },
-      }, orderOf);
+      });
       const after = await step(before, { ...deps, answer: async () => never("The reviewed change must be rebuilt.") });
       return after.waits || after.intent ? held(after.waits || SHARED_PASS) : turn;
     } finally { leave(); }

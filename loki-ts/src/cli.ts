@@ -556,12 +556,12 @@ if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("-
     process.stderr.write(usage + "\n"); process.exit(64);
   }
   if (options[1] === "--help" || options[1] === "-h") {
-    process.stdout.write(usage + "\nRun the local store example in disposable repositories with a scripted provider and a simulated code host. Needs Git, Node, Python 3 and loopback access. No model account or external service.\n"); process.exit(0);
+    process.stdout.write(usage + "\nRun the local store example in disposable repositories with a scripted provider and a simulated code host. Needs Git, Node and loopback access; Python 3 is not needed. No model account or external service.\n"); process.exit(0);
   }
   // The tour's worker imports this chunk and calls runStore. The build drops an export nothing names, so name both here.
   try { const { runDeliveryTour, runStore } = await import("./ship/tour.ts"); if (!runStore) throw new Error("no tour worker"); process.exit(await runDeliveryTour(options[1] === "--json")); }
   catch {
-    const error = "Unable to start the local delivery tour. Check temporary folder access, Git, Node and Python 3.";
+    const error = "Unable to start the local delivery tour. Check temporary folder access, Git and Node.";
     if (options[1] === "--json") console.log(JSON.stringify({ ok: false, events: [], error }));
     else process.stderr.write("loki: " + error + "\n");
     process.exit(1);
