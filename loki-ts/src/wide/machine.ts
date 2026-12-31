@@ -30,6 +30,8 @@ const waveItems = (rec: WideRecord, w: Wave): WideItem[] => w.repos.map((r) => f
 const RECOVER_AFTER_MS = 60_000;
 /** What a try that a stop ended says; going on finds those tries by it. */
 const STOPPED_SAID = "Stopped by a person.";
+/** A run's label that only says it was stopped. */
+const STOPPED_LABEL = /^(STOPPED|CANCELLED)\b/;
 const wayApproved = (rec: WideRecord): boolean => rec.way !== null && rec.way.approved_by !== null;
 
 type Clock = Pick<WideDeps, "now" | "emit">;
@@ -334,7 +336,7 @@ async function answerPass(rec: WideRecord, deps: WideDeps): Promise<{ changed: b
     const ct = changeTry(item);
     if (item.place !== "in" || item.state === "left_out" || isRunning(item) || !ct || ct.ended_at === null || ct.pr_state !== "open") continue;
     const asked = await deps.unanswered(rec, item, ct);
-    if (asked === null || item.tries.some((x) => x.kind === "answer" && headOfAnswer(x) === asked.head)) continue;
+    if (asked === null || item.tries.some((x) => x.kind === "answer" && x.said !== STOPPED_SAID && headOfAnswer(x) === asked.head)) continue;
     const r = await startTry(rec, deps, item, null, { note: answerNote(asked.head, asked.what) });
     if (isMachine(r)) { out.machine = r.machine; return out; }
     out.changed = true;
@@ -652,7 +654,7 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   let answer: ActAnswer = { ok: true };
 
   if (rec.stage === "stopped") {
-    goOn(w, at, pending);
+    await goOn(w, deps, at, pending);
   } else if (a.act === "stop") {
     if (mine !== null && rec.items.some((i) => !mine.has(lower(i.repo)))) return no(403, "not_yours", "Stopping the whole change is for the person who asked or an admin.");
     if (a.reason.trim() === "") return no(400, "no_reason", "Say why you are stopping.");
@@ -770,13 +772,26 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   return { ok: true };
 }
 
-/** A stopped change goes on where it was. What the stop ended is tried again (a new try, the same change id) by the next step, not here. */
-function goOn(w: WideRecord, at: string, pending: Pending[]): void {
+/** A stopped change goes on where it was. What the stop ended is tried again (a new try, the same change id) by the next step, not here. Each such try is
+ *  followed first: a run that ended with a label keeps it, and one with a pull request that is not closed is never run again. */
+async function goOn(w: WideRecord, deps: WideDeps, at: string, pending: Pending[]): Promise<void> {
   const stoppedAt = w.stopped?.at ?? null, from = w.stopped?.from;
   const reopened = new Set<number>();
   for (const item of w.items) {
     const t = changeTry(item);
     if (item.place === "in" && item.state !== "left_out" && t && t.ended_at !== null && t.label === null && t.said === STOPPED_SAID) {
+      const f = await deps.follow(w, item, t);
+      if (f.run_id === null || !item.tries.some((x) => x !== t && x.run_id === f.run_id)) {
+        applyFollowed(w, deps, item, t, f); // the try has ended: only its run, pull request and cost are taken
+        if (f.ended && f.label !== null && (!STOPPED_LABEL.test(f.label) || (t.pr_url !== null && t.pr_state !== "closed"))) {
+          t.label = f.label;
+          t.said = null;
+          const why = reasonOf(f, t);
+          if (why !== null) t.why = why;
+          pending.push({ by: LOKI, kind: "wide.item.ended", data: { repo: item.repo, n: t.n, label: t.label, run_id: t.run_id, pr_url: t.pr_url, cost_usd: t.cost_usd } });
+        }
+      }
+      if (t.label !== null || (t.pr_url !== null && t.pr_state !== "closed")) continue;
       item.state = "waiting";
       item.note = item.note ?? t.note;
       if (item.wave !== null) reopened.add(item.wave);
@@ -788,7 +803,9 @@ function goOn(w: WideRecord, at: string, pending: Pending[]): void {
   }
   w.stopped = null;
   const unapproved = from === undefined && w.way !== null && !wayApproved(w);
-  setStage(w, from === "scope_waiting" || from === "way_waiting" ? from : unapproved ? "way_waiting" : resumeStage(w), at);
+  // Stopped by an older version while the scope waited: what a person put in and out is kept, not read again.
+  const scoped = from === undefined && w.scope_approved === null && w.items.length > 0;
+  setStage(w, from === "scope_waiting" || from === "way_waiting" ? from : scoped ? "scope_waiting" : unapproved ? "way_waiting" : resumeStage(w), at);
   pending.push({ kind: "wide.resumed", data: { stopped_at: stoppedAt, from: from ?? null } });
 }
 
