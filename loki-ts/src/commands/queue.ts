@@ -1774,7 +1774,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (gone || moved !== null) { // any other failed answer: the run goes on, as after a missed periodic beat
           const held = moved !== null && (await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/hold`, leased(token, epoch, { cause: "target_moved", reason: moved })).catch(() => ({ status: 0 }))).status === 200;
           d.err(`loki queue ${name}: ${item.id} (${item.ref}): not run: ${moved ?? "the lease was lost before the run"}${held ? " The item is held." : " It returns to the queue when its lease expires."}\n`);
-          cut = lost; free();
+          cut = lost || gone; free();
           dropCheckoutLock(itemLoki, lockId);
           if (once) { last = 1; break; }
           continue;
