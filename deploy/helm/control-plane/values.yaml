@@ -50,6 +50,11 @@ persistence:
   # Keep the claim (the Hub's record) when the release is uninstalled.
   retainOnUninstall: true
 
+# Where the Hub keeps its secrets key (LOKI_SECRET_HOME). Hubs that share a database must share this key: with replicas above 1, name a
+# ReadWriteMany claim that uid 10001 can write to, which every Hub mounts. Empty: each pod has its own key, lost when the pod is replaced.
+secretHome:
+  existingClaim: ""
+
 # tenancy: true sets LOKI_TENANCY=1, which is the Hub's own default: organisations, roles and scoped API tokens are on (turn them off with
 # extraEnv LOKI_TENANCY=0). queue: the work queue that `loki queue work` workers lease from (LOKI_QUEUE=control), off unless set.
 tenancy: false

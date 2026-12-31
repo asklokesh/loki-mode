@@ -1,7 +1,8 @@
 // The door a run's sessions reach a company's allowed tools through: a loopback MCP server the queue worker starts for one run. New file: a per
 // run server that holds a run token; mcp/server.ts and mcp/registry.ts own Loki's own published tools and this registers nothing there. The token
 // lives in this process only: a session gets the address (random path) and never the token or a server's key. It lists what
-// GET /v1/tools/allowed answers and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
+// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again in the background) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded. `<address>/linked` reads
+// one linked item for the brief the same way (POST /v1/tools/read).
 //   https://modelcontextprotocol.io/specification/2025-11-25/basic/transports (streamable HTTP, Origin check)
 //   https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 import { randomBytes } from "node:crypto";
@@ -12,8 +13,8 @@ import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } fr
 export const TOOL_DOOR_ENV = "LOKI_TOOL_DOOR_URL";
 interface Allowed { server_id: string; server: string; name: string; description: string; input_schema?: Record<string, unknown> }
 
-async function allowedTools(hubUrl: string, runToken: string): Promise<Allowed[]> {
-  const res = await fetch(`${hubUrl}/v1/tools/allowed`, { headers: { authorization: `Bearer ${runToken}` }, redirect: "manual" });
+async function allowedTools(hubUrl: string, runToken: string, fresh = false): Promise<Allowed[]> {
+  const res = await fetch(`${hubUrl}/v1/tools/allowed${fresh ? "?fresh=1" : ""}`, { headers: { authorization: `Bearer ${runToken}` }, redirect: "manual" });
   if (!res.ok) {
     const why = ((await res.json().catch(() => ({}))) as { error?: unknown }).error;
     throw new Error(`the Hub answered ${res.status}${typeof why === "string" ? `: ${why}` : ""}`);
@@ -56,9 +57,12 @@ export async function startToolDoor(o: { hubUrl: string; runToken: string; itemI
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
-      if (new URL(req.url).pathname !== path) return new Response("not found", { status: 404 });
+      const asked = new URL(req.url).pathname, linked = asked === `${path}/linked`;
+      if (asked !== path && !linked) return new Response("not found", { status: 404 });
       if (req.headers.get("origin")) return new Response("not from a browser", { status: 403 });
       if (req.method !== "POST") return new Response("POST only", { status: 405 });
+      // the brief's linked item (brief/sources.ts): read here with the run's token, so the worker is handed the text and never a token
+      if (linked) return fetch(`${o.hubUrl}/v1/tools/read`, { method: "POST", headers: { authorization: `Bearer ${o.runToken}`, "content-type": "application/json" }, body: await req.text(), redirect: "manual" });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await mcp().connect(transport);
       return transport.handleRequest(req);
@@ -67,14 +71,15 @@ export async function startToolDoor(o: { hubUrl: string; runToken: string; itemI
   return { url: `http://127.0.0.1:${server.port}${path}`, stop: async () => { await server.stop(true); } };
 }
 
-/** The queue worker's one call: starts the door when the Hub allows this run at least one tool and puts only its address in the run's env. A run
- *  with no run token, a switch that is off or a Hub that does not answer gets no door and runs as before. */
+/** The queue worker's one call: starts the door when the Hub lists this run's tools and puts only its address in the run's env. A run allowed no tool
+ *  gets one too: it offers nothing, and a link the brief cannot read is named there instead of being skipped. A run with no run token, a switch that is
+ *  off or a Hub that does not answer gets no door and runs as before. */
 export async function toolDoorFor(runEnv: NodeJS.ProcessEnv, hubUrl: string, itemId: string): Promise<{ stop(): Promise<void> }> {
   delete runEnv[TOOL_DOOR_ENV]; // never inherited: only this run's own door
   const none = { stop: async (): Promise<void> => {} }, runToken = runEnv["LOKI_CONTROL_TOKEN"];
   if (!runToken) return none;
   try {
-    if (!(await allowedTools(hubUrl, runToken)).length) return none;
+    await allowedTools(hubUrl, runToken, true); // throws when tools are off or the Hub does not answer
     const door = await startToolDoor({ hubUrl, runToken, itemId });
     runEnv[TOOL_DOOR_ENV] = door.url;
     return door;

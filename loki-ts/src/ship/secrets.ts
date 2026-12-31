@@ -47,7 +47,7 @@ function privateDir(dir: string): void {
   chmodSync(dir, 0o700);
 }
 
-function storeKey(env: NodeJS.ProcessEnv): Buffer {
+export function storeKey(env: NodeJS.ProcessEnv): Buffer {
   const file = keyFile(env);
   privateDir(dirname(file));
   return withGate(`${file}.gate`, () => {
@@ -58,7 +58,7 @@ function storeKey(env: NodeJS.ProcessEnv): Buffer {
   });
 }
 
-function seal(value: string, name: string, key: Buffer): string {
+export function seal(value: string, name: string, key: Buffer): string {
   const iv = randomBytes(12);
   const c = createCipheriv("aes-256-gcm", key, iv);
   c.setAAD(Buffer.from(name));
@@ -66,7 +66,7 @@ function seal(value: string, name: string, key: Buffer): string {
   return [iv, c.getAuthTag(), body].map((b) => b.toString("base64")).join(".");
 }
 
-function unseal(sealed: string, name: string, key: Buffer): string {
+export function unseal(sealed: string, name: string, key: Buffer): string {
   const [iv, tag, body] = sealed.split(".").map((s) => Buffer.from(s, "base64"));
   const d = createDecipheriv("aes-256-gcm", key, iv!);
   d.setAAD(Buffer.from(name));

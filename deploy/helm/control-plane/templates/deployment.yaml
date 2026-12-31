@@ -105,6 +105,10 @@ spec:
                   key: {{ . }}
             {{- end }}
             {{- end }}
+            {{- if .Values.secretHome.existingClaim }}
+            - name: LOKI_SECRET_HOME
+              value: /secret-home
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -135,6 +139,10 @@ spec:
               mountPath: /data
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.secretHome.existingClaim }}
+            - name: secret-home
+              mountPath: /secret-home
+            {{- end }}
             {{- if .Values.tls.existingSecret }}
             - name: tls
               mountPath: /tls
@@ -150,6 +158,11 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- with .Values.secretHome.existingClaim }}
+        - name: secret-home
+          persistentVolumeClaim:
+            claimName: {{ . }}
+        {{- end }}
         {{- if .Values.tls.existingSecret }}
         - name: tls
           secret:
