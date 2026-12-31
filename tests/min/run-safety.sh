@@ -3607,6 +3607,32 @@ catch (e) { console.log("apply threw"); }
 deps.removeWorktree(wt);' "$ROOT" "$T/att" 2>&1)"
 [[ "$att" == *"bytes=636166e92074776f0a top=two"* ]] && ok "attempts: the winner applies byte for byte, outside the subfolder too, with diff.noprefix set" || bad "attempts: apply: $att"
 
+# start --attempts: every attempt's change outlives its worktree as a patch, the start and the record are said, and the pull request names why the others lost.
+att="$(LOKI_DIR="$T/att/loki2" bun -e 'const m = await import(process.argv[1] + "/loki-ts/src/runner/attempts.ts");
+const { readFileSync, writeFileSync } = await import("node:fs"), { execFileSync } = await import("node:child_process");
+const repo = process.argv[2] + "/repo", lines = [];
+execFileSync("git", ["-C", repo, "checkout", "-q", "--", "."]);
+const deps = m.productionDeps(repo, async () => 0, async () => 0, { noPr: true });
+deps.print = (l) => lines.push(l);
+deps.runAttempt = async (id, wt) => { writeFileSync(wt + "/top.txt", `from ${id}\n`); return { id, exit: 0, checks: id === 1 ? [{ name: "a", result: "pass" }, { name: "b", result: "pass" }] : [{ name: "a", result: "pass" }] }; };
+const rc = await m.runAttempts(2, deps), out = lines.join("\n");
+const loser = deps.receiptDir + "/attempt-2.patch", applied = readFileSync(repo + "/top.txt", "utf8").trim();
+execFileSync("git", ["-C", repo, "checkout", "-q", "--", "."]); execFileSync("git", ["-C", repo, "apply", loser]);
+const body = m.attemptsPrBody({ requested: 2, ran: 2, winner: { attempt_id: 1, executed_passing: 2, executed_failing: 0, tie: false }, losers: [{ attempt_id: 2, executed_passing: 1, executed_failing: 0, why_lost: "fewer executed passing checks (1 < 2)" }] });
+console.log([rc, applied, readFileSync(repo + "/top.txt", "utf8").trim(), out.includes("uncommitted changes are not in them"), out.includes(loser), out.includes("Record:     " + deps.receiptDir), body.includes("- attempt 2: fewer executed passing checks (1 < 2)"), body.includes(deps.receiptDir)].join("|"));
+execFileSync("git", ["-C", repo, "checkout", "-q", "--", "."]);' "$ROOT" "$T/att" 2>&1)"
+[ "$att" = "0|from 1|from 2|true|true|true|true|false" ] && ok "attempts: the loser's change is saved and applies instead, the start and record are said, the pull request says why it lost" || bad "attempts: kept changes: $att"
+
+# start --attempts: a set whose process ended before it did is said by loki status (stoppedAttempts); a set at work and a set whose worktrees are gone are not.
+att="$(bun -e 'const m = await import(process.argv[1] + "/loki-ts/src/runner/attempts.ts");
+const { mkdirSync, writeFileSync } = await import("node:fs"), { processStartTime } = await import(process.argv[1] + "/loki-ts/src/util/run_pid.ts");
+const d = process.argv[2] + "/killed", set = (id, pid, start, container) => { mkdirSync(d + "/attempts/" + id, { recursive: true }); writeFileSync(d + "/attempts/" + id + "/running.json", JSON.stringify({ pid, start, container })); };
+mkdirSync(d + "/wt/attempt-1", { recursive: true });
+set("2026-01-01T10-00-00-000Z", 999999999, "x", d + "/wt"); set("2026-01-02T10-00-00-000Z", process.pid, processStartTime(process.pid), d + "/wt"); set("2026-01-03T10-00-00-000Z", 999999999, "x", d + "/gone");
+const said = m.stoppedAttempts(d);
+console.log([said.length, said[0]?.startsWith("Attempts started 2026-01-01 10:00 UTC stopped"), said[0]?.includes(d + "/wt")].join("|"));' "$ROOT" "$T/att" 2>&1)"
+[ "$att" = "1|true|true" ] && ok "attempts: a killed set is said with where its work is, a live or removed one is not" || bad "attempts: killed set: $att"
+
 # onboard org (runner/org_scan.ts): a stop removes the clones folder although cli.ts exits on the same signal.
 mkdir -p "$T/orgstop/bin"
 printf '#!/bin/sh\nprintf %s '\''[{"nameWithOwner":"o/r","isArchived":true}]'\''\n' "'%s'" > "$T/orgstop/bin/gh"; chmod +x "$T/orgstop/bin/gh"

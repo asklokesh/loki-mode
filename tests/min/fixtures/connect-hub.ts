@@ -31,7 +31,7 @@ const say = (name: string, ok: unknown, got?: unknown): void => { if (!ok) bad++
 const { createApp } = await import(`${cp}/server/app.ts`);
 const tn = await import(`${cp}/db/tenancy.ts`);
 const people = await import(`${cp}/db/people.ts`);
-const { addRepo, knownToKnowledge, rememberRepo } = await import(`${cp}/server/repos.ts`);
+const { addedRepos, addRepo, knownToKnowledge, rememberRepo } = await import(`${cp}/server/repos.ts`);
 const { Knowledge } = await import(`${root}/loki-ts/src/knowledge/knowledge.ts`);
 const { CodeIndex } = await import(`${root}/loki-ts/src/knowledge/code_index.ts`);
 const { knowledgeDir, KnowledgeStore } = await import(`${root}/loki-ts/src/knowledge/store.ts`);
@@ -189,6 +189,9 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   rememberRepo(db, work);
   const cased = await add("Acme/Cased");
   say("C6 a known checkout is found in any case of its name", !cased.ok && /already on this machine/.test(cased.error) && clones === 1, cased);
+  // Pull request checks offers these by owner/name; a checkout outside Loki's apps folder was not added here
+  const offered = addedRepos(db);
+  say("C5 a copy that Add made is named by owner/name, another checkout is not", offered.includes("acme/slow") && !offered.includes("acme/cased"), offered);
   say("C5 a failed clone adds nothing", !none.ok && !new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources().some((s) => s.location.endsWith("/missing")), none);
 }
 {

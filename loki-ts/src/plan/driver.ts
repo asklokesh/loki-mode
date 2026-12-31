@@ -1,6 +1,7 @@
 // The goal driver: one goal delivered as round after round of ordinary runs (`loki start --program`). New file: it was the program part of
 // commands/issues_run.ts; plan/ owns a goal from its frozen lines to its ledger (record.ts the file on disk, planner.ts the plans, orders.ts the graph of work
 // orders and its checks, pack.ts what each order starts with, ledger.ts what is shown and the label).
+import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
@@ -141,6 +142,7 @@ function coversOf(files: readonly string[], text: string): string[] {
       (names.get(name) === 1 && namesPath(name));
   });
 }
+const CAP_REACHED = "the user's cap was reached; run loki start --max-cost <higher usd> to continue (a workspace goal keeps its first limit: start it fresh with --fresh)";
 const resetOf = (v: unknown): string | null => { const r = (v as { resets?: unknown } | null | undefined)?.resets; return typeof r === "string" ? r : null; };
 /** What stopped a part's run, read from its own event log (<cwd>/.loki/runs/<id>/events.jsonl), never from words in its output: an expired login, spent
  *  credit, a usage-limit pause, a cancel, or the user's cap. null: the run ended with a result. */
@@ -158,7 +160,7 @@ export async function partStop(cwd: string, r: RunResult, since: number): Promis
     const hold = (await import("../engine10/output.ts")).budgetHold(reason ?? (r.partial ? "unpriced" : null));
     if (hold) return { kind: "cap", held: true, line: `${hold.what}. ${hold.next}` };
     if (reason === "time") return { kind: "cap", held: true, line: "this part reached its time limit. Review the time allowed before continuing the goal" };
-    return { kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" };
+    return { kind: "cap", held: true, line: CAP_REACHED };
   }
   return null;
 }
@@ -294,7 +296,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; sources?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; /** this start named the limit itself (--max-cost) */ capNamed?: boolean; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; sources?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
   const rawRequest = (o.env ?? process.env).LOKI_HUB_GOAL_REQUEST;
   const rawResume = (o.env ?? process.env).LOKI_HUB_GOAL_RESUME;
   if (rawRequest !== undefined || rawResume !== undefined) {
@@ -479,6 +481,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (under(total, floor)) return refuse("the shared cost ledger has decreased below its recorded charges");
       }
     }
+    // Every other goal keeps the limit a person set for it: --max-cost sets another, a standing one (LOKI_BUDGET_LIMIT, loki.yaml) can only lower it, LOKI_BUDGET_LIMIT=0 lifts it (never one in loki.yaml). Only --max-cost is stored.
+    const noLimit = !o.capNamed && /^\$?0+(\.0*)?$/.test((env.LOKI_BUDGET_LIMIT ?? "").trim());
+    if (!saved && prior?.cap_usd && prior.cap_usd > 0 && !o.capNamed && !noLimit) {
+      const standing = o.capUsd ?? 0;
+      o = { ...o, capUsd: standing > 0 ? Math.min(standing, prior.cap_usd) : prior.cap_usd };
+      d.out(`loki: program ${progId}: the cost limit of $${o.capUsd} holds, and what was spent under it counts. Another one: --max-cost <usd>; none: LOKI_BUDGET_LIMIT=0\n`);
+    }
     if (ws && oldRun && prior?.complete) {
       // A completed rerun can display the current signed hold without opening or rewriting the program.
       const { readProgramBuilds } = await import("../ship/program_deploy.ts");
@@ -507,6 +516,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (!isDeepStrictEqual(linked, p.rec.hub_request)) return refuse("the local Hub request changed before opening the program");
     if (ws) {
       p.rec.workspace = { name: ws.name, revision: ws.revision, home: ws.home, ...(binding?.initial_home ? { initial_home: binding.initial_home } : {}), members: Object.fromEntries(ws.repos.map((r) => [r.name, r.id!])) };
+    }
+    if (!ws && !delegated && !saved && (o.capNamed || noLimit)) {
+      const limit = o.capNamed && (o.capUsd ?? 0) > 0 ? o.capUsd : undefined;
+      if (p.rec.cap_usd !== limit) { if (limit === undefined) delete p.rec.cap_usd; else p.rec.cap_usd = limit; rg.writeProgram(p.path, p.rec); }
     }
     if (ws || delegated) {
       p.rec.constraints = { provider: o.provider, no_pr: o.noPr, cap_usd: o.capUsd ?? 0, model_sha256: modelHash, ledger_sha256: delegated ? ledgerId() : ledgerHash };
@@ -739,7 +752,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       return p!.rec.cap_error ? 0 : Math.max(0, cap - total);
     };
-    const capReason = () => p!.rec.cap_error ?? (cap > 0 && ledgerSum(ledger) === null ? "the shared cost ledger is unreadable" : "the user's cap was reached");
+    const capReason = () => p!.rec.cap_error ?? (cap > 0 && ledgerSum(ledger) === null ? "the shared cost ledger is unreadable" : CAP_REACHED);
     const shares = new Map<string, number>();
     /** What a part spent on a runner, added to the same ledger once for each run: a run on this machine writes its own lines there, a runner elsewhere cannot. */
     const chargeRemote = (runId: string, usd: unknown): void => {
@@ -895,7 +908,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (capLeft() <= 0) return hold(capReason());
     if (!p.rec.frozen && !p.rec.waves.length) { // the agreement, before the first paid call; a goal already under way keeps what it has
       const route = ag.startRoute(env, !!linked), signed = rg.planOutcomeState(p);
-      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner) });
+      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner), limits: ag.limitWords(o.capUsd ?? 0) });
       const under = await ag.approveStart(made, { env, route, ask: askPerson, out: d.out, prior: p.rec.agreement });
       if (!under) { wantedNow("stopped", "stopped by the person at the agreement"); say("stopped before anything was spent"); return EXIT_WAIT; }
       p.rec.agreement = under; rg.writeProgram(p.path, p.rec);
@@ -930,7 +943,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       saveLedger();
       const open = (p.rec.asks ?? []).filter((q) => q.kind === "question" && !q.answered);
       if (open.length && askPerson) {
-        for (const q of open) q.answered = { at: rg.nowIso(), text: (await askPerson(`${q.text}\nYour answer: `)).trim() || "no answer; Loki goes on with its own choice" };
+        for (const q of open) { // a number is kept as the choice it names, so the record says what was chosen
+          const said = (await askPerson(`${q.text}\nYour answer (a number or your own words; Enter takes Loki's choice): `)).trim();
+          const choices = choiceList(q.text);
+          const named = /^\d+$/.test(said) ? new RegExp(`[(;] ?${said}\\. (.*?)(?=; \\d+\\. |$)`).exec(choices)?.[1] : undefined;
+          q.answered = { at: rg.nowIso(), text: named ?? (said || "no answer; Loki goes on with its own choice") };
+        }
         for (const q of open) p.rec.answers.push({ wave: 1, at: q.answered!.at, source: "the terminal", text: `${q.text} -> ${q.answered!.text}`, applied: true });
         rg.writeProgram(p.path, p.rec);
       } else if (open.length) return hold(`it waits for your answer before it plans: ${open.map((q) => q.text).join(" | ")}. Answer with: loki answer --text "<your answer>", then run loki start; a start without an answer goes on with Loki's own choice`);
@@ -1307,7 +1325,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (item && (item.state === "cancelled" || item.state === "failed")) { history(x, `remote attempt ${x.attempt} ended ${item.state} on the Hub${item.last_error ? ` (${item.last_error})` : ""}; a new attempt is sent`); adopt = false; item = null; }
       }
       const left = capLeft();
-      if (!item && left <= 0) return { part: x.id, kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" }; // asked again before each part is sent
+      if (!item && left <= 0) return { part: x.id, kind: "cap", held: true, line: CAP_REACHED }; // asked again before each part is sent
       if (!adopt) {
         const n = (x.attempt ?? 0) + 1, nm = gi.attemptNames(key, x.id, n);
         Object.assign(x, { attempt: n, branch: nm.branch, base_sha: c.tipOf(), merge: null, touched: [], pack: null, remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
@@ -2264,6 +2282,22 @@ function receiptRef(repoDir: string, path: string | null | undefined): string {
 }
 /** Fleet lane 10: the pull request body of a program, from the same state the account reads: the goal, the label and the (base, tree) it was computed
  *  on, every part with its outcome and receipt, every goal line with the receipt that proved it on which tree, and what is not proven. No local paths. */
+/** The choice list a question ends with: from the bracket its last one closes, so a "(1." in the question or in a choice is not read as its start. "" when unclear. */
+function choiceList(text: string): string {
+  let depth = 0, at = text.length - 1;
+  for (; at >= 0; at--) { if (text[at] === ")") depth++; else if (text[at] === "(" && --depth === 0) break; }
+  const list = at < 0 ? "" : text.slice(at, text.lastIndexOf("; with no answer"));
+  return list.startsWith("(1. ") ? list : "";
+}
+
+/** What the goal's own words state of an agreement, without any term signed terms replaced: the approval covers what is shown, never words that are not in use. */
+function goalWordsInForce(goal: string, under: R.Agreement): R.Agreement {
+  const own = ag.makeAgreement({ goal });
+  for (const k of ["owner", "baseline", "deadline", "customers", "constraints", "exceptions", "reversal"] as const) if (!isDeepStrictEqual(own[k], under[k])) delete own[k];
+  if (under.deadline !== undefined) delete own.deadline_unread;
+  return { ...own, limits: under.limits, approval: under.approval };
+}
+
 function programPrBody(repoDir: string, progId: string, goal: string, rec: R.ProgramRecord, state: ProgramState,
   res: { outcome: string; caps: string[] }, w: { target: string; baseNow: string; tipNow: string; multi?: string[]; repoName?: string; st?: { branch?: string | null; base_branch?: string | null; label_on?: { base: string | null; tree: string } | null } }): string {
   const st = w.st ?? rec, lb = st.label_on ?? null, open = rec.acceptance.filter((l) => !lineProven(l));
@@ -2275,6 +2309,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
     ...(w.multi ? ["### Repositories", ...w.multi.map((x) => `- ${x.trim()}`), ""] : []),
     "### Parts",
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${labelWords(oneLineText(x.outcome))}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
+    ...((a) => (a.length ? ["### Agreement", ...a.map((l) => `- ${quoteSafe(noLocalPaths(l, repoDir))}`), ""] : []))(rec.agreement ? ag.agreementPrLines(goalWordsInForce(goal, rec.agreement)) : []), // the goal's own words only: signed terms stay off a pull request
     "### Goal lines",
     ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
     ...deliveryNotes(rec, (repo, path) => { const r = repo === co.HOME_REPO ? { path: repoDir, branch: rec.branch } : rec.repos?.[repo]; try { return r?.branch ? safeGit(r.path, ["show", `${r.branch}:${path}`]) : null; } catch { return null; } }),

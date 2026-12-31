@@ -358,7 +358,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   let cp: string | null = null;
   try { cp = await discoverControlUrl(env); } catch { cp = null; }
   if (cp === null) cp = await probeConfiguredControl(env);
-  const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), progText = prog ? `${prog.text}\n` : "", withProg = <T extends object>(o: T): T => (prog ? { ...o, program: prog.status } : o); // a long goal run as a program; none: output unchanged
+  const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), killed = (await import("../runner/attempts.ts")).stoppedAttempts(env.LOKI_DIR ?? join(repoDir, ".loki")), progText = [...(prog ? [prog.text] : []), ...killed].map((l) => `${l}\n`).join(""), withProg = <T extends object>(o: T): T => ({ ...o, ...(prog ? { program: prog.status } : {}), ...(killed.length ? { stopped_attempts: killed } : {}) }); // a long goal run as a program; none: output unchanged
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
@@ -381,7 +381,16 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   })();
   const withDeploys = deploys.length === 0 ? null : json ? { ...s, deploys: deploys.map((l) => l.trim()) } : `\n  Deploys:\n${deploys.map((l) => `  ${l}`).join("\n")}`;
   const ck = json ? null : await (await import("./status.ts")).checkpointStatusLine(join(root, hit.id), env); // the run's newest checkpoint, when it has one
-  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}) }))}\n` : `${progText}${render(s, result, result?.label === "UNCHECKED" ? [] : toProveOf(hit.events), decisionsOf(hit.events), result ? withdrawnNote(usedWithdrawn(repoDir, hit.id).length) : null)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
+  // The agreement the run was started under, read from its folder so it is there after a restart. Shown when the request stated a term.
+  const agreed = await (async (): Promise<{ terms: unknown; lines: string[] } | null> => {
+    try {
+      const a = JSON.parse(readFileSync(join(root, hit.id, "agreement.json"), "utf8")) as import("../plan/record.ts").Agreement;
+      if (!(await import("../plan/agreement.ts")).agreementPrLines(a).length) return null;
+      return { terms: a, lines: (await import("../plan/record.ts")).agreementLines(a) };
+    } catch { return null; }
+  })();
+  process.stdout.write(json ? `${JSON.stringify(withProg({ ...((withDeploys ?? s) as object), ...(result ? { result } : {}), ...(agreed ? { agreement: agreed.terms } : {}) }))}\n` : `${progText}${render(s, result, result?.label === "UNCHECKED" ? [] : toProveOf(hit.events), decisionsOf(hit.events), result ? withdrawnNote(usedWithdrawn(repoDir, hit.id).length) : null)}${next ? `\n  ${next}` : ""}${withDeploys ?? ""}\n${ck ? `  ${ck}\n` : ""}${await otherFolders(repoDir)}`);
+  if (agreed && !json) process.stdout.write(`Agreement of run ${hit.id}:\n${agreed.lines.map((l) => `  ${plainLine(l, 300)}`).join("\n")}\n`);
   return 0;
 }
 
