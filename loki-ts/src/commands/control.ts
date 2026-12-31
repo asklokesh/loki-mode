@@ -108,7 +108,7 @@ Commands:
                                  The company's tools that runs may call
   signals feedback FILE.json        Propose a follow-up for a consented payment incident report
   signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID
-  signals sources | source-add KIND NAME --secret ENV [--repo R --label L] | source-test ID | source-remove ID
+  signals sources | source-add KIND NAME --secret ENV [--repo R --label L] [--yes] | source-test ID | source-remove ID
                                  Signals from other systems and the proposals made from them
   book make [--yes] [--go-on] | show | save <file> | edit <paragraph> <file> | start ID --yes | drop ID   [--repo R]
                                  The book of a repository

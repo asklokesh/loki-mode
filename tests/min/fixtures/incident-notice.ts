@@ -10,7 +10,7 @@ const { createApp } = await import(cp("server/app.ts"));
 const { tellIncidents } = await import(cp("server/notices.ts"));
 const { deliveryPass, repairBrief } = await import(cp("server/follow.ts"));
 const { recordAction } = await import(cp("server/audit.ts"));
-const { ownerOrg } = await import(cp("db/tenancy.ts"));
+const { ensureOwnerTenant } = await import(cp("db/tenancy.ts"));
 const schema = await import(cp("db/schema.ts"));
 
 let bad = 0;
@@ -21,7 +21,7 @@ const say = (name: string, pass: boolean, got?: unknown): void => {
 
 const { db } = createApp({ dbPath: ":memory:", repoDir: join(ROOT, "no-such-folder") });
 db.delete(schema.localRepos).run();
-const sql = db.$client, own = ownerOrg(db)!;
+const sql = db.$client, own = ensureOwnerTenant(db, "owner").org;
 const got: string[] = [];
 const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
 const env = { LOKI_CONTROL: "", LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
