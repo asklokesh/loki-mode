@@ -18,7 +18,7 @@ import { actorLabel, currentActor, viewOf } from "../auth.ts";
 import { cameTo, hubAddress, onlyNear, readShare } from "./door.ts";
 import type { RouteCtx } from "./index.ts";
 import { switchOn } from "./switches.ts";
-import { doorKey, keyGate } from "./tools.ts";
+import { doorKey, FORGOTTEN, keyGate } from "./tools.ts";
 
 export interface ToolServer { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at?: string | null; catalog?: string | null; fields?: string | null; writes?: number | boolean | null }
 export type ToolHeaders = { address: string; headers: Record<string, string> } | { no: string; state?: "not_reachable" };
@@ -67,6 +67,7 @@ async function build(sqlite: Database, server: ToolServer): Promise<ToolHeaders>
   // a document with no access holds no sign-in: it was forgotten, or it is a pasted client that waits for one
   const waiting = !!stored && !stored.doc["access"] && !!stored.doc["client"];
   if (stored && !stored.doc["access"]) stored = null;
+  if (!stored && server.key_ref === FORGOTTEN) return notSignedIn("what the Hub kept to sign in was forgotten. Save the server again with its key.");
   if (stored) {
     if (!boundHere(stored.doc, server.address)) return notSignedIn("its address changed since the sign-in. Sign in again.");
     if (expired(stored.expiresAt)) {

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # redactSecrets (loki-ts/src/util/redact.ts) strips a GitHub token, an Anthropic key and
 # an AWS access key from a sample string, and stays linear on adversarial input: each
-# input is timed at 50k and 200k characters (best of 5); linear work grows about 4x,
-# quadratic backtracking about 16x, so a growth ratio of 10 or more, or any single call
-# over 1s, fails. Growth, not a wall-clock bound, so a slow CI runner does not flake.
+# input is timed at 50k and 400k characters (best of 5, CPU time); linear work grows about 8x,
+# quadratic backtracking about 64x, so a growth ratio of 32 or more, or any single 400k call
+# taking 4s of wall time, fails. Growth, not a wall-clock bound, so a slow CI runner does not flake.
 # The 50k time is floored at 5ms: sub-millisecond timings under machine load gave a
 # false 12.3x ratio (v11.122.0 release gate, 2026-11-02); quadratic work on 50k
 # characters takes far longer than 5ms, so the floor does not hide it.
@@ -66,18 +66,24 @@ const builders: ((n: number) => string)[] = [
   (n) => "key-".repeat(n / 4), (n) => "dapi".repeat(n / 4), (n) => "dckr_pat_".repeat(Math.floor(n / 9)),
   (n) => "SK".repeat(n / 2), (n) => "pypi-AgEI".repeat(Math.floor(n / 9)),
 ];
-const best = (input: string, f: (s: string) => string = redactSecrets): number => {
-  let m = Infinity;
-  for (let i = 0; i < 5; i++) { const t0 = performance.now(); f(input); m = Math.min(m, performance.now() - t0); }
-  return m;
+// Growth is read from CPU time, the work done. Wall time also counts the wait for a processor: on a busy machine a 400k call meets it and a 50k call fits between,
+// which read one linear input as 25 ms and as 97 ms (and the growth as 32.1x). The bound on one call stays in wall time.
+const best = (input: string, f: (s: string) => string = redactSecrets): { cpu: number; wall: number } => {
+  let cpu = Infinity, wall = Infinity;
+  for (let i = 0; i < 5; i++) {
+    const c0 = process.cpuUsage(), t0 = performance.now(); f(input);
+    wall = Math.min(wall, performance.now() - t0);
+    const c = process.cpuUsage(c0); cpu = Math.min(cpu, (c.user + c.system) / 1000);
+  }
+  return { cpu, wall };
 };
 let worst = 0, slow = 0;
 for (const build of builders) {
   // 8x more input: linear growth reads about 8x, quadratic about 64x. A 32x bar (exponent about 1.67; standalone every input reads about 8x, 16x was seen on a loaded laptop) leaves room for a
   // loaded CI runner (the old 4x-input, 10x bar read 21.6x on a GitHub runner while the same inputs read 1x to 6.5x locally).
   const small = best(build(50000)), big = best(build(400000));
-  worst = Math.max(worst, big / Math.max(small, 5));
-  if (big >= 4000) slow++;
+  worst = Math.max(worst, big.cpu / Math.max(small.cpu, 5));
+  if (big.wall >= 4000) slow++;
 }
 res("growth 50k to 400k stays under 32x (worst " + worst.toFixed(1) + "x)", worst < 32);
 res("no single 400k call takes 4s", slow === 0);
@@ -106,7 +112,7 @@ res("M10 maskOutbound is idempotent", allRows.every((x) => maskOutbound(maskOutb
 const mb: ((n: number) => string)[] = [(n) => "ey" + "J".repeat(1) + "a".repeat(n), (n) => ("ey" + "Jabc.").repeat(Math.floor(n / 6)), (n) => ("gh" + "p_").repeat(n / 4), (n) => ("gh" + "p_ab\n").repeat(Math.floor(n / 7)),
   (n) => "Bearer ".repeat(Math.floor(n / 7)), (n) => "Bearer abcd \n".repeat(Math.floor(n / 13)), (n) => "sk-".repeat(Math.floor(n / 3)), (n) => "SG.".repeat(Math.floor(n / 3)), (n) => "a".repeat(n) + "\n", (n) => ("gh" + "p_") + "a".repeat(n) + " "];
 let mw = 0, ms = 0;
-for (const build of mb) { const small = best(build(50000), maskOutbound), big = best(build(400000), maskOutbound); mw = Math.max(mw, big / Math.max(small, 5)); if (big >= 4000) ms++; }
+for (const build of mb) { const small = best(build(50000), maskOutbound), big = best(build(400000), maskOutbound); mw = Math.max(mw, big.cpu / Math.max(small.cpu, 5)); if (big.wall >= 4000) ms++; }
 res("M11 maskOutbound growth 50k to 400k stays under 32x (worst " + mw.toFixed(1) + "x) and no 400k call takes 4s", mw < 32 && ms === 0);
 
 // R1 (#738): a short opaque value under a camelCase name ending in Token gets the Password and Secret floors (8 bare, 6 with a digit, 4 quoted).
@@ -316,7 +322,8 @@ grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are ena
 # Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2); the air gap
 # test moved into _loki_telemetry_enabled (G4); funnel.ts sending build_verified for exit 0 again (G5).
 echo "TEST: air gap keeps every report on the machine"
-G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
+# The seal hook refuses a sender under a folder that others can write to, so G is closed to them whatever umask the machine has.
+G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; chmod 700 "$G"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
 printf '#!/usr/bin/env bash\nloki_emit_seal_hook_decision() { : > "$HOME/sealed-sent"; }\n' > "$G/stub.sh"; chmod 700 "$G/stub.sh"
 ghome() { mkdir -p "$G/$1/.loki"; printf 'TELEMETRY_ENABLED=true\nANALYTICS_ENABLED=true\n' > "$G/$1/.loki/config"; : > "$G/$1/calls"; }
 genv() { local h="$G/$1" a="$2"; shift 2; env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS -u LOKI_DIR HOME="$h" PATH="$G/bin:$PATH" LOKI_AIRGAP="$a" LOKI_NO_COMPLETIONS=1 LOKI_TTY_INTERACTIVE=1 "$@"; }

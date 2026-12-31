@@ -8,7 +8,7 @@ import { escapeRegex } from "./regex_escape.ts";
 import { literalSkeleton, pinnedLines } from "../e10ext/assert_delta.ts";
 import { isTestFile } from "./test_file_text.ts";
 import { PERSON_ACCEPTS, PROTECTED_LEAD } from "../features/runner_config.ts";
-import { JOURNEYS_DIR, JOURNEYS_FILE } from "../ship/journeys.ts";
+import { JOURNEYS_DIR, JOURNEYS_FILE } from "../ship/change.ts";
 
 const ASSERT_RE = /\b(?:expect|assert\w*|should|XCTAssert\w*|require\.\w+|self\.assert\w*|Assert\.\w+|t\.(?:is|not|equal|deepEqual|true|false|truthy|falsy|throws|ok|notOk|match|snapshot))\s*[(.]|^\s*assert\s/gm;
 const CASE_RE = /\b(?:it|test|describe|context)\s*(?:\.each\b[^(]*)?\(|\bdef\s+test_\w+|@Test\b|\[(?:Fact|Theory|Test|TestMethod)\]|\bfunc\s+Test\w+/g;

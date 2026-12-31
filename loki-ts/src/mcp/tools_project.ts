@@ -307,8 +307,10 @@ const checkpointRestore: ToolDef = {
   log: ["checkpoint_id"],
   run: (a) => {
     const dir = safePathJoin(".loki", "state", "checkpoints");
+    const id = String(a["checkpoint_id"] ?? "");
+    const unknown = (): never => { throw new LokiToolError("not_found", `Checkpoint not found: ${id}`, "Call with no checkpoint_id to list available checkpoints."); };
     if (!existsSync(dir) || !statSync(dir).isDirectory())
-      return { checkpoints: [], message: "No checkpoints directory" };
+      return id ? unknown() : { checkpoints: [], message: "No checkpoints directory" };
     const checkpoints: Rec[] = [];
     for (const name of readdirSync(dir).sort()) {
       if (!name.endsWith(".json"))
@@ -317,12 +319,11 @@ const checkpointRestore: ToolDef = {
       cp["id"] = name.replace(".json", "");
       checkpoints.push(cp);
     }
-    const id = String(a["checkpoint_id"] ?? "");
     if (!id)
       return { checkpoints, count: checkpoints.length };
     const target = checkpoints.find((c) => c["id"] === id);
     if (!target)
-      throw new LokiToolError("not_found", `Checkpoint not found: ${id}`, "Call with no checkpoint_id to list available checkpoints.");
+      return unknown();
     const restored: Rec = {};
     for (const [k, v] of Object.entries(target))
       if (k !== "id")

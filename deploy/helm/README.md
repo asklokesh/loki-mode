@@ -245,7 +245,8 @@ If the upgrade already ran, paste the keys again in Settings.
 
 ## Back up and restore
 
-These steps are written from the chart and the commands; they have not been run on a cluster. They are for a Hub on the chart's own SQLite claim. With
+`bash deploy/helm/exercise.sh --local-private` runs the copy command and a restore pod like the one below on kind. It does not run the steps that
+take the files out of the pod and put them back. These steps are for a Hub on the chart's own SQLite claim. With
 `controlplane.database.existingSecret`, use your database's dump and restore tools, then run `loki control restore --loaded` with every Hub stopped.
 
 The copy holds the database and, with `--with-keys`, the keys handed over in Settings. It does **not** hold receipts, logs or pictures that runners sent,
@@ -911,6 +912,26 @@ backup restoration time. This does not measure cross-region availability.
 The last JSON line reports results on success.
 A failure exits nonzero. All database processes and Hubs are temporary.
 
+### Rehearse a lost node on a cluster
+
+The same command with `--kind` runs on real clusters that it makes and removes: the Hub image from `deploy/hub/Dockerfile`, the chart in
+`deploy/helm/control-plane` with two Hubs, a PostgreSQL writer with a synchronous standby, and four regional clients in pods.
+
+```bash
+(cd packages/control-plane && bun install --frozen-lockfile) && (cd loki-ts && bun install --frozen-lockfile)
+bash deploy/helm/exercise.sh --local-failover --kind
+```
+
+It needs Docker, kind, kubectl, helm and Bun, and takes a few minutes. It stops the node that holds one Hub and the writer while
+assignments are active, promotes the standby, moves the `pg-writer` Service to it (the operator's two steps), takes a dump while work is under
+way, loads it into a second cluster, runs `loki control restore --loaded`, lifts the stop and finishes the queue there. The limits are printed
+before anything starts and the run ends with a table of what was measured against them. `--recovery-seconds` sets the downtime limit (120),
+which is measured as the longest gap any one client saw between acknowledged writes.
+
+The clients speak the worker protocol and run no model and no repository work. Regions are labels on one machine, so nothing here measures
+availability across regions. The dump is taken after the failover, so the run says nothing about the age of a scheduled backup. Jobs that were
+queued or leased in the dump run again in the second installation, which is not told what the first one finished later.
+
 ### Rehearse a company installation locally
 
 Use a clean checkout with the CLI and Hub already built, the GitHub App and UI
@@ -1182,6 +1203,29 @@ writer has no replacement standby. Repeat on your own isolated infrastructure
 with real workers, routing, fencing and a replacement standby before relying
 on a recovery objective. No payment provider or Kubernetes cluster is used.
 
+### Rehearse a private installation
+
+```bash
+bash deploy/helm/exercise.sh --local-private
+```
+
+It needs Docker, kind, kubectl, Helm, Bun, git and openssl, and builds the image
+from the checkout. On a kind cluster of its own it installs the Hub with
+`values-enterprise.yaml` (tenancy on, and one `ingressFrom` entry for the
+gateway) and two workers with `values-worker-only.yaml` and
+`worker.privateServices`. The Hub gateway, git host, model endpoint and the
+server outside the cluster are stand-ins. It then removes a member whose work
+is running, reads a packet capture of every IPv4 connection and name of the
+product's pods against the allowlist, tries forbidden destinations with a control
+for each listener, then deletes one organisation, restores it with the documented
+backup and restore commands and compares what came back. It ends with a table and
+removes what it made.
+
+What it does not show: a real model, git host or identity provider; a cluster
+with more than one node or another network plugin; a restore over a damaged
+organisation that still exists (the copy must lack it). A restore ends every
+sign-in and token, including those of other organisations.
+
 ### Worker-only install
 
 Use a **new Helm release in a worker namespace** to give an existing Hub
@@ -1190,7 +1234,7 @@ remove its resources. It creates no Hub, Service, PVC, RBAC grants, Secrets
 or Hub test pod. The worker has an empty workspace, an unprivileged service
 account with token automount disabled, and a NetworkPolicy with no ingress.
 
-First enable the Hub queue and tenancy behind a TLS gateway. Register the
+First enable the Hub queue (`controlplane.extraEnv: [{name: LOKI_QUEUE, value: control}]`) and tenancy behind a TLS gateway. Register the
 organization's repositories and issue a worker-role token for that organization
 (`queue:work` and `queue:stats`). Store it in a pre-existing Secret in the
 worker namespace. Never supply the Hub owner token. Helm can validate the

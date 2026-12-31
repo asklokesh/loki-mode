@@ -817,9 +817,12 @@ export const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKE
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
 export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessEnv = process.env): { ok: true } | { blocked: string } {
   const docker = dockerBin(env), e = tokenFreeEnv(env);
-  const have = spawnSync(docker, ["image", "inspect", image], { env: e, stdio: "ignore", timeout: 60_000 });
+  const have = spawnSync(docker, ["image", "inspect", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 });
   if (have.error) return { blocked: `docker not found (${docker})` };
   if (have.status === 0) return { ok: true };
+  // A daemon that does not answer also fails `image inspect`: that is not a missing image. Its words are read, not repeated: they can name a home folder or a host.
+  const said = String(have.stderr ?? "");
+  if (/cannot connect|failed to connect|error during connect|permission denied|daemon running|WSL (2|integration)/i.test(said)) return { blocked: `docker does not answer (${/permission denied/i.test(said) ? "this user may not use its socket" : "see what docker info says on this machine"})` };
   if (!pinned) return { blocked: `image not present locally: ${image} (Loki pulls only its own pinned images; pull it or unset LOKI_VPR_IMAGE)` };
   // Twice: a registry that drops one download of a large image is common, and nothing about the pull request.
   const once = (): ReturnType<typeof spawnSync> => spawnSync(docker, ["pull", "--quiet", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 900_000, killSignal: "SIGKILL" });

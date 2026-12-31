@@ -343,7 +343,7 @@ export function understandOf(v: unknown, task?: string): Understanding | null {
   const contradictions = items("contradictions").flatMap((c) => (S(c["detail"]) || S(c["between"]) ? [{ between: S(c["between"]), detail: S(c["detail"]) }] : []));
   const questions = items("questions").flatMap((q) => {
     if (!S(q["question"]) || typeof q["blocks"] !== "boolean") return [];
-    const choices = Array.isArray(q["choices"]) ? (q["choices"] as unknown[]).map(S).filter(Boolean) : [];
+    const choices = Array.isArray(q["choices"]) ? (q["choices"] as unknown[]).map(S).filter((c, i, all) => c && all.indexOf(c) === i) : []; // two equal choices lead to one result
     return choices.length >= 2 && choices.length <= 4 ? [{ question: S(q["question"]), choices, default: S(q["default"]), default_reason: S(q["default_reason"]), blocks: q["blocks"] as boolean }] : [];
   }).slice(0, 3);
   const nh = o["not_here"] as Record<string, unknown> | null | undefined;

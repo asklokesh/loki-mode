@@ -28,7 +28,7 @@ _loki_edit_usage() {
     echo "Environment: LOKI_EDIT_MODEL overrides the model."
     echo "Exit codes: 0 done, 1 provider or verify failure, 2 usage or setup error."
     echo ""
-    echo "edit = one pass, no loop. quick = small task with the verify loop (loki quick)."
+    echo "edit = one pass, no loop. loki \"<task>\" --no-pr = a small task with the verify loop."
 }
 
 # Run the edit, then print the unified run summary (autonomy/lib/run-summary.sh).
@@ -118,7 +118,7 @@ _cmd_edit_run() {
     fi
     local prov="${LOKI_PROVIDER:-claude}"
     if [ "$prov" != "claude" ]; then
-        echo "loki edit: provider '$prov' is not supported by the one-pass path; use loki quick, or unset LOKI_PROVIDER" >&2
+        echo "loki edit: provider '$prov' is not supported by the one-pass path; use loki \"<task>\" --no-pr, or unset LOKI_PROVIDER" >&2
         return 2
     fi
     if ! command -v claude >/dev/null 2>&1; then

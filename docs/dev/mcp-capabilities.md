@@ -56,6 +56,12 @@ The table covers the writable stdio server. A read-only server or a server using
 | loki_decisions_list | work | yes | the Hub's /v1/needs | kept |
 | loki_decision_answer | work | no | the Hub's answer route, after the person confirms in the client | kept |
 
+## The Hub tools and their errors
+
+The `cp_*` tools read the Hub named by `LOKI_CONTROL_URL` in the server's environment; a client config needs it, with `LOKI_CONTROL_TOKEN` for a Hub on
+another machine. The work tools also use a Hub this computer was connected to with `loki dashboard connect`. A failed call is an error result whose `code` is
+`not_configured` (no Hub named), `hub_unreachable` (it did not answer) or the Hub's own, such as `token_required`.
+
 ## Verify a pull request from an MCP client
 
 Start `loki mcp` over stdio in the repository with a writable, non-agent seat. The pull request must belong to the checkout's

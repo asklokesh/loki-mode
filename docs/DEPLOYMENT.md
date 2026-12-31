@@ -1211,6 +1211,8 @@ If you need machine-readable output, redirect the sample command to stderr and c
 
 ### Try the whole flow locally
 
+Known fault: the example currently stops partway, after it reports the simulated earlier reviews, and exits 1. It does not reach the merge, release or rollback steps described below.
+
 Run `loki tour --delivery` with a working Bun runtime, Bash, Git, Node.js 20+, Python 3 and loopback access.
 If you have an npm archive, follow the [archive commands](#check-an-extracted-archive) to run without installing.
 Allow several minutes. Use a private temporary directory that permits running scripts.
@@ -1912,6 +1914,10 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
+To take back a yes before the build moves, the same person runs `loki deploy yes --target web --environment production --commit SHA --by Dana --withdraw`.
+Without `--commit` it takes back every yes of theirs for that target and environment. A move already being prepared stops at its next check before
+it writes. A withdrawal changes nothing that is already running; use `loki deploy rollback` for that.
+
 Set `TARGET_SHA256` to the digest of the target you reviewed. The CLI checks this optional argument against the current target before recording the
 approval. `loki deploy plan production --target web --json` includes `plans[].target_sha256`. The approval and any answers to holds are signed by this
 machine's key. They show who said it on this machine; they do not show that a second
@@ -1955,7 +1961,8 @@ For a settlement the receiver adds `"status":"settled"`. Sign each ordered tuple
 `[id,status_or_null,outcome_sha256]`. For an unsettled order provide exactly `id`
 and `status` with `pending`, `failed` or `unknown`, and sign `[id,status,null]`.
 Missing receiver orders stay unknown. Multiple results for one order count as a
-duplicate. A reused event ID, invalid signature, partial sender or stale observation
+duplicate. When the sender report matches the approved intake and the receiver report does not, the
+answer names each order that is not settled once as approved, by the first 12 characters of its ID. A reused event ID, invalid signature, partial sender or stale observation
 cannot establish a clear batch. Recovery also needs a new customer check on each
 of the same two installations.
 

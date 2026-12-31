@@ -218,7 +218,7 @@ check_issue_provider_cli() {
     case "$provider" in
         github)
             if ! command -v gh &>/dev/null; then
-                echo -e "${RED}Error: gh CLI not found. Install with: brew install gh${NC}" >&2
+                echo -e "${RED}Error: gh CLI not found. Install it from https://cli.github.com, then run: gh auth login${NC}" >&2
                 return 1
             fi
             local host
@@ -226,7 +226,7 @@ check_issue_provider_cli() {
             host="$(_loki_github_host)"
             [ "$host" = "github.com" ] || only=(--hostname "$host")
             if ! gh auth status ${only[@]+"${only[@]}"} &>/dev/null 2>&1; then
-                echo -e "${RED}Error: gh CLI not authenticated. Run: gh auth login${only[*]:+ ${only[*]}}${NC}" >&2
+                echo -e "${RED}Error: gh CLI not authenticated: gh could not confirm a sign-in with ${host} (signed out, or unreachable from here; check the network and HTTPS_PROXY). Run: gh auth login${only[*]:+ ${only[*]}}${NC}" >&2
                 return 1
             fi
             ;;

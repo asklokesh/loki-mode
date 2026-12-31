@@ -6,8 +6,9 @@
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
 import { queueWorkers } from "../lib/hubHealth";
 import { useEffect, useState } from "react";
-import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
-import { useStops } from "../lib/data";
+import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWorkIndex, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
+import { useGoals, useStops } from "../lib/data";
+import { goalsOn } from "./WorkList";
 import { day } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
@@ -283,6 +284,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
   const [again, setAgain] = useState(0);
   const { stops, mayStop: owner } = useStops(`${tick}:${again}`);
   const { busy, run } = useDo();
+  const runningGoals = goalsOn(useGoals(tick).data?.programs ?? [], "running").length; // the Running tab counts long goals beside the server's pieces
   useEffect(() => {
     let alive = true;
     const put = (p: Partial<RunnersData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
@@ -290,7 +292,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
     getRunners(server).then((r) => put({ rows: r.runners, thresholds: r.thresholds, err: null, missing: false, hiddenGone: r.hidden_gone ?? 0, counts: r.counts, newest: r.newest_version ?? null }))
       .catch((e: unknown) => put({ rows: null, err: (e as Error).message, missing: notServed(e) }));
     getFleetSummary().then((f) => put({ fleet: typeof f.total_runs === "number" && (f.total_runs > 0 || (f.skipped_folders ?? 0) > 0) ? f : null })).catch(() => put({ fleet: null }));
-    getWork({ limit: 1 }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
+    getWorkIndex({ limit: 1 }).then((w) => put({ runningNow: w.states.running })).catch(() => put({ runningNow: null })); // the Running list's own count
     // a sign-in that may not read the queue, or a Hub with no queue, shows no line
     getQueueStats().then(async (s) => {
       const queued = s.queued ?? s.states?.queued ?? 0, leased = s.leased ?? s.states?.leased ?? 0;
@@ -308,7 +310,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
   let origin: string | null = null;
   try { origin = globalThis.location?.origin && globalThis.location.origin !== "null" ? globalThis.location.origin : null; } catch { origin = null; }
   const then = (f: () => Promise<unknown>, said: string): void => void run(async () => { await f(); setAgain((n) => n + 1); return said; });
-  return <RunnersView under={under} org={org} d={d} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
+  return <RunnersView under={under} org={org} d={d.runningNow == null ? d : { ...d, runningNow: d.runningNow + runningGoals }} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
     onForget={(id) => then(() => forgetRunner(id), "Forgotten. If it reports again it comes back.")}
     onLift={(id) => then(async () => { await liftStopById(id); hubChanged(); }, "The stop is lifted.")}
     onRetry={(s) => void run(async () => {

@@ -167,7 +167,7 @@ export function setQuery(q: Readonly<Record<string, string | null | undefined>>)
   if (next === location.hash) return;
   // typed words replace the entry, so back does not walk through them; a tab, filter, sort or opened row is one step back
   const was = parseQuery(location.hash.split("?").slice(1).join("?")), now = parseQuery(next.split("?").slice(1).join("?"));
-  const typed = [...new Set([...Object.keys(was), ...Object.keys(now)])].every((k) => k === "q" || was[k] === now[k]);
+  const typed = [...new Set([...Object.keys(was), ...Object.keys(now)])].every((k) => k === "q" || k === "cq" || was[k] === now[k]);
   // A sheet's own entry (lkSheet, lib/touch) becomes the new address, so closing the sheet does not take the choice back. A row opened here marks its entry (lkRow): back, or closing the sheet, leaves it.
   const { lkSheet, lkRow: _row, ...state } = (history.state ?? {}) as { lkSheet?: number; lkRow?: boolean };
   const opened = ROW_KEYS.some((k) => !was[k] && now[k]);

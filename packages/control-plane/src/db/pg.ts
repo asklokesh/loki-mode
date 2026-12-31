@@ -9,7 +9,7 @@
 // is there) sees every earlier commit and is never interleaved with another server's. A single statement needs no lock.
 import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from "node:worker_threads";
@@ -284,7 +284,7 @@ export class PgDatabase {
     if (!ours && open.some((id) => !this.heard.has(id))) return;
     const mine = ours || (held?.halted === true && held.reason === why); // a halt these stops set goes with the last of them
     this.send("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'service:hub', ?, ?, null, null)",
-      [randomUUID(), why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: mine })]);
+      [`stp_${randomBytes(8).toString("hex")}`, why, at, JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: mine })]);
     if (ours) this.send("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'service:hub', 'hub.queue_settings', '*', 'ok', ?, null)",
       [at, JSON.stringify({ halted: true, reason: why, max_open: held?.max_open ?? null })]);
   }

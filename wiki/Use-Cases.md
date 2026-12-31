@@ -46,13 +46,9 @@ loki start todo-app.md
 **Scenario:** You have a bug report on GitHub.
 
 ```bash
-# Use the GitHub issue as the spec and start
-loki issue https://github.com/myorg/myapp/issues/42 --start
-
-# Or step by step
-loki issue 42 --dry-run  # Preview
-loki issue 42            # Generate spec (PRD markdown)
-loki start .loki/prd/issue-42.md
+# Preview, then run the issue as the spec
+loki start myorg/myapp#42 --dry-run
+loki start myorg/myapp#42
 ```
 
 ---
@@ -96,13 +92,8 @@ loki start mvp.md --simple  # Use simple complexity
 
 **Setup:**
 ```bash
-# Import sprint issues from GitHub
-export LOKI_GITHUB_IMPORT=true
-export LOKI_GITHUB_LABELS="sprint-42"
-export LOKI_GITHUB_MILESTONE="v2.0"
-
-# Start with parallel mode
-loki start --github --parallel
+# Every open issue with the sprint label, three at a time, one pull request each
+loki start your-org/your-repo --label sprint-42 --parallel 3
 ```
 
 ### Nightly Builds

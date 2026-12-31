@@ -155,6 +155,14 @@ function dropEarlierCopies(store: string, journal: Journal, tag: string): void {
   }
 }
 
+/** openReadOnly for a reader that answers from the records: a store a newer Loki has changed is refused, as openDb refuses it. */
+export function openCurrentReadOnly(store: string): Database {
+  const sqlite = openReadOnly(store);
+  const journal = readJournal(migrationsFolder());
+  refuseNewer(sqlite, newestMigration(journal), store, journal.entries);
+  return sqlite;
+}
+
 type Migration = { tag: string; when: number; sql: string };
 
 /** The tables of an open store, in this schema on Postgres. */

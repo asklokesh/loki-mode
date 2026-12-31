@@ -34,6 +34,10 @@ try {
     ["an open intent", { rc: 0, verdict: "VERIFIED", text: "", openIntents: 1 }, "unknown", false, "unknown_act"],
     ["a lost box", { rc: 137, verdict: null, text: "", boxLost: true }, "not_now", false, null],
   ];
+  // a `loki start` that refused before any run began is not a run that failed, and says why
+  const no = { rc: 2, output: "warming up\nloki: the model opus is not allowed for build on claude by loki.yaml\nusage: loki start" };
+  say(E.neverStarted(no) === "the model opus is not allowed for build on claude by loki.yaml" && E.verdictWord(no) === "NOT STARTED", "a refused start is NOT STARTED with its own line");
+  say(E.neverStarted({ ...no, runId: "e10-1" }) === null && E.neverStarted({ ...no, rc: 1 }) === null && E.verdictWord({ ...no, rc: 1 }) === "FAILED (exit 1)", "a run that began, or another exit, is not");
   for (const [name, f, ending, counts, cause] of cases) {
     const d = E.endingOf(f, t0, 0, mid);
     say(d.ending === ending && d.counts === counts && d.cause === cause, `endingOf: ${name} is ${ending}, counts ${counts}`);

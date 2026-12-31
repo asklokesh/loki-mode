@@ -3531,9 +3531,17 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
   openDb(join(T, "copied.db")).sqlite.close(); copyFileSync(join(T, "copied.db"), file); // a copy nothing else has open, as `loki control restore` makes it
   const id = stopCopy(file), { sqlite } = openDb(file);
   eq([stoppedFor(sqlite, {})?.id, queueSettings(sqlite).halted], [id, true], "stopped and halted");
-  liftStop(sqlite, id, "owner");
-  eq([stoppedFor(sqlite, {}), queueSettings(sqlite).halted], [null, false], "one lift sets it going again");
   sqlite.close();
+  // lifted by the route a person uses, not by the function under it: the route takes only the ids it knows the shape of
+  const lift = async (stop: string) => (await createApp({ dbPath: file, repoDir: T, loopbackOnly: true, ghImpl: (async () => ({ code: 1, stdout: "", stderr: "stub" })) as never }))
+    .app.fetch(new Request("http://127.0.0.1/v1/stop/" + stop + "/lift", { method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1" }, body: "{}" }), LOOP);
+  eq((await lift(id)).status, 200, "one lift sets it going again");
+  const after = openDb(file).sqlite;
+  eq([stoppedFor(after, {}), queueSettings(after).halted], [null, false], "nothing stays stopped or halted");
+  after.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, 'x', 'loki control restore', ?, '{}', null, null)")
+    .run("6f1d2c3b-0000-4000-8000-000000000000", new Date().toISOString());
+  after.close();
+  eq((await lift("6f1d2c3b-0000-4000-8000-000000000000")).status, 200, "a stop an earlier version wrote lifts too");
 });
 
 await leg("restore: an interruption, a competing restore and a live Hub preserve the original files, a finished restore has no staging sidecars", async () => {
@@ -3732,6 +3740,16 @@ await leg("GET /v1/config says where each setting comes from and which a pull re
   const g = (await call(t, "/v1/config")).json;
   eq(g.sources.find((r: any) => r.key === "knowledge_sources"), { key: "knowledge_sources", from: "loki.yaml", set_by_repo: true }, "set by the repository");
   eq(g.host_only.includes("receipts.pr_comment"), true, "a pull request cannot set it");
+  // Plant: drop a row from ENV_OF: a key the environment overrides reads as default.
+  const set = { LOKI_E10_CAP_S: "600", LOKI_PR_AUTHOR: "bot", LOKI_E10_INSTALL: "0" }, was = Object.keys(set).map((k) => [k, process.env[k]] as const);
+  Object.assign(process.env, set);
+  try {
+    const rows = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author", "verify.install_deps"].map((k) => rows.find((r: any) => r.key === k)?.env), ["LOKI_E10_CAP_S", "LOKI_PR_AUTHOR", "LOKI_E10_INSTALL"], "the environment wins and is named");
+    Object.assign(process.env, { LOKI_E10_CAP_S: "abc", LOKI_PR_AUTHOR: "  " });
+    const blank = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author"].map((k) => blank.find((r: any) => r.key === k)?.from), ["default", "default"], "a value no run uses overrides nothing");
+  } finally { for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   t.close();
 });
 

@@ -472,8 +472,8 @@ export function containerRunArgv(o: { image: string; name: string; cwd: string; 
   return { argv, clientEnv, names, dropped };
 }
 /** S1b FINISH-LINE: the finish line of the session's final text: the last non-empty line, when it is a literal LOKI_DONE, LOKI_ALREADY_DONE: or
- *  LOKI_SPEC_CONFLICT: line ("done", "already_done", "spec_conflict"); null otherwise. A finish line quoted earlier in the session, or any other LOKI_ token
- *  (LOKI_BLOCKED), is never one. FireLater#24 Haiku: a compacted implement session ended "**Result:** LOKI_BLOCKED: ... still outstanding" and sealed VERIFIED. */
+ *  LOKI_SPEC_CONFLICT: line ("done", "already_done", "spec_conflict"); null otherwise. A finish line quoted earlier in the session, or any other token of that shape
+ *  (a "blocked" one), is never one. FireLater#24 Haiku: a compacted implement session ended "**Result:** ... BLOCKED: ... still outstanding" and sealed VERIFIED. */
 export function finishLineOf(text: string): SessionMarkers["finishLine"] {
   const last = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? "";
   if (/^\W*LOKI_DONE\W*$/.test(last)) return "done";
