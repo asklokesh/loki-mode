@@ -1,12 +1,14 @@
 // GET /v1/audit/statement: who may do what in one organisation today, as one file for an auditor. It gathers what the Hub's other readers answer and
 // holds no secret and no secret reference. Signed with this machine's receipt key when there is one; none is made here.
 import type { Database } from "bun:sqlite";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { loadSigningKey, signDeployRecord, signingKeyProblem } from "../../../../loki-ts/src/util/receipt_signer.ts";
 import { heldTo, listCompanies } from "../db/company.ts";
 import { listEndpoints } from "../db/endpoints.ts";
 import type { Db } from "../db/migrate.ts";
-import { getProvider, isRequired } from "../db/people.ts";
+import { domainsOf, getProvider, isProvisioned, isRequired, unreadableSettings } from "../db/people.ts";
 import { getRetention } from "../db/prune.ts";
+import { hubBrowsers, orgInvites } from "../db/schema.ts";
 import { listMembers, listTokens, regionPin, ROLE_SCOPES } from "../db/tenancy.ts";
 import { auditContinuity } from "./audit_export.ts";
 import { listSinks } from "./audit_stream.ts";
@@ -31,13 +33,37 @@ function companyOver(db: Db, org: string): { id: string; readers: Record<string,
   return { id: c.id, readers };
 }
 
+/** The Hub's owner is a member of no organisation and may do everything in each. The paired browsers and phones that sign in as the owner are counted. */
+const hubOwner = (db: Db) => ({
+  may: "everything in every organisation of this Hub",
+  paired_browsers: db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(isNull(hubBrowsers.revokedAt)).all().length,
+});
+
+/** Invites and sign-in links that are not used, taken back or ended: each can still let a person in. Never their ids or secrets. */
+const openInvites = (db: Db, org: string) => db.select({ role: orgInvites.role, expires_at: orgInvites.expiresAt, for_user: orgInvites.forUser }).from(orgInvites)
+  .where(and(eq(orgInvites.orgId, org), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, new Date().toISOString()))).all();
+
+/** The company sign-in, with what decides who gets a role by signing in. */
+function signIn(db: Db, org: string): Record<string, unknown> | null {
+  const p = getProvider(db, org);
+  if (!p) return null;
+  return {
+    kind: p.kind, issuer: p.issuer, required: isRequired(db, org), default_role: p.defaultRole, group_claim: p.groupClaim, group_roles: p.groupRoles,
+    // a damaged list reads as empty, so it says unread
+    domains: unreadableSettings(db, org).includes("the e-mail domains") ? { unread: "the e-mail domains could not be read" } : domainsOf(db, org),
+    provisioned_only: isProvisioned(db, org), ...(p.unreadable ? { unreadable: true } : {}),
+  };
+}
+
 export function accessStatement(db: Db, sqlite: Database, org: string, by: string, env: Record<string, string | undefined> = process.env): Record<string, unknown> {
   const body: Record<string, unknown> = {
     schema: ACCESS_SCHEMA, made_at: new Date().toISOString(), made_by: by, org, hub_region: (env["LOKI_HUB_REGION"] ?? "").trim() || null,
     roles: ROLE_SCOPES,
     people: read(() => listMembers(db, org).map((m) => ({ ...m, held_to: read(() => heldTo(db, org, m.user_id)) }))),
     keys: read(() => listTokens(db, { orgId: org, all: true })),
-    sign_in: read(() => { const p = getProvider(db, org); return p ? { kind: p.kind, issuer: p.issuer, required: isRequired(db, org) } : null; }),
+    hub_owner: read(() => hubOwner(db)),
+    invites: read(() => openInvites(db, org)),
+    sign_in: read(() => signIn(db, org)),
     retention: read(() => getRetention(sqlite, org)),
     endpoints: read(() => listEndpoints(db, org)),
     region_pin: read(() => regionPin(db.$client, org)),
