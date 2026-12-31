@@ -303,6 +303,11 @@ g9="$(fitrepo g9 "mk package.json '$VT'; mk package-lock.json '{}'; mk tests/a.t
 case "$g9" in *$'\x1b'*) bad "G9 a control character was printed" ;; *"for example go/?[31mred_test.go"*) ok "G9 control characters in a file name are not printed" ;; *) bad "G9 $g9" ;; esac
 doc="$ROOT/docs/verify-pr.md"
 grep -q 'Package suites run only after the pull request.s own tests or the issue.s check hold' "$doc" && grep -q 'Both files have three jobs' "$doc" && grep -q 'run on `pull_request` and `merge_group`, never' "$doc" && ! grep -q 'on `pull_request` only' "$doc" && ok "G8 the docs say package suites run only after the own tests or the issue's check hold; G10 both files run on merge_group and have three jobs" || bad "G8/G10 docs"
+planted="$(awk '/^### Plant wrong versions of your own merged changes$/{on=1;next} /^##/{on=0} on' "$doc")"
+for want in "not an accuracy rate" "can still be wrong" "not shown wrong" "loki verify-pr --history planted [N] [owner/repo]" "planted status [owner/repo] [--json]" "planted stop [owner/repo]"; do
+  grep -qiF -- "$want" <<< "$(tr '\n' ' ' <<< "$planted")" && ok "the planted-versions section says: $want" || bad "the planted-versions section lacks: $want"
+done
+grep -F '"loki verify-pr --history planted N", codeOnly(' "$ROOT/loki-ts/src/cli/registry.ts" >/dev/null && ok "the registry calls planted versions code-only" || bad "the registry line for planted versions is missing or not code-only"
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
 mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk
 vgit() { git -C "$1" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null "${@:2}"; }
@@ -740,6 +745,26 @@ SH
 chmod +x "$T/use/bin/claude"
 heal_out="$(cd "$T/use/code" && env -u LOKI_DIR PATH="$T/use/bin:$PATH" LOKI_CLAUDE_CLI="$T/use/bin/claude" LOKI_PROVIDER=claude bash "$ROOT/autonomy/loki" heal "$T/use/code" 2>&1)"
 use_row "$T/use/code/.loki/uses.jsonl" heal 0.25 && [ ! -e "$T/use/code/.loki/healing/.use-cost" ] && ok "USE3 a heal session leaves one record with the dollars the session reported" || bad "USE3 $(cat "$T/use/code/.loki/uses.jsonl" 2>&1) | $(tail -5 <<< "$heal_out")"
+
+# ---- the heal gates (autonomy/hooks/migration-hooks.sh) ----
+HG="$T/heal-gate"; mkdir -p "$HG/bin" "$HG/code/.loki/healing/behavioral-baseline"
+printf '#!/bin/sh\nexit 0\n' > "$HG/bin/npm"; chmod +x "$HG/bin/npm"; : > "$HG/code/marker"
+hg() { (cd "$HG" && env -u LOKI_TEST_COMMAND LOKI_HEAL_MODE=true PATH="$HG/bin:$PATH" "$@" 2>&1); }
+hsrc='. "$1/autonomy/hooks/migration-hooks.sh"'
+o="$(hg LOKI_CODEBASE_PATH=code LOKI_TEST_COMMAND='test -f marker' bash -c "$hsrc; hook_healing_phase_gate stabilize isolate" _ "$ROOT")" \
+    && ok "HG1 a set LOKI_TEST_COMMAND runs in the codebase" || bad "HG1 $o"
+echo '{"scripts":{"test":"x"}}' > "$HG/code/package.json"
+echo '{"boundary":"cli:a","command":"echo new","stdout":"old","exit_code":0}' > "$HG/code/.loki/healing/behavioral-baseline/boundary-a.json"
+o="$(hg LOKI_CODEBASE_PATH=code bash -c "$hsrc; hook_healing_phase_gate modernize validate" _ "$ROOT")"; rc=$?
+[ "$rc" = 1 ] && grep -q '\[CHANGED\] cli:a' <<< "$o" && ok "HG2 the test command does not move the gate: a changed boundary under a relative path still blocks" || bad "HG2 rc=$rc $o"
+echo '{' > "$HG/code/.loki/healing/behavioral-baseline/boundary-a.json"
+o="$(hg bash -c "$hsrc; hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
+[ "$rc" = 1 ] && grep -q 'unreadable golden-master' <<< "$o" && ok "HG3 an unreadable baseline artifact counts as changed" || bad "HG3 rc=$rc $o"
+rm "$HG/code/.loki/healing/behavioral-baseline/boundary-a.json"
+echo '[{"id":"reads","command":"cat"},{"id":"big","command":"printf %02000000d 0"}]' > "$HG/code/.loki/healing/boundaries.json"
+o="$(hg bash -c "$hsrc; hook_capture_behavioral_baseline code && hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
+[ "$rc" = 0 ] && grep -q 'captured 2 golden-master' <<< "$o" && grep -q 'all 2 boundary' <<< "$o" \
+    && ok "HG4 a boundary that reads stdin eats no other, and a 2 MB output is captured and compared" || bad "HG4 rc=$rc $(head -c 600 <<< "$o")"
 
 [ "$_min_fail" != 0 ] || [ -z "$group_marker" ] || printf '%s\n' "$group_marker"
 finish

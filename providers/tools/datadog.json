@@ -1,0 +1,27 @@
+{
+  "id": "datadog",
+  "title": "Datadog",
+  "address": "https://mcp.{site}/v1/mcp",
+  "fields": [
+    {
+      "name": "site",
+      "label": "Datadog site, for example datadoghq.com",
+      "allowed": ["datadoghq.com", "us3.datadoghq.com", "us5.datadoghq.com", "ap1.datadoghq.com", "ap2.datadoghq.com", "uk1.datadoghq.com", "datadoghq.eu", "ddog-gov.com", "us2.ddog-gov.com"]
+    }
+  ],
+  "client": [
+    "register",
+    "pasted"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": null,
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs with nobody signed in use a Service Access Token."
+  },
+  "approve": "A Datadog administrator creates a Service Access Token for runs, and allows people to sign in.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

@@ -1,18 +1,17 @@
 // TEN-GATES-04: the TS-callable surface over autonomy/app-runner.sh. Boots the detected app in a bash child, probes its health,
-// optionally runs the spec-derived functional harness, and ALWAYS stops the PID app-runner recorded. A missing runtime or no
+// and ALWAYS stops the PID app-runner recorded. A missing runtime or no
 // detectable app is not_run, never fail (a harness limit is not a code failure).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { ReceiptCheck } from "../engine10/types.ts";
 import { plainTestEnv } from "./check_result.ts";
 import { checkCommand, checksInContainer, SANDBOX_HOLD } from "../runner/container_check.ts";
-import { findPython3 } from "./python.ts";
 import { REPO_ROOT } from "./paths.ts";
 
 /** "n/a": the repo has no app to boot (FC-SEAL-NA-AS-UNPROVEN); never a gap, never a pass. */
 export interface AppProbeCheck extends Omit<ReceiptCheck, "result"> { result: ReceiptCheck["result"] | "n/a"; reason?: string }
-export interface AppProbeOptions { specText?: string; timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; verifyPath?: string; skipStop?: boolean; /** The folder is a throwaway copy: its containers run under this compose project name, made up for this one start, so nothing of it is ever the user's own. */ ownProject?: string }
+export interface AppProbeOptions { timeoutMs?: number; env?: Record<string, string>; runnerPath?: string; skipStop?: boolean; /** The folder is a throwaway copy: its containers run under this compose project name, made up for this one start, so nothing of it is ever the user's own. */ ownProject?: string }
 export interface AppProbeResult { checks: AppProbeCheck[]; pid: number | null; url: string | null; /** What the app and its start command printed during this start, at most its last 64 KB. */ log?: string }
 
 const PRELUDE = `set +e
@@ -67,7 +66,7 @@ export function stopApp(repoDir: string, opts: Pick<AppProbeOptions, "runnerPath
   spawnSync("bash", ["-c", STOP, "app-probe", repoDir, runner, opts.ownProject ?? ""], { cwd: repoDir, env: { ...plainTestEnv(), ...projectEnv(opts.ownProject) }, timeout: opts.timeoutMs ?? 60_000, killSignal: "SIGKILL", stdio: "ignore" });
 }
 
-export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeOptions = {}): Promise<AppProbeResult> {
+export async function appProbe(repoDir: string, _lokiDir: string, opts: AppProbeOptions = {}): Promise<AppProbeResult> {
   const timeoutMs = opts.timeoutMs ?? 60_000, runner = opts.runnerPath ?? join(REPO_ROOT, "autonomy", "app-runner.sh");
   const dir = join(repoDir, ".loki", "app-runner"), checks: AppProbeCheck[] = [];
   const t0 = Date.now();
@@ -108,30 +107,8 @@ export async function appProbe(repoDir: string, lokiDir: string, opts: AppProbeO
     checks.push(mk("app boot", "pass", "app process started"));
     const health = readJson(join(dir, "health.json"));
     checks.push(hr === 0 && health?.["ok"] === true ? mk("http probe", "pass", "health.json ok") : mk("http probe", "fail", "app-runner health check failed"));
-    if (boxed && opts.specText !== undefined) checks.push(mk("functional verify", "not_run", `the app ran in ${SANDBOX_HOLD}, which has no network to ask it over`));
-    else if (opts.specText !== undefined && checks[1]?.result === "pass" && url) checks.push(await functionalVerify(opts, url, dir, lokiDir, timeoutMs));
     return { checks, pid, url, log: log() };
   } finally {
     if (!opts.skipStop) stopApp(repoDir, { runnerPath: runner, timeoutMs, ownProject: opts.ownProject });
   }
-}
-
-async function functionalVerify(opts: AppProbeOptions, url: string, dir: string, lokiDir: string, timeoutMs: number): Promise<AppProbeCheck> {
-  const t0 = Date.now();
-  const res = (result: ReceiptCheck["result"], reason: string): AppProbeCheck => ({ name: "functional verify", cmd: "autonomy/lib/functional-verify.py", result, duration_s: (Date.now() - t0) / 1000, reason });
-  const py = await findPython3(), script = opts.verifyPath ?? join(REPO_ROOT, "autonomy", "lib", "functional-verify.py");
-  if (!py || !existsSync(script)) return res("not_run", "python3 or functional-verify.py unavailable");
-  const specFile = join(dir, "spec.txt");
-  writeFileSync(specFile, opts.specText ?? "");
-  const r = spawnSync(py, ["-I", script, specFile, url], { env: plainTestEnv(), encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"] });
-  let out: Record<string, unknown> | null = null;
-  try { const v: unknown = JSON.parse(r.stdout ?? ""); out = v && typeof v === "object" ? (v as Record<string, unknown>) : null; } catch { out = null; }
-  if (!out || r.status !== 0) return res("not_run", "functional harness produced no result");
-  const q = join(lokiDir, "quality");
-  mkdirSync(q, { recursive: true });
-  const tmp = join(q, `functional-results.json.tmp.${process.pid}`);
-  writeFileSync(tmp, JSON.stringify(out, null, 2));
-  renameSync(tmp, join(q, "functional-results.json"));
-  const s = String(out["functional_status"] ?? "inconclusive");
-  return res(s === "verified" ? "pass" : s === "failed" ? "fail" : "not_run", `functional_status ${s}`);
 }

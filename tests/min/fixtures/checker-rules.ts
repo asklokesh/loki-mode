@@ -226,6 +226,11 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   } else {
     console.log("  PASS: LC3 skipped: go is not on this machine");
   }
+  const spaced = tc.addedLinesOf("+++ b/my dir/a.py\t\n@@ -0,0 +1 @@\n+x = 1\n");
+  expect("LC5 a path holding a space keeps no trailing TAB from the diff header", spaced.has("my dir/a.py"), [...spaced.keys()]);
+  const wo = await src("util/wall_owned.ts");
+  const eslint = wo.failingLocations("/r/my dir/a.ts\n  1:1  error  unexpected  no-debugger\n", "/r", "/r");
+  expect("WO1 an eslint file header holding a space names that file", JSON.stringify(eslint) === JSON.stringify(["my dir/a.ts"]), eslint);
   const none = await tc.changedLinesRan({ repoDir: TMP!, runner: "cargo", test: "tests/a.rs", cases: ["a"], changed: new Map([["src/a.rs", new Set([1])]]), command: { cmd: "cargo", args: ["test"], cwd: TMP! }, run, ms: 1000 });
   expect("LC4 a runner whose lines are not measured gives no line and says so", none.lines.length === 0 && /not measured for cargo/.test(none.why), none);
 }

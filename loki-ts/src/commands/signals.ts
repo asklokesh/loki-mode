@@ -4,12 +4,13 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf } from "./holes.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
+import { printable } from "./outcomes.ts";
 
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
   send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role). Needed in each row: id, source, text. Optional: customer, count, at, kind (error, alert, slow or complaint), key, release, state (firing or resolved), measure_name, measure_value, measure_unit
   feedback FILE.json                Submit one consented customer report with kind customer_feedback, consent true,
                                     report_id, repo, incident, release, text and example (wrong_amount, missing_payment or duplicate_payment).
-  list [--json]                     The proposals, most signals first
+  list [--json]                     The proposals, most signals first; an incident shows its steps
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
                                     For feedback, preview first and include --card DIGEST --seen DIGEST with --yes
   reject ID                         Nothing is started
@@ -23,7 +24,20 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   source-remove ID                  Its address refuses every post
 `;
 
-interface Row { feedback?: { incident: string; release: string; team: string; card_sha256?: string; first_decision?: { state: string } }; work?: string; work_run?: string; end?: string; id: string; title: string; why: string; state: string; repo: string | null }
+interface Step { id: string; state: string; say: string; at: string | null; by: string | null; link: string | null }
+interface Row { incident?: { steps?: Step[] } | null; feedback?: { incident: string; release: string; team: string; card_sha256?: string; first_decision?: { state: string } }; work?: string; work_run?: string; end?: string; id: string; title: string; why: string; state: string; repo: string | null }
+const LABELS: Record<string, string> = { reported: "Reported", cause: "Cause", fix: "Fix", case: "Test that catches it", review: "Reviewed", live: "On production", recovered: "Recovered" };
+const WIDTH = Math.max(...Object.values(LABELS).map((l) => l.length));
+// printable cuts at 100 characters, so longer text goes through it in pieces: nothing is lost and no control character gets out.
+const safe = (s: string): string => (String(s).match(/[\s\S]{1,100}/g) ?? []).map(printable).join("");
+function stepLines(steps: Step[] | undefined): string[] {
+  if (!steps?.length) return ["    Steps: this Hub does not send them. Update it."];
+  return steps.flatMap((s) => {
+    const who = [s.at ? `${safe(s.at.slice(0, 16).replace("T", " "))} UTC` : "", s.by ? `by ${safe(s.by)}` : ""].filter(Boolean).join(", ");
+    const line = `    ${(Object.hasOwn(LABELS, s.id) ? LABELS[s.id]! : safe(s.id)).padEnd(WIDTH)}  ${safe(s.state)}  ${safe(s.say)}${who ? ` (${who})` : ""}`;
+    return s.link?.startsWith("https://") ? [line, `      ${safe(s.link)}`] : [line];
+  });
+}
 const feedbackId = /^feedback-[a-f0-9]{64}$/;
 const digest = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 const reviewFeedback = "Refresh the feedback proposal with loki control signals list and review its current --card digest.";
@@ -64,7 +78,8 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (rest.includes("--json")) { out(JSON.stringify(r.body)); return 0; }
     out(said(r.body, r.status));
     for (const p of (r.body["proposals"] ?? []) as Row[]) {
-      out(`${p.id}  ${p.state}  ${p.title}\n    ${p.why}${p.repo ? ` (${p.repo})` : ""}`);
+      out(`${p.id}  ${p.state}  ${safe(p.title)}\n    ${safe(p.why)}${p.repo ? ` (${safe(p.repo)})` : ""}`);
+      if (p.incident) for (const line of stepLines(p.incident.steps)) out(line);
       if (p.feedback) {
         out(`    Team ${p.feedback.team}  Incident ${p.feedback.incident}  Release ${p.feedback.release}`);
         if (digest(p.feedback.card_sha256)) out(`    Review revision --card ${p.feedback.card_sha256}`);

@@ -159,6 +159,24 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   const sources = new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources();
   say("C5 a repository added from the host is a source of the layer", added.ok && added.searchable === true && sources.some((s) => s.location.endsWith("/storefront")), { added, sources: sources.map((s) => s.name) });
   const none = await addRepo(db, async () => ({ code: 1, stdout: "", stderr: "not found" }), "acme/missing", process.env);
+  // Plants: repos.ts addRepo without the set of running clones, or without remembering a finished one; the case-blind lookup removed.
+  const slow = join(process.env.LOKI_APPS_DIR!, "slow"), git = (...a: string[]) => execFileSync("git", ["-C", slow, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a]);
+  let release = (): void => {}, clones = 0;
+  const held = new Promise<void>((r) => { release = r; });
+  const late = async () => { clones++; mkdirSync(slow, { recursive: true }); git("init", "-q"); git("remote", "add", "origin", "https://github.com/acme/slow.git"); await held; return { code: 124, stdout: "", stderr: "timed out" }; };
+  const add = (name: string) => addRepo(db, late, name, process.env);
+  const first = add("acme/slow"), second = await add("acme/slow");
+  release(); await first;
+  const third = await add("acme/slow");
+  say("C6 a clone that is running or unfinished is not called a repository", !second.ok && /still cloning/.test(second.error) && !third.ok && /not finished/.test(third.error), { second, third });
+  writeFileSync(join(slow, "a.txt"), "a\n"); git("add", "a.txt"); git("commit", "-q", "-m", "one");
+  const fourth = await add("acme/slow");
+  say("C6 a clone that finished late is added", fourth.ok && clones === 1, fourth);
+  const work = repo(join(scratch, "cased-work"));
+  execFileSync("git", ["-C", work, "remote", "add", "origin", "https://github.com/acme/cased.git"]);
+  rememberRepo(db, work);
+  const cased = await add("Acme/Cased");
+  say("C6 a known checkout is found in any case of its name", !cased.ok && /already on this machine/.test(cased.error) && clones === 1, cased);
   say("C5 a failed clone adds nothing", !none.ok && !new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources().some((s) => s.location.endsWith("/missing")), none);
 }
 {

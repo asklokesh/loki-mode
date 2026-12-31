@@ -45,7 +45,7 @@ inputs:
     required: false
     default: '10.00'
   max_iterations:
-    description: 'Hard ceiling on RARV iterations.'
+    description: 'Accepted for compatibility; has no effect. Use budget_limit to bound a run.'
     required: false
     default: '20'
   version:
@@ -203,7 +203,6 @@ runs:
       env:
         LOKI_PROVIDER: ${{ inputs.provider }}
         LOKI_BUDGET_LIMIT: ${{ inputs.budget_limit }}
-        LOKI_MAX_ITERATIONS: ${{ inputs.max_iterations }}  # not read by engine10
         LOKI_E10_CAP_S: '2400'
         # The agent step never pushes or opens a PR (Rule of Two).
         LOKI_DELEGATE_PR: '0'
@@ -256,7 +255,12 @@ runs:
         # PR body: the Loki 10 receipt this run sealed under .loki/runs/e10-*/.
         # Rendered from the run's own receipt.md; the digest comes from receipt.json.
         {
-          echo "Resolves ${ISSUE_REF}."
+          # "Resolves" closes the issue on merge, so it is written only for a VERIFIED receipt, as the reusable workflow does.
+          VERDICT=""
+          if [ -n "$RUN_DIR" ] && [ -f "$RUN_DIR/receipt.json" ]; then
+            VERDICT="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict",""))' "$RUN_DIR/receipt.json" 2>/dev/null || true)"
+          fi
+          if [ "$VERDICT" = "VERIFIED" ]; then echo "Resolves ${ISSUE_REF}."; else echo "Refs ${ISSUE_REF}. Loki result: ${VERDICT:-no receipt}; read what is not proven below before merging."; fi
           echo ""
           if [ -n "$RUN_DIR" ] && [ -f "$RUN_DIR/receipt.md" ]; then
             head -c 20000 "$RUN_DIR/receipt.md"

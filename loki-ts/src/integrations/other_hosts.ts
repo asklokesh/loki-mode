@@ -1,15 +1,20 @@
 // The code hosts beyond GitHub and plain git. New file: code_hosts.ts imports the GitHub adapter, which imports the pull request stage, so the stage cannot
 // import code_hosts.ts; it imports this one instead. A remote belongs to one of these hosts by its format (gitlab.com, codeberg.org) or because a team named
-// its host for the system (host_names.ts). Only askHost, which sends no key, and hostReady open a connection.
+// its host for the system (host_names.ts). Bitbucket
+// is answered by format only once LOKI_BITBUCKET_TOKEN is set. Only askHost, which sends no key, and hostReady open a connection.
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { StandInForge } from "./git_plain.ts";
 import type { SourceControlAdapter } from "./adapter.ts";
+import { bitbucketAdapter } from "./bitbucket.ts";
 import { forgejoAdapter } from "./forgejo.ts";
+import { azureDevopsAdapter } from "./azure_devops.ts";
 import { gitlabAdapter } from "./gitlab.ts";
 import { hostOf, hostSystem, remoteAddress } from "./host_names.ts";
 import { ghHost, GITHUB } from "../util/code_host.ts";
 
-export const OTHER_HOSTS: readonly SourceControlAdapter[] = [gitlabAdapter(), forgejoAdapter()];
+export const OTHER_HOSTS: readonly SourceControlAdapter[] = [gitlabAdapter(), forgejoAdapter(), bitbucketAdapter(), azureDevopsAdapter()];
+/** A host that answers a remote by its format only once its key is set: without one the remote is treated as it was with no adapter at all. */
+const configured = (h: SourceControlAdapter, env: NodeJS.ProcessEnv): boolean => (h.system !== "bitbucket" && h.system !== "azure-devops") || (h.secretNames ?? []).some((n) => (env[n] ?? "").trim() !== "");
 
 // Only the current rehearsal can see these file-backed hosts. Never register them globally.
 const rehearsing = new AsyncLocalStorage<readonly StandInForge[]>();
@@ -22,7 +27,7 @@ export function otherHostFor(remote: string, env: NodeJS.ProcessEnv = process.en
   const local = rehearsing.getStore()?.find(f => f.bare === remote && f.adapter.owns(remote));
   if (local) return local.adapter;
   const named = hostSystem(remote, env);
-  return (named ? OTHER_HOSTS.find((h) => h.system === named) : undefined) ?? OTHER_HOSTS.find((h) => h.owns(remote)) ?? null;
+  return (named ? OTHER_HOSTS.find((h) => h.system === named) : undefined) ?? OTHER_HOSTS.find((h) => h.owns(remote) && configured(h, env)) ?? null;
 }
 
 /** Ask a server at this address what it is: the system of the first host that says it is one of its own, else null. */

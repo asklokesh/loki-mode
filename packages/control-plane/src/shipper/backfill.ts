@@ -8,7 +8,6 @@ export interface BackfillOpts {
   repoDir: string;
   env?: NodeJS.ProcessEnv;
   attempts?: number; // per run, with backoff between
-  sleep?: (ms: number) => Promise<void>;
   fetchImpl?: typeof fetch;
 }
 
@@ -16,7 +15,6 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
   const env = o.env ?? process.env;
   const url = shipEnabled(env);
   if (!url) return { runs: 0, sent: 0, failed: [] };
-  const sleep = o.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
   const attempts = o.attempts ?? 3;
   // C2: the delivery change stream (deploy.recorded), shipped only while the delivery settings file is present and valid (S1)
   const delivery = join(o.repoDir, ".loki", "delivery"), shipDelivery = loadDeliverySettings(env).settings !== null && hasSpool(delivery);
@@ -35,7 +33,7 @@ export async function backfill(o: BackfillOpts): Promise<{ runs: number; sent: n
       res = await shipRun({ runDir, url, source, token: env.LOKI_CONTROL_TOKEN, fetchImpl: o.fetchImpl });
       sent += res.sent;
       if (res.ok) break;
-      if (a < attempts) await sleep(backoffMs(a));
+      if (a < attempts) await new Promise<void>((r) => setTimeout(r, backoffMs(a)));
     }
     if (!res.ok) failed.push(name);
   }

@@ -15,15 +15,19 @@ import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { ownerOrg, startRight, tenantOf } from "../../db/tenancy.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
+import { isAgentActor } from "../agent_actor.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { background } from "../error_words.ts";
+import { choiceLabel, CONFLICT_CHOICES, conflictCards, conflictOwners, goalConflicts, type ConflictChoice, type GoalConflicts } from "../goal_conflicts.ts";
 import { continueHere, startAgain } from "./control.ts";
 import { defaultGh, resolveRepo, type GhRunner } from "../repos.ts";
 import { resultLines } from "../result_lines.ts";
 import { stoppedFor } from "../stopper.ts";
 import { expectedFor } from "./expected.ts";
 import { holeRows } from "./holes.ts";
+import { sameOrigin } from "./session_control.ts";
+import { goalsSeenBy, ownerHere } from "./work.ts";
 import { syncWork } from "../work_index.ts";
 import type { RouteCtx } from "./index.ts";
 import { wroteOf } from "./needs.ts";
@@ -159,6 +163,24 @@ export function closedNothing(db: RouteCtx["db"], source: string, run: string, l
   if (!before) return false;
   const left = resultLines(db, before.source, before.run, "open")?.left_count;
   return left === undefined || leftNow >= left;
+}
+
+const NOT_READ = "The goals have not been read since this Hub started, so they are not compared yet. Open Goals once.";
+const DECIDED = "goal.conflict";
+type ConflictDecision = { choice: string; by: string; at: string };
+
+/** The last recorded choice for one finding, in its own organisation's rows. */
+const decisionOf = (sqlite: Database, org: string, id: string): ConflictDecision | null =>
+  (sqlite.query("select result choice, actor by, ts at from actions where org_id = ? and target = ? and kind = ? order by id desc limit 1").get(org, id, DECIDED) as ConflictDecision | null) ?? null;
+
+/** The findings about the goals this reader may open (work.ts goalsSeenBy), and no others. */
+function conflictsSeen(ctx: RouteCtx, c: Context): GoalConflicts {
+  return goalConflicts(goalsSeenBy(ctx, c), (repo) => tenantOf(ctx.db, repo));
+}
+
+/** Needs you: one card for each finding nobody has decided. Empty for anyone who may not open the goals. */
+export function goalConflictNeeds(ctx: RouteCtx, c: Context) {
+  return conflictCards(conflictsSeen(ctx, c).findings.filter((f) => !decisionOf(ctx.db.$client, f.org, f.id)));
 }
 
 export function mount(ctx: RouteCtx): void {
@@ -655,6 +677,40 @@ export function mount(ctx: RouteCtx): void {
     const waiting_other = !row && work?.waiting === "answer" && otherWaits.has(`${org}\0${work.source}\0${run}`);
     const say = waiting_other ? OTHER_SAY : row && row.used !== 1 ? "A comment on the issue could not be used as the answer. Answer here." : null;
     return c.json({ issue_url: open ? `https://github.com/${m![1]}/issues/${m![2]}` : null, answered, waiting_other, say, can: {} });
+  });
+
+  // ctx.goals.rows is replaced by each read of the goals (routes/programs.ts); until then an empty list means nobody looked.
+  const unreadGoals = ctx.goals?.rows;
+  const GOALS_HERE = { error: "Goals are compared for the owner, on the machine that serves the Hub.", code: "loopback_only" };
+
+  app.get("/v1/backlog/goal-conflicts", (c) => {
+    if (!ownerHere(ctx, c)) return c.json(GOALS_HERE, 403);
+    if (!sameOrigin(c)) return c.json({ error: "origin not allowed", code: "origin_not_allowed" }, 403);
+    c.header("Cache-Control", "no-store");
+    if (!ctx.goals || ctx.goals.rows === unreadGoals) return c.json({ checked: false, say: NOT_READ, findings: [] });
+    const got = conflictsSeen(ctx, c);
+    return c.json({ checked: true, open: got.open, unread: got.unread, findings: got.findings.map((f) => ({ ...f, owners: conflictOwners(f),
+      choices: CONFLICT_CHOICES.map((id) => ({ id, label: choiceLabel(f, id) })), decision: decisionOf(sqlite, f.org, f.id) })) });
+  });
+
+  app.post("/v1/backlog/goal-conflicts/decide", async (c) => {
+    if (!ownerHere(ctx, c) || !ctx.local(c)) return c.json(GOALS_HERE, 403);
+    if (!sameOrigin(c)) return c.json({ error: "origin not allowed", code: "origin_not_allowed" }, 403);
+    const actor = currentActor();
+    if (actor && isAgentActor(actor)) return c.json({ error: "A person does this.", code: "person_only" }, 403);
+    const body = await c.req.json().catch(() => null) as { id?: unknown; choice?: unknown } | null;
+    const choice = body?.choice as ConflictChoice;
+    if (typeof body?.id !== "string" || !CONFLICT_CHOICES.includes(choice)) return c.json({ error: `id and choice (${CONFLICT_CHOICES.join(", ")}) are needed`, code: "bad_request" }, 400);
+    const f = conflictsSeen(ctx, c).findings.find((x) => x.id === body.id);
+    if (!f) return c.json({ error: "There is no such finding among the open goals.", code: "not_found" }, 404);
+    try {
+      recordAction(sqlite, { kind: DECIDED, target: f.id, result: choice, org: f.org,
+        detail: JSON.stringify({ kind: f.kind, goals: [f.a.program_id, f.b.program_id], repos: f.repos, owners: [f.a.owner, f.b.owner] }) });
+    } catch (e) {
+      background("a choice about two goals", e);
+      return c.json({ error: "The choice could not be written down, so nothing was recorded.", code: "write_failed" }, 500);
+    }
+    return c.json({ ok: true, decision: decisionOf(sqlite, f.org, f.id) });
   });
 
   app.get("/v1/backlog", (c) => {
