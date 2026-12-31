@@ -238,8 +238,9 @@ export function sameErrors(head: string | Map<string, string[]>, base: string | 
 /** The failed count a run printed, whatever the runner: the known summary lines, bun's "N fail" lines summed, else the last line that says "N failed". */
 export function failedCount(out: string): number | null {
   const t = stripAnsi(out), known = failCount(t); if (known !== null) return known;
-  const bun = [...t.matchAll(/^\s*(\d+) fail$/gm)]; if (bun.length) return bun.reduce((a, m) => a + +m[1]!, 0);
-  const last = t.split("\n").reverse().map((l) => /\b(\d+) failed\b/.exec(l)).find(Boolean); return last ? +last[1]! : null;
+  const bun = [...t.matchAll(/^\s*(\d+) fail$/gm)], last = t.split("\n").reverse().map((l) => /\b(\d+) failed\b/.exec(l)).find(Boolean);
+  const line = bun.length ? bun.reduce((a, m) => a + +m[1]!, 0) : last ? +last[1]! : null, closed = javaSummary(t)?.failed; // javaSummary also reads CTest, XCTest, Swift Testing and Bazel
+  return closed === undefined ? line : Math.max(closed, line ?? 0); // mixed output never reads fewer failures than a printed line says
 }
 export const silentIdsOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_SILENT_IDS"] ?? "").trim());
 export const CHANGE_LINES_MAX = 5000;

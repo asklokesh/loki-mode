@@ -24,6 +24,7 @@ import { mount as doctor } from "./doctor.ts";
 import { mount as door, type DoorSeams } from "./door.ts";
 import { mount as drift } from "./drift.ts";
 import { mount as grants } from "./grants.ts";
+import { mount as repoLevel } from "../repo_level.ts";
 import { mount as holes } from "./holes.ts";
 import { mount as fleet } from "./fleet.ts";
 import { mount as improve } from "./improve.ts";
@@ -165,7 +166,7 @@ export interface RouteCtx {
  *  wrapper for a new server; exit(0) ends it. stateFile is where the stop record goes. */
 export interface ServiceCtl { keeperPid: number | null; stateFile?: string; startedAt: number; exit: (code: number) => void; leaving?: () => boolean }
 
-export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, journeyLinks, changes, customerEffect, queue, campaigns, work, needs, ship, moves, proofPage, montrics, targets, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPractice, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide, orgReady, chat, playbooks, tools, toolConnect, toolItems, signals, assess, looks, book, a2a, switches, expected, choose, envs, footprint, backlog, preview, estate, teamPools, numbers, events, edge, talk, push, stations, backup];
+export const routeModules: ReadonlyArray<(ctx: RouteCtx) => void> = [artifacts, ask, stream, start, control, stats, cost, costLedger, doctor, fleet, metrics, checkpoints, memory, knowledge, sessionControl, config, providers, verify, audit, workspace, company, sso, scim, service, door, improve, journeyLinks, changes, customerEffect, queue, campaigns, work, needs, ship, moves, proofPage, montrics, targets, drift, registerDecisions, registerRunners, registerContract, registerSteer, registerPractice, registerPrograms, grants, trust, safety, stop, outside, undo, connections, lines, views, holes, wide, orgReady, chat, playbooks, tools, toolConnect, toolItems, signals, assess, looks, book, a2a, switches, expected, choose, envs, footprint, backlog, preview, estate, teamPools, numbers, events, edge, talk, push, stations, backup, repoLevel];
 
 /** Reviews on the code host that owns a pull request's address; a host without a call answers one sentence. gh: the tests' seam. */
 function hostReview(gh?: GhRunner): HostReview {

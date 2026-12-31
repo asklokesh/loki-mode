@@ -1,11 +1,11 @@
-# MCP capability list (the 42 tools of `server.json`)
+# MCP capability list (the 46 tools of `server.json`)
 
 The Loki MCP server is TypeScript: `loki-ts/src/mcp/`, started by `loki mcp` over stdio (or loopback HTTP with `--transport http`). The language-server
 proxy is a second server, `loki mcp lsp` (section at the end). `tests/min/mcp-server.sh` starts the server, lists its tools and checks that the list equals
 `server.json` (`_meta` publisher-provided `tools`), this table and the code registry (`loki-ts/src/mcp/registry.ts`). Add a tool in all four places or the
 test fails.
 
-The table covers the writable stdio server. A read-only server or a server using an agent seat offers only the 18 tools marked yes in the read-only column. Loopback HTTP omits `loki_verify_pr`.
+The table covers the writable stdio server. A read-only server or a server using an agent seat offers only the 21 tools marked yes in the read-only column. Loopback HTTP omits `loki_verify_pr`.
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
@@ -51,6 +51,10 @@ The table covers the writable stdio server. A read-only server or a server using
 | cp_stats | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_cost | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_repos_list | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
+| loki_work_list | work | yes | the Hub's /v1/work, with this person's sign-in | kept |
+| loki_work_open | work | yes | the Hub's /v1/work/<id> | kept |
+| loki_decisions_list | work | yes | the Hub's /v1/needs | kept |
+| loki_decision_answer | work | no | the Hub's answer route, after the person confirms in the client | kept |
 
 ## Verify a pull request from an MCP client
 

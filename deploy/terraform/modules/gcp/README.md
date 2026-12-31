@@ -52,7 +52,7 @@ module "autonomi" {
 | project_id | GCP project ID | string | (required) |
 | region | GCP region | string | us-central1 |
 | zone | GCP zone | string | us-central1-a |
-| network_name | Existing VPC name (empty = create new) | string | "" |
+| network_name | Existing VPC name (empty = create new). A new cluster names no subnetwork, so a custom-mode VPC needs create_cluster = false | string | "" |
 | create_cluster | Create new GKE cluster | bool | true |
 | cluster_name | GKE cluster name | string | autonomi |
 | machine_type | Node machine type | string | e2-standard-2 |
@@ -67,6 +67,6 @@ module "autonomi" {
 | Name | Description |
 |------|-------------|
 | cluster_name | GKE cluster name |
-| dashboard_url | Dashboard URL |
+| dashboard_url | Dashboard URL, or without domain_name the `kubectl port-forward` command that reaches it |
 | kubeconfig_command | kubectl config command |
 | gcs_bucket_name | GCS bucket name |

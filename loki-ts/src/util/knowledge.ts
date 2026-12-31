@@ -165,9 +165,9 @@ export function selectPassages(task: string, srcs: Source[], budget: number = KN
 }
 
 /** `loki ask`: the same selection with a doubled budget, printed with citations. No model call. */
-export function answerFrom(repoDir: string, question: string, env: NodeJS.ProcessEnv = process.env): { passages: Passage[]; skipped: string[] } {
+export function answerFrom(repoDir: string, question: string, env: NodeJS.ProcessEnv = process.env): { passages: Passage[]; skipped: string[]; read: number } {
   const src = collectSources(repoDir, env);
-  return { passages: selectPassages(question, src.files, KNOWLEDGE_BUDGET_CHARS * 2), skipped: src.skipped };
+  return { passages: selectPassages(question, src.files, KNOWLEDGE_BUDGET_CHARS * 2), skipped: src.skipped, read: src.files.length };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
