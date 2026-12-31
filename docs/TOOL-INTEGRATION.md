@@ -71,7 +71,7 @@ loki memory list
 loki memory search "authentication"
 
 # Start or reuse the Control Plane, the one dashboard and API server (port 47821 by default)
-loki control serve
+loki dashboard start --no-open
 
 # View the Control Plane UI
 loki dashboard open
