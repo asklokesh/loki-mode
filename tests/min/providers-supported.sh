@@ -657,6 +657,8 @@ limit: 90/20/10 message bash turn_cap:98
 limit over fix rounds: 0 0 98
 edit tolerant: once true, outside bytes equal true
 edit tolerant twice: old error true
+edit not UTF-8: file unchanged true
+split character: whole true
 repeat: third has the note true, fourth undefined
 chat: cut call: cut sentence true; bad JSON: old sentence true
 messages: cut call: cut sentence true; bad JSON: old sentence true
@@ -1062,6 +1064,10 @@ __setToolLessQueryForTests(async function* ({ options }) {
   opts = options;
   if (mode === "none") return;
   yield { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "SUB" }] } };
+  if (mode === "thrownbudget" || mode === "thrownerror") { // the real SDK: an is_error result, then a throw
+    yield { type: "result", subtype: mode === "thrownbudget" ? "error_max_budget_usd" : "error_during_execution", is_error: true, total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416 } };
+    throw new Error("Claude Code returned an error result: stopped");
+  }
   yield { type: "result", subtype: mode === "budget" ? "error_max_budget_usd" : "success", is_error: false, result: "SUB", total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416, cache_read_input_tokens: 0, cache_creation_input_tokens: 720 }, modelUsage: { "claude-haiku-5-5": { thinkingTokens: 387 } } };
 });
 const c = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/c`, phase: "tl-c" } });
@@ -1075,6 +1081,7 @@ mode = "none"; const n = await toolLessCall({ ...base, thinking: "off", ledger: 
 out.push(`sdk:noresult=${n.outcome.kind}:${ln.length}:${ln[0]?.cost_status}`);
 mode = "budget"; const bu = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/bu`, phase: "tl-bu" } });
 out.push(`sdk:budgetstop=${bu.outcome.kind}`);
+for (mode of ["thrownbudget", "thrownerror"]) { const t = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/${mode}`, phase: mode } }); const lt = lines(mode); out.push(`sdk:${mode}=${t.outcome.kind}:${t.usd}:${lt.length}:${lt[0]?.usd}:${lt[0]?.outcome}`); }
 // run cap: LOKI_E10_MAX_COST_USD counts the seed and this run child ledger; a reached cap sends nothing
 mode = "ok"; opts = null;
 process.env.LOKI_E10_MAX_COST_USD = "0.01"; process.env.LOKI_E10_RUN_ID = "r1"; process.env.LOKI_E10_SPENT_USD = "0.004";
@@ -1103,6 +1110,8 @@ sdk:ledger=1:0.0003:387:sdk-toolless:ok:300
 sdk:low={"type":"adaptive"}:low
 sdk:noresult=transport:1:unmeasured
 sdk:budgetstop=budget
+sdk:thrownbudget=budget:0.0003:1:0.0003:budget
+sdk:thrownerror=transport:0.0003:1:0.0003:transport
 cap:remaining=0.0060:ok
 cap:run_id=r1:0.0003
 cap:reached=budget:nosend:1

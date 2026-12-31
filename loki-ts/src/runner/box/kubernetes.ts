@@ -2,7 +2,7 @@
 // through the injected Exec (default: kubectl exec). Never applied to a real cluster by this code
 // path in tests: see tests/min/fixtures/runtime-kube.ts (stand-in API server only).
 import { BOX_LABEL, boxIdFor, labelMap } from "./labels.ts";
-import { JOB_DIR, fetchArgv, jobLogs, jobStart, jobStatus, newJobId, parseJobStatus, putArgv } from "./jobs.ts";
+import { JOB_DIR, fetchArgv, jobLogs, jobStart, jobStatus, logSlice, newJobId, parseJobStatus, putArgv } from "./jobs.ts";
 import { BoxError } from "./types.ts";
 import type { Box, BoxDriver, BoxFlags, BoxSpec, CpuKind, Exec, Isolation, Job, JobStatus } from "./types.ts";
 import { defaultExec, levelOf, networkPolicyState } from "./cluster_view.ts";
@@ -206,10 +206,10 @@ export function kubernetesDriver(o: { install: string; api: string; token?: stri
       return parseJobStatus(dec.decode(r.stdout));
     },
 
-    async logs(job, offset) {
+    async logs(job, offset, last) {
       const pod = await needPod(job.box);
       const r = await inBox(pod, jobLogs(job.id, offset, jobDir));
-      return { text: dec.decode(r.stdout), next: offset + r.stdout.length };
+      return logSlice(r.stdout, offset, last);
     },
 
     async put(box, tar, dir) {
@@ -239,7 +239,7 @@ export function kubernetesDriver(o: { install: string; api: string; token?: stri
       const k = sb?.metadata?.labels?.[BOX_LABEL.key];
       if (k) {
         const pv = await call("GET", `/api/v1/namespaces/${ns}/persistentvolumeclaims?labelSelector=${encodeURIComponent(`${BOX_LABEL.key}=${k}`)}`).catch(() => null);
-        for (const p of (pv?.body?.items as any[]) ?? []) void call("DELETE", `/api/v1/namespaces/${ns}/persistentvolumeclaims/${encodeURIComponent(p.metadata.name)}`).catch(() => null);
+        await Promise.all(((pv?.body?.items as any[]) ?? []).map((p) => call("DELETE", `/api/v1/namespaces/${ns}/persistentvolumeclaims/${encodeURIComponent(p.metadata.name)}`).catch(() => null)));
       }
     },
   };

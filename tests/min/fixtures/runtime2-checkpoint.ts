@@ -128,6 +128,23 @@ try {
   let refusedPut = false; try { await store.put("x/one", new Uint8Array([2])); } catch { refusedPut = true; }
   say(refusedPut, "a put of the same name with other bytes is refused");
 
+  // a store write that comes up short (a file size limit stands in for a filling disk) is not kept as a checkpoint
+  const full = join(work, "full"), putter = join(work, "put.ts");
+  writeFileSync(putter, `const { folderStore } = await import(${JSON.stringify(src("runner/ckpt/folder.ts"))});\ntry { await folderStore(${JSON.stringify(full)}).put("x/big", new Uint8Array(100000)); process.exit(0); } catch { process.exit(3); }\n`);
+  const short = spawnSync("sh", ["-c", `trap "" XFSZ; ulimit -f 8; exec "$1" "$2"`, "sh", process.execPath, putter], { env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" } });
+  say(short.status === 3 && !existsSync(join(full, "x", "big")), "a short write fails the put and keeps no truncated file", `status ${short.status}`);
+
+  // a folder that turned into a file, and a file that turned into a folder
+  const k = join(work, "k"), kc = join(work, "kc");
+  git(work, "clone", "-q", a, k);
+  mkdirSync(join(k, "d", "e"), { recursive: true }); writeFileSync(join(k, "d", "e", "x"), "x\n"); writeFileSync(join(k, "f"), "f\n");
+  git(k, "add", "-A"); git(k, "commit", "-q", "-m", "shapes");
+  git(work, "clone", "-q", k, kc);
+  rmSync(join(k, "d"), { recursive: true }); writeFileSync(join(k, "d"), "file\n"); rmSync(join(k, "f")); mkdirSync(join(k, "f")); writeFileSync(join(k, "f", "y"), "y\n");
+  const ks = snapshotCommit(k, "shapes"), ki = importBundle(makeBundle(k, ks, git(k, "rev-parse", "HEAD").trim()), { bareDir: join(work, "k.git"), alternates: kc });
+  const ka = ki.ok ? applyCommit(kc, join(work, "k.git"), ki.commit) : ki;
+  say(ka.ok && readFileSync(join(kc, "d"), "utf8") === "file\n" && readFileSync(join(kc, "f", "y"), "utf8") === "y\n", "applyCommit replaces a folder with a file and a file with a folder", ka.ok ? "" : ka.why);
+
   // the five sentences
   const t = new Date("2027-01-01T12:00:00Z"), at = (m: number): string => new Date(t.getTime() - m * 60_000).toISOString();
   const row = (o: Record<string, unknown>) => ({ v: 1, run: "r", attempt: "a", n: 1, commit: "c", bytes: 1, at: at(5), local: "l", store: null, stored_at: null, held: null, ...o });

@@ -192,6 +192,21 @@ try {
   await a.delete("loki-box-00000000000000000000");
   say(true, "stop and delete of a missing box do not throw");
 
+  // a box the daemon is still removing: the delete waits for it, and the disk is gone when the delete returns
+  const busy = standIn();
+  let removing = 2;
+  const c = mk("inst-c", { ...busy, exec: async (argv, o) => argv[1] === "rm" && removing-- > 0 ? fail(`Error response from daemon: removal of container ${argv[argv.length - 1]} is already in progress`) : busy.exec(argv, o) });
+  const going = await c.create({ ...sa, key: "going", labels: lab("inst-c", "going") });
+  await c.delete(going.id);
+  say((await c.list("disk", { run: "going" })).length === 0 && (await c.list("box", { run: "going" })).length === 0, "delete returns after the box and its disk are removed, also while the daemon removes the box");
+
+  // a character cut by the end of a read is left for the next one
+  const cut = await a.create({ ...sa, key: "cut" });
+  const cj = await a.run(cut.id, ["sh", "-c", "printf 'a\\303'"]);
+  for (let i = 0; i < 100 && (await a.status(cj)).state === "running"; i++) await sleep(50);
+  const c1 = await a.logs(cj, 0), c2 = await a.logs(cj, c1.next, true);
+  say(c1.text === "a" && c1.next === 1 && c2.text === "\ufffd" && c2.next === 2, "logs hold a cut character back, and the last read takes it", JSON.stringify([c1, c2]));
+
   // the join to today's path
   const tag = labelArgs(lab("aaaaaaaaaaaa", process.env["LOKI_E10_RUN_ID"] ?? `pid-${process.pid}`, "box"));
   const extra = extraLabelArgs("box");
