@@ -1,10 +1,10 @@
 // The project-state tools: task queue, run and project state, metrics, checkpoints, quality report, documentation coverage, completion claim, and the
 // three resources. Each reads or writes the files under .loki the way the retired Python server did.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
 import { repoRuns } from "../util/repo_record.ts";
-import { LokiToolError, projectRoot, safePathJoin, validatePath, type ResourceDef, type ToolDef } from "./contract.ts";
+import { LokiToolError, projectRoot, safePathJoin, type ResourceDef, type ToolDef } from "./contract.ts";
 import { asRead } from "./tools_run.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -278,86 +278,17 @@ const agentMetrics: ToolDef = {
 };
 
 // ---- Project ----
-const completeTask: ToolDef = {
-  name: "loki_complete_task",
-  description: "Declare that the current PRD / task is complete.\nCall it once, when the PRD or task is fully done and verified, so the orchestrator stops the iteration loop. Do not call it for a single finished subtask (use loki_task_queue_update) or to report progress (use loki_project_status). It records a structured claim in .loki/events.jsonl and writes the signal file .loki/signals/TASK_COMPLETION_CLAIMED.",
-  params: [
-    { name: "completion_statement", type: "string", required: true, description: "A short statement of what is complete (for example, \"PRD requirements implemented, all tests passing, checklist 100%\")." },
-    { name: "evidence", type: "string", required: true, description: "Concrete evidence supporting the claim: tests that passed, checklist items verified, files created or modified, metrics hit." },
-    { name: "confidence", type: "string", default: "medium", description: "One of 'high', 'medium', 'low'. 'low' signals the orchestrator should still run the completion council." },
-  ],
-  trusted: true,
-  log: ["confidence"],
-  run: (a) => {
-    const statement = String(a["completion_statement"] ?? "").trim();
-    const evidence = String(a["evidence"] ?? "").trim();
-    if (!statement)
-      throw new LokiToolError("invalid_argument", "completion_statement is required", "Describe what was completed in completion_statement.");
-    if (!evidence)
-      throw new LokiToolError("invalid_argument", "evidence is required", "Pass the command output or file path proving completion.");
-    const c = String(a["confidence"] ?? "medium").trim().toLowerCase();
-    const confidence = ["high", "medium", "low"].includes(c) ? c : "medium";
-    const timestamp = now();
-    const payload = { type: "task_completion_claim", statement, evidence, confidence, timestamp };
-    mkdirSync(safePathJoin(".loki", "signals"), { recursive: true });
-    appendFileSync(safePathJoin(".loki", "events.jsonl"), `${JSON.stringify({ timestamp, type: "task_completion_claim", data: payload })}\n`);
-    writeFileSync(safePathJoin(".loki", "signals", "TASK_COMPLETION_CLAIMED"), JSON.stringify(payload, null, 2));
-    return { recorded: true, path: ".loki/events.jsonl", signal: ".loki/signals/TASK_COMPLETION_CLAIMED", confidence };
-  },
-};
-
-const startProject: ToolDef = {
-  name: "loki_start_project",
-  description: "Start a new Loki Mode project from a PRD.\nUse it to initialize a Loki Mode project from a PRD given inline or by path. Do not use it for a single task or issue reference (use loki_v10_run) or to inspect a running project (use loki_project_status).",
-  params: [
-    { name: "prd_content", type: "string", default: "", description: "Inline PRD content (takes priority over prd_path)" },
-    { name: "prd_path", type: "string", default: "", description: "Path to a PRD file on disk" },
-  ],
-  trusted: true,
-  log: ["prd_path"],
-  run: async (a) => {
-    let content = String(a["prd_content"] ?? "");
-    const prdPath = String(a["prd_path"] ?? "");
-    if (!content && prdPath) {
-      const resolved = validatePath(prdPath, ["."]);
-      if (!existsSync(resolved) || !statSync(resolved).isFile())
-        throw new LokiToolError("not_found", `PRD file not found: ${prdPath}`, "Check prd_path or pass prd_content instead.");
-      let readFrom = resolved;
-      if (/\.(pdf|docx)$/i.test(resolved)) {
-        // One extractor: the one `loki start` uses; a binary spec is never read as utf-8.
-        const { textSpecPath } = await import("../commands/start.ts");
-        const r = textSpecPath(resolved, projectRoot());
-        if (r && "error" in r)
-          throw new LokiToolError("invalid_argument", r.error.trim().slice(0, 400), "Convert the spec to text or markdown, or pass prd_content.");
-        if (r)
-          readFrom = r.path;
-      }
-      content = readFileSync(readFrom, "utf8");
-    }
-    if (!content)
-      throw new LokiToolError("invalid_argument", "No PRD content or path provided", "Pass prd_content or prd_path.");
-    mkdirSync(safePathJoin(".loki", "state"), { recursive: true });
-    writeFileSync(safePathJoin(".loki", "state", "prd.md"), content);
-    const project = { status: "initialized", prd_length: [...content].length, prd_path: prdPath || "inline", created_at: pyIso() };
-    atomicWriteJson(safePathJoin(".loki", "state", "project.json"), project);
-    return { success: true, ...project };
-  },
-};
-
 const projectStatus: ToolDef = {
   name: "loki_project_status",
   description: "Get the current project status including RARV cycle state, agent activity, and task progress.\nUse it for the broad picture: RARV cycle state, agent activity and task counts. Do not use it for the raw phase (use loki_state_get), quality gates (use loki_quality_report) or token metrics (use loki_agent_metrics).",
   params: [],
-  untrusted: ["orchestrator", "project"],
+  untrusted: ["orchestrator"],
   readOnly: true,
   run: () => {
     const status: Rec = {};
     const orch = safePathJoin(".loki", "state", "orchestrator.json");
     if (existsSync(orch))
       status["orchestrator"] = loadJson(orch);
-    const proj = safePathJoin(".loki", "state", "project.json");
-    if (existsSync(proj))
-      status["project"] = loadJson(proj);
     const qp = queuePath();
     if (existsSync(qp)) {
       const tasks: Rec[] = (loadJson(qp) as Rec)["tasks"] ?? [];
@@ -422,7 +353,7 @@ const qualityReport: ToolDef = {
   },
 };
 
-export const PROJECT_TOOLS: readonly ToolDef[] = [taskQueueList, taskQueueAdd, taskQueueUpdate, stateGet, metricsEfficiency, completeTask, startProject, projectStatus, agentMetrics, checkpointRestore, qualityReport];
+export const PROJECT_TOOLS: readonly ToolDef[] = [taskQueueList, taskQueueAdd, taskQueueUpdate, stateGet, metricsEfficiency, projectStatus, agentMetrics, checkpointRestore, qualityReport];
 
 // ---- Resources ----
 export const PROJECT_RESOURCES: readonly ResourceDef[] = [

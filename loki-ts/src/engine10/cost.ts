@@ -1,6 +1,6 @@
 // E-06: harvest result-cost side files (`<lokiRoot>/metrics/result-cost-<iter>.json`, the exact shape writeResultCost in src/runner/sdk_stream_parser.ts writes: {total_cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, model}) into cost-event data. Absent/unreadable/no-total_cost_usd, or a dollar figure with all-zero usage (E-69, the EV-8 failure mode), all mean UNKNOWN: usd null, never 0. E-06b: also writes `<lokiRoot>/metrics/efficiency/iteration-<N>.json`, the shape ENGINE.md section 10 and autonomy/lib/cost-summary.py read (not ours to change). Unlike the removed legacy bash writer (autonomy/run.sh), which always wrote cost_usd (defaulting to 0 when unknown), this omits cost_usd when there is no dollar figure.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import type { CostRecords, CostTotals, EventEnvelope, SpendNowData } from "./types.ts"; import { hooks } from "./hooks.ts"; import { type CostBreakdown, costBreakdown } from "../util/cost_breakdown.ts";
-import { join } from "node:path"; import { type ChildBucket, runCost, sumChildLedger, sumOddInput, withChildren } from "../util/child_ledger.ts"; export { sumChildLedger }; import { advisorOnlyEnabled } from "../runner/router/advisor_probe.ts";
+import { join } from "node:path"; import { type ChildBucket, runCost, sumOddInput, withChildren } from "../util/child_ledger.ts"; import { advisorOnlyEnabled } from "../runner/router/advisor_probe.ts";
 
 import { type OddInput, UNMETERED } from "../providers/provider_cost.ts"; export { UNMETERED }; // D48 marker, defined beside neverRan
 
@@ -148,7 +148,7 @@ export function sumResultCosts(lokiRoot: string, iterations: string[], context: 
   return out;
 }
 // E-06b efficiency record writers live in providers/provider_cost.ts (engine10 core line budget); re-exported for existing callers.
-export { type EfficiencySessionInfo, liveArchivedCosts, nextEfficiencyIteration, tokensUnmeasured, writeEfficiencyRecord } from "../providers/provider_cost.ts";
+export { type EfficiencySessionInfo, liveArchivedCosts, tokensUnmeasured, writeEfficiencyRecord } from "../providers/provider_cost.ts";
 import { type EfficiencySessionInfo, writeEfficiencyRecord } from "../providers/provider_cost.ts";
 
 // What a provider session calls once it ends: reads its own result-cost file and writes the derived efficiency record in the same step. Returns the CostResult so the caller can also emit the `cost` event (section 5) from the same numbers.

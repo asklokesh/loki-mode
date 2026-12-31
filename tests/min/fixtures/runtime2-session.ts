@@ -181,6 +181,33 @@ try {
     const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo late > late.txt"] }), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep, mayApply: () => false });
     check("orphan: work of a session nobody waits for is kept, not written", !existsSync(join(dir, "late.txt")) && r.exit === 1 && /kept as a checkpoint/.test(r.why ?? ""), JSON.stringify(r));
   }
+  { // tracked files git ignores, and tracked files under .loki/ where .loki is not ignored, are not read as deleted by the box
+    const dir = repo(join(work, "repo-t")), s = standIn("container", []), clk = clockFor();
+    writeFileSync(join(dir, ".gitignore"), "*.log\n");
+    mkdirSync(join(dir, ".loki"));
+    writeFileSync(join(dir, "a.log"), "forced\n");
+    writeFileSync(join(dir, ".loki", "keep.txt"), "kept\n");
+    git(dir, "add", "-f", ".gitignore", "a.log", ".loki/keep.txt");
+    git(dir, "commit", "-q", "-m", "tracked and ignored");
+    const r = await runInBox(s.d, plan(dir), { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep });
+    check("apply: a tracked file that is ignored, and one under .loki/, survive a run that changes nothing", r.state === "exited" && r.exit === 0 && existsSync(join(dir, "a.log")) && existsSync(join(dir, ".loki", "keep.txt")), JSON.stringify(r));
+  }
+  { // the command passes but only an earlier checkpoint can be fetched: not a pass
+    const dir = repo(join(work, "repo-l")), s = standIn("container", []), clk = clockFor(), flag = join(work, "flag-l");
+    s.onFetch((p) => { if (p.endsWith("/c1")) writeFileSync(flag, ""); if (p.endsWith("/last")) throw new Error("fetch failed"); });
+    const wait = 'echo saved > kept.txt; i=0; while [ ! -e "$1" ] && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i+1)); done';
+    const r = await runInBox(s.d, plan(dir, { checkpointEveryMs: 60_000, command: ["sh", "-c", wait, "wait", flag] }), {
+      out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: async (ms: number) => { await clk.sleep(ms); await new Promise((x) => setTimeout(x, 150)); },
+    });
+    check("last fetch: exit 0 with only a checkpoint brought back is exit 1 and says so", r.state === "exited" && r.exit === 1 && /last checkpoint/.test(r.why ?? ""), JSON.stringify(r));
+  }
+  { // one box disk used twice: what the first session left untracked is not the second one's work
+    const dir = repo(join(work, "repo-u")), s = standIn("container", []), clk = clockFor();
+    const io = { out: () => undefined, err: () => undefined, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep };
+    await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo old > stale.txt"] }), { ...io, mayApply: () => false });
+    const r = await runInBox(s.d, plan(dir), io);
+    check("reused disk: an untracked file left in the box is not brought back", r.state === "exited" && r.exit === 0 && !existsSync(join(dir, "stale.txt")), JSON.stringify(r));
+  }
   // (d) abort
   {
     const dir = repo(join(work, "repo-d")), log: string[] = [], ac = new AbortController(), s = standIn("container", log), clk = clockFor();

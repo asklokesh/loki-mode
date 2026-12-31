@@ -911,6 +911,13 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 [ "$(grep -c '^PASS ' <<< "$me_res")" = 8 ] || bad "model evidence: expected 8 legs: $(tail -6 <<< "$me_res")"
 # ---- model evidence legs end ----
 
+# ---- weekly report legs (fixtures/metrics-week.ts): Asked, its stands and Came back in the text of `loki metrics` ----
+MW="$T/metrics-week"; mkdir -p "$MW/home"
+mw_res="$(HOME="$MW/home" TMPDIR="$MW" bun --no-env-file "$ROOT/tests/min/fixtures/metrics-week.ts" "$ROOT" "$MW" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mw_res"
+[ "$(grep -c '^PASS ' <<< "$mw_res")" = 7 ] || bad "weekly report: expected 7 legs: $(tail -6 <<< "$mw_res")"
+# ---- weekly report legs end ----
+
 # THE EARNED MERGE IS GONE (13.22.0). R-T1: `loki trust` says so and exits 2. R-T2 (13.23.0): the delivery gate of `loki merge pr` (a stub loki beside a copy
 # of the script) asks `loki merge policy check` only where delivery is on, and refuses on its exit 1 with the first reason. Planted: the gate passes on any exit.
 rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?

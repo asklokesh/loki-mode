@@ -60,7 +60,7 @@ export function capComments(list: IssueComment[], cap = COMMENTS_CAP_BYTES): { c
 /** Adds the trusted context to an issue: a comments array, and the labels and comments appended to body. Every stage builds its
  *  task text from title + body and quotes it as untrusted data (types.ts taskBlock), so this needs no stage change. No labels and
  *  no comments leaves body byte-identical. */
-export function withIssueContext<T extends NormalizedIssue>(issue: T, trusted: IssueComment[], excluded: number): T {
+export function withIssueContext<T extends NormalizedIssue>(issue: T, trusted: IssueComment[], excluded: number, unread = false): T {
   const { comments, omitted } = capComments(trusted);
   const parts: string[] = [];
   if (issue.labels.length > 0) parts.push(`Labels: ${issue.labels.join(", ")}\n`);
@@ -68,6 +68,7 @@ export function withIssueContext<T extends NormalizedIssue>(issue: T, trusted: I
     parts.push(`Comments from trusted authors, oldest first${omitted ? ` (${omitted} older comment(s) left out to stay within 16 KB)` : ""}:`);
     parts.push(...comments.map(renderComment));
   }
+  if (unread) parts.push("The issue's comments could not be read, so none of them are included.");
   const body = parts.length === 0 ? issue.body : `${issue.body.replace(/\s+$/, "")}${issue.body.trim() ? "\n\n" : ""}${ISSUE_CONTEXT_HEAD}\n\n${parts.join("\n")}`.replace(/\s+$/, "");
   return { ...issue, body, comments, comments_omitted: omitted, comments_excluded: excluded };
 }
@@ -84,7 +85,7 @@ export function fetchIssue(ref: string, execer: Execer = defaultExec): Normalize
   const raw = execer("bash", ["-c", `source "${ISSUE_PROVIDERS_SH}" && fetch_issue "$1"`, "--", ref]);
   const base = JSON.parse(raw) as Omit<NormalizedIssue, "state">;
   let state: string | null = null;
-  let trusted: IssueComment[] = [], excluded = 0, association: string | null = null;
+  let trusted: IssueComment[] = [], excluded = 0, association: string | null = null, unread = false;
   if (base.provider === "github" && base.repo && base.number) {
     try {
       const extra = JSON.parse(
@@ -95,25 +96,19 @@ export function fetchIssue(ref: string, execer: Execer = defaultExec): Normalize
       trusted = all.filter(isTrustedGithubComment).map((c) => ({ author: c.author!.login!, association: c.authorAssociation!, created_at: typeof c.createdAt === "string" ? c.createdAt : "", body: c.body! }));
       excluded = all.length - trusted.length;
     } catch {
-      // gh unavailable or the lookup failed: leave state null, not a claim of "open".
+      // gh unavailable or the lookup failed: leave state null, not a claim of "open", and say the comments are missing.
+      unread = true;
+      process.stderr.write(`loki: the comments of ${base.repo}#${base.number} could not be read; the task goes on without them\n`);
     }
     try { // `gh issue view --json` does not offer it
       association = /^[A-Z_]{2,30}$/.exec(execer("gh", ["api", `repos/${base.repo}/issues/${base.number}`, "--jq", ".author_association"]).trim())?.[0] ?? null;
     } catch { /* not read */ }
   }
-  return withIssueContext({ ...base, state, ...(association ? { author_association: association } : {}) }, trusted, excluded);
+  return withIssueContext({ ...base, state, ...(association ? { author_association: association } : {}) }, trusted, excluded, unread);
 }
-/** CLI/child-process entry point for the future P1 wiring (E-03/E-11): writes  the normalized issue to `outFile` (Intake then reads it from `<runDir>/issue.json`). */
+/** Writes  the normalized issue to `outFile` (Intake then reads it from `<runDir>/issue.json`). */
 export function fetchIssueToFile(ref: string, outFile: string, exec: Execer = defaultExec): NormalizedIssue {
   const issue = fetchIssue(ref, exec);
   writeFileSync(outFile, JSON.stringify(issue));
   return issue;
-}
-if (import.meta.main && import.meta.path.endsWith("fetch_issue.ts")) {
-  const [ref, outFile] = process.argv.slice(2);
-  if (!ref || !outFile) {
-    console.error("usage: fetch_issue.ts <ref> <outFile>");
-    process.exit(1);
-  }
-  fetchIssueToFile(ref, outFile);
 }
