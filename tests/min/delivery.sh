@@ -110,30 +110,37 @@ delivery_tour() {
     python3 -IB - "$ROOT" "$T" <<'TOUR'
 from pathlib import Path
 import json, os, re, select, signal, socket, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
 
 root, temp = map(Path, sys.argv[1:])
+# A shell job started with & ignores interrupts, and children would inherit that; the interruption checks need the default.
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 exe = root / "bin/loki"
-work, scratch, home = [temp / s for s in ("my shop", "local tour", "customer")]
-for folder in work, scratch, home:
-    folder.mkdir()
-(work / "order").write_text("uncommitted\n")
-(home / "profile").write_text("unchanged\n")
-trap = home / "entry.mjs"
-trap.write_text('require("fs").writeFileSync("unexpected", "bad"); process.exit(73);\n')
-env = dict(os.environ, HOME=str(home), TMPDIR=str(scratch), LOKI_TS_ENTRY=str(trap), LOKI_E10_ISSUE_JSON=str(trap),
-           GIT_INDEX_FILE=str(work / "index"), GIT_TRACE2_EVENT=str(home / "trace"))
 def check(ok, message):
     if not ok:
         raise RuntimeError(message)
-def preserved():
+# Each rehearsal gets its own caller folder, home and temp folder, so the slow ones can run side by side.
+def room(base):
+    work, scratch, home = [base / s for s in ("my shop", "local tour", "customer")]
+    for folder in work, scratch, home:
+        folder.mkdir(parents=True)
+    (work / "order").write_text("uncommitted\n")
+    (home / "profile").write_text("unchanged\n")
+    trap = home / "entry.mjs"
+    trap.write_text('require("fs").writeFileSync("unexpected", "bad"); process.exit(73);\n')
+    env = dict(os.environ, HOME=str(home), TMPDIR=str(scratch), LOKI_TS_ENTRY=str(trap), LOKI_E10_ISSUE_JSON=str(trap),
+               GIT_INDEX_FILE=str(work / "index"), GIT_TRACE2_EVENT=str(home / "trace"))
+    return work, scratch, home, env
+def preserved(at):
+    work, scratch, home, _ = at
     check(list(work.iterdir()) == [work / "order"] and (work / "order").read_text() == "uncommitted\n", "caller changed")
-    check(set(home.iterdir()) == {home / "profile",trap} and (home / "profile").read_text() == "unchanged\n", "home changed")
+    check(set(home.iterdir()) == {home / "profile",home / "entry.mjs"} and (home / "profile").read_text() == "unchanged\n", "home changed")
     check(not list(scratch.glob("loki-store.*")), "tour did not clean up")
 def listening(port):
     with socket.socket() as s:
         s.settimeout(0.3)
         return s.connect_ex(("127.0.0.1", port)) == 0
-def live_app(child):
+def live_app(child, scratch):
     # Inspect only this example's detached journey checkouts. app.pid can be the shell, so also check the listener.
     end = time.monotonic()+720
     while child.poll() is None and time.monotonic()<end:
@@ -155,11 +162,12 @@ def gone(pid):
         return False
     except ProcessLookupError:
         return True
-def run(cmd, stop=False):
-    with subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+def run(cmd, at, stop=False, extra={}):
+    work, scratch, _, env = at
+    with subprocess.Popen(cmd, cwd=work, env={**env, **extra}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         try:
             if stop == "app":
-                pid, port = live_app(child)
+                pid, port = live_app(child, scratch)
                 child.terminate()
             elif stop:
                 line, end = b"", time.monotonic()+90
@@ -183,30 +191,32 @@ def run(cmd, stop=False):
                     break
                 time.sleep(0.1)
             check(gone(pid) and not listening(port), "stopped walkthrough left a service running")
-        preserved()
+        preserved(at)
         return child.returncode, out, err
 
+first = room(temp / "tour")
 for entry in [exe, root / "autonomy/loki"]:
     for args in [("--delivery","--live"), ("--live","--delivery"), ("--delivery=store",), ("--delivery","--json","--yes"), ("--delivery","--attempts","1")]:
-        rc, out, err = run([entry, "tour", *args])
+        rc, out, err = run([entry, "tour", *args], first)
         check(rc == 64 and not out and b"Usage: loki tour --delivery" in err, "mixed flags entered a different route")
 cmd = [exe, "tour", "--delivery"]
-rc, out, err = run(cmd + ["--help"])
+rc, out, err = run(cmd + ["--help"], first)
 check(rc == 0 and all(k in out for k in (b"simulated",b"Git",b"Node",b"Python 3")) and not err, "missing local help")
-env["TMPDIR"] = str(trap)
-rc, out, err = run(cmd + ["--json"])
+rc, out, err = run(cmd + ["--json"], first, extra={"TMPDIR": str(first[2] / "entry.mjs")})
 failure = json.loads(out)
 check(rc == 1 and not err and not failure["ok"] and failure["events"] == [] and bytes(temp) not in out, "unreadable startup failure")
-env["TMPDIR"] = str(scratch)
-rc, out, err = run(cmd, stop=True)
+with ThreadPoolExecutor(max_workers=4) as pool:
+    interrupted, hung_up, app_stopped, complete = [pool.submit(run, args, room(temp / name), stop) for name, args, stop in (
+        ("tour-interrupt", cmd, True), ("tour-hangup", cmd, "hangup"), ("tour-app", cmd + ["--json"], "app"), ("tour-full", cmd + ["--json"], False))]
+rc, out, err = interrupted.result()
 check(rc == 130 and b"stopped at your request" in err, "interruption did not drain")
-rc, out, err = run(cmd, stop="hangup")
+rc, out, err = hung_up.result()
 check(rc == 129 and not err, "closing the terminal did not drain")
-rc, out, err = run(cmd + ["--json"], stop="app")
+rc, out, err = app_stopped.result()
 stopped = json.loads(out)
 check(rc == 143 and not err and stopped["ok"] is False and "stopped at your request" in stopped["error"] and
       "complete" not in {r["step"] for r in stopped["events"]}, "incorrect result after stopping live app")
-rc, out, err = run(cmd + ["--json"])
+rc, out, err = complete.result()
 check(rc == 0 and not err and bytes(temp) not in out, "store run failed or leaked paths")
 data = json.loads(out)
 rows = data["events"]
@@ -259,7 +269,8 @@ fi
 
 echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
-if delivery_tour; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
+# The walkthrough runs later, beside the drivers, on the PATH from before this suite's stubs.
+TOUR_PATH="$PATH"
 # every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
 export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
 printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nif (process.env.C2_PID_LOG) require("fs").appendFileSync(process.env.C2_PID_LOG, process.pid + " " + process.argv.slice(2).join(" ") + "\\n");\nif (process.env.C2_IGNORE_TERM) process.on("SIGTERM", () => {});\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
@@ -517,7 +528,8 @@ sealrun "$R" chg-d4l; t0=$(date +%s); run "$R" LOKI_DELIVERY_RECORD_TICKS=5; t1=
 [ "$RC" = 0 ] && [ "$(grep -c 'took too long' <<< "$ERR")" = 1 ] && ! grep -q 'locked by another writer' <<< "$ERR" && [ $((t1 - t0)) -lt 10 ] && [ ! -s "$R/.loki/delivery/events.jsonl" ] && ok "D4 a stuck writer is stopped at the bound: exit 0, one stderr line, $((t1 - t0)) s" || bad "D4 stuck: rc $RC $((t1 - t0)) s err $ERR"
 
 R="$(mkrepo d4k)"; mkdir -p "$R/.loki/delivery"; : > "$R/.loki/delivery/events.jsonl.lock"; : > "$T/pids"
-sealrun "$R" chg-d4k; run "$R" LOKI_DELIVERY_RECORD_TICKS=5 C2_PID_LOG="$T/pids" C2_IGNORE_TERM=1; wpid="$(sed -n 's/^\([0-9]*\) internal delivery-record.*/\1/p' "$T/pids" | sed -n 1p)"; sleep 0.5
+sealrun "$R" chg-d4k; run "$R" LOKI_DELIVERY_RECORD_TICKS=5 C2_PID_LOG="$T/pids" C2_IGNORE_TERM=1; wpid="$(sed -n 's/^\([0-9]*\) internal delivery-record.*/\1/p' "$T/pids" | sed -n 1p)"
+for _ in $(seq 1 10); do kill -0 "$wpid" 2>/dev/null || break; sleep 0.05; done
 [ -n "$wpid" ] && ! kill -0 "$wpid" 2>/dev/null && [ "$RC" = 0 ] && ok "D4 a stuck writer that ignores SIGTERM is killed at the bound, not left running" || bad "D4 writer pid '$wpid' alive or rc $RC: $ERR"
 
 # ---- D5. the pipeline watch (observed) ----
@@ -604,12 +616,16 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
 # Each driver must finish successfully as well as report its individual results.
 # Postgres conformance uses a private loopback cluster and is mandatory for the enterprise rehearsal.
-# Three parts side by side; each driver has its own HOME and folder. Results are read back in the order below.
+# Four parts side by side; the walkthrough makes its own HOMEs and folders, and each driver has its own HOME and folder. Results are read back in the order below.
 delivery_leg() {
+    if [ "$1" = tour ]; then PATH="$TOUR_PATH" delivery_tour; return; fi
     mkdir -p "$T/$1/home"
     HOME="$T/$1/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" "$T/$1"
 }
-_min_parts delivery_leg "ship" "ship-program" "ship-adapters ship-open-targets deliver-line"
+_min_parts delivery_leg "tour" "ship" "ship-program" "ship-adapters ship-open-targets deliver-line"
+_min_part_out tour
+printf '%s\n' "$part_out"
+if [ "$part_rc" = 0 ]; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
 for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     _min_part_out "$f"
     res="$part_out" rc="$part_rc"
