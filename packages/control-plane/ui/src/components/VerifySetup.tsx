@@ -141,7 +141,8 @@ export interface SetupViewProps { /** the "Planted wrong versions" part, drawn f
  *  and nothing is asked of GitHub. onOpen: the person went to GitHub with one of the panel's links. */
 export function VerifySetupView({ planted, selectedPr, repo, st, noAction, onNoAction, onRefresh, onOpen, startOpen = false }: SetupViewProps) {
   const slug = ownerName(repo), otherHost = !slug && repo.trim().split("/").length > 2;
-  const d = !slug || st.err || st.loading ? null : st.data, on = d?.installed ?? null;
+  // The last answer stays while it is read again, so an open panel and typed text stay; the state and its sentence say Reading until the new answer is in.
+  const d = !slug || st.err ? null : st.data, on = d?.installed ?? null;
   const [panel, setPanel] = useState(startOpen);
   const file = d ? (noAction ? d.file_no_action : d.file) : "";
   const pinned = d ? pinnedIn(d.file) : null;
@@ -152,7 +153,7 @@ export function VerifySetupView({ planted, selectedPr, repo, st, noAction, onNoA
   const newer = !!on?.version && !!pinned && releaseLine({ version: on.version, latest_version: pinned }) !== null;
   const checkRepo = d?.repo ?? slug;
   const checks = withQuery(href.hub("checks"), { repo: checkRepo, pr: checkRepo && selectedPr ? `${checkRepo}#${selectedPr}` : undefined });
-  const previewAvailable = !!slug && !st.loading && (!!d || st.previewAfterWorkflowFailure === true);
+  const previewAvailable = !!slug && (!!d || st.previewAfterWorkflowFailure === true);
   // GitHub's own pages. The longer file does not fit in a link, so that one opens the empty new-file page with only the path filled in.
   const newPage = d ? (noAction ? d.link.split("&value=")[0]! : d.link) : "";
   const editPage = d ? `${d.link.split("/new/")[0]}/edit/${d.default_branch.split("/").map(encodeURIComponent).join("/")}/${WORKFLOW_PATH}` : "";
@@ -171,10 +172,10 @@ export function VerifySetupView({ planted, selectedPr, repo, st, noAction, onNoA
       </>
     );
   };
-  const state = !slug ? "Not known" : !d ? (st.err ? "Not read" : "Reading") : on ? "Workflow found" : "Workflow missing";
+  const state = !slug ? "Not known" : !d || st.loading ? (st.err && !st.loading ? "Not read" : "Reading") : on ? "Workflow found" : "Workflow missing";
   const sentence = otherHost ? <>Workflow setup in Hub reads github.com. For this repository, use <code>loki verify-pr</code> with the full pull request URL from your code host.</>
     : !slug ? "The check works on repositories on GitHub, and Loki does not know this one's owner and name there."
-    : !d ? (st.err ?? "Reading GitHub")
+    : !d || st.loading ? (!st.loading && st.err ? st.err : "Reading GitHub")
     : !on ? "This repository does not run the check yet."
     : on.version ? `The file is on ${d.default_branch}. It uses loki-mode ${on.version}.${newer ? " A newer file is available." : ""}` : `The file is on ${d.default_branch}. It does not say which version of loki-mode it uses.${newer ? " A newer file is available." : ""}`;
   return (
@@ -187,7 +188,7 @@ export function VerifySetupView({ planted, selectedPr, repo, st, noAction, onNoA
       </p>
       <p className="lk-text lk-f2 lk-long" role="status">{sentence}</p>
       {!slug && !otherHost ? <PickRepo /> : null}
-      {d && on ? <p className="lk-f2">This confirms the workflow file on the default branch. Check the target pull request to see whether its current revision ran and what it proved.</p> : null}
+      {d && on && !st.loading ? <p className="lk-f2">This confirms the workflow file on the default branch. Check the target pull request to see whether its current revision ran and what it proved.</p> : null}
       {none ? <Note tone="warn">{none.trim()} Before treating a check as proof, add a supported runner and declare its test dependencies on the base branch. <a href="https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md#runner-capabilities">See supported runners</a>.</Note> : null}
       {previewAvailable && slug ? <>
         {!d ? <p className="lk-f2">Workflow status is unknown. You can still preview an authorized pull request for local verification. A preview checks revisions before you run anything.</p> : null}
@@ -288,7 +289,7 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
   };
   return (
     <form onSubmit={e => { e.preventDefault(); if (!busy) void read(); }}>
-      <TextField label="Open pull request number" required pattern="[1-9][0-9]*" inputMode="numeric" disabled={busy}
+      <TextField label="Open pull request number" required pattern="[1-9][0-9]*" inputMode="numeric" readOnly={busy}
         value={pr} onChange={e => { setPr(e.target.value); setPreview(null); setCommand(""); setError(null); }} />
       <Button type="submit" busy={busy} disabled={busy}>Preview pull request</Button>
       {error && <p role="alert">{error}</p>}

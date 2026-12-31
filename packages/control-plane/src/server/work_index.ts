@@ -6,7 +6,7 @@
 // What does not arrive as an event (a pull request merged, a mark of a person, an item back in the queue, an answer) is read as a signature of a few counts and newest times; when it
 // changed, every piece that is still open is derived again. A merged or a closed piece is final until one of its runs gets an event. A store that has no index yet (an upgrade) is
 // filled in full on the first read.
-import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { within, type View } from "../db/company.ts";
 import { hasTable, type Db } from "../db/migrate.ts";
 import { ownerOrg } from "../db/tenancy.ts";
@@ -314,9 +314,16 @@ export function syncWork(db: Db): void {
     const dirty = fresh > 0 || count(db, "select count(*) n from events where received_at = ?", mark) !== seen
       ? (db.$client.query("select distinct source_id s, run_id r from events where received_at >= ?").all(mark) as { s: string; r: string }[]) : [];
     const sig = signature(db), moved = sig !== meta(db, "signature");
-    const open = (moved ? db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).where(inArray(workIndex.state, [...OPEN])).all()
+    // a closed piece marked as done is read again too: a person may since have marked its run as not trusted (routes/trust.ts)
+    const distrustedDone = and(eq(workIndex.closedBecause, "done"), sql`exists (select 1 from run_trust t where t.source_id = ${workIndex.latestSource} and t.run_id = ${workIndex.latestRun} and t.state = 'not_trusted')`);
+    // a run the Hub ended itself (reconcile.ts) sends no event, so a row that still says it goes on is read again
+    const ended = db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).innerJoin(runs, and(eq(runs.sourceId, workIndex.latestSource), eq(runs.runId, workIndex.latestRun)))
+      .where(and(or(eq(workIndex.state, "running"), eq(workIndex.waitingOn, "paused")), isNotNull(runs.endedAt))).all();
+    const open = (moved ? db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).where(or(inArray(workIndex.state, [...OPEN]), distrustedDone)).all()
       : db.select({ s: workIndex.latestSource, r: workIndex.latestRun }).from(workIndex).where(eq(workIndex.answered, 1)).all()).map((x) => ({ s: x.s, r: x.r }));
-    refreshRuns(db, [...dirty, ...open]);
+    refreshRuns(db, [...dirty, ...open, ...ended]);
+    // Runs removed while as many new ones arrived leave the total as it was. Asked after the refresh, when every run that is there has its row.
+    if ((db.$client.query("select count(*) n from work_runs").get() as { n: number }).n > total) { rebuildWork(db); return; }
     markNow(db);
   });
 }
@@ -341,7 +348,8 @@ function where(db: Db, q: IndexQuery, withState: boolean): SQL | undefined {
     withState && q.state && q.state !== "all" ? eq(workIndex.state, q.state) : undefined,
     q.include_hidden ? undefined : eq(workIndex.hidden, 0),
     repo ? (repo.includes("/") ? sql`lower(${workIndex.originRepo}) = ${repo}` : sql`(lower(${workIndex.originRepo}) = ${repo} or lower(${workIndex.originRepo}) like ${`%/${repo.replace(/[\\%_]/g, (c) => `\\${c}`)}`} escape '\\' or ${inFolder})`) : undefined,
-    q.person ? sql`lower(${workIndex.askedBy}) = ${q.person.toLowerCase()}` : undefined,
+    // the exact name as well: SQLite's lower() changes only ASCII letters
+    q.person ? or(eq(workIndex.askedBy, q.person), sql`lower(${workIndex.askedBy}) = ${q.person.toLowerCase()}`) : undefined,
     q.proof ? eq(workIndex.proofLabel, q.proof) : undefined,
     q.since ? sql`${workIndex.startedAt} >= ${utcText(q.since)}` : undefined,
     q.q?.trim() ? sql`${workIndex.search} like ${like(q.q.trim())} escape '\\'` : undefined,
@@ -396,8 +404,9 @@ export function repoCounts(db: Db, q: Pick<IndexQuery, "view" | "folded">): Repo
   for (const r of db.select().from(workIndex).where(where(db, q, false)).all()) {
     const repo = r.originRepo ?? folders[r.latestSource];
     if (!repo) continue;
-    let c = by.get(repo);
-    if (!c) by.set(repo, (c = { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null }));
+    const key = repo.toLowerCase(); // one repository however a remote spells it, as every filter reads it
+    let c = by.get(key);
+    if (!c) by.set(key, (c = { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null }));
     c.all++;
     if (r.state === "waiting" || r.state === "ready" || r.state === "running") c[r.state]++;
     if (r.proofLabel === "verified") { const at = toldBy(db, r); if (sigOf(db, at.source_id, at.run_id) === "checked") c.proven++; }
@@ -425,7 +434,7 @@ export function everyRow(db: Db, q: IndexQuery): IndexRow[] {
 export function indexFacets(db: Db, view: View | undefined) {
   const bad = [...damagedWork(db.$client)], scope = and(view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined, bad.length ? notInArray(workIndex.id, bad) : undefined), n = sql<number>`count(*)`;
   return {
-    repos: db.select({ value: workIndex.originRepo, n }).from(workIndex).where(and(scope, sql`${workIndex.originRepo} is not null`)).groupBy(workIndex.originRepo).orderBy(desc(n), asc(workIndex.originRepo)).all(),
+    repos: db.select({ value: sql<string>`min(${workIndex.originRepo})`, n }).from(workIndex).where(and(scope, sql`${workIndex.originRepo} is not null`)).groupBy(sql`lower(${workIndex.originRepo})`).orderBy(desc(n), asc(sql`lower(${workIndex.originRepo})`)).all(),
     people: db.select({ value: workIndex.askedBy, n }).from(workIndex).where(and(scope, sql`${workIndex.askedBy} is not null`)).groupBy(workIndex.askedBy).orderBy(desc(n), asc(workIndex.askedBy)).all(),
   };
 }

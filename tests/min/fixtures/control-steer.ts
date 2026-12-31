@@ -34,11 +34,11 @@ const peer = { requestIP: () => ({ address: "127.0.0.1" }) };
 const farPeer = { requestIP: () => ({ address: "10.0.0.7" }) };
 
 /** The app.ts guard chain around registerSteer: tenancy or token guard on /v1/*, then the routes on a loopback-bound server (act = app). */
-function mkApp(db: Db, repoDir: string, o: { token?: string; tenancy?: boolean } = {}) {
+function mkApp(db: Db, repoDir: string, o: { token?: string; tenancy?: boolean; queue?: boolean } = {}) {
   const app = new Hono();
   app.use("/v1/*", auth.apiGuard({ db, token: o.token, owner: "ana", tenancy: o.tenancy }));
   const local = (c: never) => auth.peerIsLoopback(c) && auth.isLoopbackHost((c as { req: { header: (h: string) => string | undefined } }).req.header("host")) && ((c as { req: { header: (h: string) => string | undefined } }).req.header("content-type") ?? "").toLowerCase().startsWith("application/json");
-  S.registerSteer({ app, act: app, db, repoDir, peerIsLoopback: auth.peerIsLoopback, local } as never);
+  S.registerSteer({ app, act: app, db, repoDir, peerIsLoopback: auth.peerIsLoopback, local, queue: o.queue, sqlite: db.$client } as never);
   return app;
 }
 type Call = { status: number; body: Record<string, unknown> };
@@ -331,6 +331,44 @@ await leg("S11 a late remark is kept, not refused; it starts once, after the run
   // owed: one start with a stand-in starter, a second press making none, and the agent, service and open stop legs
   const early = await setup();
   eq((await call(early.app, "POST", early.path(), { body: { text: "x" } })).body.status, "received", "before the build session it is delivered");
+});
+
+/** A run a runner has: no folder here, its events sent in, its queue item leased. */
+function farRun(events: [string, string | null][]) {
+  const dir = join(T, `c-${++n}`), run = `e10-far-${n}`;
+  mkdirSync(dir, { recursive: true });
+  const { db } = openDb(join(dir, "control.db"));
+  const send = (seq: number, type: string, stage: string | null, data: Record<string, unknown> = {}) => eq(ingest(db, { source: "far", run_id: run, events: [env(run, seq, type, stage, data)] }).status, 200, "ingest");
+  send(0, "run.started", null, { task_source: "text" });
+  events.forEach(([t, s], i) => send(i + 1, t, s));
+  const at = new Date().toISOString();
+  db.$client.query("insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at) values ('q1', 'start', 'acme/api', ?, '{}', null, null, 'leased', 0, 1, 3, ?, ?)").run(run, at, at);
+  const app = mkApp(db, dir, { queue: true });
+  const path = (x = "steer") => `/v1/runs/far/${run}/${x}`;
+  const count = (q: string) => (db.$client.query(q).get() as { n: number }).n;
+  return { db, app, path, send, count };
+}
+
+// Plant: steer.ts sendToRunner without the transaction: the audit row stays, and the retry answers "received" for a direction no runner gets.
+await leg("S12 a direction to a runner is recorded and queued together: when the second write fails nothing is kept and the retry sends it", async () => {
+  const s = farRun([["stage.started", "intake"]]), body = { text: "use the v2 client", request_id: "r1" };
+  s.db.$client.query("create trigger no_notes before insert on run_notes begin select raise(abort, 'gone'); end").run();
+  eq((await call(s.app, "POST", s.path(), { body })).status, 500, "the write failed");
+  eq(s.count("select count(*) n from actions where kind = 'run.steer' and result = 'ok'"), 0, "nothing says it was sent");
+  s.db.$client.query("drop trigger no_notes").run();
+  const again = await call(s.app, "POST", s.path(), { body });
+  eq([again.body.deduped ?? false, s.count("select count(*) n from run_notes")], [false, 1], `sent now: ${JSON.stringify(again.body)}`);
+});
+
+// Plant: steer.ts hasEnded back to the refusal code alone: a run waiting for its next runner counts as ended and its remark starts a second piece of work.
+await leg("S13 a remark on a run that waits for its next runner does not start until the run is over", async () => {
+  const s = farRun([["stage.started", "implement"]]);
+  const kept = await call(s.app, "POST", s.path(), { body: { text: "make the button blue" } });
+  eq([kept.status, kept.body.status], [202, "kept"], "kept");
+  s.db.$client.query("update queue_items set state = 'queued' where id = 'q1'").run();
+  eq((await call(s.app, "POST", s.path(`steer/${kept.body.id}/start`))).body.code, "run_running", "handed back: not over");
+  s.send(2, "run.completed", null, { verdict: "VERIFIED" });
+  ok((await call(s.app, "POST", s.path(`steer/${kept.body.id}/start`))).body.code !== "run_running", "over once the run finished");
 });
 
 for (const pid of children) { try { process.kill(pid, "SIGTERM"); } catch { /* gone */ } }

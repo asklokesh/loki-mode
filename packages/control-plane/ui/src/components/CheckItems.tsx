@@ -54,7 +54,7 @@ function Diff({ it }: { it: CheckItem }) {
   return (
     <div role="region" aria-label={`The edit to ${it.file ?? "this file"}`}>
       <p className="lk-f2 lk-sm">{diffReading(it.diff)}</p>
-      <div className="lk-code lk-tall">
+      <div className="lk-code lk-tall" tabIndex={0} role="group" aria-label="Lines of the edit">
         {it.diff.lines.map((l, i) => {
           const add = l.startsWith("+") && !l.startsWith("+++"), del = l.startsWith("-") && !l.startsWith("---");
           return <div key={i} className={`lk-dl${add ? " is-add" : del ? " is-del" : ""}`}><span /><span>{add ? "+" : del ? "-" : ""}</span><span>{add || del ? l.slice(1) : l || " "}</span></div>;
@@ -103,7 +103,7 @@ export function ItemReading({ it, full, shared = "", noRun = false }: { it: Chec
         <b>A check did not run{it.file ? <>: <span className="lk-mono">{it.file}</span></> : null}</b>
         {line(w ?? "")}
         <NoRun it={it} said={noRun} />
-        {it.cmd ? <><CopyCommand cmd={it.cmd} cwd={it.cwd ?? null} />{it.cwd ? <p className="lk-f3 lk-sm">It runs from the <span className="lk-mono">{it.cwd}</span> folder: the check's name puts its file there.</p> : null}</> : <p className="lk-f3 lk-sm">The run did not record the command for this check.</p>}
+        {it.cmd ? <><CopyCommand cmd={it.cmd} cwd={it.cwd ?? null} />{it.cwd ? <p className="lk-f3 lk-sm">It runs from the <span className="lk-mono">{it.cwd}</span> folder: the check's name puts its file there.</p> : null}</> : <p className="lk-f3 lk-sm">{it.cmd === null || it.class ? "The run did not record the command for this check." : "The command for this check is not known here."}</p>}
       </>
     );
   }
@@ -242,11 +242,19 @@ export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[
   return { text: "Not decided yet.", decided: false };
 }
 
+type Shown = { id: string; decision: Decision | null };
+type Reread = () => Promise<{ items: readonly Shown[] }>;
+/** The items that still stand as this page showed them, read again now: a later "fair" wins on the server, so it must not land on an objection nobody here saw. */
+async function stillAsShown(shown: readonly Shown[], reread: Reread): Promise<Shown[]> {
+  const now = new Map((await reread()).items.map((i) => [i.id, i.decision]));
+  return shown.filter((i) => now.get(i.id) === i.decision);
+}
+
 /** Decide every item not yet decided fair, one after the other, and say how many were recorded. A refusal stops here and carries the server's reason; the ones before it stay recorded. */
-export async function markAllFair(items: readonly { id: string; decision: Decision | null }[], post: (id: string, d: Decision) => Promise<unknown>): Promise<string> {
-  const todo = items.filter((i) => i.decision === null);
+export async function markAllFair(items: readonly Shown[], post: (id: string, d: Decision) => Promise<unknown>, reread?: Reread): Promise<string> {
+  const todo = (reread ? await stillAsShown(items, reread) : items).filter((i) => i.decision === null);
   for (const it of todo) await post(it.id, "fair");
-  return `Recorded: ${todo.length} items are fair.`;
+  return `Recorded: ${todo.length} ${todo.length === 1 ? "item is" : "items are"} fair.`;
 }
 
 export interface DecisionsProps {
@@ -379,11 +387,12 @@ function DecisionRead({ source, run, checks, initial, onAbsent, fix = null, prim
   };
   return <DecisionsView dec={pin ? dec : { ...dec, decidable: false }} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} primaryReady={primaryReady} start={start}
     onDecide={(id, d) => void act(async () => {
+      if (d === "fair" && !(await stillAsShown(dec.items.filter(x => x.id === id), reload)).length) return "This item was decided since this page read it. Review the latest item.";
       const r = await postDecision(source, run, id, d, undefined, dec.receipt_sha256);
       if (r.decision.decision !== d) return "The existing decision stands. Review the latest item.";
       return d === "fair" ? "Recorded: it is fair." : `Recorded: not fair. ${r.no_send_back ?? "You can send the work back."}`;
     })}
-    onAll={() => void act(() => markAllFair(dec.items, (id, d) => postDecision(source, run, id, d, undefined, dec.receipt_sha256)))}
+    onAll={() => void act(() => markAllFair(dec.items, (id, d) => postDecision(source, run, id, d, undefined, dec.receipt_sha256), reload))}
     onReady={() => void act(async () => { const r = await markReady(source, run, dec.receipt_sha256); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
     onSendBack={(id) => void act(async () => {
       // Never reuse a retry offer across a new seal or a later resolution.

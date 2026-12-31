@@ -17,7 +17,34 @@ export function lokiYamlTexts(repoDir: string, opts: { yamlOnly?: boolean } = {}
   return out;
 }
 
-const clean = (v: string): string => v.replace(/(^|[ \t]+)#.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
+// A whole quoted scalar (a comment may follow) keeps its " #" and loses its escapes; anything else drops the comment and one outer quote pair.
+const QUOTED = /^(?:"((?:\\.|[^"\\])*)"|'((?:''|[^'])*)')(?:[ \t]+#.*)?$/;
+const ESC: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", " ": " ", t: "\t", n: "\n", N: "\u0085", L: "\u2028", P: "\u2029" };
+const unescape = (s: string): string => s.replace(/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g, (all, e: string) => e.length > 1 ? (parseInt(e.slice(1), 16) <= 0x10ffff ? String.fromCodePoint(parseInt(e.slice(1), 16)) : all) : ESC[e] ?? all);
+const clean = (v: string): string => {
+  const s = v.trim(), m = QUOTED.exec(s);
+  if (m) return m[1] !== undefined ? unescape(m[1]) : m[2]!.replace(/''/g, "'");
+  return v.replace(/(^|[ \t]+)#.*$/, "").trim().replace(/^(["'])(.*)\1$/, "$2");
+};
+
+/** A scalar folded over more deeply indented lines (the Hub's settings save wraps at 80 columns), joined; also the index of its last line. */
+function folded(lines: string[], i: number, first: string, indent: number): [string, number] {
+  let v = first.trim(), j = i;
+  const quote = v[0] === '"' || v[0] === "'" ? v[0] : "";
+  const done = (): boolean => (quote ? QUOTED.test(v) : /(^|[ \t])#/.test(v));
+  if (v === "" || /^[|>&*![{#]/.test(v) || done()) return [first, i];
+  let blank = 0;
+  for (let k = i + 1; k < lines.length; k++) {
+    const l = lines[k]!, t = l.trim();
+    if (t === "") { blank++; continue; }
+    if (l.search(/\S/) <= indent || (!quote && t.startsWith("#"))) break;
+    const escapedBreak = quote === '"' && !blank && /\\*$/.exec(v)![0].length % 2 === 1;
+    v = escapedBreak ? v.slice(0, -1) + t : v + (blank ? "\n".repeat(blank) : " ") + t;
+    blank = 0; j = k;
+    if (done()) break;
+  }
+  return [v, j];
+}
 
 /** The value of `key` in a one-line flow map body ("a: 1, b: 'x,y'"); commas inside quotes do not split. */
 function flowKey(body: string, key: string): string | null {
@@ -57,7 +84,7 @@ export function yamlKey(text: string, parent: string, key: string): string | nul
     if (m[1] !== indent) continue; // deeper or inconsistent: not a first-child key
     const kv = want.exec(m[2]!);
     if (!kv) continue;
-    const v = clean(kv[1]!);
+    const v = clean(folded(lines, i, kv[1]!, indent.length)[0]);
     return v === "" ? null : v;
   }
   return null;
@@ -80,7 +107,8 @@ export function yamlList(text: string, parent: string | null, key: string): stri
     }
   }
   if (i < 0) return [];
-  const rest = lines[i]!.replace(new RegExp(`^[ \\t]*${escapeRegex(key)}:[ \\t]*`), "").replace(/[ \t]+#.*$/, "").trim();
+  let rest = lines[i]!.replace(new RegExp(`^[ \\t]*${escapeRegex(key)}:[ \\t]*`), "").replace(/[ \t]+#.*$/, "").trim();
+  if (rest.startsWith("[")) for (let j = i + 1; j < lines.length && !rest.endsWith("]") && /^[ \t]/.test(lines[j]!); j++) rest += ` ${lines[j]!.replace(/[ \t]+#.*$/, "").trim()}`;
   const flow = /^\[(.*)\]$/.exec(rest);
   if (flow) return flow[1]!.split(",").map((x) => clean(x)).filter((x) => x !== "");
   const items: string[] = [];
@@ -88,8 +116,10 @@ export function yamlList(text: string, parent: string | null, key: string): stri
     const t = lines[j]!;
     if (t.trim() === "" || /^[ \t]*#/.test(t)) continue;
     const it = /^([ \t]*)-[ \t]+(.*)$/.exec(t);
-    if (!it || (parent !== null && it[1]!.length <= indent.length)) break;
-    const v = clean(it[2]!);
+    if (!it || (parent !== null && it[1]!.length < indent.length)) break; // dashes at the key's own indent are still its items
+    const [whole, end] = folded(lines, j, it[2]!, it[1]!.length);
+    j = end;
+    const v = clean(whole);
     if (v !== "") items.push(v);
   }
   return items;
