@@ -1,5 +1,5 @@
 // Loki 10 event log (docs/v10/ENGINE.md "Event log"): append-only JSONL at <repo>/.loki/runs/<run-id>/events.jsonl, written only by the supervisor.
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, truncateSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { costUsdOf, runCost, noModelUsed } from "../util/child_ledger.ts";
 import { createHash } from "node:crypto";
@@ -179,7 +179,8 @@ export class EventLog {
     // ponytail: open per append; keep an fd open if append rate ever matters
     const fd = openSync(this.path, "a");
     try {
-      writeSync(fd, s);
+      const at = fstatSync(fd).size;
+      try { writeFileSync(fd, s); } catch (e) { ftruncateSync(fd, at); throw e; } // a full disk: a line goes in whole or not at all, never half
       if (flush) fullFlush(fd);
     } finally {
       closeSync(fd);
@@ -195,7 +196,6 @@ export interface Folded {
   run: {
     started: EventEnvelope | null;
     completed: EventEnvelope | null;
-    escalated: EventEnvelope | null;
     tampered: boolean;
     verdict: Verdict | null;
   };
@@ -208,7 +208,7 @@ export function fold(events: EventEnvelope[]): Folded {
   const f: Folded = {
     stages: {},
     completed: [],
-    run: { started: null, completed: null, escalated: null, tampered: false, verdict: null },
+    run: { started: null, completed: null, tampered: false, verdict: null },
     cost: { usd: null, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
     lastSeq: -1,
   };
@@ -221,7 +221,7 @@ export function fold(events: EventEnvelope[]): Folded {
     else if (e.type === "run.completed") {
       f.run.completed = e;
       f.run.verdict = typeof e.data.verdict === "string" ? (currentLabel(e.data.verdict) as Verdict) : null; // a log an older Loki wrote reads in today's words
-    } else if (e.type === "escalated") f.run.escalated = e;
+    } else if (e.type === "run.resumed") { f.run.completed = null; f.run.verdict = null; } // it goes on: the earlier end is not how it stands
     else if (e.type === "tamper.detected") f.run.tampered = true;
     else if (e.type === "cost") {
       if (typeof e.data.input_tokens === "number") f.cost.inputTokens += e.data.input_tokens;
