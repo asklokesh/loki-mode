@@ -86,6 +86,22 @@ and add to models[]. Then re-run this script to confirm it disappears from new_c
 sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
 
+### `statement-verify.py`
+
+A second verifier for Loki statements (see [STATEMENT-SPEC.md](./STATEMENT-SPEC.md))
+that shares no code with Loki. Python 3 standard library only; no network and no
+subprocess.
+
+```
+python3 tools/statement-verify.py --pubkey KEY.jwk FILE   # a DSSE envelope or a bare receipt.json
+python3 tools/statement-verify.py --conformance DIR       # DIR holds manifest.json
+```
+
+The first line is the answer. Exit codes: 0 holds and the label passes, 1 does
+not hold, 2 not checked, 4 holds and the label does not pass, 64 usage. A bare
+`receipt.json` never gets 0, because the files beside it are not checked. Get
+the key from the signer by another road, never from the statement.
+
 ### `outcome-canary*.py`
 
 The five canary scripts plan, record, evaluate, receipt and verify a canary

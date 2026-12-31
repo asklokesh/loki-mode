@@ -1597,10 +1597,14 @@ const shop = (n: string) => { cpSync(`${cp}/shop`, `${cp}/${n}`, { recursive: tr
 const headOf = async (d: string) => (await Bun.$`git -C ${d} rev-parse HEAD`.text()).trim();
 const whole = (d: string) => [existsSync(`${d}/node_modules/kept`), existsSync(`${d}/packages/lib/node_modules/kept`), !existsSync(`${d}/written.txt`), !readFileSync(`${d}/.git/config`, "utf8").includes("hooksPath"), !existsSync(`${d}/.git/worktrees`)].join(" ");
 const said = (r: { answers?: { before: { body: string } | null; after: { body: string } | null }[]; reason: string | null }) => r.answers?.map((a) => `${a.before?.body} / ${a.after?.body}`).join() || r.reason;
+// COPY-1 and COPY-2 are about a disk that can give the copy a packages folder of its own. ext4 cannot share blocks, so there this cp makes a whole one; COPY-3 is the disk that cannot.
+await Bun.write(`${cp}/disk/cp`, '#!/bin/sh\nfor a; do shift; [ "$a" = --reflink=always ] && a=--reflink=auto; set -- "$@" "$a"; done\nPATH=/usr/bin:/bin exec cp "$@"\n'); await Bun.$`chmod +x ${cp}/disk/cp`;
+const plainPath = process.env.PATH!; process.env.PATH = `${cp}/disk:${plainPath}`;
 const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], await headOf(a))), "|", whole(a));
 const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, await headOf(b)); // Any program on the machine that loses its parent during a look adds this one sentence (lostSight): it says nothing about the copy. A leftover named by pid still fails the row.
 notes.delete("Something the app started may still run, and Loki did not end it: a program whose parent ended before Loki saw whose child it was, if it is the app's.");
 console.log("COPY-2", [...notes].join() || "none", "|", said(vis.readLook(rb) ?? { reason: "no picture" }), "|", whole(b));
+process.env.PATH = plainPath;
 if (vis.openCopy) {
   const deps = { capture: vis.captureVisualEvidence, copy: (p: string, d: string, ref: string, tree: string | null) => vis.openCopy(p, d, ref, tree, undefined, async () => false) }; // a disk that has no such copy
   const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`; rmSync(`${rc}/before_after`, { recursive: true });
