@@ -822,7 +822,7 @@ export function javaSummary(raw: string): JavaSummary | null {
   return dotnetSummary(raw) ? null : toolSummary(ls); // returned from here so testCount and failIds read these tools through the same path; a dotnet report owns its output
 }
 /** A later trailer of another runner: the report above it was printed by a test of that runner, so it is not a closing report. */
-const OTHER_TRAILER = /^(?:=+ )?\d+ (?:passed|failed)\b.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|\u2139) (?:pass|fail) \d|^test result: |^Ran \d+ tests? (?:across|in) |^\s*\d+ (?:passing|passed) \(|^\s*\d+ failing\b|^\s*\d+ tests? (?:passed|failed)\s*$|^\s*(?:Passed|Failed)!\s+- /;
+const OTHER_TRAILER = /^(?:=+ )?\d+ (?:passed|failed)\b.* in [\d.]+s|^\s*Tests?:?\s+\d|^(?:#|\u2139) (?:pass|fail) \d|^test result: |^Ran \d+ tests? (?:across|in) |^\s*\d+ passing \(|^(?:Passed|Failed)!\s+-\s+Failed:|^Total tests: \d+$|^Test run summary: |^\s*\d+ passed \([\d.]+(?:ms|s|m|h)\)|^\s*\d+ tests? (?:passed|failed)\s*$|^\s*\d+ failing\b/;
 const closes = (ls: readonly string[], i: number): boolean => !ls.slice(i + 1).some((l) => OTHER_TRAILER.test(l));
 const agree = (r: readonly JavaSummary[]): boolean => r.every((x) => x.executed === r[0]!.executed && x.failed === r[0]!.failed);
 /** A run where every test counted as failed also did not execute stays unread, so its failure is never turned into "ran 0 tests". */
@@ -896,6 +896,8 @@ function swiftReport(ls: readonly string[]): ToolReport {
     if (l.trim()) prev = l;
   }
   if (!sawXc && !sawSt) return null;
+  // swift test --parallel prints no XCTest "Executed" line for what passed, so a Swift Testing line alone is not the whole run
+  if (!xc.length && ls.some((l) => /^\[\d+\/\d+\] Testing /.test(l))) return "unread";
   if (!at.length || (sawXc && !xc.length) || (sawSt && !st.length) || !agree(xc) || !agree(st) || !closes(ls, at[at.length - 1]!)) return "unread";
   const x = xc[xc.length - 1], s = st[st.length - 1], failed = (x?.failed ?? 0) + (s?.failed ?? 0);
   if (earlierFailed && failed === 0) return "unread";

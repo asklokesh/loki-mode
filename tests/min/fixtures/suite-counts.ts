@@ -108,6 +108,8 @@ eq("an unread ctest report beside a bazel one is not dropped", testCount(`${ctes
 const dotnet = "Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 2 ms - Calc.dll (net8.0)\n";
 eq("a printed report of another tool does not replace dotnet's", testCount(`${bazelPass}${dotnet}`), 2);
 
+eq("a report a dotnet test prints does not replace dotnet's own failures", read("100% tests passed, 0 tests failed out of 3\n\nTotal Test time (real) =   0.10 sec\nFailed!  - Failed:     2, Passed:     3, Skipped:     0, Total:     5, Duration: 2 ms - Calc.dll (net8.0)\n", true)[0], "fail");
+eq("swift test --parallel is unmeasured, not zero tests", testCount("[1/2] Testing CalcTests.AddTests/testAdd\n[2/2] Testing CalcTests.AddTests/testSub\n\u25c7 Test run started.\n\u2714 Test run with 0 tests in 0 suites passed after 0.001 seconds.\n"), null);
 eq("pytest as before", testCount("===== 3 passed, 1 skipped in 0.12s ====="), 3);
 eq("jest as before", testCount("Test Suites: 1 passed, 1 total\nTests:       4 passed, 4 total\n"), 4);
 eq("go as before", testCount("=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS\nok  \tcalc\t0.001s\n"), 1);
