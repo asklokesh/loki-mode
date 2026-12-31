@@ -3314,6 +3314,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(swapped.reduce((total, row) => total + row.amount_minor, 0), a.amount_minor + b.amount_minor, "swapping preserves the batch total");
   const mismatch = put(swapped);
   eq([mismatch?.state, mismatch?.totals.failed], ["outstanding", 2], "equal total hides neither discrepancy");
+  eq((mismatch as { outstanding_orders?: string[] } | null)?.outstanding_orders, [a.id.slice(0, 12), b.id.slice(0, 12)], "a swap the receiver alone reports names both orders");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("P51_CHECK swapped_two_failed");
   {
     // Production is compared only: the same mismatched and clear reports leave the signed journal as it was.
