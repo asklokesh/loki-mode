@@ -4,6 +4,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { distrustRun, standingOf } from "../../../../../loki-ts/src/util/provenance.ts";
+import { recallCheck, runChecks, type RecallAnswer } from "../../../../../loki-ts/src/util/recall.ts";
 import { and, eq } from "drizzle-orm";
 import { runs } from "../../db/schema.ts";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -15,6 +16,8 @@ import { sameOrigin } from "./session_control.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export interface RunTrust { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null }
+/** recall: only with ?check=. local false: the run's folder is not on this machine, so nothing could be asked. */
+export interface TrustAnswer extends RunTrust { checks: string[] | null; recall?: RecallAnswer | { local: false } | { error: string } }
 export interface DistrustAnswer extends RunTrust { withdrawn: string[]; used_by: string[]; local: boolean }
 
 export function mount(ctx: RouteCtx): void {
@@ -37,13 +40,39 @@ export function mount(ctx: RouteCtx): void {
     return row && row.state === "not_trusted" ? { state: "not_trusted", why: row.why, by: row.marked_by, at: row.marked_at } : { state: "trusted", why: null, by: null, at: null };
   };
 
-  app.get("/v1/runs/:source/:run/trust", (c) => {
+  // A row is another run: a scoped reader gets only the runs it may open, and a list with a row left out says it is not complete.
+  const seenBy = (source: string, a: RecallAnswer): RecallAnswer => {
+    const who = currentActor();
+    if (!who || who.kind === "owner") return a;
+    const may = (row: { run_id: string }): boolean => runInOrg(db, source, row.run_id, who, false);
+    const held = a.held.filter(may), nothing = a.nothing.filter(may), unknown = a.unknown.filter(may);
+    const all = held.length === a.held.length && nothing.length === a.nothing.length && unknown.length === a.unknown.length;
+    return { held, nothing, unknown, complete: a.complete && all };
+  };
+
+  app.get("/v1/runs/:source/:run/trust", async (c) => {
     const r = ids(c);
     if (!r) return c.json({ error: "bad run id", code: "bad_id" }, 400);
     const out = heldOut(c, r, false);
     if (out) return out;
     if (!runOf(r)) return missing(c);
-    return c.json(trustOf(r));
+    const check = c.req.query("check");
+    if (check !== undefined && (!check.trim() || check.length > 300)) return c.json({ error: "a check is 1 to 300 characters", code: "bad_check" }, 400);
+    const dir = runFolderOf(db, r.source, r.run);
+    const answer: TrustAnswer = { ...trustOf(r), checks: dir ? runChecks(dir, r.run) : null };
+    if (check !== undefined) {
+      if (!dir) answer.recall = { local: false };
+      else {
+        try {
+          const found = await recallCheck(dir, check);
+          answer.recall = "error" in found ? found : seenBy(r.source, found);
+        } catch { answer.recall = { error: "the record of this repository could not be read" }; }
+      }
+      // asked again: what the reader may see can change while the record is read
+      const late = heldOut(c, r, false);
+      if (late) return late;
+    }
+    return c.json(answer);
   });
 
   app.post("/v1/runs/:source/:run/distrust", async (c) => {
