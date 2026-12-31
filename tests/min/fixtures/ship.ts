@@ -9494,7 +9494,7 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
     /agreement and installation/, "decrease cannot target a value above baseline");
   refused(() => outcomeHistory(root, { ...boundary, release_sha256: hash("copied release"), installation_sha256: hash("copied installation") }),
     /boundary changed/, "copied roots do not retain the original boundary hash");
-  const other: OutcomeBoundary = outcomeBoundary({ ...site, repository: "enterprise-02/orders" }, expectation);
+  const other: OutcomeBoundary = outcomeBoundary({ ...site, repository: "enterprise-02/orders", move: "their-move" }, expectation); // one record holds one boundary for each signed move
   refused(() => admitOutcome(root, boundary, window(other, 1, -8_000, 1), current),
     /different outcome/, "valid observer signature for another tenant");
   refused(() => admitOutcome(root, other, window(other, 1, -8_000, 1), () => false),
