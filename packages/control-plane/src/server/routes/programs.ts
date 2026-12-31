@@ -33,6 +33,7 @@ import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
+import { edgeAnswer } from "../../../../../loki-ts/src/plan/edge_rules.ts";
 import { agreementOwner, agreementTerms, captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
@@ -2609,13 +2610,16 @@ function mountWriterDelivery(ctx: RouteCtx) {
   });
 }
 
+/** What a person wrote that the planner carries out: a change to a line, or an answer to an edge case. */
+const readAsAnswer = (words: string): boolean => lineChanges(words).length > 0 || edgeAnswer(words);
+
 /** Same displayed revision for consent and the independent planning-only close. */
 export function displayedGoalPlan(path: string, rec: ProgramRecord, text: string, outcomeState: PlanOutcomeState["state"],
     outcomeId: string | null, request: ProgramRecord["hub_request"] | null, roster?: ProgramRecord["workspace_approval"] | null) {
   const lines = goalLines(rec).map(({ id, text, state }) => ({ id, text, state }));
   const revision = createHash("sha256").update(JSON.stringify([
     path, rec.spec_sha256, rec.plan?.sha256, rec.plan?.shown ?? null, lines, text, outcomeState, outcomeId, rec.asks?.findLast(a => a.kind === "plan")?.id ?? null,
-    rec.answers?.filter(a => lineChanges(a.text).length > 0).map(a => [a.at, a.text, a.applied, a.plan_revision]),
+    rec.answers?.filter(a => readAsAnswer(a.text)).map(a => [a.at, a.text, a.applied, a.plan_revision]),
     ...(request ? [request] : []),
     ...(roster ? [roster] : []),
   ])).digest("hex");
@@ -2885,7 +2889,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     let text = "";
     try { text = readFileSync(path.replace(/\.json$/, ".plan.md"), "utf8"); } catch { /* the record can still display its goal lines */ }
     const deadline = shown?.until ? Date.parse(shown.until) : Infinity;
-    const pending = rec.answers?.some(a => !a.applied && lineChanges(a.text).length > 0);
+    const pending = rec.answers?.some(a => !a.applied && readAsAnswer(a.text));
     const decided = !!request?.assignment && agreement.state === "confirmed" &&
       hubPlanConsent(rec, agreement.outcome.id) !== "awaiting";
     const reviewable = request !== null && !decided && planWaits(rec) && Date.now() < deadline && !pending;
@@ -2933,7 +2937,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const words = body.go === true ? "go" : typeof body.change === "string" ? body.change.trim() : "";
     const whose = actIds({}, { goal: id, work: `program-${id}`, run: `prog-${id}` }), ids = JSON.stringify({ ids: whose });
     if (body.go === true && body.change !== undefined) return done(400, "refused", { error: "Send either an edit or Go.", code: "ambiguous_plan_decision" }, ids);
-    if (!lineChanges(words).length) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
+    if (!readAsAnswer(words)) return done(400, "refused", { error: `Loki did not read a change in that. Write one of: ${PLAN_HOW.join(" | ")}`, code: "not_a_change" }, ids);
     if (!digest(body.revision)) return done(409, "refused", { error: "Refresh the plan before sending a decision.", code: "plan_revision_required" }, ids);
     const goal = f.rec.spec_sha256;
     if (!digest(goal)) return done(409, "refused", { error: "The goal record could not be confirmed.", code: "plan_changed" }, ids);
