@@ -5331,6 +5331,34 @@ await leg("C2 switch on: add qualifies #N with the checkout's origin and dedupes
   const st = await call(a, "GET", "/v1/queue/stats"); eq((st.body.states as Record<string, number>), { queued: 1, leased: 0, done: 0, failed: 0, cancelled: 2 }, "acme/web#9 untouched");
   a.close();
 });
+await leg("C2 list prints the goal handed to this person; a Hub without that list adds no line; --json is unchanged", async () => {
+  const a = mk({ queue: true }), d = checkout("c2-handed"), sq = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client, at = new Date().toISOString();
+  ten.createOrg(a.db, { id: "acme", name: "Acme" }); ten.addProjectRepos(a.db, { orgId: "acme", repos: ["acme/api"] });
+  ten.createUser(a.db, { id: "alice" }); ten.setMembership(a.db, { orgId: "acme", userId: "alice", role: "operator" });
+  eq(await cli(a, d).run(["add", "#3"]), 0, "add");
+  sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values ('g-h', 'goal', 'acme/api', 'g-h', ?, 'g-h', 'queued', ?, ?, 'acme')")
+    .run(JSON.stringify({ by: "vic", local_goal: { agreement: { goal_sha256: "a".repeat(64) } } }), at, at);
+  eq(Q.handOver(sq, "g-h", { to: "alice", reason: "on leave" }).status, 200, "handed over");
+  let older = false, asked = 0; const outs: string[] = [];
+  const fetchImpl = (async (u: string, init: RequestInit) => {
+    const url = new URL(u);
+    if (url.searchParams.get("handed_to") === "me") {
+      asked++;
+      // the answer the Hub gives alice's own token; an older Hub ignores the question and answers with its item list
+      if (!older) return new Response(JSON.stringify(Q.handedTo(sq, { org: "acme" }, "alice").body));
+      url.searchParams.delete("handed_to");
+    }
+    return a.app.fetch(new Request(url, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+  }) as unknown as typeof fetch;
+  const run = async (args: string[]) => { outs.length = 0; eq(await queueCmd.runQueue(args, { lokiDir: join(d, ".loki"), out: (x: string) => outs.push(x), err: () => {}, control: { env: { LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, fetchImpl, cwd: d } }), 0, args.join(" ")); return outs.join(""); };
+  const now = await run(["list"]);
+  ok(now.startsWith("Handed to you: acme/api (g-h), from vic by ") && now.includes(": on leave. Start it from the Hub and approve it again.\n"), now);
+  older = true;
+  const then = await run(["list"]);
+  ok(asked === 2 && then.startsWith("ID") && !then.includes("Handed") && !then.includes("g-h"), then);
+  eq([await run(["list", "--json"]), asked], ['["acme/api#3"]\n', 2], "--json");
+  a.close();
+});
 await leg("C3 switch on, no queue on the server (404) or nothing answering: one stderr line names it, the file queue takes the item, nothing is lost", async () => {
   const a = mk(), d = checkout("c3"), c = cli(a, d);
   eq(await c.run(["add", "#5"]), 0, "add");
@@ -7152,6 +7180,84 @@ await leg("a queued issue batch reopens exact items without enqueuing a changed 
     eq([changed.status, changed.body.code, foreign.status, (await call(a, "GET", `${path}?issues=acme%2Fother`)).status],
       [409, "start_request_reserved", 409, 404], "changed issues and destinations cannot reuse the request");
     eq(db.query("select ref from queue_items where kind='start' order by rowid").values(), [["acme/api#24"], ["acme/api#25"]], "one enqueue per original issue");
+  } finally { a.close(); }
+});
+
+await leg("FS1 free_slots and worker_wait follow polls and live leases: one idle worker is 1, a holder 0, busy plus silent is unknown, an expired lease is not busy", async () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const org = "slots", db = a.db.$client, repos = ["slots/orders", "slots/store"];
+    ten.createOrg(a.db, { id: org }); ten.addProjectRepos(a.db, { orgId: org, repos });
+    const one = ten.createToken(a.db, { orgId: org, name: "one", role: "worker" }), two = ten.createToken(a.db, { orgId: org, name: "two", role: "worker" });
+    const enrol = async (...ids: string[]) => eq((await call(a, "POST", "/v1/queue/settings", { tok: "own", body: { org, regions: [{ region: "east", workers: ids, repos }] } })).status, 200, "enrol");
+    const poll = async (tok: string, body: object = {}) => (await call(a, "POST", "/v1/queue/lease", { tok, body: { owner: "w", ...body } })).body;
+    const report = async (tok: string) => eq(await poll(tok, { kinds: ["start", "idle"] }), { item: null, reason: "idle" }, "idle report");
+    const free = () => Q.regionalCapacity(db, org, repos, new Date())?.[0]?.free_slots;
+    await enrol(one.id);
+    eq(free(), null, "no poll and no lease is unknown");
+    await report(one.token);
+    eq(free(), 1, "one idle reporting worker");
+    add(db, "slots/orders#1"); add(db, "slots/store#1");
+    const held = (await poll(one.token)).item as { id: string };
+    ok(held, "one leases");
+    eq(free(), 0, "the same worker holding a lease");
+    await enrol(one.id, two.id);
+    eq(free(), null, "one busy plus one silent is unknown");
+    ok((await poll(two.token)).item, "two leases");
+    const waiting = add(db, "slots/orders#2").body.item;
+    eq((await call(a, "GET", "/v1/queue/items/" + waiting.id, { tok: "own" })).body.view.worker_wait,
+      "Every authorized worker in east is working on something else. Free workers take waiting work in priority order, oldest first.", "every worker holds a lease");
+    eq(free(), 0, "both busy");
+    await report(one.token);
+    db.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", held.id);
+    eq(free(), 1, "an expired lease does not count as busy");
+  } finally { a.close(); }
+});
+
+await leg("FS2 an idle report leases, sweeps and ticks nothing; a Hub that does not know the word answers 400, leases nothing, and the worker keeps its kinds", async () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const db = a.db.$client;
+    ten.createOrg(a.db, { id: "quiet" }); ten.addProjectRepos(a.db, { orgId: "quiet", repos: ["quiet/api", "quiet/lib", "quiet/web"] });
+    const w = ten.createToken(a.db, { orgId: "quiet", name: "pool", role: "worker" });
+    const lease = (body: object) => call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "w", ...body } });
+    add(db, "quiet/lib#1");
+    const stale = (await lease({ repo: "quiet/lib" })).body.item as { id: string };
+    db.query("update queue_items set lease_expires_at = ? where id = ?").run("2020-01-01T00:00:00.000Z", stale.id);
+    const camp1 = camp(db, "idle-report", ["quiet/web#1", "quiet/web#2"], { concurrency: 1 });
+    eq(K.transition(db, camp1, "start").status, 200, "campaign started");
+    eq(ci(db as unknown as DB, camp1).map((r) => r.state), ["queued", "pending"], "one campaign item queued, one waiting for a tick");
+    db.query("update queue_items set state = 'done', finished_at = ? where id = ?").run(new Date().toISOString(), ci(db as unknown as DB, camp1)[0]!.queue_item_id);
+    const arrived = add(db, "quiet/api#1").body.item as { id: string };
+    const state = () => (db.query("select state from queue_items where id = ?").get(arrived.id) as { state: string }).state;
+    const snap = () => [db.query("select ref, state from queue_items order by ref").all(), ci(db as unknown as DB, camp1).map((r) => [r.seq, r.state])];
+    const before = snap();
+    eq((await lease({ kinds: ["start", "idle"] })).body, { item: null, reason: "idle" }, "idle report");
+    eq(snap(), before, "nothing leased, swept or ticked");
+    // The worker loop. The first list is answered empty, as if read before api#1 arrived (a role worker token is itself refused the list).
+    // The idle call reaches the Hub with its word made unknown, which is what an older Hub sees.
+    const d = checkout("idle-report", "https://github.com/quiet/api.git"), stop = new AbortController(), errs: string[] = [];
+    const sent: { kinds: string[]; status: number; state: string }[] = [];
+    let lists = 0;
+    const fetchImpl = (async (u: string, init: RequestInit) => {
+      const path = new URL(u).pathname;
+      if (path === "/v1/queue/items" && !lists++) return new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 });
+      const body = path === "/v1/queue/lease" ? JSON.parse(String(init.body)) as { kinds: string[] } : null;
+      const res = await a.app.fetch(new Request(u, { ...init, ...(body ? { body: JSON.stringify({ ...body, kinds: body.kinds.map((k) => k === "idle" ? "word-of-a-newer-worker" : k) }) } : {}),
+        headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP);
+      if (body) sent.push({ kinds: body.kinds, status: res.status, state: state() });
+      return res;
+    }) as unknown as typeof fetch;
+    const give = setTimeout(() => stop.abort(), 5000);
+    await queueCmd.runQueue(["work", "--no-pr"], { lokiDir: join(d, ".loki"), governor: stubGovernor, out: () => {}, err: (s: string) => errs.push(s),
+      runner: async () => { stop.abort(); return { rc: 0, output: "" }; },
+      control: { env: { PATH: process.env.PATH, HOME: T, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: w.token }, fetchImpl, cwd: d, stop: stop.signal,
+        sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, Math.min(ms, 20))) } });
+    clearTimeout(give);
+    ok(sent.length >= 2, `two lease calls: ${JSON.stringify(sent)} ${errs.join("")}`);
+    eq([sent[0]!.kinds.includes("idle"), sent[0]!.status, sent[0]!.state], [true, 400, "queued"], "the idle call is refused and leases nothing");
+    eq([sent[1]!.status, sent[1]!.kinds], [200, sent[0]!.kinds.filter((k) => k !== "idle")], "the next poll asks for every kind it asked for before");
+    ok(!errs.join("").includes("lease failed"), errs.join(""));
   } finally { a.close(); }
 });
 

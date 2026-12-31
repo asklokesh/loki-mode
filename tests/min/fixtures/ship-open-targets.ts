@@ -112,7 +112,7 @@ await leg("O20 a serving command in the policy file is read, not refused as an u
   eq((productionPolicy(dir).targets[0] as { command?: unknown }).command, command, "the block is kept");
 });
 await leg("O21 the target's address is asked for the build record as often as configured", async () => {
-  const { servedBuild } = await import(src("ship/adapters/host_cli.ts"));
+  const { servedBuild, hostTool } = await import(src("ship/adapters/host_cli.ts"));
   const { writeProvenance } = await import(src("ship/record.ts"));
   const dir = fresh();
   mkdirSync(join(dir, "dist"), { recursive: true });
@@ -130,6 +130,8 @@ await leg("O21 the target's address is asked for the build record as often as co
     const got = await ask(A);
     yes(!got.other && got.note.includes("serves the signed build record"), `a later read counts: ${JSON.stringify(got)}`);
     eq((await ask(B)).other, true, "another build's record is still refused");
+    const cli = await hostTool.serving(request(dir, { url: { staging: `http://127.0.0.1:${port}` } }, { repoDir: dir, commit: B, env }));
+    eq([cli.confirmed, cli.other, cli.commit ?? null], [false, true, null], "the cli target reads a record for another commit as another build");
   } finally {
     process.argv[1] = entry;
     server.kill();
@@ -641,6 +643,59 @@ try {
     }
     const gone = await localDeploy.deploy(request(fresh(), { ...lspec, local: { start: ["loki-no-such-program"], port: free() } }, { repoDir: app, commit: one }));
     yes(!gone.ok && gone.note.length > 0, `a missing program: ${JSON.stringify(gone)}`);
+  });
+  await leg("O22 serving reads our process under sh -c, another listener, nothing listening and no lsof; a serving command is read only when it prints a commit", async () => {
+    const dir = fresh(), own = free();
+    const spec = { ...lspec, local: { start: ["sh", "-c", `"${process.execPath}" server.js; true`], port: own } };
+    const asked = (d: string, s: typeof spec, commit: string) => localDeploy.serving(request(d, s, { repoDir: app, commit }));
+    yes((await localDeploy.deploy(request(dir, spec, { repoDir: app, commit: one }))).ok, "started");
+    recorded.push(keptPid(dir)!);
+    await waitUp(`http://127.0.0.1:${own}/`);
+    const mine = await asked(dir, spec, one);
+    eq([mine?.confirmed, mine?.commit], [true, one], `a child of the started shell is ours: ${mine?.note}`);
+    const stale = await asked(dir, spec, two);
+    eq([stale?.confirmed, stale?.commit], [false, one], `another commit is what runs: ${stale?.note}`);
+    // lsof is not on this PATH; ps still is
+    const bin = fresh(), path = process.env["PATH"];
+    symlinkSync(Bun.which("ps")!, join(bin, "ps"));
+    process.env["PATH"] = bin;
+    try { eq(await asked(dir, spec, one), null, "without lsof it cannot tell"); } finally { process.env["PATH"] = path; }
+    const idle = fresh(), quiet = { ...lspec, local: { start: ["sleep", "30"], port: free() } };
+    yes((await localDeploy.deploy(request(idle, quiet, { repoDir: app, commit: one }))).ok, "started a process that listens nowhere");
+    recorded.push(keptPid(idle)!);
+    const none = await asked(idle, quiet, one);
+    yes(none?.confirmed === false && none.other === undefined && none.note.includes("nothing listens"), `nothing listening: ${JSON.stringify(none)}`);
+    const other = Bun.serve({ hostname: "127.0.0.1", port: quiet.local.port, fetch: () => new Response("theirs") });
+    try {
+      const theirs = await asked(idle, quiet, one);
+      yes(theirs?.confirmed === false && theirs.note.includes("cannot trace"), `another process on the port: ${JSON.stringify(theirs)}`);
+    } finally {
+      other.stop(true);
+    }
+    const printed = async (serving: string[]) => {
+      const got = await commandDeploy.serving(request(fresh(), { command: { deploy: ["true"], rollback: ["true"], serving } }));
+      return [got?.confirmed, got?.commit ?? null];
+    };
+    eq([await printed(["echo", "{commit}"]), await printed(["echo", B]), await printed(["echo", "junk"]), await printed(["false"])],
+      [[true, A], [false, B], [false, null], [false, null]], "right, another, junk, non-zero exit");
+  });
+  await leg("O23 automatic recovery runs no rollback when the local record or the serving command is not the build it was to replace", async () => {
+    const dir = fresh(), spec = { ...lspec, local: { ...lspec.local, port: free() } };
+    yes((await localDeploy.deploy(request(dir, spec, { repoDir: app, commit: two }))).ok, "installed");
+    const pid = keptPid(dir)!;
+    recorded.push(pid);
+    for (const expected of [{ commit: one, deploy: "dep-1" }, { commit: two, deploy: "dep-0" }]) {
+      const got = await localDeploy.rollback(request(dir, spec, { repoDir: app, commit: one, recovery: true, expectedDeployment: expected }));
+      recorded.push(keptPid(dir)!);
+      yes(!got.ok && got.note.includes("automatic recovery did not run") && keptPid(dir) === pid && alive(pid), `the record differs: ${JSON.stringify(got)}`);
+    }
+    const mark = join(fresh(), "rolled-back");
+    const back = (serving: string[]) => commandDeploy.rollback(request(fresh(), { command: { deploy: ["true"], rollback: ["touch", mark], serving } },
+      { recovery: true, expectedDeployment: { commit: B, deploy: "dep-0" }, env: { ...process.env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "1", LOKI_DEPLOY_HEALTH_INTERVAL: "0" } }));
+    const third = await back(["echo", "c".repeat(40)]);
+    yes(!third.ok && third.note.includes("automatic recovery did not run") && !existsSync(mark), `a third commit serves: ${JSON.stringify(third)}`);
+    await back(["echo", B]);
+    yes(existsSync(mark), "the rollback command runs when the build to replace is what serves");
   });
 } finally {
   for (const pid of recorded) {
