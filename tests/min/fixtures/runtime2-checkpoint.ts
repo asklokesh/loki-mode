@@ -144,6 +144,13 @@ try {
   const ks = snapshotCommit(k, "shapes"), ki = importBundle(makeBundle(k, ks, git(k, "rev-parse", "HEAD").trim()), { bareDir: join(work, "k.git"), alternates: kc });
   const ka = ki.ok ? applyCommit(kc, join(work, "k.git"), ki.commit) : ki;
   say(ka.ok && readFileSync(join(kc, "d"), "utf8") === "file\n" && readFileSync(join(kc, "f", "y"), "utf8") === "y\n", "applyCommit replaces a folder with a file and a file with a folder", ka.ok ? "" : ka.why);
+  // a folder that cannot be replaced (it holds a file git does not track) stops the apply after it began: it is not "not applied"
+  const kp = join(work, "kp");
+  git(work, "clone", "-q", k, kp);
+  git(kp, "checkout", "-q", "HEAD~0"); writeFileSync(join(kp, ".git", "info", "exclude"), "*.log\n");
+  rmSync(join(kp, "d"), { recursive: true }); mkdirSync(join(kp, "d")); writeFileSync(join(kp, "d", "z.log"), "kept\n");
+  const kq = ki.ok ? applyCommit(kp, join(work, "k.git"), ki.commit) : ki;
+  say(!kq.ok && "partial" in kq && kq.partial === true, "applyCommit says when only part was written", JSON.stringify(kq));
 
   // the five sentences
   const t = new Date("2027-01-01T12:00:00Z"), at = (m: number): string => new Date(t.getTime() - m * 60_000).toISOString();
@@ -152,6 +159,7 @@ try {
   const eq = (name: string, got: string, want: string): void => say(got === want, name, `${got} != ${want}`);
   eq("sentence: no rows", checkpointLine([], t, null), "No checkpoint yet.");
   eq("sentence: stored", checkpointLine([row({ stored_at: at(5) })] as never, t, w), "Last checkpoint 5 minutes ago, kept at /mnt/vol.");
+  eq("sentence: the store it was saved to", checkpointLine([row({ stored_at: at(5), store: "/old" })] as never, t, w), "Last checkpoint 5 minutes ago, kept at /old.");
   eq("sentence: no store", checkpointLine([row({ at: at(180) })] as never, t, null), "Last checkpoint 3 hours ago, on this machine only.");
   eq("sentence: older stored", checkpointLine([row({ stored_at: at(50), at: at(60) }), row({ n: 2 })] as never, t, w), "Last checkpoint 5 minutes ago; not saved off this machine since 2027-01-01 11:10 UTC.");
   eq("sentence: held", checkpointLine([row({ held: "a secret was found in x; the checkpoint stays on this machine" })] as never, t, w), "Last checkpoint 5 minutes ago, kept on this machine: a secret was found in x; the checkpoint stays on this machine.");

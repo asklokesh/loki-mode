@@ -60,6 +60,8 @@ try {
   check("an edited receipt, an unread outcome and a passed check with no proof block are unknown", ids(r.unknown) === "e10-edited,e10-later,e10-noproof,e10-unread" && r.unknown.every((x) => !!x.why && x.held_by === undefined));
   check("an unmerged change and one with no match are in no list", ![...r.held, ...r.nothing, ...r.unknown].some((x) => x.run_id === "e10-closed" || x.run_id === "e10-unmatched"));
   check("a run's checks are its candidate ids and check names", runChecks(repo, "e10-noproof")?.join() === `repo-tests:${WRONG}` && runChecks(repo, "e10-second")?.length === 2 && runChecks(repo, "e10-absent") === null);
+  const byName = await recallCheck(repo, `bun:${WRONG}`);
+  check("the name a receipt shows, runner:path, asks about the same test", !("error" in byName) && ids(byName.held) === ids(r.held) && ids(byName.nothing) === ids(r.nothing));
   const none = await recallCheck(repo, "test/never.test.ts");
   check("a text nothing matches lists only the edited receipt, as unknown", !("error" in none) && none.held.length === 0 && none.nothing.length === 0 && ids(none.unknown) === "e10-edited" && none.complete === r.complete);
 

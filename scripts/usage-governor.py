@@ -559,7 +559,6 @@ def _live_result(sess, week, info):
 MEASURE_CACHE_PATH = Path.home() / ".claude" / "usage-governor" / "measured-usage.json"
 MEASURE_MIN_GAP = timedelta(minutes=15)
 MEASURE_FAIL_GAP = timedelta(minutes=3)
-MEASURE_MAX_SEATS = 8
 MEASURE_HOLD_ABOVE_SESSION_PCT = 70.0
 
 
@@ -704,7 +703,9 @@ def parse_reset_text(text, now):
             mon = _MONTHS.get(m.group(1).lower())
             if mon is None:
                 return None
-            cand = datetime(local_now.year, mon, int(m.group(2)), hour, minute, tzinfo=tz)
+            # A January reset read in December is next year's.
+            year = local_now.year + (1 if mon == 1 and local_now.month == 12 else 0)
+            cand = datetime(year, mon, int(m.group(2)), hour, minute, tzinfo=tz)
         else:
             cand = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
             if cand <= local_now:
@@ -790,14 +791,14 @@ def seat_formula(session_pct, week_pct, minutes_to_session_reset, hours_to_weekl
     }
 
 
-def measured_cap(session_pct, week_pct, active_engineers, formula=None):
+def measured_cap(session_pct, week_pct, active_engineers, formula):
     """Seat policy. Over a D39 ceiling: zero. With a GOV-FORMULA dict: the
     formula's max_seats, held at the engineers already active while session
-    usage is above 70%. Without one (legacy callers): flat MEASURE_MAX_SEATS.
+    usage is above 70%.
     Returns (cap, reason)."""
     if session_pct >= WINDOW_PCT_CEILING or week_pct >= WEEKLY_PCT_CEILING:
         return 0, "over_ceiling"
-    top = formula["max_seats"] if formula else MEASURE_MAX_SEATS
+    top = formula["max_seats"]
     if session_pct > MEASURE_HOLD_ABOVE_SESSION_PCT:
         # Never hold below one seat while both windows are under ceiling and
         # the formula allows one, or an empty company stays frozen at zero.

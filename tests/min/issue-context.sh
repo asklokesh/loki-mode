@@ -168,8 +168,11 @@ const failed = fetchIssue("a/b#9", (cmd) => { if (cmd === "bash") return first; 
 console.log("no_field", !("closed_by_merged_pr" in ok) && !("closed_by_merged_pr" in closed) && !("closed_by_merged_pr" in failed));
 console.log("states", ok.state, closed.state, failed.state);
 console.log("no_ref_ask", !seen.some((a) => a.join(" ").includes("closedByPullRequestsReferences")));
+console.log("unread_said", failed.body.includes("could not be read") && !ok.body.includes("could not be read"));
 ' 2>&1)"
 echo "    closed_by_merged_pr: $(printf '%s' "$CBM" | tr '\n' ' ')"
+grep -qx 'unread_said true' <<< "$CBM" \
+    && ok "fetch_issue: comments that could not be read are said in the task text, and only then" || bad "fetch_issue: a failed comment lookup is not said: $CBM"
 grep -qx 'no_field true' <<< "$CBM" && grep -qx 'states open closed null' <<< "$CBM" && grep -qx 'no_ref_ask true' <<< "$CBM" \
     && ok "fetch_issue: a payload with no merged key and a failed lookup set no closed_by_merged_pr and never read the issue as closed by a pull request" || bad "fetch_issue: closed_by_merged_pr cells wrong: $CBM"
 

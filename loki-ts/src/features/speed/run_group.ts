@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 import { join, relative, resolve } from "node:path";
 import type { Dag, Milestone, Unit } from "../decompose.ts";
 import { assignCriteria, freezeGroupContract, groupContractPath, parseContract } from "../contract.ts";
-import { integrate } from "../../engine10/integrate.ts";
+import { integrate, INTEGRATE_EMAIL } from "../../engine10/integrate.ts";
 import { unitWalls } from "../../util/check_result.ts";
 import { unitSpecSha256 } from "./unit_mode.ts";
 import { readSliceJournal, repoCacheDir, repoKey, sliceKey, writeSliceJournal } from "../../engine10/cache.ts";
@@ -216,6 +216,16 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
       const co = safeGitSpawn(repoDir, startBranch ? ["checkout", "-q", startBranch] : ["checkout", "-q", "--detach", baseRef], { encoding: "utf8" });
       if (co.status !== 0) return `cannot leave ${gb}: ${String(co.stderr).trim()}`;
     }
+    // Loki puts only integrate's merges on this branch's first parent: any other commit there, a merge too, is the person's and is kept under another name.
+    const log = safeGitSpawn(repoDir, ["log", "--first-parent", "--format=%H %ce", `${baseRef}..${gb}`], { encoding: "utf8" });
+    if (log.status !== 0) return `cannot check ${gb} for your commits`; // unknown is not none: the branch stays
+    const own = String(log.stdout).split("\n").find((l) => l && !l.endsWith(` ${INTEGRATE_EMAIL}`));
+    if (own) {
+      const keep = `${gb}-kept-${own.slice(0, 7)}`;
+      if (safeGitSpawn(repoDir, ["branch", "-m", gb, keep], { encoding: "utf8" }).status !== 0) return `cannot keep your commits on ${gb}`;
+      say(`loki: kept your commits from ${gb} on ${keep}\n`);
+      return null;
+    }
     return safeGitSpawn(repoDir, ["branch", "-D", gb], { encoding: "utf8" }).status !== 0 ? `cannot remove stale ${gb}` : null;
   };
   if (resumable) {
@@ -282,8 +292,10 @@ async function runGroupCore(launcher: BacklogLauncher | undefined, dag: Dag, ctx
     if (u.done) { doneCount++; if (revised) say(`loki: unit ${u.id} skipped-unchanged\n`); }
     else if (resumable && UNIT_ID_RE.test(u.id)) rmSync(join(groupDir, "group", "units", u.id), { recursive: true, force: true });
   }
-  // An unfinished fix unit (and every later one) is dropped: its base integration no longer exists; the fix loop re-derives it.
-  const cut = units.findIndex((u) => (u as Partial<FixUnit>).fixKind && !u.done);
+  // A fix unit (and every later one) is dropped when its base integration no longer exists: a unit is being rerun, the fix itself is unfinished, or a
+  // conflict fix does not hold the branch it replaces (it failed the merged check). The fix loop re-derives it, so an old fix never stands in for new work.
+  const tip = (id: string): string => `refs/heads/loki/unit-${groupId}-${units.findIndex((x) => x.id === id) + 1}`, stale = units.some((u) => !(u as Partial<FixUnit>).fixKind && !u.done);
+  const cut = units.findIndex((u) => { const f = u as Partial<FixUnit>; return !!f.fixKind && (stale || !u.done || (f.fixKind === "conflict" && safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", tip(f.fixFor!), tip(u.id)]).status !== 0)); });
   if (cut >= 0) for (const u of units.splice(cut)) { if (u.done) doneCount--; rmSync(join(groupDir, "group", "units", u.id), { recursive: true, force: true }); }
   if (resumable) say(`loki: resuming group ${groupId}: ${doneCount} of ${units.length} units already VERIFIED\n`);
   const dagPath = join(groupDir, "dag.json");

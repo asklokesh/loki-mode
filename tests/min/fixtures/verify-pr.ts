@@ -105,7 +105,7 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   };
   const ten = Array.from({ length: 10 }, (_, i) => ({ number: 50 - i, title: "t", body: "", mergedAt: `2026-04-${10 + i}T00:00:00Z`, others: i < 3 ? 1 : i < 6 ? 0 : null }));
   const seven = h.pickMerged(ten, 10, "o/r"), counted = h.summaryLines(h.summarize("o/r", 10, [], [11, 12, 13].map((number) => ({ number, label: "TESTED" })), seven.not_judged), false);
-  expect("HIST7 of ten merges only the three somebody else reviewed are judged, and the seven others are counted", seven.prs.length === 3 && seven.not_judged.length === 7 && counted.includes("  3 judged, 7 merged without review, not judged."), JSON.stringify([seven, counted])); // plant: judge a merge with no review
+  expect("HIST7 of ten merges only the three somebody else reviewed are judged, and the seven others are counted", seven.prs.length === 3 && seven.not_judged.length === 7 && counted.includes("  3 judged, 7 with no review by somebody else that could be read, not judged."), JSON.stringify([seven, counted])); // plant: judge a merge with no review
   let calls = 0, clock = 0;
   const job = { schema: "loki.verify-pr-history/1", repo: "o/r", pid: 1, started_at: "t", ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: [], expected_s: 1 };
   const sum = await h.replay(dir, job, (ref: { number: number }) => { calls++; return prs[ref.number]!(); }, () => {}, () => (clock += 30_000));
