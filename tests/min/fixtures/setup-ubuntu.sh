@@ -3,7 +3,7 @@
 # git checkout: bash tests/min/fixtures/setup-ubuntu.sh. It needs the network. It gives the checkout to the
 # user it creates, because initdb and the browser sandbox refuse root and git refuses another user's tree.
 # Afterwards run the gate as that user:
-#   su ci -c '. /etc/loki-ci.env && cd <checkout> && bash scripts/local-ci.sh --shard 1/8 /tmp/shards'
+#   su ci -c '. /etc/loki-ci.env && cd <checkout> && LOCAL_CI_RUN_ID=r1 bash scripts/local-ci.sh --shard 1/8 /tmp/shards'
 # In a container, start it with --init: some legs check that a stopped process is gone, and an unreaped one is not.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "setup-ubuntu: run as root" >&2; exit 2; }
