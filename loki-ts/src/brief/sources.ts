@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { filesAtRef, instructionRef, readKnowledge } from "../e10ext/knowledge_facts.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
+import { hubHeaders } from "../util/credential_env.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { maskForModel, redactSecrets, stripInvisible } from "../util/redact.ts";
 import { taskKeywords } from "../util/relevance.ts";
@@ -83,18 +84,26 @@ function linkedTickets(runDir: string, env: NodeJS.ProcessEnv): { key: string; r
   }
 }
 
-/** The items the request links to, as the Hub's connected tools give them. No Hub, no token, or any answer but an allowed one with text: nothing. */
-async function linkedItems(request: string, env: NodeJS.ProcessEnv): Promise<{ link: string; text: string }[]> {
-  const hub = (env["LOKI_CONTROL_URL"] || env["LOKI_CONTROL_HUB_URL"] || "").replace(/\/+$/, ""), token = env["LOKI_CONTROL_TOKEN"];
-  if (!hub || !token) return [];
+/** The items the request links to, as the Hub's connected tools give them; text is null when a link was to be read and was not. No Hub, no run token,
+ *  or an answer that no connected tool reads the link or that tools are off: nothing. */
+async function linkedItems(request: string, env: NodeJS.ProcessEnv): Promise<{ link: string; text: string | null }[]> {
   const links = new Set((request.match(/https:\/\/[^\s<>()"'`\[\]]+/g) ?? []).map((l) => l.replace(/[.,;:!?]+$/, "")));
-  const out: { link: string; text: string }[] = [];
+  if (!links.size || !env["LOKI_CONTROL_TOKEN"]) return [];
+  let hub: string | null = null;
+  try {
+    hub = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
+  } catch { /* no Hub */ }
+  if (!hub) return [];
+  const out: { link: string; text: string | null }[] = [];
   for (const link of links) {
     try {
-      const r = await fetch(`${hub}/v1/tools/read`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ link }) });
-      const j = r.status === 200 ? ((await r.json()) as { outcome?: unknown; text?: unknown }) : null;
-      if (j?.outcome === "allowed" && typeof j.text === "string") out.push({ link, text: j.text });
-    } catch { /* no answer adds nothing */ }
+      const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/tools/read`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...hubHeaders(env, hub) }, body: JSON.stringify({ link }) });
+      if (r.status !== 200) continue;
+      const j = (await r.json()) as { outcome?: unknown; text?: unknown };
+      out.push({ link, text: j.outcome === "allowed" && typeof j.text === "string" ? j.text : null });
+    } catch {
+      out.push({ link, text: null });
+    }
   }
   return out;
 }
@@ -138,7 +147,7 @@ export async function gatherSources(o: GatherIn, env: NodeJS.ProcessEnv = proces
     }
   }
   for (const l of o.linked) add(l.kind === "pr" ? "pull_request" : "ticket", `${l.kind === "pr" ? "pull request" : "issue"} #${l.number}`, clean(`${l.title}\n${l.body}`), false);
-  for (const i of await linkedItems(o.request, env)) add("ticket", `the linked item ${i.link}`, clean(i.text), true, TICKET_SAY);
+  for (const i of await linkedItems(o.request, env)) add("ticket", `the linked item ${clean(i.link)}`, i.text === null ? `The linked item ${clean(i.link)} could not be read.` : clean(i.text), true, TICKET_SAY);
   for (const t of linkedTickets(o.runDir, env)) add("ticket", `ticket ${line(t.key, 40)}${t.relation ? ` (${line(t.relation, 60)})` : ""}`, line(t.title, 300), true, TICKET_SAY);
   if (knowledgeOn(env)) {
     try {
