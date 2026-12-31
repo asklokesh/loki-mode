@@ -5185,14 +5185,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("montrics limits: whose they are under an organisation filter, a reached cap under a team filter, and an organisation limit of 0", async () => {
         const hubOwner = { kind: "owner", actor: "owner", org: "local" };
         const reader = { kind: "user", actor: "ada", org: "local", user: "ada", role: "admin", scopes: ["org:read", "org:admin"], held_to: null, company: { id: "c", role: "reader" } };
-        let me: unknown = hubOwner;
+        const admin = { ...reader, actor: "amy", user: "amy", company: null }, member = { ...admin, actor: "mo", user: "mo", role: "member", scopes: ["org:read", "runs:read"] };
+        const held = { ...member, actor: "hal", user: "hal", held_to: ["acme/api"] };
+        let me: unknown = hubOwner, capsAsked = 0;
         const cap = (subject: string) => ({ scope: "person", subject, usd: 5, spent_usd: 6, unpriced_runs: 0, reached: true });
         const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q) => {
           const u = new URL(q.url), org = u.searchParams.get("org");
           if (u.pathname === "/v1/whoami") return json(me);
           if (u.pathname === "/v1/montrics") { const page = await montricsAs(u)!.json() as { filters: object }; return json({ ...page, filters: { ...page.filters, orgs: ["beta"] }, names: { orgs: { local: "Home Org", beta: "Beta Org" }, teams: {} } }); }
-          if (u.pathname === "/v1/org/caps") return json({ org: org ?? "local", month: "2026-12", caps: [cap(org ? "bo@beta" : "lee@home")] });
-          if (u.pathname === "/v1/teams/pools") return json({ teams: [{ team: "core", name: "Core", pool_usd: 500, spent_usd: 1, unpriced_runs: 0 }] });
+          // a person held to some repositories is refused the three reads, as auth.ts refuses them
+          if ((me as { held_to?: unknown }).held_to && ["/v1/org/caps", "/v1/teams/pools", "/v1/runners"].includes(u.pathname)) return json({ error: "whole organisation", code: "whole_organisation" }, 403);
+          if (u.pathname === "/v1/org/caps") { capsAsked++; return json({ org: org ?? "local", month: "2026-12", caps: [cap(org ? "bo@beta" : "lee@home"), ...(org ? [] : [{ scope: "project", subject: "acme/api", usd: 50, spent_usd: 4, unpriced_runs: 2, reached: false }])] }); }
+          if (u.pathname === "/v1/teams/pools") return json({ teams: [["core", "Core", 1, 0], ["low", "Low", 2, 3], ["idle", "Idle", 0, 0]].map(([team, name, spent_usd, unpriced_runs]) => ({ team, name, pool_usd: 500, spent_usd, unpriced_runs })) });
+          if (u.pathname === "/v1/runners") return json({ runners: [[2, 5, "live"], [1, 3, "live"], [4, 4, "stale"]].map(([holding, capacity, state], i) => ({ id: `rn_${i}`, kind: "queue", state, holding, capacity, running: holding })) });
           if (u.pathname === "/v1/queue/settings") return json({ settings: { halted: false, reason: null, max_open: null }, ...(org ? { org: { max_open: 0 } } : {}) });
           return fixed.fetch(q);
         } });
@@ -5210,7 +5215,48 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           has(await limits(hubOwner, "?org=beta", "Team budgets are shown for your own organisation only.", "bo@beta", "takes at most"), ["Limits shown for Beta Org.", "bo@beta", "Team budgets are shown for your own organisation only.", "Beta Org takes at most 0 open queue items."], ["Team Core", "lee@home"]);
           has(await limits(reader, "?org=beta", "Spending limits and team budgets are shown for your own organisation only."), ["Spending limits and team budgets are shown for your own organisation only."], ["lee@home", "bo@beta", "Team Core"]);
           has(await limits(hubOwner, "?team=quiet", "Limits shown for Home Org.", "lee@home"), ["(limit reached)", "Spending limits are for the whole organisation and are not split by team."], ["No spending limit", "Team Core"]);
+          // the figures, in the words of the Spending limits, Teams and Runners screens: unpriced spend is "at least", and a team that spent nothing is not measured
+          has(await limits(admin, "", "acme/api", "Team Idle", "worker slots"), ["at least $4.00 of $50.00", "$6.00 of $5.00 (limit reached)", "Team Low at least $2.00 of $500.00", "Team Idle not measured of $500.00", "3 of 8 worker slots in use on 2 live queue runners."], ["$0.00 of", "queue limit", "open queue items"]);
+          const before = capsAsked;
+          has(await limits(member, "", "Team Idle", "worker slots"), ["Team Core $1.00 of $500.00", "3 of 8 worker slots"], ["lee@home", "acme/api"]);
+          eq(capsAsked, before, "a member's page does not ask for the spending limits");
+          me = held;
+          const p = await open(`http://127.0.0.1:${hub.port}/#montrics`, 1280, "light", "[data-testid=montrics]");
+          try { await p.waitForTimeout(1500); eq(await p.locator("[data-testid=montrics-limits]").count(), 0, "a person held to some repositories is shown no limits"); } finally { await p.close(); }
         } finally { hub.stop(true); }
+      });
+      // Plants: Remove sends at once with no confirmation; a refused removal says nothing or takes the row away; a goal links to the wrong page.
+      await leg("montrics company numbers: a goal links to its page, Remove asks first, a refused removal says why and keeps the row, and a removal reads the page again", async () => {
+        const goal = "0123456789abcdef", wide = "wc-0123456789ab", sent: unknown[] = [];
+        let gone = false, refuse = true;
+        const number = (g: string, metric: string) => ({ org: null, goal: g, goal_name: metric === "Sign-ups" ? "Grow" : null, metric, source: "crm", value: 4, unit: "", measured_at: "2026-12-01T00:00:00Z", received_at: "2026-12-01T00:00:00Z", loki: null });
+        const hub = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: async (q) => {
+          const u = new URL(q.url);
+          if (u.pathname === "/v1/montrics/business" && q.method === "DELETE") {
+            sent.push([q.headers.get("content-type"), await q.json()]);
+            if (refuse) return json({ error: "there is no such number", code: "not_found" }, 404);
+            gone = true; return json({ ok: true });
+          }
+          if (u.pathname === "/v1/montrics") return json({ ...(await montricsAs(u)!.json() as object), company: { rows: [...(gone ? [] : [number(goal, "Sign-ups")]), number(wide, "Orders")], can: { remove: true } } });
+          return fixed.fetch(q);
+        } });
+        const p = await open(`http://127.0.0.1:${hub.port}/#montrics`, 1280, "light", "[data-testid=montrics-company]");
+        try {
+          const part = p.locator("[data-testid=montrics-company]"), words = async (): Promise<string> => (await part.textContent()) as string;
+          eq(await p.evaluate(() => [...document.querySelectorAll('[data-testid=montrics-company] a[href^="#"]')].map((a) => a.getAttribute("href"))), [`#goal/${goal}`, `#wide/${wide}`], "where each goal leads");
+          await part.getByRole("button", { name: "Remove", exact: true }).first().click();
+          await part.getByRole("button", { name: "Keep", exact: true }).click();
+          eq(sent.length, 0, "nothing is sent before the person confirms");
+          await part.getByRole("button", { name: "Remove", exact: true }).first().click();
+          await part.getByRole("button", { name: "Confirm removal", exact: true }).click();
+          await p.waitForSelector("[data-testid=montrics-company] >> text=there is no such number");
+          ok((await words()).includes("Sign-ups: 4"), "the refused number stays");
+          eq(sent, [["application/json", { goal, metric: "Sign-ups", source: "crm" }]], "what was asked");
+          refuse = false;
+          await part.getByRole("button", { name: "Confirm removal", exact: true }).click();
+          await p.waitForFunction(() => !document.querySelector("[data-testid=montrics-company]")!.textContent!.includes("Sign-ups: 4"));
+          ok((await words()).includes("Orders: 4") && !(await words()).includes("there is no such number"), "the other stays, and the old refusal is gone");
+        } finally { await p.close(); hub.stop(true); }
       });
       // Night leg (13.22.0). Plant: Learning.tsx posts twice, or does not read again, and the counts differ.
       await leg("learning U5 U6 U8: by keyboard, Try it and Allow each post once, show the server's sentence and read again; a 409 shows the server's sentence; no sideways scroll at 375 px", async () => {
