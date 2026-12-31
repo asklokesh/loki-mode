@@ -363,6 +363,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The Hub's own health (server/hub_health.ts): driver tests/min/fixtures/hub-health.ts, in-process ----
+echo "TEST: control plane reports its own health"
+mkdir -p "$T/hub-health/home"
+res="$(env HOME="$T/hub-health/home" bun "$ROOT/tests/min/fixtures/hub-health.ts" "$ROOT" "$T/hub-health" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "hub health: ${l#PASS }" ;; FAIL\ *) bad "hub health: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "hub health driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"
