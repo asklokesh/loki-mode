@@ -15,6 +15,7 @@ import { decisionsCsvPath, figureSay, getStages, getTarget, improvedSay, removeT
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns } from "./Chart";
+import { poolSpent } from "./TeamPools";
 import { useFrame } from "./Shell";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
@@ -501,7 +502,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
           {c.spent_usd === null ? `limit ${money(c.usd)} a month` : `${spentOf(c.spent_usd, c.unpriced_runs)} of ${money(c.usd)}`}
           {c.reached ? <b> (limit reached)</b> : null}
         </p>)}
-        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {t.spent_usd === null ? "spend not measured" : spentOf(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
+        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {poolSpent(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
           {t.spent_usd !== null && t.spent_usd >= (t.pool_usd ?? 0) ? <b> (budget reached)</b> : null}</p>)}
         {!own ? <p className="lk-f2 lk-sm">{!owner && admin ? "Spending limits and team budgets" : "Team budgets"} are shown for your own organisation only.</p> : null}
         {!capRows.length && caps !== "failed" && (own ? !budgets.length && pools !== "failed" : owner && caps)
