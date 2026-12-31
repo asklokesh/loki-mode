@@ -4066,6 +4066,13 @@ await leg("J3c a supplied address can be inspected without recording commit or l
   }
   eq(journeys.livedOn(dir, "hello", { target: "web", environment: "production", setup: envs.yesTo(target()).setup }), [], "no live observation");
   eq((await journeys.checkJourneys(dir, { at, url: URL_, prove: true })).may, true, "a subsequent checkout check counts");
+  const inspect = async (): Promise<string> => (await journeys.checkJourneys(dir, { at, url: URL_, observeOnly: true })).reasons.join(" ");
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), `${READS_PAGE}\n// edited\n`);
+  eq((await inspect()).includes("hello: not run, its definition or check changed"), true, "a changed journey is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [] }));
+  eq((await inspect()).includes("hello: not run"), true, "a journey taken out of the file is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), "{");
+  eq((await inspect()).includes("could not be read"), true, "an unreadable file is not an empty one");
 });
 await leg("J3c a fresh confirmation must force a new live observation even with the same script", async () => {
   const { liveNowAndThen } = await import(src("ship/deliver_local.ts"));
