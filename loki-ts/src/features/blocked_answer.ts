@@ -146,7 +146,13 @@ export async function withAnswers<T extends LeftItem & { run_id: string }>(items
   const asked = items.filter(asksPerson); if (!asked.length) return [...items];
   const run = asked[0]!.run_id, dir = folder(run), read = (f: string): Record<string, unknown> => { try { return (JSON.parse(readFileSync(join(dir ?? "", f), "utf8")) ?? {}) as Record<string, unknown>; } catch { return {}; } };
   const said = dir ? read(REVIEW_ANSWER_FILE)["text"] : null, ids = dir ? read(ACCEPT_FILE)["items"] : null, fair = new Set<unknown>(Array.isArray(ids) ? ids : []), db = dbPath ?? (await import("../commands/control.ts")).controlDb(process.env);
-  if (existsSync(db)) { try { const d = (await import("../../../packages/control-plane/src/db/migrate.ts")).openCurrentReadOnly(db); try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } finally { d.close(); } } catch { /* no decisions to read */ } }
+  if (existsSync(db)) {
+    const { openCurrentReadOnly } = await import("../../../packages/control-plane/src/db/migrate.ts");
+    let d: ReturnType<typeof openCurrentReadOnly> | null = null;
+    // a store that cannot be opened, a newer Loki's among them, may hold an answer taken back since: nothing counts as accepted
+    try { d = openCurrentReadOnly(db); } catch { fair.clear(); }
+    if (d) try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } catch { /* no decisions to read */ } finally { d.close(); }
+  }
   const text = typeof said === "string" ? said.trim() : "", open = items.filter((i) => !asksPerson(i) || (!text && !fair.has(i.id))), raw = `the person answered the review question: ${text}`;
   return text ? [{ ...asked[0]!, id: holdItemId(raw), kind: "answer", cause: "change" as const, what: `you answered: ${text}`, raw }, ...open] : open;
 }

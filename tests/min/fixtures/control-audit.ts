@@ -574,7 +574,12 @@ await leg("a store a newer version changed is refused by the commands that read 
   const rc = await drillCmd(["--db", store], {}, { store, interactive: true, ask: async () => "drill", out: () => {}, err: (s: string) => { drilled += s; } });
   ok(rc !== 0 && drilled.includes("changed by a newer version of Loki"), `drill: rc ${rc}, ${drilled.slice(0, 200)}`);
   if (!map) {
-    const { recordFair } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+    const { recordFair, withAnswers } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+    const kept = join(t.dir, "kept-run");
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, "review-accept.json"), JSON.stringify({ items: ["x"] }));
+    const open = await withAnswers([{ run_id: "r", id: "x", kind: "review", what: "q", cause: "person" as const, raw: "q" }], () => kept, t.file);
+    eq(open.map((i: { id: string }) => i.id), ["x"], "an accepted item stays open while the Hub's later answers cannot be read");
     const said = await recordFair(t.file, join(t.dir, "repo"), { runId: "r", receipt: "0".repeat(64), items: [] });
     ok(typeof said === "string" && said.includes("changed by a newer version of Loki"), `It is fair: ${JSON.stringify(said)}`);
   }
