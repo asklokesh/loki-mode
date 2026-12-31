@@ -549,6 +549,18 @@ await leg("review remarks: an agent can write nothing, two sends are one start, 
   const press = () => send(cutApp, "verdict", { verdict: "approve", words: "", head: real });
   const cutOne = await press(), cutTwo = await press();
   eq([cutOne.status, cutTwo.json.ok, writes], [409, false, 1], "a cut answer is never written twice");
+  // a remark of the code host counts its lines at the pull request's head now: lines of another commit are not quoted as them
+  for (const [host, prHead, quoted] of [["21", real, true], ["22", "c".repeat(40), false]] as const) {
+    const at = new Hono();
+    review.mount({ app: at, act: at, db: t.db, sqlite: t.db.$client, repoDir: T, peerIsLoopback: () => true, local: () => true }, {
+      whoAmI: async () => ({ login: "kim", host: "github.com" }),
+      lineRemarks: async () => ({ head: prHead, whole: true, rows: [{ id: host, thread: null, path: "src/b.ts", side: "+", line_from: 1, line_to: 1, by: "kim", loki: false, body: "why", at: ts(), resolved: false, url: null, replies: [] }] }),
+      writeReview: async () => ({ err: "not used" }),
+    });
+    const got = await send(at, "remarks", { host_id: host });
+    eq([got.json.state, got.json.quote.length > 0], ["kept", quoted], `quoted lines of host remark ${host}`);
+  }
+  t.db.$client.query("delete from review_remarks where host_id in ('21', '22')").run();
   reply = { state: "queued", item_id: "q1", note_carried: false, note_reason: "not added" };
   const left = await send(app, "remarks/send", {});
   eq([left.json.sent, left.json.text, waiting()], [0, "not added", 1], "a start without the note leaves the remark kept");
