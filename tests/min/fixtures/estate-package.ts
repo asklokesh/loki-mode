@@ -76,6 +76,13 @@ await leg("out of order refused", async () => {
   const same = await p.deploy(request(dir, A)), other = await p.deploy(request(dir, C, "production"));
   return !same.ok && !other.ok && same.ref === null && held(dir) === before;
 });
+await leg("a repeat is refused once another environment is ahead", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, A));
+  await p.deploy(request(dir, B, "production"));
+  const before = held(dir);
+  return !(await p.deploy(request(dir, A))).ok && held(dir) === before;
+});
 await leg("take-back writes the earlier files and names the package it goes behind", async () => {
   const dir = fresh();
   await p.deploy(request(dir, A));

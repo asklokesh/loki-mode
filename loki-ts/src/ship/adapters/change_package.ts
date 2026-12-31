@@ -81,13 +81,14 @@ async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>,
     }
     const e = estate.readEstate(root, [...files.keys()]);
     const touched: string[] = estate.unitsIn(e, asked).map((u: string | { id: string }) => (typeof u === "string" ? u : u.id));
-    return {
+    const seen: Seen = {
       systems: e.systems.map((s: { kind: string }) => s.kind) as string[],
       units: e.systems.filter((s: { kind: string }) => s.kind === "salesforce").flatMap((s: { facts: { units: Unit[] } }) => s.facts.units) as Unit[],
       touched,
       dependents: [...estate.dependentsOf(e, touched)] as unknown[],
       unread: [...estate.unreadIn(e, asked)] as unknown[],
     };
+    return JSON.parse(JSON.stringify(seen).replaceAll(JSON.stringify(`${root}/`).slice(1, -1), "")) as Seen;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -121,7 +122,7 @@ function packageXml(members: readonly [string, string][], version: string): stri
 function salesforce(head: Map<string, Buffer>, files: ChangedFile[], now: Unit[] | null, before: Unit[]): { out: [string, string][]; not: string[] } {
   const none = (why: string) => ({ out: [], not: [`no package.xml: ${why}`] });
   const projects = [...head.keys()].filter((p) => /(^|\/)sfdx-project\.json$/.test(p) && !/(^|\/)node_modules\//.test(p));
-  if (!projects.length) return { out: [], not: [] };
+  if (!projects.length) return files.some((f) => /\.(cls|trigger)$|-meta\.xml$/.test(f.path)) ? none("there is no sfdx-project.json at this commit, so there is no sourceApiVersion") : { out: [], not: [] };
   if (projects.length > 1) return none("there is more than one sfdx-project.json");
   const base = projects[0]!.slice(0, -"sfdx-project.json".length);
   let project: { sourceApiVersion?: unknown; packageDirectories?: { path?: unknown }[] };
@@ -152,14 +153,20 @@ function salesforce(head: Map<string, Buffer>, files: ChangedFile[], now: Unit[]
 function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, string][]; not: string[] } {
   const repository = [...head.keys()].some((p) => /(^|\/)\.abapgit\.xml$/.test(p));
   const found = new Set<string>(), gone = new Set<string>(), not: string[] = [];
+  const skipped: string[] = [];
   for (const f of files) {
-    const m = /^([^.]+)\.([a-z0-9]{4})(?:\..+)?\.(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv|baseinfo|json)$/.exec(f.path.slice(f.path.lastIndexOf("/") + 1).toLowerCase());
-    if (!m || (!repository && !/^(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)$/.test(m[2]!))) continue;
+    const m = /^([^.]+)\.([a-z0-9]{4})(?:\..+)?\.([a-z0-9]+)$/.exec(f.path.slice(f.path.lastIndexOf("/") + 1).toLowerCase());
+    if (!m) continue;
+    if (!repository && !(/^(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)$/.test(m[2]!) && /^(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv|baseinfo|json)$/.test(m[3]!))) {
+      if (/^(abap|xml)$/.test(m[3]!)) skipped.push(f.path);
+      continue;
+    }
     if (m[2] === "devc") { not.push(`${f.path} is not in objects.txt: its file name does not name the package`); continue; }
     const object = `${m[2]!.toUpperCase()} ${m[1]!.replace(/#/g, "/").replace(/%23/g, "#").toUpperCase()}`;
     found.add(object);
     if (f.status === "deleted") gone.add(object);
   }
+  if (skipped.length && (found.size || skipped.some((p) => p.endsWith(".abap")))) not.push(`not in objects.txt, there is no .abapgit.xml to say what these are: ${skipped.join(", ")}`);
   if (gone.size) not.push(`objects.txt does not say what to delete: files were removed for ${[...gone].sort().join(", ")}`);
   return { out: found.size ? [["objects.txt", [...found].sort().join("\n") + "\n"]] : [], not };
 }
@@ -175,16 +182,14 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   const files = changeOf(r.repoDir, base, r.commit).files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const paths = files.map((f) => f.path), changed = new Set(paths);
   if (!paths.every(inside)) return { refused: "the change holds a path that leaves the repository" };
-  let earlier = replay?.earlier;
-  if (!earlier) {
-    const shared = all.filter((l) => l.commit !== r.commit && l.paths.some((p) => changed.has(p)));
-    for (const l of shared) {
-      // A take-back goes behind the packages it takes back; a commit on another line is refused either way.
-      if (ancestor(r.repoDir, l.commit, r.commit) || (verb === "rollback" && ancestor(r.repoDir, r.commit, l.commit))) continue;
-      return { refused: `the ${l.environment} package of ${l.commit.slice(0, 12)} changes ${l.paths.find((p) => changed.has(p))}, and ${r.commit.slice(0, 12)} does not contain that commit` };
-    }
-    earlier = unique(shared.map((l) => ({ environment: l.environment, commit: l.commit, released: "unknown" as const })));
+  // Asked on every call, a repeat too: another environment may have been packaged since this one was written.
+  const shared = all.filter((l) => l.commit !== r.commit && l.paths.some((p) => changed.has(p)));
+  for (const l of shared) {
+    // A take-back goes behind the packages it takes back; a commit on another line is refused either way.
+    if (ancestor(r.repoDir, l.commit, r.commit) || (verb === "rollback" && ancestor(r.repoDir, r.commit, l.commit))) continue;
+    return { refused: `the ${l.environment} package of ${l.commit.slice(0, 12)} changes ${l.paths.find((p) => changed.has(p))}, and ${r.commit.slice(0, 12)} does not contain that commit` };
   }
+  const earlier = unique(shared.map((l) => ({ environment: l.environment, commit: l.commit, released: "unknown" as const })));
 
   const head = treeOf(r.repoDir, r.commit);
   const kept = files.filter((f) => f.status !== "deleted");
@@ -198,12 +203,12 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
 
   let now = null as Seen | null, was = null as Seen | null;
   try {
-    now = await estateOf(r.repoDir, env, head, paths);
+    now = await estateOf(r.repoDir, r.recordDir, head, paths);
     const removed = files.filter((f) => f.status === "deleted").map((f) => f.path);
-    if (base && removed.length) was = await estateOf(r.repoDir, env, treeOf(r.repoDir, base), removed);
+    if (base && removed.length) was = await estateOf(r.repoDir, r.recordDir, treeOf(r.repoDir, base), removed);
   } catch (e) {
     now = was = null;
-    not.push(`what the change touches and what depends on it is unknown: ${said(e).replaceAll(r.recordDir, "<record>")}`);
+    not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
   }
   const projects = blobs(r.repoDir, head, [...head.keys()].filter((p) => p.endsWith("sfdx-project.json")));
   for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files)]) {
