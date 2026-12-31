@@ -33,7 +33,8 @@ ARGUMENTS:
 OPTIONS:
     --base <ref>       Same as the argument.
     --out <dir>        Where the evidence goes. Default: .loki/verify
-    --block-on <list>  Severities that block, with commas. Default: critical,high
+    --block-on <list>  Severities that block, with commas: critical, high, medium,
+                       low or none. Default: critical,high
     --no-llm           Do not ask a model to read the diff. The verdict and the exit
                        code are the same either way.
     --json             Print the evidence document on stdout
