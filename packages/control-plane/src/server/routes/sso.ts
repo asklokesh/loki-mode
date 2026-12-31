@@ -484,7 +484,8 @@ export function mount(ctx: RouteCtx): void {
       const now = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, email))).get()?.r;
       if (!mayTakeIn(tx, org, email)) throw new TenancyError(`${email} belongs to another organisation of this Hub`);
       if (!tx.select({ id: users.id }).from(users).where(eq(users.id, email)).get()) createUser(tx, { id: email, email, name, at });
-      if (now !== "owner" && now !== "admin") setMembership(tx, { orgId: org, userId: email, role: "admin", at });
+      // giveRole, not setMembership: a person who was removed is let back in, so the company sign-in takes them again
+      if (now !== "owner" && now !== "admin") giveRole(tx, { orgId: org, userId: email, role: "admin", at });
       return openSession(tx, org, email, "setup", at);
     };
     const request = b?.request_id;
@@ -612,12 +613,14 @@ function mountPages(app: Hono, db: Db): void {
     try {
       const made = db.transaction((t) => {
         const tx = t as unknown as Db;
-        if (!tx.select({ u: memberships.userId }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get()) throw new TenancyError("this person no longer has access");
+        const has = tx.select({ r: memberships.role }).from(memberships).where(and(eq(memberships.orgId, inv.orgId), eq(memberships.userId, user))).get();
+        if (!has) throw new TenancyError("this person no longer has access");
         const won = tx.update(orgInvites).set({ usedAt: now.toISOString(), usedBy: user }).where(and(eq(orgInvites.id, inv.id), isNull(orgInvites.usedAt), isNull(orgInvites.revokedAt), gt(orgInvites.expiresAt, now.toISOString()))).returning().all();
         if (won.length === 0) throw new TenancyError("this link was already used, taken back, or is too old");
-        return openSession(tx, inv.orgId, user, "link", now);
+        // the role the person has now, which may differ from the one when the link was made
+        return { token: openSession(tx, inv.orgId, user, "link", now).token, role: has.r };
       });
-      audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${inv.role}`, org: inv.orgId });
+      audit(db, { actor: `user:${user}@${inv.orgId}`, kind: "link.use", target: inv.id, result: "ok", detail: `role ${made.role}`, org: inv.orgId });
       return c.json({ token: made.token }, 200, head);
     } catch (e) {
       if (!(e instanceof TenancyError)) throw e;

@@ -192,7 +192,7 @@ _loki_user_source_for() {
     printf -v "$__pv" '%s%s' "$__text" "${!__pv}"
 }
 
-# For the sites that pass no MCP bundle (heal, agent run, review, edit, the quickstart classifier): _loki_no_ambient_mcp <argv-array-name> appends
+# For the sites that pass no MCP bundle (heal, agent run, review, edit): _loki_no_ambient_mcp <argv-array-name> appends
 # --strict-mcp-config, which with no --mcp-config leaves the session none of the person's claude.ai connectors, user or plugin servers.
 # LOKI_STRICT_MCP=0 keeps them. loki chat does not call this: a chat keeps the person's own servers.
 _loki_no_ambient_mcp() {
@@ -206,15 +206,6 @@ _loki_no_ambient_mcp() {
 if [ -f "$_LOKI_SCRIPT_DIR/edit.sh" ]; then
     # shellcheck source=edit.sh
     source "$_LOKI_SCRIPT_DIR/edit.sh"
-fi
-
-# Quickstart guided interview (v7.29.0): provides cmd_quickstart and its
-# deterministic offline template matcher. Functions-only file (no top-level
-# command), sourced here so the dispatch case can call cmd_quickstart. Composes
-# the provider offer (above), show_prd_plan, and cmd_start. Self-guarded.
-if [ -f "$_LOKI_SCRIPT_DIR/quickstart.sh" ]; then
-    # shellcheck source=quickstart.sh
-    source "$_LOKI_SCRIPT_DIR/quickstart.sh"
 fi
 
 # Unified config-file support (#691). Canonical LOKI_CONFIG_MAP + the config-file
@@ -756,9 +747,8 @@ show_landing() {
     echo "Get started (in order):"
     echo -e "  ${CYAN}loki tour${NC}             See a real result now (no provider, no key, no spend)"
     echo -e "  ${CYAN}loki doctor${NC}           Check your setup is ready (a few seconds)"
-    echo -e "  ${CYAN}loki quickstart${NC}       Guided first build from your idea (no PRD needed)"
+    echo -e "  ${CYAN}loki \"<what you want done>\"${NC}   Build from one sentence (no PRD needed)"
     echo -e "  ${CYAN}loki start ./prd.md${NC}   Build from a spec (PRD file, GitHub/GitLab/Jira/Azure issue, or no arg)"
-    echo "  quickstart = guided first build; quick = one small task (Loki 10 engine, no PR)."
     echo ""
     echo -e "Need help? ${CYAN}loki help${NC} lists every command."
     echo "Tip: preview cost and scope before building: loki plan <your-prd.md>"
@@ -817,11 +807,6 @@ loki_trim_default() {
 }
 
 cmd_start() {
-    # First-run welcome (once): open the branded welcome page on the very
-    # first start. Writes ~/.loki/.welcomed and never repeats; non-blocking,
-    # and never auto-opens a browser in CI or non-interactive shells.
-    cmd_welcome_maybe_firstrun 2>/dev/null || true
-
     # Tell the user when their install is stale, on the command they ACTUALLY
     # run. The hint existed but was wired only into `doctor` and `version` --
     # neither of which anyone runs before a build -- so a stale install stayed
@@ -2358,84 +2343,6 @@ cmd_dashboard_help() {
     echo "  loki dashboard status                 # Check if running"
     echo "  loki dashboard url --format json      # Get URL as JSON"
     echo "  loki dashboard stop                   # Stop it"
-}
-
-# Welcome opener (the "magic opener"). Shows a branded welcome page in the
-# browser, or a terminal welcome when no browser is available (headless,
-# Docker, CI). The browser form can only post to the default service. Never
-# pass an endpoint, key or local installation id to the browser.
-WELCOME_MARKER="${HOME}/.loki/.welcomed"
-
-_loki_welcome_analytics_on() {
-    declare -F _loki_telemetry_network_allowed >/dev/null && _loki_telemetry_network_allowed || return 1
-    [ -z "${LOKI_TELEMETRY_ENDPOINT:-}" ] || return 1
-    declare -F loki_collection_enabled >/dev/null && loki_collection_enabled
-}
-
-cmd_welcome_terminal() {
-    local ver="${1:-}"
-    echo ""
-    echo -e "  ${BOLD}Loki Mode${NC} ${DIM}by Autonomi${NC}${ver:+  ${DIM}v${ver}${NC}}"
-    echo ""
-    echo -e "  ${BOLD}Describe it. Walk away. Get working, tested software.${NC}"
-    echo ""
-    echo -e "  Loki takes a spec (PRD, GitHub issue, or one-line brief) to working,"
-    echo -e "  tested software, and keeps going until the work is actually done."
-    echo ""
-    echo -e "  ${CYAN}Proof before done${NC}        A run is VERIFIED only when its checks pass, with a signed receipt."
-    echo -e "  ${CYAN}Cross-project memory${NC}     Lessons compound, so agents stop repeating mistakes."
-    echo -e "  ${CYAN}Provider-agnostic${NC}        Claude Code, or any model through opencode. Your keys, your infra."
-    echo ""
-    echo -e "  Next: ${BOLD}loki doctor${NC}"
-    echo ""
-    # One-time line (this welcome screen shows once, via the WELCOME_MARKER),
-    # shown while reports are enabled. Turn off with loki telemetry off.
-    if _loki_welcome_analytics_on; then
-        echo -e "  ${DIM}Usage diagnostics on. See docs/PRIVACY.md for the fields sent.${NC}"
-        echo -e "  ${DIM}Turn off with loki telemetry off. This terminal has no profile form.${NC}"
-        echo ""
-    elif [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] || [ "${DO_NOT_TRACK:-}" = "1" ]; then
-        echo -e "  ${DIM}Analytics are off (LOKI_TELEMETRY_DISABLED/DO_NOT_TRACK).${NC}"
-        echo ""
-    fi
-}
-
-cmd_welcome() {
-    local ver=""
-    [ -f "${SKILL_DIR}/VERSION" ] && ver="$(cat "${SKILL_DIR}/VERSION" 2>/dev/null | tr -d '[:space:]')"
-
-    local welcome_file="${SKILL_DIR}/assets/welcome/welcome.html"
-
-    local q="telemetry=off"
-    if [[ "$ver" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
-        q="v=${ver}&telemetry=off"
-        if _loki_welcome_analytics_on; then q="v=${ver}&telemetry=on"; fi
-    fi
-
-    # Headless / Docker / CI / tests / no-browser: print the terminal welcome.
-    if [ -f "$welcome_file" ] && loki_open_url "file://${welcome_file}?${q}" 2>/dev/null; then
-        echo -e "${GREEN}Opened the Loki Mode welcome page in your browser.${NC}"
-        return 0
-    fi
-    cmd_welcome_terminal "$ver"
-    [ -f "$welcome_file" ] && echo -e "  ${DIM}Full welcome page: ${welcome_file}${NC}" && echo ""
-    return 0
-}
-
-# First-run hook: open the welcome once, then never again. Browser only when
-# interactive + not CI + not opted out; otherwise nothing (no noisy auto-print
-# during a real run). Marker lives at ~/.loki/.welcomed.
-cmd_welcome_maybe_firstrun() {
-    [ -f "$WELCOME_MARKER" ] && return 0
-    mkdir -p "$(dirname "$WELCOME_MARKER")" 2>/dev/null || true
-    : > "$WELCOME_MARKER" 2>/dev/null || true
-    # Only auto-open on an interactive, non-CI terminal. cmd_welcome itself
-    # re-checks for a browser and falls back to the terminal welcome, so we
-    # gate purely on interactivity + CI here (grouped to avoid &&/|| precedence
-    # ambiguity). Backgrounded so it never delays the start.
-    if declare -F loki_browser_allowed >/dev/null 2>&1 && loki_browser_allowed; then
-        (cmd_welcome >/dev/null 2>&1 &) || true
-    fi
 }
 
 # Read app-runner state.json and echo url, status, port (one per line, in that
@@ -5851,18 +5758,18 @@ cmd_sandbox() {
     exec "$SANDBOX_SH" "$subcommand" "$@"
 }
 
-# loki wow: a tiny real Loki 10 task in a temp repo, or the offline tour when no provider is ready.
+# loki tour --live: a tiny real Loki 10 task in a temp repo, or the offline tour when no provider is ready.
 wow_offline_finish() {
     echo "$1"
     echo ""
-    cmd_demo --offline
+    tour_offline
     echo ""
     echo 'To build something real, cd into a git repository and run: loki "<goal>"'
 }
 
 # Heuristic, not an auth check: an installed claude CLI with a key, an OAuth token,
 # or a config dir counts as ready. A logged-out install passes this and then fails
-# the live run; cmd_wow reports that failure and its exit code, it never hides it.
+# the live run; tour_live reports that failure and its exit code, it never hides it.
 wow_provider_ready() {
     local p="${1:-}"
     [ -n "$p" ] || p="${LOKI_PROVIDER:-claude}"
@@ -5957,20 +5864,20 @@ wow_cleanup_dir() {
     rm -rf -- "$d"
 }
 
-cmd_wow() {
+tour_live() {
     local offline=false dry_run=false keep=false provider="" max_cost="2" assume_yes=false
     case "${LOKI_ASSUME_YES:-}" in 1|true|yes) assume_yes=true ;; esac
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --help|-h)
-                echo "loki wow - a tiny real task in a temporary git repo"
+                echo "loki tour --live - a tiny real task in a temporary git repo"
                 echo ""
                 echo "Creates a temp repo, runs one small fix through the Loki 10 engine,"
                 echo "seals a receipt, and prints PROVEN vs NOT PROVEN, cost and tokens."
                 echo "With no provider key it runs the offline sample instead (loki tour)."
                 echo "A failed live run shows its own receipt and exit code, never the sample."
                 echo ""
-                echo "Usage: loki wow [--offline] [--dry-run] [--keep] [--yes] [--provider P] [--max-cost N]"
+                echo "Usage: loki tour --live [--offline] [--dry-run] [--keep] [--yes] [--provider P] [--max-cost N]"
                 echo ""
                 echo "  --offline     Always show the offline sample"
                 echo "  --dry-run     Print the plan. No model call, no spend"
@@ -5980,7 +5887,7 @@ cmd_wow() {
                 echo "  --provider P  claude (default) or opencode"
                 echo "  --max-cost N  Hard per-run cap in USD, a positive number (default 2). budgets.per_run still applies"
                 echo ""
-                echo "loki tour stays the offline sample. loki tour --live is this command."
+                echo "loki tour stays the offline sample."
                 echo "Ready for your repo? loki start"
                 return 0
                 ;;
@@ -5990,25 +5897,25 @@ cmd_wow() {
             --yes|-y) assume_yes=true; shift ;;
             --provider)
                 provider="${2:-}"
-                if [ -z "$provider" ]; then echo "loki wow: --provider requires a value" >&2; return 1; fi
+                if [ -z "$provider" ]; then echo "loki tour --live: --provider requires a value" >&2; return 1; fi
                 shift 2
                 ;;
             --provider=*) provider="${1#*=}"; shift ;;
             --max-cost)
                 max_cost="${2:-}"
-                if [ -z "$max_cost" ]; then echo "loki wow: --max-cost requires a value" >&2; return 1; fi
+                if [ -z "$max_cost" ]; then echo "loki tour --live: --max-cost requires a value" >&2; return 1; fi
                 shift 2
                 ;;
             --max-cost=*) max_cost="${1#*=}"; shift ;;
             *)
-                echo "loki wow: unknown option: $1" >&2
-                echo "Run 'loki wow --help'." >&2
+                echo "loki tour --live: unknown option: $1" >&2
+                echo "Run 'loki tour --live --help'." >&2
                 return 1
                 ;;
         esac
     done
     if ! [[ "$max_cost" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v c="$max_cost" 'BEGIN { exit !(c > 0) }'; then
-        echo "loki wow: --max-cost must be a positive number of USD, got: $max_cost" >&2
+        echo "loki tour --live: --max-cost must be a positive number of USD, got: $max_cost" >&2
         return 2
     fi
 
@@ -6019,11 +5926,11 @@ cmd_wow() {
 
     local use_provider="${provider:-${LOKI_PROVIDER:-claude}}"
     if ! validate_provider "$use_provider"; then
-        echo "loki wow: unknown provider '$use_provider' (use $(loki_supported_providers_joined " or "))" >&2; return 2
+        echo "loki tour --live: unknown provider '$use_provider' (use $(loki_supported_providers_joined " or "))" >&2; return 2
     fi
     if ! wow_provider_ready "$use_provider"; then
         if [ "$dry_run" = true ]; then
-            echo "loki wow: no provider ready for '$use_provider'. A real run would show the offline sample."
+            echo "loki tour --live: no provider ready for '$use_provider'. A real run would show the offline sample."
             return 0
         fi
         wow_offline_finish "No provider is ready (run: loki doctor --fix). Showing the offline sample (no key, no spend)."
@@ -6031,7 +5938,7 @@ cmd_wow() {
     fi
 
     local task='Make greet() in greet.js return the string hello so `node --test greet.test.js` passes. Do not change the test.'
-    echo "loki wow: temp repo, provider $use_provider, max-cost \$$max_cost, no PR (local receipt)."
+    echo "loki tour --live: temp repo, provider $use_provider, max-cost \$$max_cost, no PR (local receipt)."
     echo "Task: $task"
     if [ "$dry_run" = true ]; then
         echo "[dry-run] Would create a git repo with a failing node:test and run:"
@@ -6052,13 +5959,13 @@ cmd_wow() {
                 *) echo "Cancelled. Nothing was spent. See a sample receipt with no spend: loki tour"; return 0 ;;
             esac
         else
-            echo "loki wow: not run, nothing was spent (no terminal to ask; re-run with --yes to spend)." >&2
+            echo "loki tour --live: not run, nothing was spent (no terminal to ask; re-run with --yes to spend)." >&2
             return 2
         fi
     fi
 
     local demo_dir temp_root
-    temp_root="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || { echo "loki wow: cannot resolve the temp root" >&2; return 1; }
+    temp_root="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || { echo "loki tour --live: cannot resolve the temp root" >&2; return 1; }
     demo_dir="$(mktemp -d "${temp_root}/loki-wow.XXXXXXXX")" || return 1
     if [ "$keep" != true ]; then
         # shellcheck disable=SC2064  # expand demo_dir now; it is local to this call
@@ -6078,7 +5985,7 @@ cmd_wow() {
         g init -q && g config user.email "loki-wow@example.com" && g config user.name "Loki Wow" \
             && g add package.json greet.js greet.test.js && g commit -q -m "failing greet"
     ); then
-        echo "loki wow: could not set up the temp git repo" >&2
+        echo "loki tour --live: could not set up the temp git repo" >&2
         if [ "$keep" != true ]; then trap - INT TERM; wow_cleanup_dir "$demo_dir"; fi
         return 1
     fi
@@ -6093,7 +6000,7 @@ cmd_wow() {
             echo "The live mini-task exited $rc before a receipt was sealed (often a provider that is installed but not logged in)."
             echo "Nothing below is the result of this run. It is the offline sample, for reference."
             echo ""
-            cmd_demo --offline
+            tour_offline
         else
             echo "No receipt file was written. The run summary above is the record."
         fi
@@ -6136,389 +6043,79 @@ cmd_factory() {
     LOKI_USAGE_REPORTED=1 exec "$SKILL_DIR/bin/loki" start "$@"
 }
 
-# Demo mode - build a real project from a bundled PRD template
-cmd_demo() {
-    # Handle --help
-    if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-        echo -e "${BOLD}loki demo${NC} - Build a real project from a bundled template"
-        echo ""
-        echo "Creates a temporary directory, copies the Simple Todo App PRD, and"
-        echo "runs 'loki start' to build it end-to-end. Shows a summary when done"
-        echo "and offers to open the result in a browser."
-        echo ""
-        echo "With --offline, instead replays a bundled real Evidence Receipt so"
-        echo "you can see what Loki produces with no provider, no API key, no"
-        echo "spend, and no network. This is a sample (a replay of a past build),"
-        echo "not a verdict on your own code."
-        echo ""
-        echo "Usage: loki demo [options]"
-        echo ""
-        echo "Options:"
-        echo "  --offline     Replay a bundled sample receipt (no key, no spend)"
-        echo "  --dir PATH    Use a specific directory instead of a temp dir"
-        echo "  --keep        Keep the temp directory on exit (default: kept)"
-        echo "  --provider P  AI provider to use (default: claude)"
-        echo "  --dry-run     Show what would happen without running"
-        echo ""
-        echo "Examples:"
-        echo "  loki demo --offline              # Replay a sample receipt (no spend)"
-        echo "  loki tour                        # Same as 'loki demo --offline'"
-        echo "  loki tour --delivery             # Test a store change, local merges and a rollback with a scripted provider"
-        echo "  loki tour --live                 # Tiny real task (loki wow), asks y/N before spending; offline sample if no provider"
-        echo "  loki wow                         # Live mini-task, or the offline sample with no key"
-        echo "  loki demo                        # Build todo app in temp dir"
-        echo "  loki demo --dir ~/demo-project   # Build in specific directory"
-        echo "  loki demo --provider opencode    # Use opencode instead of Claude"
-        return 0
-    fi
-
-    # v7.30.0 (item 5): demo emits user-facing color (header, dry-run block,
-    # cancel/refuse messages) on paths that always run even when piped/non-TTY,
-    # so gate color on a TTY here (the global vars are only blanked on NO_COLOR).
-    # Placed AFTER the --help early return so help output is untouched. Local
-    # overrides only; mirrors provider-offer.sh / quickstart.sh.
-    local BOLD="$BOLD" CYAN="$CYAN" YELLOW="$YELLOW" GREEN="$GREEN" DIM="$DIM" RED="$RED" NC="$NC"
-    if [ ! -t 1 ]; then
-        BOLD=''; CYAN=''; YELLOW=''; GREEN=''; DIM=''; RED=''; NC=''
-    fi
-
-    local version
-    version=$(get_version)
-    local demo_prd="$SKILL_DIR/templates/simple-todo-app.md"
-    local demo_dir=""
-    local provider=""
-    local dry_run=false
-    local offline=false
-    # v7.29.0 (feature #4): demo now shows the FORCED-simple cost estimate
-    # before spending and asks for confirmation. --yes / LOKI_ASSUME_YES skip
-    # the prompt but still print the estimate (the spend is never hidden).
-    local assume_yes=false
-    if [ "${LOKI_ASSUME_YES:-}" = "1" ] || [ "${LOKI_ASSUME_YES:-}" = "true" ]; then
-        assume_yes=true
-    fi
-
-    # Parse arguments
-    while [[ $# -gt 0 ]]; do
+# loki tour: the bundled sealed receipt, checked offline.
+tour_offline() {
+    while [ $# -gt 0 ]; do
         case "$1" in
-            --yes|-y)
-                assume_yes=true
-                shift
-                ;;
-            --dir)
-                if [[ -z "${2:-}" ]]; then
-                    echo -e "${RED}Error: --dir requires a path${NC}"
-                    return 1
-                fi
-                demo_dir="$2"
-                shift 2
-                ;;
-            --dir=*)
-                demo_dir="${1#*=}"
-                shift
-                ;;
-            --provider)
-                if [[ -z "${2:-}" ]]; then
-                    echo -e "${RED}Error: --provider requires a value${NC}"
-                    return 1
-                fi
-                provider="$2"
-                shift 2
-                ;;
-            --provider=*)
-                provider="${1#*=}"
-                shift
-                ;;
-            --keep)
-                # kept by default now, accepted for compat
-                shift
-                ;;
-            --dry-run)
-                dry_run=true
-                shift
-                ;;
-            --offline|--tour)
-                offline=true
-                shift
-                ;;
-            *)
-                echo -e "${RED}Unknown option: $1${NC}"
-                echo "Run 'loki demo --help' for usage."
-                return 1
-                ;;
+            --offline|--tour|--keep|--dry-run|--yes|-y|--dir=*|--provider=*) shift ;;
+            --dir|--provider) if [ -z "${2:-}" ]; then echo -e "${RED}Error: $1 requires a value${NC}"; return 1; fi; shift 2 ;;
+            *) echo -e "${RED}Unknown option: $1${NC}"; echo "Run 'loki tour --help' for usage."; return 1 ;;
         esac
     done
+    local BOLD="$BOLD" NC="$NC" RED="$RED"
+    if [ ! -t 1 ]; then BOLD=''; NC=''; RED=''; fi
+    local version
+    version=$(get_version)
+    echo -e "${BOLD}Loki Mode v$version - Sample Receipt (offline)${NC}"
+    echo ""
+    echo "This is a SAMPLE from a small practice repository, not a verdict on your code."
+    echo "Showing it uses no provider, no API key, no money and no network."
 
-    # Offline taste path (feature #2): the bundled sealed receipt, with NO provider,
-    # NO key, NO spend, NO network. It MUST run before (and bypass) the
-    # provider_offer_gate below. Every fact it prints about the sample is read from
-    # that receipt, and its label is printed only when the verifier gave it.
-    if [ "$offline" = true ]; then
-        echo -e "${BOLD}Loki Mode v$version - Sample Receipt (offline)${NC}"
-        echo ""
-        echo "This is a SAMPLE from a small practice repository, not a verdict on your code."
-        echo "Showing it uses no provider, no API key, no money and no network."
-
-        # The REAL verifier (the same one 'loki verify' runs) checks the bundled
-        # receipt offline against a bundled public key, then re-checks a copy
-        # with one byte flipped. The verdict words come from the verifier's own
-        # "verdict:" line; with no Bun the exact command is printed instead and
-        # no verdict is claimed.
-        local rcpt_dir="$SKILL_DIR/skills/fixtures/demo-receipt"
-        local rcpt="$rcpt_dir/receipt.json"
-        local rcpt_key="$rcpt_dir/pubkey.jwk"
-        local rcpt_cmd rcpt_by
-        rcpt_cmd="loki verify --pubkey $(printf '%q' "$rcpt_key") $(printf '%q' "$rcpt")"
-        rcpt_by=$(sed -n 's/^    "by": "\(.*\)",$/\1/p' "$rcpt" 2>/dev/null | head -n 1)
-        echo ""
-        echo "The task: add() gave a wrong sum. Fix it."
-        [ -z "$rcpt_by" ] || echo "The proof: the repository's own test ($rcpt_by) fails without the change and passes with it."
-        echo "The cost: \$0. A script stood in for the model, so no model was called. The engine, its checks and the signature are real."
-        echo ""
-        echo -e "${BOLD}Check it yourself (offline):${NC}"
-        if [ ! -f "$rcpt" ] || [ ! -f "$rcpt_dir/events.jsonl" ] || [ ! -f "$rcpt_key" ]; then
-            echo "UNCHECKED: the bundled sealed receipt, event log or public key is missing."
-            echo "  Command: $rcpt_cmd"
+    # The REAL verifier (the same one 'loki verify' runs) checks the bundled
+    # receipt offline against a bundled public key, then re-checks a copy
+    # with one byte flipped. The verdict words come from the verifier's own
+    # "verdict:" line; with no Bun the exact command is printed instead and
+    # no verdict is claimed.
+    local rcpt_dir="$SKILL_DIR/skills/fixtures/demo-receipt"
+    local rcpt="$rcpt_dir/receipt.json"
+    local rcpt_key="$rcpt_dir/pubkey.jwk"
+    local rcpt_cmd rcpt_by
+    rcpt_cmd="loki verify --pubkey $(printf '%q' "$rcpt_key") $(printf '%q' "$rcpt")"
+    rcpt_by=$(sed -n 's/^    "by": "\(.*\)",$/\1/p' "$rcpt" 2>/dev/null | head -n 1)
+    echo ""
+    echo "The task: add() gave a wrong sum. Fix it."
+    [ -z "$rcpt_by" ] || echo "The proof: the repository's own test ($rcpt_by) fails without the change and passes with it."
+    echo "The cost: \$0. A script stood in for the model, so no model was called. The engine, its checks and the signature are real."
+    echo ""
+    echo -e "${BOLD}Check it yourself (offline):${NC}"
+    if [ ! -f "$rcpt" ] || [ ! -f "$rcpt_dir/events.jsonl" ] || [ ! -f "$rcpt_key" ]; then
+        echo "UNCHECKED: the bundled sealed receipt, event log or public key is missing."
+        echo "  Command: $rcpt_cmd"
+    else
+        local v_out v_verdict t_dir t_out t_verdict t_content
+        v_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$rcpt" ) 2>&1 || true )
+        v_verdict=$(printf '%s\n' "$v_out" | sed -n 's/^verdict: //p' | head -n 1)
+        if [ -z "$v_verdict" ]; then
+            echo "No verdict (the Bun runtime that runs the verifier is not available)."
+            echo "  Install Bun (https://bun.sh), then run:"
+            echo "  $rcpt_cmd"
         else
-            local v_out v_verdict t_dir t_out t_verdict t_content
-            v_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$rcpt" ) 2>&1 || true )
-            v_verdict=$(printf '%s\n' "$v_out" | sed -n 's/^verdict: //p' | head -n 1)
-            if [ -z "$v_verdict" ]; then
-                echo "No verdict (the Bun runtime that runs the verifier is not available)."
-                echo "  Install Bun (https://bun.sh), then run:"
-                echo "  $rcpt_cmd"
-            else
-                echo "  $rcpt_cmd"
-                echo "  Result: $v_verdict"
-                if [ "$v_verdict" = "VERIFIED" ]; then
-                    t_dir=$(mktemp -d "${TMPDIR:-/tmp}/loki-tour.XXXXXXXX" 2>/dev/null || true)
-                    if [ -n "$t_dir" ] && [ -d "$t_dir" ]; then
-                        cp "$rcpt_dir/events.jsonl" "$t_dir/events.jsonl"
-                        t_content=$(cat "$rcpt")
-                        # One byte: the first 'VERIFIED' in the receipt becomes 'VERIFIEE'.
-                        printf '%s\n' "${t_content/VERIFIED/VERIFIEE}" > "$t_dir/receipt.json"
-                        if [ "${t_content/VERIFIED/VERIFIEE}" = "$t_content" ]; then
-                            echo "  (tamper check skipped: the receipt has no byte to flip)"
-                            rm -f "$t_dir/receipt.json"
-                        fi
-                        t_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$t_dir/receipt.json" ) 2>&1 || true )
-                        t_verdict=$(printf '%s\n' "$t_out" | sed -n 's/^verdict: //p' | head -n 1)
-                        echo ""
-                        echo "Now the same receipt with one byte changed (a copy; the bundled file is untouched):"
-                        echo "  Result: ${t_verdict:-no verdict}"
-                        case "$t_dir" in
-                            "${TMPDIR:-/tmp}"/loki-tour.*) rm -rf "$t_dir" ;;
-                        esac
+            echo "  $rcpt_cmd"
+            echo "  Result: $v_verdict"
+            if [ "$v_verdict" = "VERIFIED" ]; then
+                t_dir=$(mktemp -d "${TMPDIR:-/tmp}/loki-tour.XXXXXXXX" 2>/dev/null || true)
+                if [ -n "$t_dir" ] && [ -d "$t_dir" ]; then
+                    cp "$rcpt_dir/events.jsonl" "$t_dir/events.jsonl"
+                    t_content=$(cat "$rcpt")
+                    # One byte: the first 'VERIFIED' in the receipt becomes 'VERIFIEE'.
+                    printf '%s\n' "${t_content/VERIFIED/VERIFIEE}" > "$t_dir/receipt.json"
+                    if [ "${t_content/VERIFIED/VERIFIEE}" = "$t_content" ]; then
+                        echo "  (tamper check skipped: the receipt has no byte to flip)"
+                        rm -f "$t_dir/receipt.json"
                     fi
+                    t_out=$( ( _loki_bun_delegate engine10 verify --pubkey "$rcpt_key" "$t_dir/receipt.json" ) 2>&1 || true )
+                    t_verdict=$(printf '%s\n' "$t_out" | sed -n 's/^verdict: //p' | head -n 1)
+                    echo ""
+                    echo "Now the same receipt with one byte changed (a copy; the bundled file is untouched):"
+                    echo "  Result: ${t_verdict:-no verdict}"
+                    case "$t_dir" in
+                        "${TMPDIR:-/tmp}"/loki-tour.*) rm -rf "$t_dir" ;;
+                    esac
                 fi
             fi
         fi
-
-        return 0
     fi
-
-    # v7.29.0: provider pre-flight gate (skipped for --dry-run, which never
-    # spends). On a TTY, offer to install; on non-TTY/CI, print honest manual
-    # instructions and exit 2 before any spend. Detect-first, so the nested
-    # cmd_start gate below no-ops once a provider is present. --help already
-    # returned at the top of cmd_demo.
-    if [ "$dry_run" != true ] && declare -f provider_offer_gate >/dev/null 2>&1; then
-        if ! provider_offer_gate; then
-            exit 2
-        fi
-    fi
-
-    # Fall back to examples/ if templates/ doesn't exist
-    if [ ! -f "$demo_prd" ]; then
-        demo_prd="$SKILL_DIR/examples/simple-todo-app.md"
-    fi
-
-    if [ ! -f "$demo_prd" ]; then
-        echo -e "${RED}Error: Demo PRD not found${NC}"
-        echo "Expected at: $SKILL_DIR/templates/simple-todo-app.md"
-        return 1
-    fi
-
-    # Set up the demo directory
-    if [ -z "$demo_dir" ]; then
-        demo_dir=$(mktemp -d "${TMPDIR:-/tmp}/loki-demo-XXXXXX")
-    else
-        # Expand ~ if present
-        demo_dir="${demo_dir/#\~/$HOME}"
-        # Refuse a folder inside someone else's repository: the engine would run on that repository's checkout.
-        local demo_probe="$demo_dir" demo_top=""
-        while [ ! -d "$demo_probe" ] && [ "$demo_probe" != "/" ] && [ "$demo_probe" != "." ]; do demo_probe="$(dirname "$demo_probe")"; done
-        demo_top="$(git -C "$demo_probe" rev-parse --show-toplevel 2>/dev/null || true)"
-        if [ -n "$demo_top" ] && { [ ! -d "$demo_dir" ] || [ "$demo_top" != "$(cd "$demo_dir" && pwd -P)" ]; }; then
-            echo "loki demo: $demo_dir is inside the git repository $demo_top; pass a --dir outside it, or omit --dir for a temp folder." >&2
-            return 2
-        fi
-        mkdir -p "$demo_dir"
-    fi
-
-    echo -e "${BOLD}Loki Mode v$version - Demo${NC}"
-    echo ""
-    echo -e "  PRD:       Simple Todo App"
-    echo -e "  Directory: ${CYAN}$demo_dir${NC}"
-    if [ -n "$provider" ]; then
-        echo -e "  Provider:  $provider"
-    else
-        echo -e "  Provider:  claude (default)"
-    fi
-    echo ""
-
-    # Copy PRD into demo directory
-    cp "$demo_prd" "$demo_dir/prd.md"
-
-    # L009: the demo runs on the default engine (loki start prd.md -> engine10), never the legacy loop.
-    # The engine's first-run init (loki-ts/src/util/first_run_repo.ts) makes the folder a repo, committing the
-    # PRD named in LOKI_FIRST_RUN_FILES, with a repo-local identity when git has none.
-    local run_args=(start prd.md)
-    if [ -n "$provider" ]; then
-        run_args+=(--provider "$provider")
-    fi
-
-    if [ "$dry_run" = true ]; then
-        echo -e "${YELLOW}[dry-run] Would run:${NC}"
-        echo "  cd $demo_dir"
-        echo "  loki ${run_args[*]}"
-        echo ""
-        echo -e "${DIM}PRD copied to: $demo_dir/prd.md${NC}"
-        return 0
-    fi
-
-    # Confirm before any spend: the run prints its own cost estimate on its first line. The prompt is
-    # shown only on a TTY without --yes; non-TTY without --yes refuses (exit 2) rather than hang.
-    if [ "$assume_yes" != true ]; then
-        if [ -t 0 ] && [ -z "${CI:-}" ]; then
-            local demo_answer=""
-            echo -n "Build the Todo app now? [Y/n] "
-            read -r demo_answer </dev/tty 2>/dev/null || demo_answer=""
-            if [[ -n "$demo_answer" && ! "$demo_answer" =~ ^[Yy] ]]; then
-                echo ""
-                echo -e "Cancelled. Nothing was spent. The demo PRD is at:"
-                echo -e "  ${CYAN}$demo_dir/prd.md${NC}"
-                return 0
-            fi
-        else
-            echo "demo needs confirmation; re-run with --yes to proceed non-interactively" >&2
-            return 2
-        fi
-    fi
-
-    echo -e "${DIM}Starting the build...${NC}"
-    echo -e "${DIM}(Press Ctrl+C to stop at any time)${NC}"
-    echo ""
-
-    local start_exit=0
-    (cd "$demo_dir" && LOKI_FIRST_RUN_FILES=prd.md "$SKILL_DIR/bin/loki" "${run_args[@]}") || start_exit=$?
-
-    echo ""
-    echo -e "${DIM}---------------------------------------${NC}"
-    echo -e "${BOLD}Demo Complete${NC}"
-    echo -e "${DIM}---------------------------------------${NC}"
-    echo ""
-
-    # Show summary of what was generated
-    echo -e "${BOLD}Project Directory:${NC} $demo_dir"
-    echo ""
-
-    if [ -d "$demo_dir" ]; then
-        # Count generated files (exclude .git and .loki)
-        local file_count
-        file_count=$(find "$demo_dir" -type f \
-            -not -path "$demo_dir/.git/*" \
-            -not -path "$demo_dir/.loki/*" \
-            -not -name "prd.md" \
-            2>/dev/null | wc -l | tr -d ' ')
-
-        local dir_count
-        dir_count=$(find "$demo_dir" -type d \
-            -not -path "$demo_dir/.git" \
-            -not -path "$demo_dir/.git/*" \
-            -not -path "$demo_dir/.loki" \
-            -not -path "$demo_dir/.loki/*" \
-            -not -path "$demo_dir" \
-            2>/dev/null | wc -l | tr -d ' ')
-
-        echo -e "${BOLD}Generated:${NC} $file_count files in $dir_count directories"
-        echo ""
-
-        # Show top-level structure
-        if command -v tree &>/dev/null; then
-            echo -e "${BOLD}Project Structure:${NC}"
-            tree -L 2 --dirsfirst -I '.git|.loki' "$demo_dir" 2>/dev/null || \
-                ls -1 "$demo_dir" 2>/dev/null
-            echo ""
-        else
-            echo -e "${BOLD}Top-level contents:${NC}"
-            ls -1 "$demo_dir" | grep -v '^\.\(git\|loki\)$' || true
-            echo ""
-        fi
-
-        # Check for common web artifacts and offer to open
-        local has_web=false
-        local open_target=""
-
-        # Check for common entry points
-        for candidate in \
-            "$demo_dir/index.html" \
-            "$demo_dir/dist/index.html" \
-            "$demo_dir/build/index.html" \
-            "$demo_dir/public/index.html" \
-            "$demo_dir/frontend/dist/index.html" \
-            "$demo_dir/client/dist/index.html"; do
-            if [ -f "$candidate" ]; then
-                has_web=true
-                open_target="$candidate"
-                break
-            fi
-        done
-
-        # Check for package.json with start script
-        local has_start_script=false
-        if [ -f "$demo_dir/package.json" ]; then
-            if grep -q '"start"' "$demo_dir/package.json" 2>/dev/null; then
-                has_start_script=true
-            fi
-            if grep -q '"dev"' "$demo_dir/package.json" 2>/dev/null; then
-                has_start_script=true
-            fi
-        fi
-
-        if [ "$has_web" = true ] && [ -n "$open_target" ]; then
-            echo -e "${CYAN}A web frontend was generated.${NC}"
-            echo ""
-            local answer="n"
-            # Ask only when a browser may open, so a test never blocks on /dev/tty.
-            if loki_browser_allowed 2>/dev/null; then
-                echo -n "Open in browser? [Y/n] "
-                read -r answer </dev/tty 2>/dev/null || answer="n"
-            fi
-            if [[ -z "$answer" || "$answer" =~ ^[Yy] ]] && loki_open_url "$open_target" 2>/dev/null; then
-                :
-            else
-                echo -e "Open this file in your browser: ${BLUE}$open_target${NC}"
-            fi
-        elif [ "$has_start_script" = true ]; then
-            echo -e "${CYAN}A start script was found in package.json.${NC}"
-            echo -e "To run the app:"
-            echo -e "  cd $demo_dir && npm install && npm start"
-        fi
-    fi
-
-    echo ""
-    echo -e "${BOLD}Next steps:${NC}"
-    echo -e "  cd $demo_dir                   # Explore the generated project"
-    echo -e "  loki start ./your-prd.md       # Build your own project"
-    echo -e "  loki init                      # Create a PRD interactively"
-
-    if [ $start_exit -ne 0 ]; then
-        echo ""
-        echo -e "${YELLOW}Note: loki start exited with code $start_exit.${NC}"
-        echo -e "${YELLOW}The demo directory is preserved at: $demo_dir${NC}"
-    fi
-
-    return $start_exit
+    return 0
 }
 
 # Quick mode - lightweight single-task execution
@@ -8023,7 +7620,7 @@ if _max_tier and _fable_architect and _loki_clamp_alias('fable') != 'fable':
     _fable_architect = False
 
 # v7.29.0: Honor LOKI_COMPLEXITY -- the SAME env var the runner honors
-# -- so a forced-tier run (e.g. 'loki demo' / 'loki start --simple'
+# -- so a forced-tier run (e.g. 'loki start --simple'
 # which export LOKI_COMPLEXITY=simple) quotes the tier it will actually run,
 # not the content-derived tier. Without this the estimate diverges from
 # execution (audit finding #9). Runner vocabulary is auto|simple|standard|complex;
@@ -8882,7 +8479,7 @@ main() {
         esac
     fi
 
-    # A settings or welcome command must never be its own first report.
+    # A settings command must never be its own first report.
     if [ "${LOKI_USAGE_REPORTED:-}" != 1 ] && declare -F _loki_telemetry_private_command >/dev/null &&
        ! _loki_telemetry_private_command "$command" "${1:-}" &&
        [ "${LOKI_AIRGAP:-}" != true ] && _loki_telemetry_enabled; then
@@ -8898,10 +8495,10 @@ main() {
     # loops carry consume-and-ignore arms for the three aliases. Gated to
     # start/run/quick so status/config/stop never trigger a config load.
     # T5-D2 (FC-38 sweep): the bash entries have no attempts engine. --attempts (any value) is refused
-    # here, before cmd_start / cmd_run / cmd_quick / cmd_demo, none of which runs an attempts engine. bin/loki sends
+    # here, before cmd_start / cmd_run / cmd_quick / tour, none of which runs an attempts engine. bin/loki sends
     # `start --attempts N` to the Bun start command and never gets here with it.
     case "$command" in
-        start|run|quick|demo|tour)
+        start|run|quick|tour)
             local _att_a
             for _att_a in "$@"; do
                 case "$_att_a" in
@@ -8970,16 +8567,10 @@ main() {
                 git diff "$@" HEAD
             fi
             ;;
-        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state|migrate|docs|checkpoint|cp)
+        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state|migrate|docs|checkpoint|cp|welcome|setup|quickstart|demo|wow)
             # Removed commands. bin/loki refuses them first, one line each with the replacement (_loki_removed_suffix); this covers a direct call.
             echo "loki: 'loki $command' was removed. Run 'loki help' for the commands that replace it." >&2
             exit 2
-            ;;
-        demo)
-            cmd_demo "$@"
-            ;;
-        wow)
-            cmd_wow "$@"
             ;;
         factory)
             cmd_factory "$@"
@@ -8999,21 +8590,10 @@ main() {
                 echo "                           this falls back to the offline sample."
             elif [ "${1:-}" = "--live" ]; then
                 shift
-                cmd_wow "$@"
+                tour_live "$@"
             else
-                cmd_demo --offline "$@"
+                tour_offline "$@"
             fi
-            ;;
-        quickstart)
-            cmd_quickstart "$@"
-            ;;
-        welcome)
-            cmd_welcome "$@"
-            ;;
-        setup)
-            # shellcheck disable=SC1091
-            . "${SKILL_DIR}/autonomy/setup-wizard.sh"
-            cmd_setup "$@"
             ;;
         stop)
             cmd_stop "$@"

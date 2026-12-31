@@ -18,6 +18,9 @@ a check or a verdict.
                                        (the loop starts by itself and applies nothing until a person tries a note)
   loki improve loop promote <id>       apply one lesson candidate; rollback <id> takes it back
   loki improve loop accept <id>        record that you did an advice candidate (for a lesson: same as promote)
+  loki improve loop propose <file>     offer a standards pack as a prompt pack candidate; no run uses it yet
+  loki improve loop replay <id>        check a model change or prompt pack against the recorded runs (no model call)
+  loki improve loop keep <id>          keep a model change or prompt pack whose trial has its runs
   loki improve loop refuse <id>        refuse a proposal; it is not proposed again here
   loki improve loop off|observe|enforce  the one switch for the loop
   loki improve mark <run> <item> right|wrong [--note <text>]   mark the blame (item: blame) or a reviewer finding (its number)

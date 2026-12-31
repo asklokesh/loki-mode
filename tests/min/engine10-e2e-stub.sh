@@ -5325,6 +5325,7 @@ printf '#!/bin/bash\nfor a in "$@"; do [ "$p" = 1 ] && { printf "%%s" "$a" > "$R
 rev() { (cd "$RE/repo" && env LOKI_CLAUDE_CLI="$RE/bin/claude" PATH="$RE/bin:$FIX/bin:$PATH" RE_LOG="$RE/log-$1" E2E_STUB_REVIEW=FLAG E2E_STUB_REVIEW_EXTRA="$2" ${TO[@]+"${TO[@]}"} bash "$ROOT/bin/loki" review eval "${@:3}" 2>&1); }
 mkdir -p "$RE/log-b" "$RE/log-a" "$RE/log-a2" "$RE/log-B"
 RE_OUT="$(rev b x build --out "$RE/cases" --healthy 2)"; RE_BRC=$?
+rev b x permit --all --cases "$RE/cases" >/dev/null
 RE_A="$(rev a "DEFECT: calc.ts:7 sub adds instead of subtracting" run --cases "$RE/cases" --arm A --runs 3 --out "$RE/resA")"; RE_ARC=$?
 RE_A2="$(rev a2 "DEFECT: calc.ts:7 sub adds instead of subtracting" run --cases "$RE/cases" --arm A --runs 3 --out "$RE/resA2")"
 RE_B="$(rev B "[Important] calc.ts:9: sub adds instead of subtracting" run --cases "$RE/cases" --arm B --runs 2 --out "$RE/resB")"; RE_BBRC=$?
