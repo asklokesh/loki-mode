@@ -1211,6 +1211,8 @@ If you need machine-readable output, redirect the sample command to stderr and c
 
 ### Try the whole flow locally
 
+Known fault: the example currently stops partway, after it reports the simulated earlier reviews, and exits 1. It does not reach the merge, release or rollback steps described below.
+
 Run `loki tour --delivery` with a working Bun runtime, Bash, Git, Node.js 20+, Python 3 and loopback access.
 If you have an npm archive, follow the [archive commands](#check-an-extracted-archive) to run without installing.
 Allow several minutes. Use a private temporary directory that permits running scripts.
@@ -1911,6 +1913,10 @@ loki deploy history
 
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
+
+To take back a yes before the build moves, the same person runs `loki deploy yes --target web --environment production --commit SHA --by Dana --withdraw`.
+Without `--commit` it takes back every yes of theirs for that target and environment. A move already being prepared stops at its next check before
+it writes. A withdrawal changes nothing that is already running; use `loki deploy rollback` for that.
 
 Set `TARGET_SHA256` to the digest of the target you reviewed. The CLI checks this optional argument against the current target before recording the
 approval. `loki deploy plan production --target web --json` includes `plans[].target_sha256`. The approval and any answers to holds are signed by this
