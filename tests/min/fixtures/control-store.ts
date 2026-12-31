@@ -679,6 +679,34 @@ await fileLeg("an organisation copy carries its queue, grants and knowledge, rev
   openDb(old).sqlite.close();
   ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
 });
+const connections = async (store: string): Promise<void> => {
+  const lib = await import(join(CP, "db/tool_tokens.ts")), db = openDb(store).sqlite;
+  const refused = (f: () => unknown): string => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
+  try {
+    const sealed = lib.sealFor("acme", "n", "s3cret-value");
+    eq(lib.openFor("acme", "n", sealed), "s3cret-value", "seal then open");
+    for (const [org, name] of [["beta", "n"], ["acme", "other"]] as const) { const said = refused(() => lib.openFor(org, name, sealed)); ok(said && !said.includes("s3cret"), `${org}/${name} opened it, or the refusal names the value`); }
+    eq(lib.readToken(db, "acme", "s1"), null, "none yet");
+    ok(lib.writeToken(db, "acme", "s1", { access: "a" }, null), "first write");
+    eq(lib.readToken(db, "acme", "s1"), { doc: { access: "a" }, version: 0, expiresAt: null }, "read");
+    eq([lib.writeToken(db, "acme", "s1", { access: "b" }, null, 0), lib.writeToken(db, "acme", "s1", { access: "c" }, null, 0)], [true, false], "an old version answers false");
+    eq(lib.readToken(db, "acme", "s1"), { doc: { access: "b" }, version: 1, expiresAt: null }, "the first write stands");
+    eq(lib.readToken(db, "beta", "s1"), null, "another organisation reads nothing");
+    db.query("update tool_tokens set org_id = 'beta' where org_id = 'acme'").run();
+    eq(lib.readToken(db, "beta", "s1"), null, "a row moved to another organisation reads as none");
+    lib.dropToken(db, "beta", "s1"); eq(db.query("select sealed from tool_tokens").get(), { sealed: "" }, "dropped");
+    ok(lib.writeToken(db, "acme", "s2", { access: "a" }, null), "connected"); lib.dropToken(db, "acme", "s2"); lib.writeToken(db, "acme", "s2", { access: "new" }, null);
+    eq(lib.writeToken(db, "acme", "s2", { access: "old" }, null, 0), false, "a refresh of the dropped token does not replace the new one");
+    const s = { state: "st-1", org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } };
+    lib.keepSignIn(db, s);
+    eq(lib.takeSignIn(db, "st-1"), { org: "acme", serverId: "s1", by: "ana", doc: { verifier: "v" } }, "taken");
+    eq(lib.takeSignIn(db, "st-1"), null, "only once");
+    lib.keepSignIn(db, { ...s, state: "st-2" }); db.query("update tool_sign_ins set at = ?").run(new Date(Date.now() - 3_600_000).toISOString());
+    eq(lib.takeSignIn(db, "st-2"), null, "too old");
+  } finally { db.close(); }
+};
+await fileLeg("connections to outside tools: a token opens only for its organisation and name, a stale version writes nothing, a sign-in is taken once", () => connections(join(T, "connect.db")));
+await leg("connections to outside tools on Postgres: the same", () => connections(database()));
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);
