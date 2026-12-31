@@ -1275,7 +1275,7 @@ function suggestCheck(g: OwnTestGroup, file: string): string {
 }
 
 /** Every symlink in an exported tree. `escapes` is set when its target is absolute or leaves the tree (the sandbox refuses the same): checked before any host-side copy, which would follow it. */
-function treeSymlinks(root: string): { path: string; escapes: boolean }[] {
+export function treeSymlinks(root: string): { path: string; escapes: boolean }[] {
   const out: { path: string; escapes: boolean }[] = [], walk = (d: string): void => {
     for (const e of (() => { try { return readdirSync(join(root, d), { withFileTypes: true }); } catch { return []; } })()) {
       const rel = d ? `${d}/${e.name}` : e.name;
@@ -1305,12 +1305,12 @@ const inAny = (f: string, paths: readonly string[]): boolean => paths.some((p) =
 
 const lstatOr = (p: string): ReturnType<typeof lstatSync> | null => { try { return lstatSync(p); } catch { return null; } };
 /** The first folder above `f` in `root` that is a symlink or a file there, or null: writing or deleting `f` would then reach another path. */
-function blockedParent(root: string, f: string): string | null {
+export function blockedParent(root: string, f: string): string | null {
   for (const d of parents(dirname(f)).reverse()) { if (d === ".") continue; const st = lstatOr(join(root, d)); if (!st) return null; if (!st.isDirectory()) return d; }
   return null;
 }
 /** A fresh copy of `tree` in which each of `files` is what `source` has at that path, or is gone when `source` has none. Symlinks are copied as links. Used both ways: base with the pull request's tests laid over it (TESTED), and the pull request with the base commit's tests put back (VERIFIED). */
-function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
+export function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
   rmSync(dir, { recursive: true, force: true });
   cpSync(tree, dir, { recursive: true, verbatimSymlinks: true });
   for (const f of files) if (blockedParent(dir, f) === null) rmSync(join(dir, f), { recursive: true, force: true });
