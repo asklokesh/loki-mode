@@ -573,7 +573,7 @@ exploring and small steps, and it hands off to and from `loki start`.
 - `loki chat --tui` launches the full Claude Code TUI with the Loki system
   prompt appended.
 
-## Setup, doctor and config
+## Doctor and config
 
 ```
 loki doctor --fix     # create state dirs and a default config; prints exact commands for the rest
@@ -640,9 +640,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.125.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.126.0
     with:
-      version: '13.125.0'
+      version: '13.126.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

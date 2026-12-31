@@ -76,10 +76,10 @@ jobs:
       issues: write          # comment the result on the issue
       statuses: write        # loki/receipt on the pushed commit
     # A release tag, and the same loki-mode version: never main, never npm latest.
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.125.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.126.0
     with:
       issue: ${{ inputs.issue }}   # only set by workflow_dispatch; an issue event names its own issue
-      version: '13.125.0'
+      version: '13.126.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
@@ -196,12 +196,14 @@ jobs:
           path: ${{ runner.temp }}/loki-cmd
 
       - name: Install Loki Mode
-        run: npm install -g loki-mode@13.125.0
+        run: npm install -g loki-mode@13.126.0
 
       - name: Apply the request (model key, no GitHub token)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LOKI_E10_CAP_S: '2400'
+          # This runner is thrown away after the job, and the steps below read the run from this checkout.
+          LOKI_ISOLATION: 'checkout,host'
           LOKI_DELEGATE_PR: '0'
           GH_TOKEN: ''
           GITHUB_TOKEN: ''
@@ -222,7 +224,23 @@ jobs:
           loki "$TASK" --no-pr || RC=$?
           OUT="$RUNNER_TEMP/loki-out"
           mkdir -p "$OUT"
-          git diff --binary "$START_SHA" HEAD -- . ':(exclude).loki' > "$OUT/loki.patch"
+          # Loki commits on its own branch, so HEAD does not carry the change: the run receipt names
+          # the commit (head_sha). It must build on the commit this job started from.
+          TIP=""
+          RUN_DIR="$(ls -d .loki/runs/e10-* 2>/dev/null | sort | tail -n 1 || true)"
+          if [ -n "$RUN_DIR" ] && [ -f "$RUN_DIR/receipt.json" ]; then
+            HS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("head_sha",""))' "$RUN_DIR/receipt.json" 2>/dev/null || true)"
+            case "$HS" in
+              *[!0-9a-f]*|'') ;;
+              *) if git merge-base --is-ancestor "$START_SHA" "$HS" 2>/dev/null; then TIP="$HS"; fi ;;
+            esac
+          fi
+          if [ -n "$TIP" ]; then
+            git diff --binary "$START_SHA" "$TIP" -- . ':(exclude).loki' > "$OUT/loki.patch"
+          else
+            echo "::warning::No run receipt names a commit on top of this branch; no patch is handed over."
+            : > "$OUT/loki.patch"
+          fi
           exit "$RC"
 
       - name: Hand the patch to the publish job
@@ -263,7 +281,7 @@ jobs:
           set -euo pipefail
           PATCH="$RUNNER_TEMP/loki-out/loki.patch"
           if [ ! -s "$PATCH" ]; then
-            echo "The agent produced no change; nothing to push."
+            echo "No patch was handed over, so nothing is pushed. The pr-fix job log says why."
             exit 1
           fi
           git config user.name  "github-actions[bot]"
@@ -294,7 +312,7 @@ jobs:
           node-version: '20'
 
       - name: Install Loki Mode
-        run: npm install -g loki-mode@13.125.0
+        run: npm install -g loki-mode@13.126.0
 
       - name: Prove the PR and report
         env:

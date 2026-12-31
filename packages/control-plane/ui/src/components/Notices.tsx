@@ -45,7 +45,7 @@ export function Notices() {
           {data.subs.map((s) => (
             <ListRow key={s.id} icon="inbox" title={s.endpoint === here ? `${s.label} (this one)` : s.label}
               facts={s.last_error ?? (s.last_ok_at ? `Last notice ${plainTimes(s.last_ok_at)}` : "No notice sent yet")}
-              right={<Button kind="harm" small busy={busy} onClick={() => change(removeSub(s.id))}>Remove</Button>} />
+              right={<Button kind="harm" small busy={busy} aria-label={`Remove ${s.label}`} onClick={() => change(removeSub(s.id))}>Remove</Button>} />
           ))}
         </ListRows>
       ) : null}

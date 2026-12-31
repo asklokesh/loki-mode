@@ -200,14 +200,12 @@ curl: (7) Failed to connect to localhost port 47821
 
 1. **Start API server:**
    ```bash
-   loki serve
-   # or
-   loki api start
+   loki control serve
    ```
 
 2. **Check status:**
    ```bash
-   loki api status
+   loki control status
    ```
 
 ---

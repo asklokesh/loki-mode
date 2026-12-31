@@ -436,6 +436,8 @@ When no independent check holds, Loki uses the test files the pull request adds 
    same rule applies to VERIFIED. When the suite says nothing on either commit (it runs out of time on both, or ends on both
    with the same error code and no test report), the result stays TESTED and its title says the full suite could not be judged:
    other tests were not checked. The same holds when no test of the suite passes on either commit. VERIFIED is refused then.
+   A suite that passes and leaves no test report (its test script is not one vitest or jest call, such as mocha,
+   `node --test` or a compound script) is treated the same way.
    Loki compares previously passing cases even when both commands exit successfully. It counts duplicate
    passes separately and checks that duplicate failures did not increase. The same title in a different file
    counts separately when the runner identifies the file. A successful Jest or Vitest command must also
@@ -443,7 +445,8 @@ When no independent check holds, Loki uses the test files the pull request adds 
    result NOT PROVEN. A missing result alone does not establish a regression.
    When the target alone added or renamed a test, the older PR branch can lack it. The merge must pass
    the target's tests and retain every unaffected pass from the PR. An existing failure on both branches
-   does not waive this check. Scripts without a report adapter still use exit status.
+   does not waive this check. A script without a report adapter gives only an exit status: red is judged as above, and green
+   names no test, so it counts as not checked.
 4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
    not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
    first. When an old case disappears from a test file the PR edits or deletes, Loki names the missing
@@ -469,7 +472,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.125.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.126.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -480,7 +483,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.125.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.126.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:
@@ -690,6 +693,9 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | Command | What it does |
 | --- | --- |
 | `loki verify-pr <pr>` | Run the checks and print the result (`--json`, `--out DIR`). |
+| `loki verify-pr --history [N] [owner/repo]` | [Replay the last merged pull requests](#before-you-rely-on-it-replay-your-own-history), in the background. |
+| `loki verify-pr --history status` | How far the replay is, and its summary so far. |
+| `loki verify-pr --history planted [N] [owner/repo]` | [Run the check on copies of merged changes made wrong on purpose](#plant-wrong-versions-of-your-own-merged-changes), in the background. `planted status` shows the counts; `planted stop` asks the run to stop. |
 | `loki verify-pr init --link [owner/repo] [--branch NAME]` | Print a link to GitHub's new-file page with the workflow filled in. |
 | `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS] [--attest]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |

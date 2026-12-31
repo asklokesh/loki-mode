@@ -467,6 +467,7 @@ const { hubDeps } = await import(`${cp}/server/wide_deps.ts`);
 const hubTry = (agoS: number) => hubDeps({ db: hub.db } as any).follow(lost, { ...lostItem, tries: [] }, { n: 1, request_id: "req-lost", started_at: new Date(Date.now() - agoS * 1000).toISOString() } as any);
 const hubYoung = await hubTry(10), hubOld = await hubTry(120);
 say("M7 the Hub keeps a start that left no trace as on its way, then ends it with the same sentence", hubYoung.ended === false && hubOld.ended === true && hubOld.waits === old.waits, [hubYoung, hubOld]);
+for (const h of [hub, unconnected, reached]) h.close(); // a Hub moves every open record of this machine; from here this file moves them alone
 
 // A change on another code host: the checkout's origin says which host, its adapter says the state, and the wire is a stub.
 {
@@ -522,6 +523,7 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, ".tool-versions"), "nodejs 20.11.1\n");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ engines: { node: ">=18" } }));
+  for (const a of [["init", "-q"], ["add", "."]]) Bun.spawnSync(["git", "-C", dir, ...a]); // only files git knows are read
   const { estateOf } = await import(`${src}/wide/estate.ts`);
   const node = estateOf(dir).find((x: { key: string }) => x.key === "runtime:node");
   say("W2 .tool-versions is read before the manifests", node?.value === "20.11.1", node);

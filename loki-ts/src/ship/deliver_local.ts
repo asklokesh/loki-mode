@@ -4,7 +4,7 @@ import { createHash, randomBytes, createPublicKey, verify } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { basename, isAbsolute, join } from "node:path";
-import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
+import { asideNow, endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
 import { STATUS_NAME, RECEIPT_CHANGED, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, lastSwitch, historyHold, mergeAnswer, originalQueueGrant, queueAuthority, queueGrant, queueHeadProof, queuePolicyIdentity, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
@@ -14,6 +14,7 @@ import { unsupported, type AdapterResult, type GitHubQueueState, type SourceCont
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
+import { appAnswers } from "../features/app_proof.ts";
 import { mergeState } from "../util/base_guard.ts";
 import { runCost } from "../util/child_ledger.ts";
 import { parseOnce, signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
@@ -33,7 +34,7 @@ import { canObserveOwner, controllerObservation, providerMatches, workerScope, t
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
 import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { AUTO_OVER, AUTO_REHEARSAL, BY_PERSON, JOURNEYS_EVERY, approvedArm, deliveryReview, type DeliveryHold, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, mayBeArmed, mayKey, needsCancellation, pendingGitHubQueue, withdrawQueue, newRecord, notAllBack, placedOn, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveLook, type LiveFail } from "./deliver.ts";
+import { AUTO_OVER, AUTO_REHEARSAL, BY_PERSON, JOURNEYS_EVERY, approvedArm, deliveryReview, type DeliveryHold, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, lookedSay, mayBeArmed, mayKey, needsCancellation, pendingGitHubQueue, withdrawQueue, newRecord, notAllBack, placedOn, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveLook, type LiveFail } from "./deliver.ts";
 import { OWNER_CHANGED, NONE_CONFIRMED, checkBuildJourneys, checkJourneys, checkPromotionExamples, journeysAnswer, journeysState, readJourneyReport, livedOn, passedIn, type JourneyResult } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
@@ -58,7 +59,7 @@ const tryGit = (repoDir: string, ...args: string[]): string | null => {
   }
 };
 /** A commit the host named may not be here yet. A name that is not a branch or a full commit is never handed to git. */
-const fetched = (repoDir: string, ref: string): void => {
+export const fetched = (repoDir: string, ref: string): void => {
   if (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(ref)) tryGit(repoDir, "fetch", "--quiet", "origin", ref);
 };
 /** A cached tracking ref cannot attest to the target after a failed fetch. Ask for the branch, never a tag of the same name. */
@@ -119,9 +120,15 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
   try {
     fetched(repoDir, commit);
     git(repoDir, "worktree", "add", "--quiet", "--detach", dir, commit);
+    const until = Date.now() + 180_000;
     const probe = await appProbe(dir, join(dir, ".loki"), { skipStop: true, ownProject, timeoutMs: 180_000 });
     const booted = probe.checks.find((c) => c.name === "app boot")?.result === "pass";
     if (!booted || !probe.url) return no("the app of this commit could not be started here", true);
+    // The runner's own health check gives up early: an app still starting keeps the rest of the start limit, while its process lives.
+    while (probe.pid && probe.checks.find((c) => c.name === "http probe")?.result !== "pass" && Date.now() < until && !(await appAnswers(probe.url))) {
+      try { process.kill(probe.pid, 0); } catch { break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
     return yes(await use(probe.url));
   } catch (e) {
     return no(said(e), true);
@@ -307,7 +314,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
   }
   if (unsure) return no(unsure, true);
   for (const d of deployments) if (reports.has(d.target)) d.report_sha256 = reports.get(d.target)!;
-  return yes({ may: true, reasons: [], ...(reports.size || watching.length ? { deployments } : {}) });
+  return yes({ may: true, reasons: [], looked_at, ...(reports.size || watching.length ? { deployments } : {}) });
 }
 
 /** Which failing journeys a live build can be blamed for: the build before it is known, is its first parent (so nothing else arrived with it), the journey passed
@@ -682,10 +689,10 @@ async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinned
   if (b.value.unexamined_rules || (host.system === "github" &&
       (b.value.merge_queue !== Boolean(grant) || b.value.review_gate !== false || b.value.unexamined_rules !== false)))
     return blocked("A repository maintainer must review the unconfirmed branch rules on the host before merging.");
-  if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}".`);
+  if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}". Preview the rule: loki merge policy rule --branch ${r.base}.`);
   if (!grant && !b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
   const app = trustedApp(repoDir, r.category, env);
-  if (!app) return blocked("No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it.");
+  if (!app) return blocked(`No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it. For Loki to merge the next ones: loki merge policy allow ${r.category} --by NAME --github-app-id N.`);
   // GitHub's commit status context is case-insensitive. A differently cased second source counts too.
   const pins = b.value.status_sources?.filter((s) => s.context.toLowerCase() === STATUS_NAME.toLowerCase());
   if (!pins?.length || pins.some((s) => s.integration_id !== app)) return blocked(`Every rule for "${STATUS_NAME}" must require GitHub App ${app}. A person reviews this change.`);
@@ -886,6 +893,26 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
   const ask = { repoDir, pinnedOrigin, env };
   const record = shipRecordDir(repoDir, env);
   const on = (): boolean => deliverState(repoDir, env).on && !readRecords(record).unreadable; // recheck before an outside act
+  // The pull request says who may say yes and where. Nothing for a target a standing local rehearsal answers for itself.
+  const whoSaysYes = (r: DeliveryRecord): string[] => {
+    const commit = r.merge_commit;
+    if (!commit) return [];
+    try {
+      const p = placeOf(repoDir, env);
+      return r.targets.flatMap((name) => {
+        const t = p.policy.targets.find((x) => x.name === name);
+        if (!t?.environments.includes("production") || r.done.includes(`deploy_production:${name}:${commit}`) || r.done.includes(`no_production:${name}`)) return [];
+        if (r.targets.length === 1 && deliverState(repoDir, env).auto_rehearse && rehearsalGrant(p, r, name, commit)) return [];
+        const listed = p.policy.approvers.map((x) => x.name), names = t.approvers ?? listed;
+        const command = `\`loki deploy yes --target ${name} --environment production --commit ${commit.slice(0, 12)} --by NAME\``;
+        if (!names.length) return [`Nobody is named to say yes for ${name} in .loki/policies.json, so a person records it with ${command}.`];
+        const hub = names.some((n) => listed.includes(n)) ? "in the Hub under Needs you, or " : "";
+        return [`For ${name}, ${names.join(" or ")} may say yes: ${hub}with ${command}.`];
+      });
+    } catch {
+      return ["Who may say yes could not be read from .loki/policies.json."];
+    }
+  };
   const trustedLook = (r: DeliveryRecord, look: LiveLook) => !signedRecordProblem(lookBody(record, r, look), "journey failure");
   const recoveryProof = (r: DeliveryRecord) => confirmedFailure(repoDir, env, r);
   // A missing change does not prove a rollback. The exact previous installation
@@ -1580,6 +1607,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       if (!r.head) return no("the head of the pull request is not known", true);
       const now = await look(r);
       if (!now.ok) return now;
+      const held = asideNow(slug, Number(r.change), env); // read before every run: a person may put the label on at any time
+      if ("why" in held) return no(`the labels of the pull request could not be read (${held.why}), so no run starts`);
+      if (held.line) return no(held.line); // not done and no failed try: asked again on the next pass
       const root = join(ensureSub(record, "deliver"), "address");
       const before = new Set(existsSync(join(root, "kept")) ? readdirSync(join(root, "kept")) : []);
       const number = Number(r.change);
@@ -1789,7 +1819,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         if (t.provider === "gitops" && there?.state === "unknown" &&
             standings(linesFor(p.lines, t)).some(s => s.deploy === there.deploy && s.state === "live"))
           return no("The earlier GitOps operator report needs current controller evidence before another automatic delivery.");
-        const needsYes = environment === "production" && !carries(repoDir, there, commit) && !yesLine(p.lines, t, "production", commit); // a build already there installs nothing
+        const needsYes = environment === "production" && !carries(repoDir, there, commit) && !yesLine(p.lines, t, "production", commit, false, t.approvers); // a build already there installs nothing
         const local = needsYes && delivery ? rehearsalGrant(p, delivery, target, commit) : null;
         if (needsYes && !local) return no(`production needs a yes for ${target} and build ${commit.slice(0, 12)} from a named person`);
         const proof = delivery?.receipt_pin && delivery.head && delivery.customer_base
@@ -1902,7 +1932,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       if (!t) return no(`no target ${target} is set up in .loki/policies.json`);
       if (!t.environments.includes("production")) return unsupported(`${target} has no production.`);
       const there = thereIn(p, t, "production");
-      const line = yesLine(p.lines, t, "production", commit) ?? (carries(repoDir, there, commit) ? yesLine(p.lines, t, "production", there!.commit) : null);
+      const line = yesLine(p.lines, t, "production", commit, false, t.approvers) ?? (carries(repoDir, there, commit) ? yesLine(p.lines, t, "production", there!.commit, false, t.approvers) : null);
       return yes(line?.by ? { by: line.by } : null);
     },
     takeBack: async (environment, target, commit, why, delivery) => {
@@ -2002,7 +2032,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return got.ok ? done : no(got.say);
     },
     spent: (usd, about) => deliverLine(repoDir, null, { act: "spent", usd, about }, env),
-    tell: async (r, sentence) => {
+    tell: async (r, said) => {
+      const sentence = r.state === "waiting_for_yes" && !r.waits ? [said, ...whoSaysYes(r)].join(" ") : said;
       if (on()) await comment(r.change, `loki-delivery-${r.state}-${(r.head ?? "").slice(0, 12)}-${createHash("sha256").update(sentence).digest("hex").slice(0, 8)}`, sentence);
     },
   };
@@ -2554,14 +2585,14 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
 }
 
 export interface DeliveryChangeView { auto_rehearse?: boolean; change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; head?: string | null; armed_head?: string | null; merge_commit?: string | null; merged_at?: string | null; live_at?: string | null; rehearsal?: boolean; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { hold?: DeliveryHold; unreadable?: number; repo: string; state: DeliverState; available_targets?: { name: string; target_sha256: string; rehearsal: boolean }[]; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string; reports?: ReturnType<typeof monitorCoverage> }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; target_sha256?: string; rehearsal?: boolean; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
+export interface DeliveryView { hold?: DeliveryHold; unreadable?: number; repo: string; state: DeliverState; available_targets?: { name: string; target_sha256: string; rehearsal: boolean }[]; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string; reports?: ReturnType<typeof monitorCoverage> }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; target_sha256?: string; rehearsal?: boolean; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; /** who already said a yes to this build that counts; the next delivery pass acts on it */ yes_by?: string; say: string }[]; /** changes that wait for a yes and are in no batch, with why */ waiting?: { change: string; why: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
 /** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
-export type DeliveryAsks = Pick<DeliveryView, "hold" | "unreadable" | "repo" | "state" | "available_targets" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
+export type DeliveryAsks = Pick<DeliveryView, "hold" | "unreadable" | "repo" | "state" | "available_targets" | "say" | "changes" | "batches" | "waiting" | "taken_back" | "failing" | "can">;
 
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
   "Report on each commit whether it may merge without a reviewer, and ask the code host to merge it when your rules allow that.",
-  "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app every 10 minutes once it is there.",
+  "Put a merged and VERIFIED build in preview and then staging, and run its journeys on the live app once it is there, about every 10 minutes while the Hub or `loki deliver step` keeps running passes.",
   "Roll back a change across its targets only when a previously passing journey fails twice on the same installation, 10 to 20 minutes apart. A dropped connection or uncertain check cannot authorize rollback.",
   "Check the restored versions against the same journeys and pause delivery. If a check fails or cannot run, ask you to review recovery.",
 ];
@@ -2667,7 +2698,11 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
             !yesLine(p.lines, t, "production", there.commit)) automatic.add(r.change);
       }
       const changes = waiting.filter((r) => !automatic.has(r.change) && r.targets.includes(t.name) && r.merge_commit !== null && !r.done.includes(`deploy_production:${t.name}:${r.merge_commit}`) && carries(repoDir, there, r.merge_commit)).map((r) => r.change);
-      return changes.length ? [{ target: t.name, commit: there.commit, target_sha256: yesTo(t).setup, rehearsal: there.rehearsal, changes, approvers: p.policy.approvers.map((x) => x.name), say: there.rehearsal ? `The staging rehearsal of ${t.name} passed. A named approval is required for the production rehearsal.` : changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
+      // A pass acts on a yes for this build only when one of the changes is that build.
+      const said = waiting.some((r) => changes.includes(r.change) && r.merge_commit === there.commit) ? yesLine(p.lines, t, "production", there.commit, false, t.approvers)?.by : null;
+      // not while a change is held for another reason: the next pass would not put that one live
+      const counts = said && !waiting.some((r) => r.waits && changes.includes(r.change)) ? { yes_by: said } : {};
+      return changes.length ? [{ target: t.name, commit: there.commit, target_sha256: yesTo(t).setup, rehearsal: there.rehearsal, changes, approvers: p.policy.approvers.map((x) => x.name).filter((n) => !t.approvers || t.approvers.includes(n)), /* never a name whose yes the deploy refuses */ ...counts, say: there.rehearsal ? `The staging rehearsal of ${t.name} passed. A named approval is required for the production rehearsal.` : changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
   const journal = readShipJournal(record);
@@ -2686,6 +2721,31 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
     });
   };
   const unconfirmed = new Set(records.filter(missingController).map(r => r.change));
+  const whyNoBatch = (r: DeliveryRecord): string => {
+    if (!state.on) return "Delivery is off, so no pass will put it live. Turn delivery on again.";
+    if (hold) return hold.say;
+    if (records.some(liveFails)) return "A journey fails on what is live, so nothing new goes live until a person has looked.";
+    try {
+      const p = placeOf(repoDir, env);
+      const open = r.targets.filter((name) => !r.done.includes(`deploy_production:${name}:${r.merge_commit}`) && !r.done.includes(`no_production:${name}`));
+      const why = open.flatMap((name) => {
+        const t = p.policy.targets.find((x) => x.name === name);
+        if (!t) return [`${name} is no longer a target in .loki/policies.json.`];
+        if (!state.targets.includes(name)) return [`${name} is no longer a target of delivery.`];
+        if (!t.environments.includes("production")) return [`${name} has no production.`];
+        const there = thereIn(p, t, "staging");
+        if (there?.state !== "live" || !there.commit) return [`Staging of ${name} is not confirmed to be running a build.`];
+        if (!there.healthy) return [`Staging of ${name} is not confirmed healthy.`];
+        if (!r.merge_commit || !carries(repoDir, there, r.merge_commit)) return [`The build on staging of ${name} is not confirmed to contain this change.`];
+        return [];
+      });
+      return why.join(" ") || r.waits || "Loki cannot tell why no build is ready for a yes.";
+    } catch {
+      return "The policy file could not be read, so no build can be confirmed for a yes.";
+    }
+  };
+  const offered = new Set(batches.flatMap((b) => b.changes));
+  const unoffered = waiting.filter((r) => !offered.has(r.change) && !automatic.has(r.change)).map((r) => ({ change: r.change, why: whyNoBatch(r) }));
   return {
     repo: repoId(repoDir).key,
     state,
@@ -2695,12 +2755,14 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
     ...(available ? { available_targets: available } : {}),
     changes: records.map(r => {
       const held = unconfirmed.has(r.change);
-      const say = held ? "The signed GitOps operator report is retained. Confirm the serving revision with the controller." : stateSay(r);
+      const say = held ? "The signed GitOps operator report is retained. Confirm the serving revision with the controller." :
+        r.state === "watching" && !r.waits ? `${stateSay(r)} ${lookedSay(r)}` : stateSay(r);
       return { change: r.change, pr_url: r.pr_url, title: r.title, state: held ? "merged" as const : r.state,
         ...(automatic.has(r.change) ? { auto_rehearse: true, say: AUTO_REHEARSAL } : { say }),
         waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, head: r.head, armed_head: r.armed_head, merge_commit: r.merge_commit, merged_at: r.merged_at, live_at: held ? null : r.live_at, rehearsal: rehearsalOnly(r), steps: r.steps.map((s) => ({ ...s, can_undo: !held && !s.undone && undoOf(r, s.n) !== null })) };
     }),
     batches,
+    ...(unoffered.length ? { waiting: unoffered } : {}),
     taken_back: records.filter((r) => r.state === "taken_back" || notAllBack({ state: r.state, say: r.waits })).map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(record, r.change), answered: (r.state === "taken_back" && !!r.steps.at(-1)?.by) /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
     failing: records.flatMap((r) => { const f = liveFails(r); return f && !unconfirmed.has(r.change) ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
     can: state.on ? ["off"] : hold ? [] : ["on"],

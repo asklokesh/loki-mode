@@ -14,7 +14,7 @@ import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 import type { WriteLine } from "./preview_host.ts";
-import { readField, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
+import { readField, watchAvailability, seriesOf, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
@@ -298,6 +298,8 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
 }
 
 export const liveUrl = (t: TargetSpec, environment: Environment, deployed: string | null): string | null => t.url?.[environment] ?? deployed;
+/** A rollback records the health address it asked as the installation's url, so health_path comes off again before that url is used as the live one. */
+export const installedUrl = (t: TargetSpec, url: string | null): string | null => (url && t.health_path && t.health_path !== "/" && url.endsWith(t.health_path) ? url.slice(0, -t.health_path.length) || url : url);
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
 /** The accessibility of the live pages, against the prior build. A report only. */
@@ -319,7 +321,7 @@ export async function untargetedPages(a: { repoDir: string; where: string; live:
 export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
+  const series = seriesOf(dirname(dirname(a.logs)), a.target.name, a.live);
   const watched = async (after: Promise<unknown>, skip?: string): Promise<Pick<AfterDeploy, "numbers" | "availability">> => {
     const spec = a.target.availability;
     const window_s = spec?.window_s ?? (a.target.errors ? a.target.errors.window_s ?? 300 : 0);

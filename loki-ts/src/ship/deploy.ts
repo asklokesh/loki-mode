@@ -521,7 +521,8 @@ export function limitedStage(target: TargetSpec, provider: LimitedProvider | und
   const no = (why: string) => ({ refused: `Target ${target.name} limits a new build to ${x.limit_percent}% of users, and ${why}. Nothing is moved to production.` });
   const why = unenforceable(target, provider);
   if (why) return no(why);
-  if (!prior || prior === commit) return no("no different build is confirmed live in production to compare it with");
+  if (prior === commit) return no("this build is already live in production");
+  if (!prior) return no("no different build is confirmed live in production to compare it with");
   const url = target.url?.production;
   if (!url?.startsWith("https:")) return no("the target gives no https production address for the trial monitor to confirm");
   const policy = trialPolicy(env["LOKI_CANARY_COHORT"] ?? "", target.name);

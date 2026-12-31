@@ -14,13 +14,15 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
-import { claimPass, deliveryOf, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
+import { claimPass, deliveryOf, fetched, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step, UNREADABLE_DELIVERIES } from "./deliver.ts";
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
-import { exposureWords } from "./deploy.ts";
+import { healthUrl, installedUrl, liveUrl } from "./after_deploy.ts";
+import { seriesOf, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
+import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, limitedShare, noWayBack, openMove, unrecordedShare, reconcileRunCommand, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { exposureWords, type LimitedRecord } from "./deploy.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, PLANT_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -97,7 +99,8 @@ const HELP = `loki deploy: moving a proven build to production
       A schema write with no recorded result. Without a digest it previews and changes nothing. With one, a named approver records what they saw. No SQL runs.
       On Postgres or Neon, a move that recorded its result as unknown is closed the same way: give the move ID as --intent.
       repaired-applied and repaired-removed are for a database repaired by hand, when the recorded facts can no longer tell.
-  loki deploy serving --target T --environment E          Ask the target what serves real requests now. Read only
+  loki deploy serving --target T --environment E          Ask the target what serves real requests now. For a production target
+      with numbers or availability, also read each once and keep the reading. Nothing is held or changed on the target
   loki deploy recovery --target T --environment E --on|--off --by NAME
       Automatic take-back for a local target, or a command target with a serving command. Off until a named approver turns it on.
       With a database, a take-back also reverses the release's applied migrations (down migration or snapshot restore) without asking again,
@@ -236,10 +239,13 @@ function environmentsCmd(p: Place, a: Args): number {
         problem: "GitOps deployment unconfirmed. Review the original checkout, deployment history and controller before another action." };
     }
     const lost = t.provider === "rehearsal" && current !== false && last?.state !== "unknown" && !rehearsalMatches(p, { target: t.name, environment: e }, last, false);
-    return { ...(last ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }),
+    const limited = limitedShare(p.lines, t, last), open = openMove(linesFor(p.lines, t), t, e);
+    const notes = [limited?.say, open && openSays(t, e, open)].filter((x): x is string => !!x);
+    return { ...(limited ? { limited: { up_to_percent: limited.up_to_percent, commit: limited.commit, take_back: limited.take_back } } : {}),
+      ...(last ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }),
       ...(lost ? { state: "unknown", healthy: false, problem: REHEARSAL_CHANGED } : {}),
       ...(gitops ? observation ?? { controller_verified: false } : {}),
-      current_target: current, database_status: databaseStatus(p.lines, t, e) };
+      current_target: current, database_status: databaseStatus(p.lines, t, e), ...(notes.length ? { notes } : {}) };
   }));
   if (a.has("--json")) {
     out(JSON.stringify({ targets: rows, team: p.policy.team }));
@@ -253,12 +259,22 @@ function environmentsCmd(p: Place, a: Args): number {
     if (r.problem) {
       const where = r.rehearsal ? `last recorded ${short(r.commit)} (rehearsal)` : "unknown";
       out(`${r.target} ${r.environment}: ${where}${db}. ${r.problem}${!r.rehearsal && r.deploy ? "  deployment " + r.deploy : ""}`);
+      for (const note of "notes" in r ? r.notes! : []) out(`  ${note}`);
       continue;
     }
     const deployment = r.commit && r.deploy ? `  deployment ${r.deploy}` : "";
-    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${state}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal)" : ""}${db}${r.url ? ` ${r.url}` : ""}${deployment}`);
+    const bytes = !r.commit || r.rehearsal ? "" : "image_digest" in r && r.image_digest ? `, image ${r.image_digest}` : ", bytes not compared between environments";
+    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${state}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal)" : ""}${bytes}${db}${r.url ? ` ${r.url}` : ""}${deployment}`);
+    for (const note of "notes" in r ? r.notes! : []) out(`  ${note}`);
   }
   return 0;
+}
+
+/** A move a person still has to know about: no result recorded, or one a named person recorded by hand. */
+function openSays(t: TargetSpec, e: Environment, open: NonNullable<ReturnType<typeof openMove>>): string {
+  const { move, closed, reconcile } = open;
+  const next = closed ? `${closed.by} recorded ${closed.data.observed} on ${closed.at}.` : reconcile ? `Check ${e}, then confirm that move: ${reconcileRunCommand(t.name, e, move.id)}` : "Check the target.";
+  return [`${move.kind} ${move.id} has no recorded result. ${next}`, unrecordedShare(move)].filter(Boolean).join(" ");
 }
 
 /** How a target gets its keys from a Secret, in words; null when it does not. */
@@ -280,7 +296,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   for (const t of targets) {
     for (const e of t.environments.filter((x) => !only || x === only)) {
       const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null,
-        ...(e === "production" && t.exposure ? { exposure: exposureWords(t, DEPLOY_ADAPTERS[t.provider])! } : {}) };
+        ...(e === "production" && t.exposure ? { exposure: [exposureWords(t, DEPLOY_ADAPTERS[t.provider])!, noWayBack(linesFor(p.lines, t), t, c)].filter(Boolean).join(" ") } : {}) };
       const no = (note: string, more: { unsupported?: true } = {}): void => void rows.push({ ...row, ok: false, changes: [], note, ...more });
       const refusal = adapterRefusal("deploy", t.provider, env);
       if (refusal) { no(refusal); continue; }
@@ -353,7 +369,11 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
     if (hold) throw new Error(hold.say + " No production approval was recorded.");
   }
   appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...setup, ...(writes ? { preview_writes: true } : {}), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ...actAt(p, c) } });
-  out(writes ? `${by} approved the isolated preview fixture for ${target}.` : `Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
+  // A build moves on the yes of a listed approver alone, so success is not told for any other.
+  const nothing = !!c && !!listed.approvers && !listed.approvers.includes(by);
+  out(writes ? `${by} approved the isolated preview fixture for ${target}.` : nothing ?
+    `Recorded, but this yes opens nothing: ${by} is not one of the approvers of ${target} (${listed.approvers!.join(" or ")}).` :
+    `Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
   if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
   return 0;
 }
@@ -631,7 +651,7 @@ function historyCmd(place: Place, a: Args): number {
   // Keep observations in journal order here, separate from the moves that establish ownership.
   const moves = new Set(settled(p.lines));
   const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review" ||
-    (json && l.kind === "migration_effect")) && (!only || l.target === only));
+    (l.kind === "journey" && l.data.act === "traffic_contain") || l.kind === "run_close" || (json && l.kind === "migration_effect")) && (!only || l.target === only));
   if (json) {
     out(JSON.stringify(lines));
     return 0;
@@ -677,6 +697,15 @@ function historyCmd(place: Place, a: Args): number {
       out(`${l.at}  migration_review  ${l.target} ${l.environment}  ${l.id}  ${scope}. ${observed}`);
       continue;
     }
+    if (l.kind === "journey") {
+      // A started line with no later done or unknown line means the command's result was never recorded.
+      out(`${l.at}  traffic   ${l.target} ${l.environment}  ${short(l.commit)}  by ${l.by}  ${l.data.reason}${l.trusted ? "" : "  (untrusted record)"}`);
+      continue;
+    }
+    if (l.kind === "run_close") {
+      out(`${l.at}  run_close ${l.target} ${l.environment}  ${short(l.commit)}  by ${l.by}  recorded ${l.data.observed} for move ${l.data.move}: ${l.data.reason}${l.trusted ? "" : "  (untrusted record)"}`);
+      continue;
+    }
     if (l.kind === "program_check") {
       const { move, sample, samples, state, auto_rollback } = l.data;
       out(`${l.at}  program_check  ${l.target} ${l.environment}  ${l.id}  move ${move}  ${sample}/${samples} ${state}  by ${l.by}  automatic rollback ${auto_rollback === true ? "allowed" : "off"}${l.trusted ? "" : "  (untrusted record)"}`);
@@ -685,9 +714,13 @@ function historyCmd(place: Place, a: Args): number {
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
     const gitops = read && gitopsHistorySay(l, read);
     const said = gitops ? "" : [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
+    const target = p.policy.targets.find(t => t.name === l.target);
+    const partial = l.kind === "deploy" ? l.data.limited as LimitedRecord | undefined : undefined;
+    const still = partial?.partial && target && l.environment ? limitedShare(p.lines, target, standings(p.lines).find(s => s.target === l.target && s.environment === l.environment)) : null;
+    const share = !partial?.partial ? "" : still && still.commit === l.commit ? `  ${still.say}` : `  Up to ${partial.limit_percent}% of users may have been on this build.`;
     const dataNote = gitops?.matched ? d.data_back?.note ?? d.rolled_back?.data?.note ?? d.data?.note : undefined;
     const detail = gitops ? [gitops.matched && l.id, gitops.say, dataNote && `data: ${dataNote}`].filter(Boolean).join("; ") : said;
-    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}${l.kind === "deploy" ? `  ${agreedSay(l)}` : ""}`);
+    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}${share}${l.kind === "deploy" ? `  ${agreedSay(l)}` : ""}`);
   }
   return 0;
 }
@@ -701,11 +734,15 @@ async function incidentCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<n
   let ids = {}, liveAt: string | undefined;
   if (id) {
     const journal = readShipJournal(p.recordDir);
-    const matches = journal.complete ? settled(journal.lines).filter(l => l.id === id && l.kind === "deploy" && l.trusted &&
-      l.commit === c && l.target === target && l.environment === "production" && l.data.rehearsal !== true && l.data.end === "accepted") : [];
-    if (!target || matches.length !== 1) throw new Usage("Name one recorded production deployment of this commit and target.");
+    const rows = journal.complete ? settled(journal.lines).filter(l => l.trusted &&
+      l.commit === c && l.target === target && l.environment === "production" && l.data.rehearsal !== true) : [];
+    const matches = rows.filter(l => l.id === id && l.kind === "deploy");
+    // A held build that a person accepted later is live from that acceptance, and is still known by its deployment ID.
+    const live = matches[0]?.data.end === "accepted" ? matches[0] : matches[0]?.data.end !== "held" ? undefined :
+      rows.findLast(l => l.kind === "accept" && l.data.accepts === id && l.data.end === "accepted");
+    if (!target || matches.length !== 1 || !live) throw new Usage("Name one recorded production deployment of this commit and target.");
     ids = { ids: matches[0]!.data.ids, trace_id: matches[0]!.data.trace_id };
-    liveAt = matches[0]!.at;
+    liveAt = live.at;
   }
   const by = person(a, env), at = p.now();
   const traces = await incidentTraces(p.repoDir, p.policy.targets.find((t) => t.name === target), liveAt, at.toISOString());
@@ -911,6 +948,18 @@ async function reconcileRunCmd(options: readonly string[], env: NodeJS.ProcessEn
   }
 }
 
+/** Each declared number read once and one health sample, kept in the series the deploys keep. A key that cannot be opened leaves that number unread. */
+async function readBetween(p: Place, t: TargetSpec, live: string | null, env: NodeJS.ProcessEnv): Promise<{ numbers?: NumberResult[]; availability?: AvailabilityResult }> {
+  let secrets: Record<string, string> = {};
+  try { secrets = secretsFor({ recordDir: p.recordDir, target: t.name, environment: "production" }, "checks", env, p.now()); } catch { /* read with no token */ }
+  const series = seriesOf(p.recordDir, t.name, live);
+  const [numbers, availability] = await Promise.all([
+    t.numbers ? watchNumbers(t.numbers.map((n) => ({ ...n, window_s: undefined })), { errors: t.errors, secrets, series, after: Promise.resolve() }) : undefined,
+    t.availability ? watchAvailability(t.availability, { url: healthUrl(t, live), window_s: 0, series, env, once: true }) : undefined,
+  ]);
+  return { ...(numbers ? { numbers } : {}), ...(availability ? { availability } : {}) };
+}
+
 /** `serving` asks the adapter what answers real requests; `recovery` turns automatic take-back on or off. */
 async function targetCmd(word: "serving" | "recovery", options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
@@ -933,10 +982,17 @@ async function targetCmd(word: "serving" | "recovery", options: readonly string[
     const t = p.policy.targets.find(x => x.name === target && x.environments.includes(where));
     if (!t) return answerWith(a, false, `${target} in ${where} is not on the allow list in .loki/policies.json`);
     const now = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === where);
-    if (!now?.commit) return answerWith(a, false, `nothing Loki put there is in ${where} of ${target}`);
+    // the answer first, then the declared numbers: a reading changes neither the answer nor the exit code
+    const answer = async (ok: boolean, say: string, more: object = {}): Promise<number> => {
+      const got = where === "production" && (t.numbers || t.availability) ? await readBetween(p, t, liveUrl(t, where, installedUrl(t, now?.url ?? null)), env) : null;
+      const code = answerWith(a, ok, say, { ...more, ...(got ?? {}) });
+      if (got && !a.has("--json")) for (const x of [...(got.numbers ?? []), ...(got.availability ? [got.availability] : [])]) out(x.note);
+      return code;
+    };
+    if (!now?.commit) return await answer(false, `nothing Loki put there is in ${where} of ${target}`);
     const read = await servingNow(p, t, where, now.commit, now.provider_id ?? now.deploy, now);
-    if (!read) return answerWith(a, false, `${t.provider} has no way to read what serves ${where} on this target`, { recorded: now.commit });
-    return answerWith(a, read.confirmed, `recorded build ${now.commit.slice(0, 12)}: ${read.note}`, { recorded: now.commit, ...read });
+    if (!read) return await answer(false, `${t.provider} has no way to read what serves ${where} on this target`, { recorded: now.commit });
+    return await answer(read.confirmed, `recorded build ${now.commit.slice(0, 12)}: ${read.note}`, { recorded: now.commit, ...read });
   } catch (e) {
     return answerWith(a, false, redactSecrets((e as Error).message.split("\n", 1)[0]!));
   }
@@ -1266,7 +1322,12 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
           code = 1;
         }
       }
-      if (code === 0 && app && !queue) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
+      if (code === 0 && app && !queue) {
+        const { safeGit } = await import("../util/safe_git.ts");
+        let branch = "BRANCH";
+        try { branch = safeGit(dir, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).trim().replace(/^origin\//, "") || branch; } catch { /* not known here: the person names it */ }
+        out(`Preview the required branch rule with loki merge policy rule --branch ${branch} --github-app-id ${app}. This command does not configure GitHub.`);
+      }
       return code;
     }
     if (verb === "rule") {
@@ -1286,6 +1347,8 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid,number"], env)) as { headRefOid: string; baseRefOid: string; number?: number }) : null;
     const checks = pr ? await headChecks(dir, String(pr.number ?? a.get("--pr")), env) : null;
     if (checks && !checks.ok) throw new Error(checks.reason);
+    // the pull request's commits may not be in this clone yet
+    for (const oid of pr ? [pr.baseRefOid, pr.headRefOid] : []) if (!commitOf(p.repoDir, oid)) fetched(p.repoDir, oid);
     const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")), checks?.value);
     if (a.has("--json")) out(JSON.stringify(answer));
     else out(answer.may ? `May merge without a reviewer: a VERIFIED ${answer.category} change, and your policy allows it.` : `Needs a reviewer:\n${answer.reasons.map((r) => `  - ${r}`).join("\n")}`);
@@ -1617,7 +1680,8 @@ export async function runDeliverCli(argv: readonly string[], env: NodeJS.Process
     }
     if (verb === "status") {
       const v = await deliveryOf(dir, env);
-      const say = a.has("--json") ? v.say : [v.say, ...(v.hold && !v.say.includes(v.hold.say) ? [v.hold.say] : []), `Money limit: ${v.limit_say}`, v.journeys.say, v.host.say, ...v.changes.map((c) => `  ${c.pr_url}: ${c.say}`)].join("\n");
+      const say = a.has("--json") ? v.say : [v.say, ...(v.hold && !v.say.includes(v.hold.say) ? [v.hold.say] : []), `Money limit: ${v.limit_say}`, v.journeys.say, v.host.say, ...v.changes.flatMap((c) => [`  ${c.pr_url}: ${c.say}`,
+        ...c.steps.filter((s) => s.can_undo).map((s) => `    take back step ${s.n}: loki deliver undo ${c.change} ${s.n} --by NAME`)])].join("\n");
       return answerWith(a, !v.unreadable, say, v);
     }
     byPerson(env); // a pass acts with the person's sign-in, and the rest are a person's acts

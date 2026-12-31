@@ -57,7 +57,7 @@ export function useTalk(active: boolean, onFollow: () => void, onWork: (text: st
     <div className="lk-blocks">
       {a && a.lines.length ? (
         <>
-          <ul className="lk-blocks">
+          <ul className="lk-blocks" aria-live="polite" aria-relevant="additions">
             {a.lines.map((l) => (
               <li key={l.id} className="lk-block">
                 <p><strong>{l.by === "loki" ? "Loki" : "You"}</strong> <span className="lk-f3"><Time at={l.at} /></span></p>

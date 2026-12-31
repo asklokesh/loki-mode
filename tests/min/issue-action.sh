@@ -647,6 +647,16 @@ console.log(ok.join(","));' "$WF" "$EX" "$ROOT/.github/actions/issue-to-pr/actio
     ok "syntax: the reusable workflow, the example, the composite action and the caller setup writes parse as YAML; publish (not agent) holds statuses: write, and the caller and the example grant the four writes and call the same pinned workflow"
 else bad "syntax: YAML check gave: $YS"; fi
 
+# --- the example's /loki fix job: its own script hands over a patch that holds the change -------------------------------
+world fix "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a, b)."
+FIXSTEP='Apply the request (model key, no GitHub token)'
+mkdir -p "$W/runner-a/loki-cmd"; printf 'add a multiply(a, b) function to calc.ts\n' > "$W/runner-a/loki-cmd/fix-text.txt"
+if python3 -I "$T/wf.py" "$EX" step pr-fix "$FIXSTEP" "$T/steps" && mv "$T/steps/$FIXSTEP.sh" "$T/steps/prfix.sh" && mv "$T/steps/$FIXSTEP.env" "$T/steps/prfix.env"; then
+    step prfix "$W/agent" ANTHROPIC_API_KEY=stub GITHUB_ACTOR=tester RUNNER_TEMP="$W/runner-a" E2E_STUB_LINECHECK_FILE="$T/rw02-met.txt"
+    [ "$RC" = 0 ] && grep -q '^+export function multiply' "$W/runner-a/loki-out/loki.patch" 2>/dev/null \
+        && ok "example /loki fix: the patch handed to the publish job holds the change" || { bad "example /loki fix: exit $RC, patch is $(wc -c < "$W/runner-a/loki-out/loki.patch" 2>/dev/null | tr -d ' ') bytes"; dump "$T/prfix.out"; }
+else bad "example /loki fix: no pr-fix agent step"; fi
+
 # --- the review action: its directory input reaches the CLI as one argument ----------------------------------------------
 mkdir -p "$T/steps/review" "$T/review-bin"
 printf '#!/bin/sh\nprintf "[%%s]" "$@"\n' > "$T/review-bin/loki"; chmod +x "$T/review-bin/loki"
@@ -654,6 +664,8 @@ if python3 -I "$T/wf.py" "$ROOT/.github/actions/review/action.yml" step runs rev
     out="$(PATH="$T/review-bin:$PATH" REVIEW_DIRECTORY="services/my api" REVIEW_JSON=true bash --noprofile --norc -eo pipefail "$T/steps/review/review.sh" 2>&1)"
     [ "$out" = "[review][services/my api][--json]" ] && ok "review action: a directory with a space is one argument" || bad "review action: the CLI got: $out"
 else bad "review action: no review step"; fi
+vc_body=0; for f in "$WF" "$ROOT/.github/actions/issue-to-pr/action.yml"; do grep -q 'download the loki-run artifact of this run and run \\`loki verify ${RUN_DIR##\*/}/receipt.json' "$f" && vc_body=$((vc_body + 1)); done
+[ "$vc_body" = 2 ] && ok "the pull request body names the artifact that holds the events beside the receipt, so loki verify has both" || bad "pull request body check line: $vc_body of 2"
 ! grep -q 'LOKI_MAX_ITERATIONS' "$ROOT/.github/actions/issue-to-pr/action.yml" && grep -q "Accepted for compatibility; has no effect. Use budget_limit" "$ROOT/.github/actions/issue-to-pr/action.yml" \
     && ok "action: max_iterations no longer claims to bound a run" || bad "action: max_iterations still reads as a ceiling"
 

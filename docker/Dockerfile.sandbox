@@ -107,8 +107,10 @@ RUN held() { got="$(npm view "$1" dist.integrity)"; [ "$got" = "$2" ] || { echo 
         amd64) held "opencode-linux-x64@${OPENCODE_VERSION}" sha512-VrvzV5Agrj0T2ZPvr5gzmh8xc4zqQ5pW8UeNgTzt5cJ/9Cbdxw6oFywgv7nfJqlpSfQqTWYJYH+LIHt3QdCS5g== ;; \
         arm64) held "opencode-linux-arm64@${OPENCODE_VERSION}" sha512-2IN4lLjhx2FICcMDnBsKgwrey0AvAM0SlNzzj7L71uakNxWvrhcqPYVpEhrEYUjIn+uQGMY5PjA+uupXigJE2A== ;; \
     esac
+# The package's launcher does not start until its postinstall has run, and no script runs here: the version is asked of
+# the program for this machine itself, the one held to its checksum above.
 RUN npm install -g opencode-ai@${OPENCODE_VERSION} --ignore-scripts \
-    && opencode --version
+    && "$(node -p 'require.resolve("opencode-linux-"+process.arch+"/bin/opencode",{paths:["/usr/lib/node_modules/opencode-ai"]})')" --version
 
 # The package managers a repository's lockfile may name. Checks run with no network, so
 # nothing can be fetched on first use there.
@@ -203,9 +205,9 @@ COPY --from=builder /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -sf /usr/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm 2>/dev/null || true \
     && ln -sf /usr/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx 2>/dev/null || true
 
-# opencode's launcher finds its platform binary beside its own real path, so it is
-# linked into the node_modules copied above instead of copied out of it.
-RUN ln -sf /usr/lib/node_modules/opencode-ai/bin/opencode /usr/bin/opencode \
+# opencode: the program for this machine, linked into the node_modules copied above. Its package's launcher would need the
+# postinstall that no build step runs.
+RUN ln -sf "$(node -p 'require.resolve("opencode-linux-"+process.arch+"/bin/opencode",{paths:["/usr/lib/node_modules/opencode-ai"]})')" /usr/bin/opencode \
     && opencode --version
 RUN ln -sf /usr/lib/node_modules/pnpm/bin/pnpm.cjs /usr/bin/pnpm \
     && ln -sf /usr/lib/node_modules/yarn/bin/yarn.js /usr/bin/yarn \
@@ -241,8 +243,8 @@ RUN groupadd --gid ${USER_GID} loki \
 # The labels change with every release, so they come after the layers that do not: a rebuild for a new
 # Loki (a session image must be this Loki's own) then takes the tools from the build cache.
 LABEL maintainer="Lokesh Mure"
-LABEL version="13.125.0"
-LABEL org.opencontainers.image.version="13.125.0"
+LABEL version="13.126.0"
+LABEL org.opencontainers.image.version="13.126.0"
 LABEL description="Security-hardened sandbox for Loki Mode by Autonomi"
 LABEL url="https://www.autonomi.dev/"
 LABEL org.opencontainers.image.source="https://github.com/asklokesh/loki-mode"
@@ -285,6 +287,7 @@ RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
 COPY --chown=loki:loki src/audit/ ./src/audit/
 COPY --chown=loki:loki schemas/*.json ./schemas/
 COPY --chown=loki:loki scripts/usage-governor.py ./scripts/usage-governor.py
+COPY --chown=loki:loki scripts/sync-to-vibe-kanban.sh ./scripts/sync-to-vibe-kanban.sh
 COPY --chown=loki:loki scripts/vpr-pytest-boot/ ./scripts/vpr-pytest-boot/
 COPY --chown=loki:loki scripts/verify-pr-sandbox.sh ./scripts/verify-pr-sandbox.sh
 # the quality gates execute tests/detect-*.sh; without them the image skips those gates

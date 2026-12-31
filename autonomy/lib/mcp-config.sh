@@ -20,9 +20,9 @@
 #   loki_user_mcp_config_path   -- emit a bounded, current-schema ~/.claude/mcp.json
 #                                  if present + readable, else empty. Always
 #                                  returns 0.
-#   loki_mcp_config_argv        -- emit one space-separated string of paths
+#   loki_mcp_config_argv        -- emit the paths, one per line
 #                                  (Loki bundle first, optional user overlay
-#                                  second). Caller MUST split on whitespace
+#                                  second). Caller MUST read one path per line
 #                                  and pass each path as a separate argv
 #                                  element to satisfy Claude's variadic flag.
 #                                  Returns 0 on success, 1 if the bundle
@@ -199,11 +199,11 @@ sys.exit(0 if isinstance(value, dict) and isinstance(value.get('mcpServers'), di
 }
 
 # ---------- Combined --mcp-config argv value ----------
-# Emits a single space-separated string of paths. The caller in
-# `providers/claude.sh` splits on whitespace and pushes each path as its own
+# Emits one path per line. The caller in
+# `providers/claude.sh` reads them by line and pushes each path as its own
 # argv element so Claude's variadic `--mcp-config <configs...>` receives
 # separate argv entries (not one joined value). Loki bundle first, then
-# user overlay if present. Paths must not contain whitespace.
+# user overlay if present. A path may contain spaces.
 #
 # Returns 1 if the Loki bundle cannot be emitted (the caller should then
 # skip the flag entirely rather than pass a malformed value).
@@ -215,7 +215,7 @@ loki_mcp_config_argv() {
     fi
     user_path=$(loki_user_mcp_config_path)
     if [ -n "$user_path" ]; then
-        printf '%s %s' "$loki_path" "$user_path"
+        printf '%s\n%s' "$loki_path" "$user_path"
     else
         printf '%s' "$loki_path"
     fi
