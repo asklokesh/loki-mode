@@ -1,7 +1,7 @@
 // Checks by kind of file, for changed files no test runner covers. runLintChecks (stages/verify.ts) owns Python, shell and TypeScript; this table owns the rest.
 // New file: no existing module owns checks for infrastructure, notebook and migration files.
 // Nothing here runs init, plan, apply or install, logs in, or is meant to reach a network or a cluster. A static pass is never executed proof (it has no test count).
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MIGRATION_FILE } from "../ship/change.ts";
 import { migrationFindings } from "./migration_rules.ts";
@@ -62,12 +62,30 @@ async function terraform(all: Env, files: string[]): Promise<void> {
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
 }
 
+/** True when rendering `dir` could make helm load a schema from somewhere else: a reference in a values.schema.json that does not point inside
+ *  that file, or a packaged subchart whose schema cannot be read here. */
+function schemaFetches(dir: string, seen = new Set<string>()): boolean {
+  const real = ((): string => { try { return realpathSync(dir); } catch { return dir; } })();
+  if (seen.has(real)) return false;
+  seen.add(real);
+  const raw = read(join(dir, "values.schema.json"));
+  const outside = (v: unknown): boolean => v !== null && typeof v === "object" && Object.entries(v).some(([k, x]) =>
+    (typeof x === "string" && /^\$(?:ref|dynamicRef|recursiveRef)$/.test(k) && !x.startsWith("#")) ||
+    (typeof x === "string" && k === "$schema" && !/^https?:\/\/json-schema\.org\//.test(x)) || outside(x));
+  if (raw) { try { if (outside(JSON.parse(raw))) return true; } catch { if (/\$(?:ref|schema)|\\u0024/.test(raw)) return true; } }
+  const charts = join(dir, "charts");
+  let names: string[] = [];
+  try { names = readdirSync(charts); } catch { /* no subcharts */ }
+  return names.some((n) => n.endsWith(".tgz") || schemaFetches(join(charts, n), seen));
+}
+
 async function helm(e: Env): Promise<void> {
   const dirs = owners(e, ["Chart.yaml"]);
   const PATH = e.opts.path ?? process.env["PATH"] ?? "";
   for (const dir of dirs) {
     const name = `lint:helm:${dir}`;
     if (!Bun.which("helm", { PATH })) { await run(e, name, "helm", ["lint", arg(dir)]); continue; }
+    if (schemaFetches(join(e.ctx.repoDir, dir))) { e.na.push(`helm not run in ${dir}: a values schema could be loaded from elsewhere, or a packaged subchart cannot be read, and Loki reaches no network`); continue; }
     // A library chart cannot be rendered on its own.
     const library = /^type:\s*["']?library["']?\s*(?:#.*)?$/m.test(read(join(e.ctx.repoDir, dir, "Chart.yaml")));
     await run(e, name, "bash", ["-c", library ? 'helm lint "$1"' : 'helm lint "$1" && helm template "$1" >/dev/null', "bash", arg(dir)],
@@ -79,10 +97,16 @@ async function helm(e: Env): Promise<void> {
 const KUSTOMIZATION = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
 const URL_REF = /:\/\/|\?ref=|^[\w.-]+@[\w.-]+:|^github\.com[/:]/i;
+/** True when a configuration names an address, in its text or once its YAML escapes are read. */
+function holdsUrl(text: string): boolean {
+  if (text.includes("://")) return true;
+  try { return JSON.stringify(Bun.YAML.parse(text) ?? "").includes("://"); } catch { return false; }
+}
 /** True when building `dir` would fetch something: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
-function fetches(dir: string, seen = new Set<string>()): boolean {
-  if (seen.has(dir)) return false;
-  seen.add(dir);
+function fetches(dir: string, seen = new Set<string>(), inPlugin = false): boolean {
+  const key = `${inPlugin} ${dir}`; // a base read as plugin configuration is read again under the stricter rule
+  if (seen.has(key)) return false;
+  seen.add(key);
   const raw = read(KUSTOMIZATION.map((n) => join(dir, n)).find((p) => existsSync(p)) ?? "");
   let doc: Record<string, unknown>;
   try {
@@ -100,12 +124,12 @@ function fetches(dir: string, seen = new Set<string>()): boolean {
   for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of field(doc, k)) refs.push(...["files", "envs", "env"].flatMap((f) => field(g, f)).map((ref) => ({ ref })));
   return refs.some(({ ref, plugin }) => {
     if (typeof ref !== "string") return false;
-    if (ref.includes("\n")) return ref.includes("://"); // inline configuration
+    if (ref.includes("\n")) return holdsUrl(ref); // inline configuration
     const v = ref.replace(/^[\w.-]+=/, ""), local = join(dir, v);
     if (URL_REF.test(v)) return true; // fetched as an address, whatever a path of the same spelling holds
     if (!existsSync(local)) return REMOTE.test(v);
-    if (statSync(local).isDirectory()) return fetches(local, seen);
-    return plugin === true && read(local).includes("://");
+    if (statSync(local).isDirectory()) return fetches(local, seen, inPlugin || plugin === true);
+    return (inPlugin || plugin === true) && holdsUrl(read(local));
   });
 }
 async function kustomize(e: Env): Promise<void> {

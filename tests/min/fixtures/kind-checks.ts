@@ -93,6 +93,13 @@ try {
   r = await verify({}, { "w.ipynb": "{\"worksheets\": 5}" });
   is("a notebook of the wrong shape fails and does not stop verify", r.names, ["lint:notebook fail"]);
 
+  r = await verify({ "gen/p.yaml": "kind: ConfigMapGenerator\nfiles: [\"k=https://example.invalid/x\"]\n", "gen/kustomization.yaml": "resources:\n- p.yaml\n" }, { "kustomization.yaml": "generators:\n- gen\n" }, ["kubectl"]);
+  is("a generator folder whose configuration names an address: not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"$ref\": \"https://example.invalid/s\"}" }, ["helm"]);
+  is("a values schema that refers elsewhere: helm is not run", [r.names, r.ran.filter((l) => !l.startsWith("helm version"))], [[], []]);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
+  is("a schema that refers only inside itself: helm runs", r.names, ["lint:helm:c pass"]);
+
   r = await verify({}, { "app.py": "x = 1\n" }, [], ["Dockerfile", "app.py"]);
   is("a round that lints only what changed since still names the unchecked file", r.na, ["not checked: Loki runs no check for a Dockerfile: Dockerfile"]);
 
