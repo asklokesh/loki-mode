@@ -152,6 +152,8 @@ export interface ProgramRecord extends MilestoneRecord {
   workspace_result?: import("../util/composite_seal.ts").WorkspaceEvidence;
   constraints?: { provider: string; no_pr: boolean; cap_usd: number; model_sha256: string; ledger_sha256?: string };
   cap_error?: string;
+  /** The cost limit a person set for the goal, kept so a bare start, a restart or Continue goes on under it. A workspace or delegated goal keeps its own in constraints. */
+  cap_usd?: number;
   /** A restart cannot spend the ledger's opening balance, or any later charge, a second time. */
   ledger_open_usd?: number;
   ledger_high_usd?: number;

@@ -2829,6 +2829,21 @@ console.log(out.join(" "));
 [ "$U" = "clean=0/0/score0 early=1/1/score0,run1,enter1,score1 rank=2/2/score0,run1,run2,enter1,score1,enter2,score2 tie_review=1/1/score0,run1,enter1,score1,review0+1:true tie_null=0/1/score0,run1,enter1,score1,review0+1,enter0 receipt=3:true throws=0/2/score0,run1,run2 score_error=0/1/score0,run1,enter1,score1,enter0 restore_fail=AttemptsRestoreError aborted=0/0/score0 lines=5 no_receipt_when_none=0" ] \
     && ok "unit: attempts over fake ops (clean first starts none, clean extra stops the rest, rank picks, a tie goes to the review, a null review keeps the first, errored and aborted keep it, receipt lines)" || bad "unit (attempts ops) gave: $U"
 
+# Unit: a try that was not kept can be used instead: its change is a patch git apply takes, and one that reads like it holds a secret is not written.
+TP="$T/try-patch"; mkdir -p "$TP/repo" "$TP/run"; printf 'one\n' > "$TP/repo/a.txt"
+git -C "$TP/repo" init -q -b main; git -C "$TP/repo" config user.name e2e; git -C "$TP/repo" config user.email e2e@example.invalid; git -C "$TP/repo" add a.txt; git -C "$TP/repo" commit -q -m base
+U="$(cd "$ROOT/loki-ts" && bun -e '
+const a = await import("./src/features/attempts.ts"), { execFileSync } = await import("node:child_process"), { writeFileSync, readFileSync, existsSync } = await import("node:fs");
+const repo = process.argv[1], run = process.argv[2], base = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const ops = a.treeswapOps({ primary: repo, runDir: run, base, k: 1, wallPaths: new Set(), outputs: () => ({}), keep: () => false, runSession: async () => null });
+writeFileSync(ops.dirs[1] + "/a.txt", "two\n"); writeFileSync(ops.dirs[1] + "/new.txt", "n\n"); ops.inspect(1);
+const saved = a.writeTryPatches(run, 0, ops.patches); ops.dispose();
+execFileSync("git", ["-C", repo, "apply", run + "/try-2.patch"]);
+const secret = a.writeTryPatches(run, 0, new Map([[2, Buffer.from("+token=ghp_" + "A".repeat(36) + "\n")]]));
+console.log([saved.get(1), readFileSync(repo + "/a.txt", "utf8").trim(), readFileSync(repo + "/new.txt", "utf8").trim(), secret.size, existsSync(run + "/try-3.patch")].join(" "));
+' "$TP/repo" "$TP/run" 2>&1)"
+[ "$U" = "try-2.patch two n 0 false" ] && ok "unit: a try that was not kept is saved as a patch that applies, new files included; one that looks secret is not written" || bad "unit (try patch) gave: $U"
+
 # ---------------------------------------------------------------- PR-BASE begin (FireLater#19, pull request 70): the label describes exactly what the pull request merges
 # A run started on feature/issue-24 (tip not in main) measured 12 files against that tip and opened a pull request into main that merged 40.
 # Local bare origin, stub provider. Every leg compares the user's branch tip, main, the checked-out ref, the status and an untracked file
@@ -4762,11 +4777,18 @@ try {
   const oCut = { implement: { exit: "done" }, verify: { stopped_at: "limit" } }, oFull = { implement: { exit: "done" }, verify: {} };
   const own = [{ name: "pytest:tests/new_test.py", cmd: "x", result: "fail", duration_s: 1, provenance: "agent_authored" }] as never[], lint = [{ name: "lint:ruff", cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }] as never[];
   res("LIMIT-NOT-FAILED a verify stopped by Loki's own limit or cap seals NOT_PROVEN on an unattributed pre-existing red test, never FAILED; a full verify, the run's own test or lint red is still FAILED (hm155462)", se.verdictOf(oCut as never, red, false, false, false, true) === "NOT_PROVEN" && se.verdictOf({ ...oCut, verify: { stopped_at: "cap" } } as never, red, false, false, false, true) === "NOT_PROVEN" && se.verdictOf(oFull as never, red, false, false, false, true) === "FAILED" && se.verdictOf(oCut as never, own, false, false, false, true) === "FAILED" && se.verdictOf(oCut as never, lint, false, false, false, true) === "FAILED");
+  { // a budget stop of a run in a worktree of its own lives in the repository's record; the next start of the same task still counts it
+    const rr = await import(root + "/loki-ts/src/util/repo_record.ts"), { mkdirSync, writeFileSync } = await import("node:fs"), was = process.env.HOME, repo = join(d, "seeded");
+    mkdirSync(repo, { recursive: true }); Bun.spawnSync(["git", "-C", repo, "init", "-q"]); process.env.HOME = join(d, "seed-home");
+    try { const kept = join(rr.recordDir(rr.repoId(repo)), "runs", "e10-20260101-000000-abcd"); mkdirSync(kept, { recursive: true });
+      writeFileSync(join(kept, "budget.json"), JSON.stringify({ task: "t", cap_usd: 3, spent_usd: 3.5, source: "--max-cost", outcome: "budget_stopped" }));
+      res("BUDGET-SEED the spend of a stopped run counts from the repository's record as well as from this folder", bc.priorSpend(repo, "t") === 3.5 && bc.priorSpend(repo, "other") === 0);
+    } finally { if (was === undefined) delete process.env.HOME; else process.env.HOME = was; } }
 } finally { rmSync(d, { recursive: true, force: true }); }
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/nobudget.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "no-default-budget unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 27 ] || bad "no-default-budget unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 27"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 28 ] || bad "no-default-budget unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 28"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
