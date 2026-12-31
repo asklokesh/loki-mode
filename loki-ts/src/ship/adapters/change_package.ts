@@ -2,11 +2,14 @@
 // It reads the repository with git and writes under <recordDir>/packages: no network, no command of the team's, nothing is served.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH, SECRET_SCAN_FILES } from "../../engine10/stages/deep.ts";
+import type { Estate } from "../../estate/index.ts";
 import { safeGit, safeGitSpawn } from "../../util/safe_git.ts";
 import { changeOf, type ChangedFile } from "../change.ts";
+import type { Reach } from "../change_reach.ts";
+import { readShipJournal } from "../ledger.ts";
 import { type DeployPlan, type DeployRequest, type DeployResult } from "../providers.ts";
 
 const SCHEMA = "loki.change_package/1";
@@ -15,13 +18,18 @@ interface Manifest {
   schema: typeof SCHEMA; commit: string; base: string | null; files: { path: string; status: Status; sha256: string | null }[];
   systems: string[] | null; touched: string[] | null; dependents: unknown[] | null; unread: unknown[] | null;
   lists: { path: string; sha256: string }[];
-  earlier: { environment: string; commit: string; released: "unknown" }[]; release_by: string[] | null; not_done: string[];
+  earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; not_done: string[];
+}
+type Released = "unknown" | { by: string; at: string };
+interface Proof {
+  commit: string; region: string; stand_in: boolean; comparison: { equal: boolean; compared: number; differ: string[]; not_run: string[] };
+  planted: { name: string; caught: boolean | null }[]; unchanged: boolean; reasons: string[];
 }
 interface Unit { id: string; kind: string; name: string; file: string }
 interface Logged { environment: string; commit: string; paths: string[] }
 interface Built { dir: string; manifest: Manifest; out: Map<string, string | Buffer>; newest: string | null }
 type Entry = { mode: string; sha: string };
-interface Seen { systems: string[]; units: Unit[]; touched: string[]; dependents: unknown[]; unread: unknown[] }
+interface Seen { estate: Estate; reach: Reach | null; reachFailed: string; systems: string[]; units: Unit[]; touched: string[]; dependents: unknown[]; unread: unknown[] }
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 const inside = (path: string): boolean => path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
@@ -71,8 +79,8 @@ function logged(root: string): Logged[] {
   });
 }
 
-/** What the estate readers see in one commit, from a copy of its files under `scratch` that is removed again. */
-async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>, asked: string[]): Promise<Seen> {
+/** What the estate readers see in one commit, from a copy of its files under `scratch` that is removed again. With `change`, also what that change reaches. */
+async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>, asked: string[], change?: { files: ChangedFile[]; was: Estate | null }): Promise<Seen> {
   const estate = await import("../../estate/index.ts");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, ".tree-"));
@@ -84,7 +92,16 @@ async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>,
     }
     const e = estate.readEstate(root, [...files.keys()]);
     const touched: string[] = estate.unitsIn(e, asked).map((u: string | { id: string }) => (typeof u === "string" ? u : u.id));
+    let reach: Reach | null = null, reachFailed = "";
+    if (change) {
+      try {
+        reach = (await import("../change_reach.ts")).reachOf(root, [...files.keys()], change.files, change.was);
+      } catch (error) {
+        reachFailed = said(error);
+      }
+    }
     const seen: Seen = {
+      estate: e, reach, reachFailed,
       systems: e.systems.map((s: { kind: string }) => s.kind) as string[],
       units: e.systems.filter((s: { kind: string }) => s.kind === "salesforce").flatMap((s: { facts: { units: Unit[] } }) => s.facts.units) as Unit[],
       touched,
@@ -207,6 +224,69 @@ function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, s
   return { out: found.size ? [["objects.txt", [...found].sort().join("\n") + "\n"]] : [], not };
 }
 
+// ---------- mainframe ----------
+
+const MEMBERS: Record<string, string> = { cbl: "PROGRAM", cob: "PROGRAM", cpy: "COPYBOOK", jcl: "JOB", proc: "PROC" };
+const memberOf = (path: string): string | null => {
+  const m = /^(.+)\.(cbl|cob|cpy|jcl|proc)$/i.exec(path.slice(path.lastIndexOf("/") + 1));
+  return m && `${MEMBERS[m[2]!.toLowerCase()]} ${m[1]!.toUpperCase()}`;
+};
+/** members.txt. A member counts as deleted only when the commit holds no file of its type and name anywhere. */
+function mainframe(head: Map<string, Entry>, files: ChangedFile[]): [string, string][] {
+  const there = new Set([...head.keys()].map(memberOf)), gone = new Map<string, boolean>();
+  for (const f of files) {
+    const member = memberOf(f.path);
+    if (member) gone.set(member, !there.has(member));
+  }
+  return gone.size ? [["members.txt", [...gone].map(([member, deleted]) => `${member}${deleted ? " deleted" : ""}`).sort().join("\n") + "\n"]] : [];
+}
+
+// ---------- what was measured and what was released ----------
+
+const texts = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+/** The region comparison `loki modernize region compare --commit` left for this commit, or why there is none. */
+function proofOf(recordDir: string, commit: string): { proof: Proof; body: Buffer } | { not: string } {
+  const file = join(recordDir, "region", `${commit}.json`);
+  const none = (why: string) => ({ not: `behaviour was not compared in a test region: ${why}` });
+  let body: Buffer, j: Partial<Proof> & { schema?: unknown };
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { not: "behaviour was not compared in a test region" };
+    if (!stat.isFile()) return none("the proof is not a regular file");
+    body = readFileSync(file);
+    j = JSON.parse(body.toString("utf8"));
+  } catch {
+    return none("the proof cannot be read");
+  }
+  if (j?.schema !== "loki.region_proof/1") return none("the proof has another schema");
+  if (j.commit === null) return none("the region did not say which commit it ran");
+  if (j.commit !== commit) return none("the proof is of another commit");
+  const { region, stand_in, comparison: c, planted, unchanged, reasons } = j;
+  if (typeof region !== "string" || !/^[^\r\n]+$/.test(region) || typeof stand_in !== "boolean" || typeof unchanged !== "boolean" || !texts(reasons) ||
+      typeof c?.equal !== "boolean" || !Number.isSafeInteger(c.compared) || !texts(c.differ) || !texts(c.not_run) ||
+      !Array.isArray(planted) || !planted.every((p) => typeof p?.name === "string" && (typeof p.caught === "boolean" || p.caught === null)))
+    return none("the proof does not hold what it should");
+  // A proof that says unchanged and shows otherwise is not believed.
+  if (unchanged && !(c.equal && c.compared > 0 && !c.differ.length && !c.not_run.length && planted.length && planted.every((p) => p.caught === true)))
+    return none("the proof says unchanged and its own results do not");
+  return { proof: { commit, region, stand_in, comparison: c, planted, unchanged, reasons }, body };
+}
+
+/** Who released this target's build of a commit in an environment, from a signed acceptance that names both. Anything less is unknown.
+ *  `last`: the commit of the newest such acceptance in the environment, `own` aside: what was released before this package, so a repeat after its own
+ *  release says the same. */
+function releases(recordDir: string, target: string): { of: (environment: string, commit: string) => Released; last: (environment: string, own: string) => string | null } {
+  const lines = readShipJournal(recordDir).lines.filter((l) => l.trusted && l.kind === "accept" && l.data["end"] === "accepted" && l.data["rehearsal"] !== true &&
+    l.target === target && !!l.by && (l.data["now"] as { commit?: unknown } | undefined)?.commit === l.commit);
+  return {
+    of: (environment, commit) => {
+      const l = lines.findLast((l) => l.environment === environment && l.commit === commit);
+      return l?.by ? { by: l.by, at: l.at } : "unknown";
+    },
+    last: (environment, own) => lines.findLast((l) => l.environment === environment && l.commit !== own)?.commit ?? null,
+  };
+}
+
 // ---------- the package ----------
 
 async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Built | { refused: string }> {
@@ -228,13 +308,18 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   }
   // Nothing says an earlier package was released, so every one of this environment is named, whether or not it shares a file.
   const prior = all.filter((l) => l.environment === r.environment && l.commit !== r.commit);
-  const earlier = unique([...prior, ...shared].map((l) => ({ environment: l.environment, commit: l.commit, released: "unknown" as const })));
+  const released = releases(r.recordDir, r.target.name);
+  const earlier = unique([...prior, ...shared].map((l) => ({ environment: l.environment, commit: l.commit, released: released.of(l.environment, l.commit) })));
 
   const head = treeOf(r.repoDir, r.commit);
   const kept = files.filter((f) => f.status !== "deleted");
   const bytes = blobs(r.repoDir, head, kept.map((f) => f.path));
   const out = new Map<string, string | Buffer>(), not: string[] = [];
-  if (base) not.push(`the package holds only the changes since ${base.slice(0, 12)} and assumes that commit was released, which is unknown`);
+  if (base && released.last(r.environment, r.commit) !== base) {
+    const why = released.of(r.environment, base) === "unknown" ? "which is unknown" : "but another commit was released after it";
+    not.push(`the package holds only the changes since ${base.slice(0, 12)} and assumes that commit was released, ${why}`);
+  }
+  const measured = proofOf(r.recordDir, r.commit);
   const secret = secretsAmong(r.recordDir, bytes, Object.values(r.secrets));
   for (const f of kept) {
     const got = bytes.get(f.path);
@@ -245,18 +330,32 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
 
   let now = null as Seen | null, was = null as Seen | null;
   try {
-    now = await estateOf(r.repoDir, r.recordDir, head, paths);
     const removed = files.filter((f) => f.status === "deleted").map((f) => f.path);
     if (base && removed.length) was = await estateOf(r.repoDir, r.recordDir, treeOf(r.repoDir, base), removed);
+    now = await estateOf(r.repoDir, r.recordDir, head, paths, { files, was: was?.estate ?? null });
   } catch (e) {
     now = was = null;
     not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
   }
   const projects = blobs(r.repoDir, head, [...head.keys()].filter((p) => p.endsWith("sfdx-project.json")));
-  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files)]) {
+  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files), { out: mainframe(head, files), not: [] }]) {
     for (const [name, text] of part.out) out.set(name, text);
     not.push(...part.not);
   }
+  // The proof leaves the repository with the package, so it is scanned as the files are.
+  let proof: Proof | null = null;
+  if ("not" in measured) not.push(measured.not);
+  else if (secretsAmong(r.recordDir, new Map([["region-proof.json", measured.body]]), Object.values(r.secrets)).size)
+    not.push("behaviour was not compared in a test region: the proof looks like it holds a secret, so it is not in the package");
+  else {
+    proof = measured.proof;
+    out.set("region-proof.json", measured.body);
+  }
+
+  // With no system read nothing was looked at, so an empty list would not be an answer.
+  const reach = now?.reach ?? null, needs = reach?.systems?.length ? reach.needs_yes : null;
+  if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || (reach?.systems ? "no system Loki reads was found in the change" : "the systems the change reaches are not known")}`);
+  if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
 
   const manifest: Manifest = {
     schema: SCHEMA, commit: r.commit, base,
@@ -267,10 +366,21 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     unread: now && unique([...now.unread, ...(was?.unread ?? [])]),
     // Every other file of the package; those under files/ have theirs above.
     lists: [...out].filter(([name]) => !name.startsWith("files/")).map(([path, body]) => ({ path, sha256: sha256(body) })),
-    earlier, release_by: r.target.approvers, not_done: not,
+    earlier, release_by: r.target.approvers, needs_yes: needs, proof, not_done: not,
   };
   out.set("manifest.json", JSON.stringify(manifest, null, 2) + "\n");
   return { dir, manifest, out, newest };
+}
+
+/** What the person who releases it reads: what needs a yes, what was proven, and how to record the release. */
+function noteOf(r: DeployRequest, got: Built): string {
+  const { needs_yes: needs, proof, release_by } = got.manifest;
+  const caught = proof?.planted.filter((p) => p.caught === true).length;
+  const proven = proof?.unchanged
+    ? `behaviour unchanged in ${proof.region}, ${caught} of ${proof.planted.length} planted versions caught${proof.stand_in ? " (stand-in)" : ""}`
+    : "behaviour not shown unchanged";
+  return `ready at ${got.dir}; ${needs ? `${needs.length} need a person's yes` : "what needs a yes: unknown"}; ${proven}; ${release_by!.join(" or ")} releases it; ` +
+    `then record it: loki deploy accept --target ${r.target.name} --environment ${r.environment} --expected-deploy ${r.id} --by NAME --reason "<change number, return codes>"`;
 }
 
 async function put(r: DeployRequest, verb: "deploy" | "rollback"): Promise<DeployResult> {
@@ -292,7 +402,7 @@ async function put(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Deplo
       rmSync(next, { recursive: true, force: true });
     }
     if (got.newest !== r.commit) appendFileSync(join(env, "order.jsonl"), JSON.stringify({ commit: r.commit, paths: got.manifest.files.map((f) => f.path) }) + "\n");
-    return { ok: true, unseen: true, ref: got.dir, url: null, note: `ready at ${got.dir}; ${got.manifest.release_by!.join(" or ")} releases it` };
+    return { ok: true, unseen: true, ref: got.dir, url: null, note: noteOf(r, got) };
   } catch (e) {
     return no(said(e));
   }

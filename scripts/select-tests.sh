@@ -2,9 +2,8 @@
 # scripts/select-tests.sh -- Tier A fast-gate test selector.
 #
 # Prints one "<rule>\t<kind>\t<target>" line per suite a change can affect.
-# Feedback only: Tier B (the full tests/run-all-tests.sh run in test.yml)
-# still runs on every main commit and is the release gate. This is a fast
-# heads-up, nothing here blocks anything test.yml doesn't already block.
+# Feedback only: the release gate is scripts/local-ci.sh, which the global
+# guard row runs on every non-empty diff.
 #
 # Usage:
 #   scripts/select-tests.sh [--base REF] [--head REF] [--run]
@@ -25,9 +24,9 @@
 # --files -      same, reading paths from stdin.
 # --run          also execute every selected suite (bash -n, shellcheck,
 #                python syntax, the matched test files, bun test, pytest...)
-#                and exit non-zero if any of them fails. R0 runs the full
-#                tests/run-all-tests.sh suite untimed (that IS "everything");
-#                everything else is capped at 100s per suite.
+#                and exit non-zero if any of them fails. R0 and the
+#                scripts/local-ci.sh row run that script untimed (it IS
+#                "everything"); everything else is capped at 100s per suite.
 #
 # --guards-only print only the R8 global guard rows (scripts/global-guards.tsv plus the marker-only walkers) and exit.
 #
@@ -178,7 +177,10 @@ gate_run_row() {
     local kind="$1" target="$2"
     case "$kind" in
         bun_test) ( cd loki-ts && gate_bounded "$GATE_ROW_SECS" bun test "${target#loki-ts/}" ) ;;
-        shell_test | moat) gate_bounded "$GATE_ROW_SECS" bash "$target" ;;
+        shell_test | moat)
+            # local-ci.sh is the whole gate, not one suite: the per-row cap would always cut it off
+            if [ "$target" = scripts/local-ci.sh ]; then bash "$target" </dev/null
+            else gate_bounded "$GATE_ROW_SECS" bash "$target"; fi ;;
         *) echo "gate: unknown guard row kind: $kind" >&2; return 2 ;;
     esac
 }
@@ -361,13 +363,12 @@ run_selection() {
         [ -n "$rule" ] || continue
         case "$rule:$kind" in
             R0:ALL)
-                # R0 means "run everything" -- that IS the full suite, so run it,
-                # untimed by us (run-all-tests.sh manages its own per-suite
-                # timeouts). This is the one path exempt from the 2-minute
-                # Tier A target; the workflow gives it its own budget.
-                echo "R0: $target -- running the full suite (tests/run-all-tests.sh)"
+                # R0 means "run everything": scripts/local-ci.sh is the full
+                # suite, untimed by us. stdin is closed so it cannot eat the
+                # remaining selection rows.
+                echo "R0: $target -- running the full suite (scripts/local-ci.sh)"
                 EXECUTED=$((EXECUTED + 1))
-                bash tests/run-all-tests.sh || FAILED=1
+                bash scripts/local-ci.sh </dev/null || FAILED=1
                 ;;
             *:bash_n) run_one "bash -n $target" bash -n "$target" ;;
             *:shellcheck)
@@ -388,7 +389,16 @@ run_selection() {
             *:py_syntax)
                 run_one "py syntax $target" python3 -c "import ast; ast.parse(open('$target').read())"
                 ;;
-            *:shell_test | *:moat) run_one "$target" bash "$target" ;;
+            *:shell_test | *:moat)
+                # The full gate takes longer than the per-suite cap; run it as R0 does.
+                if [ "$target" = scripts/local-ci.sh ]; then
+                    echo "--- $target ---"
+                    EXECUTED=$((EXECUTED + 1))
+                    bash "$target" </dev/null || { echo "FAIL: $target"; FAILED=1; }
+                else
+                    run_one "$target" bash "$target"
+                fi
+                ;;
             *:py_test) run_one "$target" python3 -m pytest -q "$target" ;;
             *:bun_test)
                 # bun test resolves its path filter relative to --cwd, which we

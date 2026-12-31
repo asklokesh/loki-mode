@@ -66,9 +66,6 @@ core:
   # Maximum wait time for exponential backoff (seconds)
   max_wait: 3600
 
-  # Skip prerequisite checks (not recommended)
-  skip_prereqs: false
-
 #-------------------------------------------------------------------------------
 # Dashboard Settings
 #-------------------------------------------------------------------------------
@@ -81,31 +78,9 @@ dashboard:
   port: 57374
 
 #-------------------------------------------------------------------------------
-# Resource Monitoring
-#-------------------------------------------------------------------------------
-resources:
-  # Check resources every N seconds
-  check_interval: 300
-
-  # CPU warning threshold (percentage)
-  cpu_threshold: 80
-
-  # Memory warning threshold (percentage)
-  mem_threshold: 80
-
-#-------------------------------------------------------------------------------
 # Security Settings
 #-------------------------------------------------------------------------------
 security:
-  # Require approval before autonomous execution
-  staged_autonomy: false
-
-  # Maximum concurrent agents
-  max_parallel_agents: 10
-
-  # Run in Docker sandbox
-  sandbox_mode: false
-
   # SANDBOX-SCOPED: host paths the Docker sandbox may mount writable
   # (empty = all). Does not restrict agent writes inside the workspace.
   allowed_paths: ""
@@ -118,22 +93,6 @@ security:
   # blocked_commands: "rm -rf /,dd if=,mkfs"
 
 #-------------------------------------------------------------------------------
-# SDLC Phases (all enabled by default)
-#-------------------------------------------------------------------------------
-phases:
-  unit_tests: true
-  api_tests: true
-  e2e_tests: true
-  security: true
-  integration: true
-  code_review: true
-  web_research: true
-  performance: true
-  accessibility: true
-  regression: true
-  uat: true
-
-#-------------------------------------------------------------------------------
 # Model Selection & Routing
 #-------------------------------------------------------------------------------
 model:
@@ -143,67 +102,11 @@ model:
   # fast: ""
 
 #-------------------------------------------------------------------------------
-# Parallel Workflows
-#-------------------------------------------------------------------------------
-parallel:
-  # Enable git worktree parallelism
-  enabled: false
-
-  # Maximum parallel worktrees
-  max_worktrees: 5
-
-  # Maximum concurrent AI sessions
-  max_sessions: 3
-
-  # Run testing stream in parallel
-  testing: true
-
-  # Run documentation stream in parallel
-  docs: true
-
-  # Run blog stream in parallel
-  blog: false
-
-  # Auto-merge completed features
-  auto_merge: true
-
-#-------------------------------------------------------------------------------
 # Complexity Tier
 #-------------------------------------------------------------------------------
 complexity:
   # Complexity tier: auto, simple, standard, complex
   tier: auto
-
-#-------------------------------------------------------------------------------
-# GitHub Integration
-#-------------------------------------------------------------------------------
-github:
-  # Import open issues as tasks
-  import: false
-
-  # Create PR when feature complete
-  pr: false
-
-  # Sync status back to issues
-  sync: false
-
-  # Override repo detection (owner/repo)
-  repo: ""
-
-  # Filter by labels (comma-separated)
-  labels: ""
-
-  # Filter by milestone
-  milestone: ""
-
-  # Filter by assignee
-  assignee: ""
-
-  # Max issues to import
-  limit: 100
-
-  # Label for PRs
-  pr_label: ""
 
 #-------------------------------------------------------------------------------
 # Notifications
@@ -236,15 +139,6 @@ notifications:
 core:
   max_retries: 100
 
-parallel:
-  enabled: true
-  max_worktrees: 3
-
-github:
-  import: true
-  pr: true
-  labels: "loki-mode"
-
 notifications:
   enabled: true
 ```
@@ -254,13 +148,14 @@ notifications:
 ```yaml
 # .loki/config.yaml
 security:
-  staged_autonomy: true
-  sandbox_mode: true
   allowed_paths: "/app/src,/app/tests"
 
 notifications:
   enabled: true
 ```
+
+No config key sandboxes a run or makes it wait for approval. To isolate a run, use
+`loki start --isolation container`.
 
 ### CI/CD Pipeline
 
@@ -285,8 +180,8 @@ notifications:
 
 Each recognised config key has one environment variable name (the list is
 `LOKI_CONFIG_MAP` in `autonomy/lib/config-map.sh`, printed by `loki config schema`).
-Many of those names belonged to the removed legacy loop and nothing acts on them
-now. The settings Loki supports are listed in
+Settings of the removed legacy loop are not on that list: `loki config validate`
+says a file that still holds one is ignoring it. The settings Loki supports are listed in
 [docs/environment-variables.md](https://github.com/asklokesh/loki-mode/blob/main/docs/environment-variables.md).
 
 ## Output-token compressor (caveman)
