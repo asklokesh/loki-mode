@@ -16,10 +16,12 @@ import { armTimer, cmdSilenceS, defaultBudgetsOn } from "../engine10/types.ts"; 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
+import { basename, dirname, join, relative, resolve, isAbsolute, posix } from "node:path";
 import { changeLines, comparableIds, errorsById, failedCount, failIds, failList, newInText, type FailList, idNamesFile, lineNamesChange, linesCovered, noiseOnlyErrors, sameErrors, sameFailures, SILENT_IDS_NOTE, unhandledBlock, unstartedSignature } from "../engine10/failures.ts"; import { redactSecrets } from "../util/redact.ts"; import { isTestFile } from "../util/test_file_text.ts";
 import { baseRedShapeOn, suiteFacts, type StartFacts, loadErrorModule, classifyCheck, emptyDiscovery, exitCodedId, failureShape, goRunner, isExitCodedScript, plainTestEnv, resolveTool, spawnGroupSync, stripAnsi, toolFallbacks, type Classified } from "../util/check_result.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
+import { dotnetFullCmd } from "../util/dotnet_test.ts";
+import { gradleInitScript } from "../util/stack_tools.ts";
 import { lokiDir } from "../util/paths.ts";
 import { atomicWriteFileSync } from "./state.ts";
 import { inWorkspace, pkgWorkspaces, pnpmWorkspaces } from "../util/lock_ecosystems.ts";
@@ -185,7 +187,12 @@ export const baselineCmdS = (capS: number | undefined, env: NodeJS.ProcessEnv = 
   return Math.max(1, Math.min(user, Math.floor((capS ?? Infinity) / 3)));
 };
 const cutShort = (b: { timed_out: boolean; duration_s: number | null } | undefined, tmoS: number): boolean => !!b?.timed_out && (b.duration_s ?? 0) < tmoS - 1;
-export const MANIFESTS = ["requirements.txt", "package.json", "Makefile", "makefile", "GNUmakefile", "pyproject.toml", "tox.ini", "pytest.ini", "setup.cfg", "go.mod", "Cargo.toml", "tsconfig.json"];
+const ROOT_MANIFESTS = ["requirements.txt", "package.json", "Makefile", "makefile", "GNUmakefile", "pyproject.toml", "tox.ini", "pytest.ini", "setup.cfg", "go.mod", "Cargo.toml", "tsconfig.json"];
+/** Maven, Gradle and Swift build files. .NET project files have no fixed name: DOTNET_PROJECT. */
+const BUILD_MANIFESTS = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "Package.swift"];
+export const DOTNET_PROJECT = /\.(?:csproj|fsproj|vbproj)$/;
+export const MANIFESTS = [...ROOT_MANIFESTS, ...BUILD_MANIFESTS];
+const BUILD_SHAPE = /(?:^|\/)(?:pom\.xml|(?:build|settings)\.gradle(?:\.kts)?|Package\.swift|Directory\.[\w.]+\.(?:props|targets))$|(?:^|\/)buildSrc\/|\.(?:csproj|fsproj|vbproj)$/;
 const NO_TEST = /no test specified/i;
 
 const read = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
@@ -356,6 +363,148 @@ function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: re
   }
   return new Map([...out].map(([d, s]) => [d, [...s].sort()]));
 }
+/** A Maven, Gradle, .NET or Swift package: its directory, the files that say so, its test command (run from that directory), and the directories it
+ *  depends on (undefined: unknown). */
+interface BuildPackage { dir: string; cite: string[]; test: string | null; tests: boolean; deps: string[] | undefined }
+/** Test sources of its own, by the stack's usual folders. */
+const testsUnder = (tracked: readonly string[], dir: string, ...folders: string[]): boolean => folders.some((s) => tracked.some((f) => f.startsWith(dir === "." ? s : `${dir}/${s}`)));
+/** Vendored and fixture trees hold data, not packages of this repository. */
+const DATA_DIR = /^(node_modules|vendor|third_party|test-?data|.*fixtures?|\..+)$/;
+const word = (s: string): string => (/^[\w./:=@+-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
+const from = (dir: string, to: string): string => posix.relative(posix.join("/", dir), posix.join("/", to)) || ".";
+const inside = (dir: string, f: string): string => posix.normalize(posix.join(dir, f.replaceAll("\\", "/"))).replace(/(?<=.)\/$/, "");
+const uncomment = (s: string): string => s.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_m, str?: string) => str ?? " ");
+/** SKIP_PKG_DIR, except that a `test` or `tests` folder holding a package that has tests of its own (the usual .NET layout) is a package. */
+const skippedDir = (dir: string, tests: boolean): boolean => dir !== "." && dir.split("/").some((s) => SKIP_PKG_DIR.test(s) && !(tests && /^tests?$/.test(s)));
+
+function mavenPackages(repoDir: string, tracked: readonly string[]): BuildPackage[] {
+  const cut = (x: string, ...tags: string[]): string => tags.reduce((t, tag) => t.replace(new RegExp(`<${tag}(?:\\s[^>]*)?>[\\s\\S]*?</${tag}>`, "g"), ""), x);
+  const idOf = (x: string): string => /<artifactId>\s*([^<]*?)\s*<\/artifactId>/.exec(x)?.[1] ?? "";
+  const poms = new Map(tracked.filter((p) => basename(p) === "pom.xml").map((p) => {
+    const dir = dirname(p), xml = read(join(repoDir, p)).replace(/<!--[\s\S]*?-->/g, ""), ok = /<project[\s>]/.test(xml);
+    return [dir, {
+      ok, id: idOf(cut(xml, "parent", "dependencies", "dependencyManagement", "build", "profiles", "reporting")), parent: idOf(/<parent>[\s\S]*?<\/parent>/.exec(xml)?.[0] ?? ""),
+      uses: [...cut(xml, "dependencyManagement", "exclusions").matchAll(/<dependency>[\s\S]*?<\/dependency>/g)].map((m) => idOf(m[0])),
+      modules: [...cut(xml, "profiles").matchAll(/<module>\s*([^<]*?)\s*<\/module>/g)].map((m) => inside(dir, m[1]!.replace(/(?:^|\/)pom\.xml$/, "") || ".")),
+    }] as const;
+  }));
+  const reactor = (top: string, seen = new Set<string>()): Set<string> => { for (const m of poms.get(top)?.modules ?? []) if (!seen.has(m)) { seen.add(m); reactor(m, seen); } return seen; };
+  const reactors = new Map([...poms.keys()].map((d) => [d, reactor(d)] as const));
+  const depth = (d: string): number => (d === "." ? 0 : d.split("/").length);
+  const wrapper = tracked.includes("mvnw");
+  return [...poms].map(([dir, p]) => {
+    const above = [...reactors].filter(([r, set]) => r !== dir && set.has(dir)).map(([r]) => r).sort((a, b) => depth(a) - depth(b)), top = above[0] ?? dir;
+    const mvn = !wrapper ? "mvn" : dir === "." ? "./mvnw" : `${from(dir, ".")}/mvnw`;
+    const cmd = top === dir ? `${mvn} -B test` : `${mvn} -B test -f ${word(from(dir, posix.join(top, "pom.xml")))} -pl ${word(from(top, dir))} -am`;
+    const src = dir === "." ? "src/" : `${dir}/src/`, used = [...p.uses, p.parent].filter(Boolean);
+    const unknown = !p.ok || used.some((u) => u.includes("${"));
+    return { dir, cite: [posix.join(dir, "pom.xml")], test: p.modules.length && !tracked.some((f) => f.startsWith(src)) ? null : cmd, tests: testsUnder(tracked, dir, "src/test/"),
+      deps: unknown ? undefined : [...above, ...[...poms].filter(([, o]) => used.includes(o.id)).map(([d]) => d)] };
+  });
+}
+
+/** The project paths a settings file includes, or null when it includes by anything but string literals. */
+function gradleIncludes(text: string): string[] | null {
+  if (/\bincludeFlat\b|\bprojectDir\b|\bbuildFileName\b/.test(text)) return null;
+  const out: string[] = [];
+  for (const m of text.matchAll(/\binclude\b/g)) {
+    let rest = text.slice(m.index + m[0].length), args: string;
+    if (/^[ \t]*\(/.test(rest)) { rest = rest.slice(rest.indexOf("(") + 1); args = rest.slice(0, rest.indexOf(")")); }
+    else { const lines = rest.split("\n"); let n = 0; while (n < lines.length - 1 && /,\s*$/.test(lines[n]!)) n++; args = lines.slice(0, n + 1).join("\n"); }
+    if (!/^\s*(?:(["'])[\w.:-]+\1\s*,\s*)*(["'])[\w.:-]+\2\s*(?:,\s*)?(?:;\s*)?$/.test(args)) return null;
+    out.push(...[...args.matchAll(/["']([\w.:-]+)["']/g)].map((x) => x[1]!.replace(/^:/, "")));
+  }
+  return out;
+}
+
+/** null: which projects hold tests cannot be told. */
+function gradlePackages(repoDir: string, tracked: readonly string[]): BuildPackage[] | null {
+  const has = new Set(tracked), buildFile = (d: string): string | undefined => ["build.gradle", "build.gradle.kts"].map((f) => posix.join(d, f)).find((f) => has.has(f));
+  const out: BuildPackage[] = [];
+  let init = "";
+  const tops: string[] = [];
+  for (const settings of tracked.filter((p) => /^settings\.gradle(?:\.kts)?$/.test(basename(p)))) {
+    const top = dirname(settings), included = gradleIncludes(uncomment(read(join(repoDir, settings))));
+    tops.push(top);
+    if (skippedDir(top, false)) continue;
+    if (!included) return null;
+    // an included project with no build file of the usual name is built some other way, so which projects hold tests cannot be told
+    if (included.some((path) => !buildFile(posix.join(top, ...path.split(":"))))) return null;
+    const dirs = new Set(included.flatMap((path) => path.split(":").map((_s, i, all) => posix.join(top, ...all.slice(0, i + 1)))));
+    const rootBuild = buildFile(top), rootText = rootBuild ? uncomment(read(join(repoDir, rootBuild))) : "";
+    if (testsUnder(tracked, top, "src/test/", "src/androidTest/")) dirs.add(top);
+    // a root script that names a project, or applies another script, may wire edges no module's own file holds
+    const settingsText = uncomment(read(join(repoDir, settings))), src = posix.join(top, "buildSrc/");
+    // so may an included build, or a convention plugin under buildSrc that names a project
+    const wired = /\bproject\s*\(|\bprojects\.\w|\bapply\s*\(?\s*from\b/.test(rootText) || /\bincludeBuild\b/.test(settingsText)
+      || tracked.some((f) => f.startsWith(src) && /\.(?:gradle(?:\.kts)?|kt|groovy|java)$/.test(f) && /\bproject\s*\(|\bprojects\.\w/.test(uncomment(read(join(repoDir, f)))));
+    for (const dir of dirs) {
+      const file = buildFile(dir);
+      if (!file) continue;
+      const text = uncomment(read(join(repoDir, file)));
+      const android = text.split("\n").some((l) => !/\bapply\s*\(?\s*false/.test(l) && /com\.android\.(?:application|library)\b|libs\.plugins\.[\w.]*android[\w.]*(?:application|library)\b/i.test(l));
+      const refs = [...text.matchAll(/\bproject\s*\(\s*([^)]*)\)/g)].map((m) => /^(?:path\s*[:=]\s*)?(["'])(:[\w.:-]*)\1\s*(?:,[\s\S]*)?$/.exec(m[1]!.trim())?.[2]);
+      const path = dir === top ? "" : `:${from(top, dir).replaceAll("/", ":")}`;
+      const gradle = !has.has(posix.join(top, "gradlew")) ? "gradle" : dir === top ? "./gradlew" : `${from(dir, top)}/gradlew`;
+      init ||= word(gradleInitScript());
+      out.push({ dir, cite: [file, settings], tests: testsUnder(tracked, dir, "src/test/", "src/androidTest/"), test: `${gradle} ${android ? `${path}:testDebugUnitTest` : `${path}:cleanTest ${path}:test`} -i --console=plain -I ${init}`,
+        deps: !text || wired || /\bprojects\.\w|\bapply\s*\(?\s*from\b/.test(text) || refs.includes(undefined) ? undefined : refs.map((r) => posix.join(top, ...r!.split(":").filter(Boolean))) });
+    }
+  }
+  // a build file no settings file governs is a build this cannot list
+  const governed = (d: string): boolean => tops.some((t) => t === "." || d === t || d.startsWith(`${t}/`));
+  if (tracked.some((f) => /^build\.gradle(?:\.kts)?$/.test(basename(f)) && !governed(dirname(f)) && !dirname(f).split("/").some((s) => DATA_DIR.test(s) && s !== "."))) return null;
+  return out;
+}
+
+/** null (the repository reads as before) when which projects hold tests cannot be told: a shared props file adds the test SDK or references, or a project
+ *  uses a test framework without naming the SDK. */
+function dotnetPackages(repoDir: string, tracked: readonly string[]): BuildPackage[] | null {
+  const files = tracked.filter((p) => DOTNET_PROJECT.test(p));
+  if (!files.length) return [];
+  const shared = (p: string): boolean => (/^Directory\.Build\.(?:props|targets)$/i.test(basename(p)) && /Microsoft\.NET\.Test\.Sdk|<ProjectReference\b/.test(read(join(repoDir, p))))
+    || (/^Directory\.Packages\.props$/i.test(basename(p)) && /<GlobalPackageReference\s[^>]*Microsoft\.NET\.Test\.Sdk/.test(read(join(repoDir, p))));
+  if (tracked.some(shared)) return null;
+  const flags = dotnetFullCmd(repoDir).args, tail = flags.slice(flags.indexOf("--nologo")).map(word).join(" ");
+  const out: BuildPackage[] = [];
+  for (const file of files) {
+    const dir = dirname(file), xml = read(join(repoDir, file)).replace(/<!--[\s\S]*?-->/g, ""), tests = xml.includes("Microsoft.NET.Test.Sdk");
+    if (!tests && /MSTest\.Sdk|Include\s*=\s*"(?:xunit(?:\.v3)?|NUnit|MSTest(?:\.TestFramework)?|TUnit)"/i.test(xml.replaceAll("'", '"'))) return null;
+    const refs = [...xml.matchAll(/<ProjectReference\s[^>]*?Include\s*=\s*"([^"]+)"/g)].flatMap((m) => m[1]!.split(";")).filter((r) => r.trim());
+    out.push({ dir, cite: [file], tests, test: tests ? `dotnet test ${word(basename(file))} ${tail}` : null,
+      // a reference written some other way than Include="..." is one this did not read
+      deps: !/<Project[\s>]/.test(xml) || (xml.match(/<ProjectReference\b/g)?.length ?? 0) !== [...xml.matchAll(/<ProjectReference\s[^>]*?Include\s*=\s*"([^"]+)"/g)].length || refs.some((r) => /\$\(|\*/.test(r)) ? undefined : refs.map((r) => dirname(inside(dir, r.trim()))) });
+  }
+  return out;
+}
+
+function swiftPackages(repoDir: string, tracked: readonly string[]): BuildPackage[] {
+  return tracked.filter((p) => basename(p) === "Package.swift").map((file) => {
+    const dir = dirname(file), text = uncomment(read(join(repoDir, file)));
+    const local = [...text.matchAll(/\.package\s*\(([^)]*)\)/g)].map((m) => m[1]!).filter((a) => /\bpath\s*:/.test(a)).map((a) => /\bpath\s*:\s*"([^"\\]+)"/.exec(a)?.[1]);
+    const tests = testsUnder(tracked, dir, "Tests/");
+    // `swift test` fails in a package that declares no test target
+    return { dir, cite: [file], test: tests || /\.testTarget\s*\(/.test(text) ? "swift test" : null, tests, deps: !/\bPackage\s*\(/.test(text) || local.includes(undefined) ? undefined : local.map((l) => inside(dir, l!)) };
+  });
+}
+
+/** The build-tool packages to list beside the `taken` directories, whose rows keep their commands. One row per directory. None at all when tests would be
+ *  left out (a taken directory below the root, or a skipped directory, holds build-tool tests), and none when the only package is the repository root: one
+ *  build reads as before. */
+function buildPackages(repoDir: string, tracked: readonly string[], taken: readonly string[]): BuildPackage[] {
+  const rows = new Map<string, BuildPackage>();
+  const found = [mavenPackages, gradlePackages, dotnetPackages, swiftPackages].map((read1) => read1(repoDir, tracked));
+  if (found.some((f) => f === null)) return [];
+  for (const p of found.flatMap((f) => f!)) {
+    if (skippedDir(p.dir, p.tests)) { if (p.tests && !p.dir.split("/").some((s) => DATA_DIR.test(s))) return []; continue; }
+    const had = rows.get(p.dir);
+    rows.set(p.dir, !had ? p : { dir: p.dir, tests: had.tests || p.tests, cite: [...new Set([...had.cite, ...p.cite])], test: had.test && p.test ? `${had.test} && ${p.test}` : had.test ?? p.test,
+      deps: had.deps && p.deps ? [...had.deps, ...p.deps] : undefined });
+  }
+  if ([...rows.values()].some((p) => p.test !== null && taken.includes(p.dir) && (p.dir !== "." || p.tests))) return [];
+  const out = [...rows.values()].filter((p) => !taken.includes(p.dir)).sort((a, b) => a.dir.localeCompare(b.dir));
+  return !taken.length && out.length === 1 && out[0]!.dir === "." ? [] : out;
+}
 /** The name a manifest gives its package, "" when it gives none. */
 const declaredName = (text: string, file: string): string => (file.endsWith("package.json") ? /^\s*"name"\s*:\s*"([^"]+)"/m.exec(text)?.[1] : file.endsWith("go.mod") ? /^module\s+(\S+)/m.exec(text)?.[1] : /^\s*name\s*=\s*["']([^"']+)["']/m.exec(text)?.[1]) ?? "";
 export function manifestModel(repoDir: string): Record<string, unknown> | { fanOut: string } | null {
@@ -368,9 +517,12 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
   const manifestDirs = [...new Set(tracked.filter((p) => PKG_MANIFESTS.includes(basename(p))).map((p) => dirname(p)))];
   const members = workspaceMembers(repoDir, tracked, isFile);
   const others = manifestDirs.filter((d) => d !== "." && !members.includes(d) && !d.split("/").some((seg) => SKIP_PKG_DIR.test(seg)));
-  const rootHas = MANIFESTS.some((f) => trackedSet.has(f)) || trackedSet.has("setup.py");
+  const rootHas = ROOT_MANIFESTS.some((f) => trackedSet.has(f)) || trackedSet.has("setup.py");
   const dirs = [...(rootHas ? ["."] : []), ...members, ...others.sort()];
-  if (dirs.length === 0 || dirs.length > MAX_MODEL_PACKAGES) return null;
+  let built = buildPackages(repoDir, tracked, dirs);
+  if (dirs.length + built.length > MAX_MODEL_PACKAGES) built = []; // too many to list: the repository reads as before
+  const all = [...dirs, ...built.map((b) => b.dir)];
+  if (all.length === 0 || all.length > MAX_MODEL_PACKAGES) return null;
   const rootLock = LOCK_INSTALLS.find(([f]) => f !== "go.mod" && trackedSet.has(f));
   const nameToRoot = new Map<string, string>();
   for (const d of [".", ...members]) { const n = json(d)?.["name"]; if (typeof n === "string" && n) nameToRoot.set(n, d); }
@@ -379,7 +531,7 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
   const fingerprint = new Set<string>(["pnpm-workspace.yaml"].filter((f) => trackedSet.has(f)));
   const packages = dirs.map((d) => {
     const isMember = members.includes(d), cmds = discoverCommands(join(repoDir, d), isMember ? repoDir : join(repoDir, d));
-    const own = [...new Set([...PKG_MANIFESTS, ...MANIFESTS])].map((f) => at(d, f)).filter((f) => trackedSet.has(f) || (isMember && f.endsWith("/package.json") && isFile(f)));
+    const own = [...new Set([...PKG_MANIFESTS, ...ROOT_MANIFESTS])].map((f) => at(d, f)).filter((f) => trackedSet.has(f) || (isMember && f.endsWith("/package.json") && isFile(f)));
     own.forEach((f) => fingerprint.add(f));
     const cmdOf = (kind: CmdKind): RawCmd => { const c = cmds.find((e) => e.kind === kind); return c ? { cmd: c.cmd, cwd: d, cite: [at(d, c.source)] } : null; };
     const lock = LOCK_INSTALLS.find(([f]) => trackedSet.has(at(d, f)));
@@ -394,6 +546,19 @@ export function manifestModel(repoDir: string): Record<string, unknown> | { fanO
     return { name: typeof pj?.["name"] === "string" && pj["name"] ? pj["name"] : d === "." ? basename(resolve(repoDir)) : d, root: d, runner: null, cite: own.length ? own : [cmds[0] ? at(d, cmds[0].source) : at(d, "package.json")],
       commands: { test: cmdOf("test"), lint: cmdOf("lint"), build: cmdOf("build"), start: null }, ui: { present: boot !== null, boot, cite: boot ? boot.cite : [] }, install, ...edges };
   });
+  // the root row's command may cover the build packages (a Makefile, a script), which no manifest of its own says: what it depends on is not known
+  if (built.length) for (const p of packages) if (p.root === ".") delete (p as { dependsOn?: string[] }).dependsOn;
+  // every build file can change who depends on whom, listed as a package or not
+  if (built.length) tracked.filter((p) => BUILD_SHAPE.test(p)).forEach((f) => fingerprint.add(f));
+  for (const b of built) {
+    b.cite.forEach((f) => fingerprint.add(f));
+    // a package also depends on every package folder above it, so a change to a parent build file reaches it
+    const up = all.filter((d) => d !== b.dir && (d === "." || b.dir.startsWith(`${d}/`)));
+    packages.push({ name: b.dir === "." ? basename(resolve(repoDir)) : b.dir, root: b.dir, runner: null, cite: b.cite,
+      commands: { test: b.test ? { cmd: b.test, cwd: b.dir, cite: [b.cite[0]!] } : null, lint: null, build: null, start: null }, ui: { present: false, boot: null, cite: [] }, install: null,
+      // a dependency on a folder that is not listed hides what that folder depends on
+      ...(b.deps && b.deps.every((d) => all.includes(d)) ? { dependsOn: [...new Set([...b.deps, ...up])].filter((d) => d !== b.dir).sort() } : {}) });
+  }
   // A test script that fans out over the workspace (nx, turbo, lerna, recursive pnpm or yarn) names no one package's suite, so the manifests cannot answer; the caller is told why ({ fanOut }) and decides whether a session is worth it.
   const fan = dirs.find((d) => fanOut((json(d)?.["scripts"] ?? {}) as Record<string, unknown>) !== null);
   if (fan !== undefined) return { fanOut: at(fan, "package.json") };

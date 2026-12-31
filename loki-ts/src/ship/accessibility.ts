@@ -89,6 +89,17 @@ function kept(file: string): Kept | null {
 /** Where the readings of one address are kept, so the next build has something to be compared with. */
 export const accessibilityFile = (recordDir: string, of: string): string => join(recordDir, "accessibility", `${createHash("sha256").update(of).digest("hex").slice(0, 16)}.json`);
 
+/** The kept reading of one place, for the Hub to draw. null when there is none or it cannot be read: nothing is known then. */
+export function keptAccessibility(recordDir: string, targetName: string, environment: string): { last: Reading; before: Reading | null; compared: AccessComparison | null; cannot_judge: readonly string[] } | null {
+  const k = kept(accessibilityFile(recordDir, JSON.stringify([targetName, environment])));
+  if (!k || ![...k.last.pages, ...k.last.findings].every((x) => !!x && typeof x === "object")) return null;
+  try {
+    return { last: k.last, before: k.before ?? null, compared: k.before ? compareReadings(k.last, k.before) : null, cannot_judge: CANNOT_JUDGE };
+  } catch {
+    return null;
+  }
+}
+
 const notChecked = (build: string | null, note: string): AccessibilityResult => ({ state: "not_checked", build, pages: [], findings: [], compared: null, cannot_judge: CANNOT_JUDGE, note: `accessibility was not checked: ${note}` });
 
 /** Every page of the journeys and the app proof on the live address. Never throws: a deploy that is out already must still be recorded. pageMs: how long one page

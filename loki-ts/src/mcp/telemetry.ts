@@ -67,15 +67,3 @@ export function toolFinished(tool: string, ms: number, status: "success" | "erro
     catch { /* never reaches the call */ }
   });
 }
-
-/** A retrieval: which ids a memory tool returned for which query. */
-export function contextRetrieved(tool: string, query: string, ids: string[], context: Record<string, unknown>): void {
-  if (off || !query)
-    return;
-  setImmediate(() => {
-    try {
-      writeSignal({ ...base("context_relevance", "memory_retrieval", "failure", 0.8, { ...context, tool_name: tool }), query, retrieved_context_ids: ids, relevant_ids: [], irrelevant_ids: [], precision: 0, recall: 0 });
-    }
-    catch { /* never reaches the call */ }
-  });
-}

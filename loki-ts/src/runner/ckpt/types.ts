@@ -39,7 +39,7 @@ export function checkpointLine(rows: readonly CheckpointRow[], now: Date, store:
   if (!last) return "No checkpoint yet.";
   const age = ago(now.getTime() - Date.parse(last.at));
   if (last.held) return `Last checkpoint ${age} ago, kept on this machine: ${last.held}.`;
-  if (last.stored_at) return `Last checkpoint ${age} ago, kept at ${store?.where ?? last.store ?? "the store"}.`;
+  if (last.stored_at) return `Last checkpoint ${age} ago, kept at ${last.store ?? store?.where ?? "the store"}.`;
   const earlier = [...rows].reverse().find((r) => r.stored_at);
   if (earlier) return `Last checkpoint ${age} ago; not saved off this machine since ${clock(earlier.stored_at!)}.`;
   return `Last checkpoint ${age} ago, on this machine only.`;

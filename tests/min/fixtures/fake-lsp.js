@@ -10,6 +10,8 @@ const out = (m) => {
 const docs = new Map();
 const publish = (uri) => {
   const t = docs.get(uri) ?? "";
+  if (t.includes("SILENT"))
+    return;
   const diagnostics = [];
   if (t.includes("BAD"))
     diagnostics.push({ severity: 1, message: "bad token", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, source: "fake" });
@@ -21,6 +23,7 @@ const publish = (uri) => {
 const SYMBOLS = [{ name: "loadConfig", kind: 12, containerName: "cfg", location: { uri: "file:///x/cfg.ts", range: { start: { line: 4, character: 0 }, end: { line: 9, character: 1 } } } }, { name: "Config", kind: 5, containerName: "", location: { uri: "file:///x/cfg.ts", range: { start: { line: 1, character: 0 }, end: { line: 2, character: 1 } } } }, { name: "configure", kind: 12, containerName: "", location: { uri: "file:///x/b.ts", range: { start: { line: 0, character: 0 }, end: { line: 1, character: 1 } } } }];
 for (let i = 0; i < 30; i++)
   SYMBOLS.push({ name: `cfgHelper${i}`, kind: 12, containerName: "h", location: { uri: `file:///x/h${i}.ts`, range: { start: { line: i, character: 0 }, end: { line: i, character: 5 } } } });
+SYMBOLS.push({ name: "HelperShape", kind: 23, containerName: "", location: { uri: "file:///x/s.ts", range: { start: { line: 0, character: 0 }, end: { line: 1, character: 1 } } } });
 let buf = Buffer.alloc(0);
 process.stdin.on("data", (c) => {
   buf = Buffer.concat([buf, c]);
@@ -51,6 +54,11 @@ function handle(msg) {
     docs.set(params.textDocument.uri, params.contentChanges[0].text);
     return setTimeout(() => publish(params.textDocument.uri), 30);
   }
+  // as real servers do, a closed file is answered with an empty set
+  if (method === "textDocument/didClose") {
+    docs.delete(params.textDocument.uri);
+    return out({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri: params.textDocument.uri, diagnostics: [] } });
+  }
   if (method === "shutdown")
     return out({ jsonrpc: "2.0", id, result: null });
   if (method === "exit")
@@ -66,6 +74,9 @@ function handle(msg) {
     return out({ jsonrpc: "2.0", id, result: { contents: { kind: "markdown", value: `hover at ${params.position.line}:${params.position.character}` } } });
   if (method === "workspace/symbol") {
     const q = String(params.query).toLowerCase();
+    // What the server holds: one entry per open document, "<uri> <text>".
+    if (q === "open-docs")
+      return out({ jsonrpc: "2.0", id, result: [...docs].map(([u, text]) => ({ name: `${u} ${text}`, kind: 1 })) });
     return setTimeout(() => out({ jsonrpc: "2.0", id, result: SYMBOLS.filter((s) => s.name.toLowerCase().includes(q)) }), q === "slow" ? 1500 : 0);
   }
   out({ jsonrpc: "2.0", id, error: { code: -32601, message: `no ${method}` } });
