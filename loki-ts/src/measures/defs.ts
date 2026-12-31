@@ -242,8 +242,12 @@ export const approved = (label: string): boolean => label === "VERIFIED" || labe
  *  with a pull request nothing has read, asked for before that merge, is left out and counted: that one may have been first. */
 export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number } {
   const repos = new Map<string, Piece[]>();
-  // appended, never copied: a copy for each piece was a third of the page's time on a store of 10,000 runs
-  for (const x of f.pieces) if (x.repo) { const l = repos.get(x.repo); if (l) l.push(x); else repos.set(x.repo, [x]); }
+  // pushed, never copied: a repository holds thousands of pieces and a copy for each one is what made the page slow
+  for (const x of f.pieces) {
+    if (!x.repo) continue;
+    const at = repos.get(x.repo);
+    if (at) at.push(x); else repos.set(x.repo, [x]);
+  }
   const rows: Row[] = [];
   let unread = 0;
   for (const pieces of repos.values()) {

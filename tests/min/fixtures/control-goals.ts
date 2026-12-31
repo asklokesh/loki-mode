@@ -1264,6 +1264,7 @@ try {
       }
       if (denied && p.startsWith("/v1/programs")) return json({ error: "loopback only" }, 403);
       if (p === "/v1/programs") return json({ ...answer(programs.map(placed).map((g) => ({ ...g, parts: (g["parts"] as O[]).map(({ run: _r, ...x }) => x) }))), read_at: new Date().toISOString() });
+      if (p.startsWith("/v1/programs/") && p.endsWith("/if-stopped")) return json({ error: "what a stop would leave is not served by this stand-in" }, 404);
       if (p.startsWith("/v1/programs/")) { const g = programs.find((x) => x["program_id"] === p.split("/")[3]); return g ? json(placed(g)) : json({ error: "no goal with this id on this machine", code: "program_not_found" }, 404); }
       if (assignedWorkRead) { const found = assignedWorkRead(p); if (found) return json(found); }
       if (p === "/v1/runs/0123456789abcdef/e10-p4") return json({ question: CARD });
@@ -1299,6 +1300,7 @@ try {
         const { request_id, ...goalBody } = posts.at(-1)!.body;
         ok(typeof request_id === "string" && /^[a-f0-9-]{36}$/i.test(request_id), "goal launch keeps its request identity");
         eq([posts.at(-1)!.path, goalBody], ["/v1/start", { target: "Let teams share one account", repo: "web", program: true }], "what was sent");
+        has((await page.textContent('dialog [data-testid=select][aria-label="Where"]'))!, "A new app"); await page.click('dialog [data-testid=select][aria-label="Where"]'); await page.click('.lk-menu [role^=menuitem]:has-text("web")'); // after a start the form is fresh, so the repository is chosen again
         await inParts.check(); await page.fill('dialog textarea', "https://github.com/acme/web/issues/12"); await page.waitForSelector('dialog [role="alert"]:has-text("not as an issue link")'); ok(await page.isDisabled('button:text-is("Start the goal")'), "an issue is not a long goal"); await inParts.uncheck();
         await page.fill('dialog textarea', "Fix the footer"); await page.click('dialog .lk-acts button:text-is("Start")'); await page.waitForFunction("!document.querySelector('dialog textarea').value");
         const { request_id: ordinaryRequest, ...ordinary } = posts.at(-1)!.body;
