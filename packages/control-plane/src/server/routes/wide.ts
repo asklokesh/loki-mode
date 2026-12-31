@@ -296,7 +296,7 @@ export function mount(ctx: RouteCtx): void {
     for (const rec of mine) {
       if (state === "open" && !open(rec)) continue;
       if (hasNothing(seat, rec)) continue;
-      if (repo && !seenIn(ctx, seat, rec).items.some((i) => { const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
+      if (repo && !seenIn(ctx, seat, rec).items.some((i) => { if (i.place !== "in" || i.state === "left_out") return false; const n = i.repo.toLowerCase(); return n === repo || n.endsWith(`/${repo}`) || repo.endsWith(`/${n}`); })) continue;
       wide.push(viewOf(ctx, seat, rec));
     }
     return c.json({ read_at: new Date().toISOString(), wide } satisfies WideList);
@@ -351,6 +351,8 @@ export function mount(ctx: RouteCtx): void {
     const done = await locked(ref, `hub:${process.pid}`, async (): Promise<{ answer: ActAnswer; rec: WideRecord | null }> => {
       const fresh = load(ref);
       if (!fresh) return { answer: { ok: false, status: 404, code: "no_repo", error: "No such change." }, rec: null };
+      // an approval names the text that was read: another person's edit since then is not approved by it
+      if (a.act === "way" && a.approve && typeof b.sha256 === "string" && fresh.way && fresh.way.sha256 !== b.sha256) return { answer: { ok: false, status: 409, code: "bad_way", error: "The way changed while you were reading it. Read it again, then approve it." }, rec: null };
       return { answer: await machineAct(fresh, a, by, deps, limitOf(seat, fresh)), rec: fresh };
     });
     if (!done.ok) return refuse(c, 409, "busy", BUSY(done.held_by), {}, id);
