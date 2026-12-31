@@ -148,8 +148,10 @@ as text, and LOKI_GOAL_REF=0 turns the reading off.
 With a Claude model, before building, Loki reads the code a request points at, its history, related
 pull requests, linked tickets and the repository's rules, and writes a short
 brief that marks each line as said by the requester, found in a source or
-assumed by Loki. Assumptions are listed in the pull request. It asks at most one
-question, only when there is no safe default; an unattended run stops with it.
+assumed by Loki. Assumptions are listed in the pull request. With someone at the
+terminal it asks every question that has no safe default, and at most one other;
+an unattended run takes the defaults and stops only on a question with no safe
+default.
 
 GitHub, GitLab (`.../-/issues/N`) and Jira (`.../browse/KEY`) issue URLs all
 work. Only the already-done check (the issue closed by a merged PR) is
@@ -235,7 +237,8 @@ For a goal assigned to a worker, the original worker must continue it. Check the
 measure and time window before approving. Approval allows only the work you reviewed. A changed plan needs
 a new decision, and so does a further round on the Hub's own machine (goals with a pinned receiver or a set of
 writers keep later rounds held). A lost assignment or unavailable decision puts work on hold. A goal handed to you
-is listed on **Home** and by `loki queue list`, with who handed it over and why.
+is listed on **Home** and, with
+`LOKI_QUEUE=control`, by `loki queue list`, with who handed it over and why.
 
 Each order runs as its own run, and starts with a context pack: its lines, what the orders before it hand over, and the code and
 facts chosen for it. The orders that pass are merged into one branch of the goal's own; your own branch is not touched. Each order's
@@ -700,7 +703,8 @@ diff, an individual check that did not run, or a failed receipt signature.
   the Hub owner can start **Planted wrong versions** of merged changes.
 - **Deploy.** `loki deploy` ([DEPLOYMENT.md](../DEPLOYMENT.md)). `accept` and
   `rollback` need `--expected-deploy <id>`, the one you reviewed. `serving` says
-  what serves now and changes nothing. A `package` target only prepares a change
+  what serves now and moves nothing; on a production target with numbers or
+  availability it also keeps one reading of each. A `package` target only prepares a change
   for your own change system.
 - **Automatic take-back** of a failed deploy is off until a named approver runs
   `loki deploy recovery --target T --environment E --on --by NAME` (a `local`

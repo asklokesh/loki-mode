@@ -181,7 +181,7 @@ Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORK
 |----------|---------|-------------|
 | `LOKI_GITHUB_ACCESS` | unset | `repo` refuses a run when the sign-in is known to reach beyond the repository, or its reach cannot be read; a fine-grained token states none and is not refused |
 
-These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
+The variables below belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them. A config file that sets one is told it is ignored.
 
 | Variable | Default | Description |
 |----------|---------|-------------|

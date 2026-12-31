@@ -1330,7 +1330,7 @@ Commands and flags not covered above. Older names listed here still run but are 
 
 | Command | Description |
 |---------|-------------|
-| `serving` | Ask the target which build serves now; says when it cannot tell. Read only |
+| `serving` | Ask the target which build serves now; says when it cannot tell. Moves nothing; on a production target with numbers or availability it keeps one reading of each |
 | `recovery --on\|--off --by NAME` | Automatic take-back of a failed deploy (`local`, or `command` with `serving`); off until a named approver turns it on. With a database it also reverses that release's migrations |
 | `accept`, `rollback` | Need `--expected-deploy ID`, the deployment you reviewed |
 | `outcome PROGRAM --move ID --sha256 COMPOSITE --isolate\|--restore --by NAME` | Run your own command for a `command` target; Loki does not read the traffic back |

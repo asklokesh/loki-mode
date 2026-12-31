@@ -1,6 +1,6 @@
 # Dashboard
 
-> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. The Dashboard Views section describes the removed classic dashboard and is kept as history only. The other sections describe the current Control Plane. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
+> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. The Design and Dashboard Views sections describe the removed classic dashboard and are kept as history only. The other sections describe the current Control Plane. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
 
 Web-based dashboard for monitoring and managing Loki Mode sessions.
 
@@ -10,7 +10,7 @@ Web-based dashboard for monitoring and managing Loki Mode sessions.
 
 `loki` alone at a terminal shows what needs you and the next step; `loki dashboard` opens the Hub.
 
-- **Home:** what needs you, stopped work and goals handed to you (also `loki queue list`). Start a handed goal and approve it again.
+- **Home:** what needs you, stopped work and goals handed to you (with `LOKI_QUEUE=control`, also `loki queue list`). Start a handed goal and approve it again.
 - **Metrics:** spend against limits and worker slots. An organisation admin's system can add business numbers with `PUT /v1/montrics/business`; Loki does not check them.
 
 ---
