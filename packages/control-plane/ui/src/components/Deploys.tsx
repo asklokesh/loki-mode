@@ -14,8 +14,11 @@ import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor"
 import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
+import { Affected } from "./Affected";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
+import { ServiceRecord } from "./ServiceRecord";
+import { Settlement } from "./Settlement";
 import { changeName, changesOf, ChangeView, moveResult, RecordedMove, SchemaWrites, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -853,6 +856,7 @@ function PaymentIncidents({ repo, record, selected }: { repo: string; record: Sh
           {p.orders?.length ? <details><summary>{p.orders.length} affected {p.orders.length === 1 ? "order" : "orders"}</summary>
             <ul>{p.orders.map(order => <li key={order}><code className="lk-long">{order}</code></li>)}</ul>
           </details> : null}
+          {exactRepo ? <Settlement repo={exactRepo} incident={p.id} /> : null}
         </li>;
       })}</ul>
       : withheld || unlinked ? null : <p>{selected ? "The selected incident could not be confirmed for this deployment, environment and revision." : "No payment incident is linked to this deployment in the available record."}</p>}
@@ -928,6 +932,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
           </> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}
         </section> : null}
         {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
+        {!historical && (!at || at === "production") && a.repo.repo.startsWith("github.com/") ? <section className="lk-sect" aria-label="Who was affected"><h2>Who was affected</h2><Affected key={a.repo.repo} repo={repoName(a.repo.repo)} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>
     </SidePanel>
@@ -1187,6 +1192,12 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
 }
 const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${nameOf(repos[0]!)}` : "");
 
+/** The service record, folded. It is read only once opened: the Hub asks each declared cost source for it. */
+function Services() {
+  const [shown, setShown] = useState(false);
+  return <details className="lk-sect" onToggle={(e) => { if (e.currentTarget.open) setShown(true); }}><summary className="lk-tap">Service record</summary>{shown ? <ServiceRecord /> : null}</details>;
+}
+
 export function Deploys() {
   const route = useRoute();
   const [again, setAgain] = useState(0);
@@ -1285,7 +1296,7 @@ export function Deploys() {
   const open = conflictingIncident || conflictingDeployment ? "unavailable-record" :
     app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
   const lead = acknowledgment || null;
-  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
     commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
 }

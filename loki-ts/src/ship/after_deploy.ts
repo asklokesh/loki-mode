@@ -13,7 +13,7 @@ import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
 import type { WriteLine } from "./preview_host.ts";
-import { readField, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
+import { readField, watchAvailability, seriesOf, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
@@ -308,7 +308,7 @@ export function checkLivePages(a: { repoDir: string; target: TargetSpec; environ
 export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
+  const series = seriesOf(dirname(dirname(a.logs)), a.target.name, a.live);
   const watched = async (after: Promise<unknown>, skip?: string): Promise<Pick<AfterDeploy, "numbers" | "availability">> => {
     const spec = a.target.availability;
     const window_s = spec?.window_s ?? (a.target.errors ? a.target.errors.window_s ?? 300 : 0);

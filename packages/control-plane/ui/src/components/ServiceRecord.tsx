@@ -7,7 +7,9 @@ import { StateWord } from "./LabelWord";
 import { Empty, ErrorNote, FactList, Loading, Note, NotAllowed } from "./Status";
 
 // The shape of the answer (server/service_record.ts). Declared here: a screen does not import server files.
+interface LastReading { name: string; unit: string | null; value: number | null; at: string | null; state: string; answered?: boolean; previous: { at: string; value: number | null } | null }
 interface ServiceRow {
+  /** absent on an older server */ numbers?: LastReading[]; availability?: LastReading | null;
   repo: string; service: string; owner: string | null; missing: string[];
   recovery: { plan: string; exercised_at: string | null } | null;
   review_at: string | null; review: "due" | "later" | "missing" | "unreadable";
@@ -25,6 +27,14 @@ function cost(b: NonNullable<ServiceRow["budget"]>): string {
   return `${c.value} ${b.currency}, read from ${c.source} at ${c.at}${b.over ? ", above the budget" : ""}`;
 }
 
+/** One kept reading in words. A number nobody read says unknown, never 0. */
+function lastRead(r: LastReading): string {
+  if (r.state === "not read yet") return "not read yet";
+  const shown = (v: number | null): string => (v === null ? "unknown" : `${v}${r.unit ? ` ${r.unit}` : ""}`);
+  const now = r.answered === undefined ? `${shown(r.value)}${r.value === null ? "" : `, ${r.state}`}` : `unknown, one health sample ${r.answered ? "answered" : "did not answer"}`;
+  return `${now}${r.at ? `, read ${r.at}` : ""}${r.previous ? `; before that ${shown(r.previous.value)} at ${r.previous.at}` : ""}`;
+}
+
 function Service({ r }: { r: ServiceRow }) {
   const look = r.missing.length > 0 || r.review === "due" || r.budget?.over === true;
   const word = r.review === "due" ? "Review due" : r.budget?.over ? "Above budget" : r.missing.length ? "Incomplete" : "Recorded";
@@ -36,6 +46,8 @@ function Service({ r }: { r: ServiceRow }) {
         ["Operating budget", r.budget ? `${r.budget.amount} ${r.budget.currency}${r.budget.period ? ` per ${r.budget.period}` : ""}` : MISSING],
         ["Cost", r.budget ? cost(r.budget) : "unknown, no cost source is named"],
         ["Availability target", r.availability_target === null ? MISSING : `${Number((r.availability_target * 100).toFixed(4))} percent`],
+        ...(r.availability ? [["Availability last read", lastRead(r.availability)] as [string, string]] : []),
+        ...(r.numbers ?? []).map((n): [string, string] => [n.name, lastRead(n)]),
         ["Recovery plan", r.recovery?.plan ?? MISSING],
         ["Recovery last exercised", r.recovery?.exercised_at ?? MISSING],
         ["Review date", r.review === "missing" ? MISSING : r.review === "unreadable" ? `${r.review_at} is not a date` : r.review === "due" ? `${r.review_at}, due` : r.review_at],

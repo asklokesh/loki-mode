@@ -989,4 +989,12 @@ case "$(h1v section)" in *"<details>"*"Id: D-"*"candidatesFor sends the notice t
 [ "$(h1v noWord)" = true ] && ok "H1 no line of the console or the pull request holds the word DEFECT" || bad "H1 the word DEFECT is shown: $h1"
 case "$(h1v gate)" in *"a reviewer's finding is open: "*) ok "H1 the deploy gate does not take a build whose stored VERIFIED has a finding open, and says why" ;; *) bad "H1 gate: $h1" ;; esac
 
+echo "TEST: the numbers read between deploys (service record)"
+if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
+    mkdir -p "$T/svcnum/home"
+    res="$(HOME="$T/svcnum/home" bun "$ROOT/tests/min/fixtures/service-numbers.ts" "$ROOT" "$T/svcnum" 2>&1)"; rc=$?
+    [ "$rc" = 0 ] || bad "service numbers driver exited $rc: $(printf '%s' "$res" | tail -3)"
+    while IFS= read -r l; do case "$l" in PASS\ *) ok "service numbers: ${l#PASS }" ;; FAIL\ *) bad "service numbers: ${l#FAIL }" ;; esac; done <<< "$res"
+else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
+
 finish
