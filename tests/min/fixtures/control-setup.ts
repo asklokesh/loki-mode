@@ -157,6 +157,8 @@ await leg("U5c what is missing is one sentence, and a proposal is text that fill
   ok(missingOf([c("AI provider", "warn")]).do === "loki doctor --fix", "no model program is not counted");
   const mapped = mapDoctor(JSON.stringify({ checks: [{ name: "git", status: "fail", found: false }, { name: "curl", status: "pass", found: true }] }));
   ok(mapped[0].do !== null && mapped[1].do === null, "mapDoctor do");
+  const mute = mapDoctor(JSON.stringify({ checks: [{ name: "git", status: "fail", found: true, version: null, problem: "failed" }, { name: "curl", status: "warn", found: true, version: null, problem: "timeout" }] }));
+  ok(mute[0].detail === "found, but did not answer --version" && mute[1].detail === "did not answer --version in time, version unknown", `mapDoctor problem: ${mute[0].detail} / ${mute[1].detail}`);
   ok(missingFrom({ checks: [c("git", "fail")] })?.say === "git: x.", "old server fallback");
   ok(missingFrom({ checks: [c("git", "fail")], missing: null }) === null, "a null missing was replaced");
   const w = { kind: "issue", ref: "acme/api#4", title: "<img src=x onerror=1>", why: "It is small.", time: "about 12 minutes", cost: "not measured", from_runs: 0, start: { repo: "acme/api", issue: "4", words: null } };

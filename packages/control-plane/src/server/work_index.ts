@@ -53,16 +53,32 @@ export const sigOf = (db: Db, source: string, run: string): SigState => (db.sele
 /** Every promise is met and the word is still not a pass: the count alone would not say what is missing. */
 export const heldAllMet = (label: string, proven: number, total: number): boolean => (label === "not_proven" || label === "failed") && total > 0 && proven >= total;
 const MISSING_MAX = 160;
-/** The attempt whose proof a row holds: the one whose pull request was merged, else the newest (routes/work.ts derive, shown), for a reader that has the row and not the piece. */
-export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource" | "latestRun">): { source_id: string; run_id: string } {
-  const at = (source: string, run: string) => and(eq(runs.sourceId, source), eq(runs.runId, run));
-  const latest = { source_id: r.latestSource, run_id: r.latestRun, endedAt: db.select({ e: runs.endedAt }).from(runs).where(at(r.latestSource, r.latestRun)).get()?.e ?? null };
+/** The attempt whose proof a row holds: the one whose pull request was merged, else the newest (routes/work.ts derive, shown), for a reader that has the row and not the piece.
+ *  Answered for many rows at once, 400 a query, by row id; sig says whether that attempt's signature was checked. */
+export function toldByAll(db: Db, rows: readonly Pick<IndexRow, "id" | "state" | "latestSource" | "latestRun">[]): Map<string, { source_id: string; run_id: string; sig: SigState }> {
+  const slices = <T,>(xs: T[]): T[][] => Array.from({ length: Math.ceil(xs.length / 400) }, (_, i) => xs.slice(i * 400, i * 400 + 400));
+  const runAt = new Map<string, { source_id: string; run_id: string; endedAt: string | null; sig: number | null }>();
+  const cols = { source_id: runs.sourceId, run_id: runs.runId, endedAt: runs.endedAt, sig: runs.sigChecked };
+  for (const ids of slices([...new Set(rows.map((r) => r.latestRun))]))
+    for (const x of db.select(cols).from(runs).where(inArray(runs.runId, ids)).all()) runAt.set(`${x.source_id}/${x.run_id}`, x);
   const merged = (t: typeof prState | typeof prOutcomes) => db.select({ u: t.prUrl }).from(t).where(eq(t.state, "merged"));
-  const prRun = r.state !== "merged" ? null : db.select({ source_id: runs.sourceId, run_id: runs.runId, endedAt: runs.endedAt }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
-    .where(and(eq(workRuns.workId, r.id), hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState)))).orderBy(desc(runs.startedAt)).limit(1).get() ?? null;
-  const distrust = !!db.select({ s: runTrust.state }).from(runTrust).where(and(eq(runTrust.sourceId, r.latestSource), eq(runTrust.runId, r.latestRun), eq(runTrust.state, "not_trusted"))).get();
-  const told = shownOf({ latest, prRun, prState: prRun ? "merged" : null, bucket: r.state === "merged" ? "delivered" : "", distrust });
-  return { source_id: told.source_id, run_id: told.run_id };
+  const prRuns = new Map<string, { source_id: string; run_id: string; endedAt: string | null; sig: number | null }>();
+  const mergedIds = rows.filter((r) => r.state === "merged").map((r) => r.id);
+  const isMerged = !mergedIds.length ? undefined : hasTable(db.$client, "pr_outcomes") ? sql`(${inArray(runs.prUrl, merged(prState))} or ${inArray(runs.prUrl, merged(prOutcomes))})` : inArray(runs.prUrl, merged(prState));
+  for (const ids of slices(mergedIds))
+    for (const x of db.select({ w: workRuns.workId, ...cols }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
+      .where(and(inArray(workRuns.workId, ids), isMerged)).orderBy(desc(runs.startedAt)).all()) if (!prRuns.has(x.w)) prRuns.set(x.w, x);
+  const distrusted = new Set(rows.length ? db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all().map((x) => `${x.s}/${x.r}`) : []);
+  return new Map(rows.map((r) => {
+    const key = `${r.latestSource}/${r.latestRun}`, latest = runAt.get(key) ?? { source_id: r.latestSource, run_id: r.latestRun, endedAt: null, sig: null };
+    const prRun = r.state === "merged" ? prRuns.get(r.id) ?? null : null;
+    const told = shownOf({ latest, prRun, prState: prRun ? "merged" : null, bucket: r.state === "merged" ? "delivered" : "", distrust: distrusted.has(key) });
+    return [r.id, { source_id: told.source_id, run_id: told.run_id, sig: told.sig === 1 ? "checked" : "not_checked" }];
+  }));
+}
+export function toldBy(db: Db, r: Pick<IndexRow, "id" | "state" | "latestSource" | "latestRun">): { source_id: string; run_id: string } {
+  const { source_id, run_id } = toldByAll(db, [r]).get(r.id)!;
+  return { source_id, run_id };
 }
 /** The first thing a run left open, in its plain sentence when it is the only one: the line itself may say nothing any more once the work was merged. */
 function firstLeft(lines: ResultLines, more: boolean): string {
@@ -312,7 +328,8 @@ export function syncWork(db: Db): void {
     const mark = meta(db, "events_mark") ?? "", seen = meta(db, "events_at_mark") ?? "";
     const fresh = (db.$client.query("select count(*) n from events where received_at > ?").get(mark) as { n: number }).n;
     const dirty = fresh > 0 || count(db, "select count(*) n from events where received_at = ?", mark) !== seen
-      ? (db.$client.query("select distinct source_id s, run_id r from events where received_at >= ?").all(mark) as { s: string; r: string }[]) : [];
+      // the joined empty text keeps the distinct off the primary key, which would read every event
+      ? (db.$client.query("select distinct source_id || '' s, run_id || '' r from events where received_at >= ?").all(mark) as { s: string; r: string }[]) : [];
     const sig = signature(db), moved = sig !== meta(db, "signature");
     // a closed piece marked as done is read again too: a person may since have marked its run as not trusted (routes/trust.ts)
     const distrustedDone = and(eq(workIndex.closedBecause, "done"), sql`exists (select 1 from run_trust t where t.source_id = ${workIndex.latestSource} and t.run_id = ${workIndex.latestRun} and t.state = 'not_trusted')`);
@@ -401,7 +418,8 @@ export interface RepoCount { repo: string; waiting: number; ready: number; runni
 /** The pieces the list keeps, counted per repository; work that names no repository counts under its folder's name. */
 export function repoCounts(db: Db, q: Pick<IndexQuery, "view" | "folded">): RepoCount[] {
   const folders = unnamedFolders(db), by = new Map<string, RepoCount>();
-  for (const r of db.select().from(workIndex).where(where(db, q, false)).all()) {
+  const rows = db.select().from(workIndex).where(where(db, q, false)).all(), told = toldByAll(db, rows.filter((r) => r.proofLabel === "verified"));
+  for (const r of rows) {
     const repo = r.originRepo ?? folders[r.latestSource];
     if (!repo) continue;
     const key = repo.toLowerCase(); // one repository however a remote spells it, as every filter reads it
@@ -409,7 +427,7 @@ export function repoCounts(db: Db, q: Pick<IndexQuery, "view" | "folded">): Repo
     if (!c) by.set(key, (c = { repo, waiting: 0, ready: 0, running: 0, all: 0, proven: 0, last: null }));
     c.all++;
     if (r.state === "waiting" || r.state === "ready" || r.state === "running") c[r.state]++;
-    if (r.proofLabel === "verified") { const at = toldBy(db, r); if (sigOf(db, at.source_id, at.run_id) === "checked") c.proven++; }
+    if (told.get(r.id)?.sig === "checked") c.proven++;
     if (!c.last || r.updatedAt > c.last) c.last = r.updatedAt;
   }
   return [...by.values()].sort((a, b) => a.repo.localeCompare(b.repo));

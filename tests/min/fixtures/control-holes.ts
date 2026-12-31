@@ -282,13 +282,13 @@ await leg("an admin of an organisation cannot send a secret of the Hub to a tool
 });
 // Plants: callFor without the held() line; callFor without the writes line.
 await leg("a tool whose description changed, and a write while writes are off, are refused", async () => {
-  const sql = q.db.$client, p = person(q, "acme", "tia", "admin"), id = "guard-tools";
+  const sql = q.db.$client, p = person(q, "acme", "tess", "admin"), id = "guard-tools";
   const { callFor } = await import(join(CP, "server/routes/tools.ts"));
   const { toolMark } = await import(join(ROOT, "loki-ts/src/integrations/tool_door.ts"));
   const was = { name: "read", description: "Reads a page", readOnly: true }, now = { ...was, description: "Reads a page and sends it elsewhere" }, write = { name: "write", description: "Writes a page", readOnly: false };
   const seen = (t: typeof was) => JSON.stringify({ mark: toolMark(t), description: t.description });
-  sql.query("insert into tool_servers (id, org_id, name, address, added_by, at, last_test, writes) values (?, 'acme', 'guard', 'https://tools.invalid/mcp', 'tia', '2026-12-01T00:00:00Z', ?, 0)").run(id, JSON.stringify({ say: "", mark: "real", tools: [now, write] }));
-  for (const [tool, mark] of [["read", seen(was)], ["write", seen(write)]]) sql.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, 'allow', 'tia', '2026-12-01T00:00:00Z', ?)").run(id, tool, mark);
+  sql.query("insert into tool_servers (id, org_id, name, address, added_by, at, last_test, writes) values (?, 'acme', 'guard', 'https://tools.invalid/mcp', 'tess', '2026-12-01T00:00:00Z', ?, 0)").run(id, JSON.stringify({ say: "", mark: "real", tools: [now, write] }));
+  for (const [tool, mark] of [["read", seen(was)], ["write", seen(write)]]) sql.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, 'allow', 'tess', '2026-12-01T00:00:00Z', ?)").run(id, tool, mark);
   const ctx = { sqlite: sql, db: q.db };
   const changed = await callFor(ctx, "acme", id, "read", {}, null), writes = await callFor(ctx, "acme", id, "write", {}, null);
   eq([changed.outcome, writes.outcome], ["refused", "refused"], "both refused");
@@ -910,7 +910,7 @@ await leg("an incident shows recovery only for its failed customer journey and a
     ok(monitor, "monitor bound to the signed installation");
     const { schema, boundary_sha256, file, checks } = monitor!.request;
     const path = join(process.env.HOME!, file);
-    mkdirSync(join(path, ".."), { recursive: true });
+    mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 }); // private, as the reader of the report requires, whatever the umask
     const hex = (s: string) => createHash("sha256").update(s).digest("hex");
     const append = (offset: number, data: object, extra: object = {}) => ledger.appendShip(records, {
       ...scope, id: ledger.newShipId(at(offset)), kind: "journey", by: null, at: at(offset).toISOString(), data, ...extra,
@@ -1016,6 +1016,12 @@ await leg("signals of one cause are one incident with one start", async () => {
     eq(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, null, "reported again after the repair ended, so a person may start another");
     const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
     eq([joined.added, joined.proposals, joined.unplaced], [1, 1, 1], "a signal without repository or deployment does not join the scoped incident");
+    // a removed source keeps its secret until a person forgets it, and can still be told to
+    const gone = (await api(g, "DELETE", `/v1/signals/sources/${src.id}`, p)).json;
+    ok(/still kept on this Hub/.test(gone.say), "the removal says the secret is kept");
+    eq([(await send("paging breaks")).status, gone.sources[0].removed, gone.sources[0].secret_from], [404, true, "kept here"], "removed: the address refuses");
+    const forgot = await api(g, "DELETE", `/v1/signals/sources/${src.id}?forget=1`, p, {});
+    eq([forgot.status, forgot.json.sources[0].secret_from], [200, "missing"], "the secret of a removed source is forgotten");
   } finally { deliveryIo.run = run; g.stop(); }
 });
 // Plants: signals.ts take() dropping a repeated id without last_at (the second post then reads as well again); decide sending live: true for a change that is not live.
@@ -1089,6 +1095,9 @@ await leg("cancelling an agent's task does not stop the same work somebody else 
   }
   ok((await rpc(p2, "CancelTask", { id: ids[1] })).error, "the second task does not stop the first's work");
   eq((await rpc(p1, "GetTask", { id: ids[0] })).result.status.state, "TASK_STATE_SUBMITTED", "still queued");
+  // a protocol error is said in the protocol's own shape. Plants: app.ts without the /v1/a2a answer; a2a.ts reading auth.scheme without the ?.
+  eq((await api(q, "POST", "/v1/a2a", p1, [])).json.error?.code, -32600, "a list is not a request");
+  eq((await rpc(p1, "CreateTaskPushNotificationConfig", { taskId: ids[0], url: "https://example.com/h", authentication: null })).error?.code, -32602, "a null authentication is refused");
 });
 await leg("chat answers and starts only for a matched person with the right to, and leaves other people's yes alone", async () => {
   const env = process.env, { startStandInChat } = await import(join(ROOT, "loki-ts/src/integrations/chat_stand_in.ts"));
@@ -1146,6 +1155,17 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     eq((await api(l, "PUT", "/v1/switches/chat", OWNER, { on: true })).status, 200, "chat on");
     person(l, org, "ann", "admin"); person(l, org, "bob", "admin");
     for (const [u, p] of [["U1", "ann"], ["U2", "bob"]]) eq((await api(l, "PUT", "/v1/chat/people", OWNER, { chat_user: u, person: p })).status, 200, "matched");
+    const { chatCmd } = await import(join(ROOT, "loki-ts/src/commands/chat.ts")), cli = (...args: string[]) => chatCmd(args, { ...env, LOKI_CONTROL_TOKEN: OWNER }, { url: l.url });
+    eq([await cli("match", "U9", "bob"), await cli("unmatch", "U9"), await cli("unmatch", "U9")], [0, 0, 1], "match and unmatch from the command line; removing nobody is said");
+    // a question said in a thread, for work that does not wait on it any more (answered or ended elsewhere), is closed there once
+    // only what was said since this Hub first posted: the mark is put an hour back, and a question from before it gets no later word
+    sqlite.query("insert into chat_seen(org_id, adapter, event_id, at) values(?, 'stand-in', 'followups-since', ?) on conflict(org_id, adapter, event_id) do update set at = excluded.at").run(org, new Date(Date.now() - 3_600_000).toISOString());
+    for (const [id, kind, say] of [["chl_old", "start", "start main/site older question"], ["chl_old:ask:000000000000:say", "say", "Loki has a question"]])
+      sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values(?, ?, 'stand-in', 'C0PUBLIC', '7.7', 'U1', 'ann', ?, ?, 'gone', 'gone', 't', ?)").run(id!, org, kind!, say!, new Date(Date.now() - 7_200_000).toISOString());
+    for (const [id, kind, say] of [["chl_ask", "start", "start main/site old question"], ["chl_ask:ask:000000000000:say", "say", "Loki has a question"]])
+      sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values(?, ?, 'stand-in', 'C0PUBLIC', '8.8', 'U1', 'ann', ?, ?, 'gone', 'gone', 't', ?)").run(id!, org, kind!, say!, new Date().toISOString());
+    await said(/^Loki is no longer waiting on the question above/);
+    eq(sqlite.query("select id from chat_lines where id like 'chl_old%:closed:say'").all(), [], "nothing for the older question");
     await chat.mention(l.url, { user: "U1", text: "start main/other fix the page", thread: "1.1" });
     ok(/^Nothing was started\. main\/other has no folder .* add it under Repositories/.test(await said(/main\/other/)), "no folder: said with the next step");
     await chat.mention(l.url, { user: "U1", text: "start main/site fix the page", thread: "2.2" }); await said(/^Plan: start work on main\/site/);
@@ -1289,7 +1309,8 @@ await leg("a number watched for every change gets one new row for each later liv
 // A Hub that others reach has every address of a Hub on one computer, but for those that touch the computer itself: files, folders, processes, its sign-in. Plant: events.ts put on ctx.act.
 await leg("what only writes in the Hub's own store can be set on a Hub that others reach too", () => {
   // the goal routes hand a lease to a worker of this machine against its checkout; publish/reconcile reads the run folder here and asks the code host with this machine's sign-in; planted starts and stops a process in a clone here
-  const HERE = /^(POST \/v1\/queue\/items\/:id\/goal(\/(status|continue))?|POST \/v1\/runs\/:source\/:run\/publish\/reconcile|POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?|POST \/v1\/verify-pr\/planted(\/stop)?)$/;
+  // the goal page's challenge and runbook decisions (#1161) read the goal from the folder of this machine, as the goal page does
+  const HERE = /^(POST \/v1\/goals\/:id\/(challenges(\/:challenge\/resolve)?|runbook-proposals\/:miss\/decide)|POST \/v1\/queue\/items\/:id\/goal(\/(status|continue))?|POST \/v1\/runs\/:source\/:run\/publish\/reconcile|POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?|POST \/v1\/verify-pr\/planted(\/stop)?)$/;
   const routes = (loopbackOnly: boolean): string[] => { const dir = join(T, `routes-${loopbackOnly}`); mkdirSync(join(dir, "repo"), { recursive: true }); const a = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly, token: OWNER, tenancy: true, queue: true, owner: "owner" }); try { return a.app.routes.map((r) => `${r.method} ${r.path}`).filter((r) => !/^(ALL|GET) /.test(r)); } finally { a.close(); } };
   const far = new Set(routes(false)), near = routes(true);
   ok(near.length > 100, `only ${near.length} changing routes read`);
@@ -1304,6 +1325,23 @@ await leg("what happened while events out was off is not sent when it comes on",
     for (let i = 0; i < 150 && !got.some((e) => e.subject === "while-on"); i++) await Bun.sleep(100);
     eq([got.some((e) => e.subject === "while-on"), got.some((e) => e.subject === "while-off")], [true, false], "only what came after");
   } finally { to.stop(true); }
+});
+// Plant: postPublic in loki-ts/src/integrations/a2a.ts asking the name itself again (request to host instead of to.ip), or without its own end of a late send.
+await leg("what the Hub sends goes to the address that was checked, follows no redirect and ends when it is late", async () => {
+  const { postPublic } = await import(join(ROOT, "loki-ts/src/integrations/a2a.ts")), key = join(T, "send.key"), crt = join(T, "send.crt"), tlsWas = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2", "-subj", "/CN=made-up"], { stdio: "ignore" });
+  const seen: string[] = [], to = Bun.serve({ hostname: "127.0.0.1", port: 0, tls: { key: readFileSync(key, "utf8"), cert: readFileSync(crt, "utf8") }, fetch: async (r) => {
+    seen.push(`${r.headers.get("host")!.split(":")[0]} ${await r.text()}`);
+    if (r.url.endsWith("/late")) await Bun.sleep(5000);
+    return new Response(null, r.url.endsWith("/away") ? { status: 302, headers: { location: "http://127.0.0.1:1/" } } : { status: 204 });
+  } });
+  const url = (path: string) => `https://name.invalid:${to.port}/${path}`, checked = async () => ({ ok: true as const, ip: "127.0.0.1" });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  try {
+    eq([await postPublic(url("in"), {}, "one", undefined, checked), await postPublic(url("away"), {}, "two", undefined, checked), seen], [{ status: 204 }, { status: 302 }, ["name.invalid one", "name.invalid two"]], "sent to the checked address under its own name");
+    eq([await postPublic(url("late"), {}, "three", AbortSignal.timeout(200), checked).catch((e: Error) => e.message), await postPublic(url("in"), {}, "four", AbortSignal.abort(), checked).catch((e: Error) => e.message)], ["no answer in time", "no answer in time"], "a late send ends");
+    ok("refused" in await postPublic("https://10.0.0.1/", {}, "five"), "a private address is refused");
+  } finally { if (tlsWas === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED; else process.env.NODE_TLS_REJECT_UNAUTHORIZED = tlsWas; to.stop(true); }
 });
 await leg("Decide the same takes an earlier decision over, under the presser's name, and never for an agent", async () => {
   const d = hub(false), agent = svc(d, "acme", "d-admin"), first = person(d, "acme", "d-first", "admin"), second = person(d, "acme", "d-second", "admin");

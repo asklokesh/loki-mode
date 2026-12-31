@@ -18,6 +18,8 @@ import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { proofFreeBody, proofWords, withheldFile } from "../util/withheld.ts";
 import { createInterface } from "node:readline"; import { createHash, randomUUID } from "node:crypto";
+import { noLocalPaths } from "../engine10/hold_labels.ts";
+import { NOT_STARTED, neverStarted, verdictWord } from "../runner/endings.ts";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { labelWords, partialCostText, publishableNote } from "../engine10/output.ts";
 import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
@@ -31,7 +33,7 @@ import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, checkCommand, DISPLAY_READY, holdItemId, LABELS, plainHold, readReceiptJson } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
-import { byStart, askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
+import { askedSha, byStart, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, localLeaseHost, otherLiveRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, sameWorker, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { readRunPid, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -559,7 +561,9 @@ export function withOpenPr(w0: WorkRecord, o: OpenPrRead): WorkRecord {
   const w = openPrRecord(w0, o); return o.whole && !w.question ? { ...w, items: [...w.items.filter((i) => i.raw !== WHOLE_CHECK), { id: holdItemId(WHOLE_CHECK), kind: "check not run", what: "the whole pull request was not checked after the last fix", cause: "loki", raw: WHOLE_CHECK, run_id: o.runId ?? "" }] } : w;
 }
 function openPrRecord(w: WorkRecord, o: OpenPrRead): WorkRecord {
-  const last = w.attempts.findLast((a) => a.ended === "finished"), own = !!last && last.run_id === o.runId && w.pr?.url === o.pr.url, unread = o.verdict === null && !o.holds.length;
+  const last = w.attempts.findLast((a) => a.ended === "finished"), unread = o.verdict === null && !o.holds.length;
+  // a run that went on with it publishes to the first run's branch: when nothing else says how it ended, what that run recorded does
+  const own = !!last && w.pr?.url === o.pr.url && (last.run_id === o.runId || (unread && w.pr.run_id === last.run_id));
   const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : causeOfLine(h), raw: h, run_id: o.runId ?? "" }));
   const question = own ? w.question : o.verdict === "SPEC_CONFLICT" && o.runId ? { run_id: o.runId, text: o.holds[0] ?? "see the pull request" } : null;
   return { ...w, branch: o.pr.branch, question,
@@ -1468,7 +1472,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
       d.worktree.remove(name, wt, receiptsDir);
     }
     const prUrl = prUrlIn(res.output);
-    const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
+    const refused = neverStarted(res), verdict = refused === null ? verdictWord(res) : `${NOT_STARTED} (${clip(noLocalPaths(refused), 140)})`;
     const r: SliceResult = { id: s.id, title: s.title, parent, outcome: verdict, pr: prUrl, ...spentOf(res), branch: res.runId ? `loki/${res.runId}` : null, rc: res.rc, ...(/^SPEC_CONFLICT\b/.test(verdict) && slicePrintedReason(res.output) ? { reason: slicePrintedReason(res.output) } : {}), ...(res.runId ? { runId: res.runId, proof: proofIn(join(receiptsDir, "receipts", res.runId, "receipt.json")) } : {}), worktree: wt, task };
     d.out(`${tag} ${s.id} ${verdict}  pr ${prUrl ?? "none"}  cost ${r.cost}\n`);
     return r;
@@ -1481,7 +1485,7 @@ async function runOneEpic(d: EpicDeps, slug: string, e: { issue: GhIssue; plan: 
     for (const r of results) { if (combined.pr && combined.commits.some((c) => c.id === r.id)) r.pr = combined.pr; else if (own.has(r.id)) r.pr = own.get(r.id) ?? null; }
   }
   const prs = new Set(results.filter((r) => r.pr).map((r) => r.pr)).size;
-  const failed = results.filter((r) => /^(FAILED|BLOCKED)/.test(r.outcome)).length;
+  const failed = results.filter((r) => /^(FAILED|BLOCKED|NOT STARTED)/.test(r.outcome)).length;
   const skipped = results.filter((r) => r.outcome.startsWith("SKIPPED")).length;
   const c = splitCost(results); // the one sum (issues_epic.ts), unrounded slice figures
   const cost = c.slices === 0 ? "-" : c.measured < c.parts ? `NOT RECORDED${c.usd ? ` (at least $${c.usd.toFixed(2)})` : ""}` : `$${(c.usd ?? 0).toFixed(2)}`;
@@ -1556,7 +1560,7 @@ async function runPartsLocal(o: EpicCoreIn, d: EpicDeps, plan: Extract<Decomposi
       const s = order[ro.part - 1]!; // keyed by the part the runner is told, so a skipped or held part never shifts another part's result
       let r: RunResult;
       try { r = await d.runner(task, { pr: false, cwd: ro.cwd, logName: ro.logName, env: { ...ro.env, ...o.childEnv } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
-      const verdict = r.verdict || (r.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${r.rc})`);
+      const refused = neverStarted(r), verdict = refused === null ? verdictWord(r) : `${NOT_STARTED} (${clip(noLocalPaths(refused), 140)})`;
       got.set(s.id, { id: s.id, title: s.title, parent: null, outcome: verdict, pr: null, ...spentOf(r), branch: r.runId ? `loki/${r.runId}` : null, rc: r.rc, ...(r.runId ? { runId: r.runId } : {}) });
       d.out(`task ${s.id} ${verdict}  cost ${got.get(s.id)!.cost}\n`);
       return { rc: r.rc, verdict: r.verdict ?? null, runId: r.runId ?? null };
@@ -2251,7 +2255,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   }
   if (s.kind === "continue_attempt") {
     const a = w.attempts.find((x) => x.run_id === (s as { run_id: string }).run_id)!; say(`${s.say}. To ${again}`);
-    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (!gone(r, a)) return r.code;
+    const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.capUsd && o.capUsd > 0 ? ["--max-cost", String(o.capUsd)] : []), ...(o.flags ?? [])], say); if (!gone(r, a)) return r.code;
     only(() => false); s = decide(asked); say(`Run ${a.run_id} could not go on, so this start goes on without it`);
   }
   const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > 0 && !w.cost.unmeasured ? w.cost.usd : null };

@@ -232,13 +232,11 @@ _loki_build_claude_auto_flags() {
         local _mcp_argv
         if _mcp_argv=$(loki_mcp_config_argv) && [ -n "$_mcp_argv" ]; then
             _LOKI_CLAUDE_AUTO_FLAGS+=("--mcp-config")
-            # Split space-separated path list into individual argv elements.
-            # Both paths come from Loki-controlled writers (loki_mcp_config_path)
-            # or HOME expansion -- whitespace in paths is not supported here.
+            # One path per line, so a folder name with a space stays one argument.
             local _mcp_path
-            for _mcp_path in $_mcp_argv; do
+            while IFS= read -r _mcp_path; do
                 _LOKI_CLAUDE_AUTO_FLAGS+=("$_mcp_path")
-            done
+            done <<< "$_mcp_argv"
         fi
     fi
 

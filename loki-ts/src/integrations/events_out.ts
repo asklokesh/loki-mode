@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import type { CheckResult } from "../runner/box/conformance.ts";
 import { webhookHeaders } from "../util/notify.ts";
-import { safePushAddress } from "./a2a.ts";
+import { postPublic, safePushAddress } from "./a2a.ts";
 import type { AdapterResult } from "./adapter.ts";
 
 export interface OutEvent { specversion: "1.0"; id: string; source: string; type: string; subject: string; time: string; datacontenttype: "application/json"; data: Record<string, unknown> }
@@ -14,12 +14,14 @@ export function eventOf(hub: string, type: string, subject: string, data: Record
   return { specversion: "1.0", id: randomUUID(), source: hub || "urn:loki:hub", type: type.startsWith("dev.loki.") ? type : `dev.loki.${type}`, subject: subject || "hub", time: at.toISOString(), datacontenttype: "application/json", data };
 }
 
+const HERE = ["localhost", "127.0.0.1", "[::1]"]; // this machine itself
+
 /** Null when an event may be sent there, else the plain sentence that refuses it. This machine itself may be http; anywhere else is https and a public address. */
 export async function addressRefusal(address: string): Promise<string | null> {
   let u: URL;
   try { u = new URL(address); } catch { return "the address is not a URL"; }
   if (u.username || u.password) return "the address carries no user or password";
-  if (["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)) return u.protocol === "http:" || u.protocol === "https:" ? null : "the address must be http or https";
+  if (HERE.includes(u.hostname)) return u.protocol === "http:" || u.protocol === "https:" ? null : "the address must be http or https";
   const safe = await safePushAddress(address);
   return safe.ok ? null : safe.why;
 }
@@ -32,7 +34,9 @@ export async function sendEvent(address: string, secret: string | null, e: OutEv
     const body = JSON.stringify(e);
     const headers = { "content-type": "application/cloudevents+json; charset=utf-8", ...(secret ? webhookHeaders(secret, e.id, body) : {}) };
     attempted = true;
-    const r = await fetch(address, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(20_000) });
+    const signal = AbortSignal.timeout(20_000);
+    const r = HERE.includes(new URL(address).hostname) ? await fetch(address, { method: "POST", headers, body, redirect: "manual", signal }) : await postPublic(address, headers, body, signal);
+    if ("refused" in r) return { ok: false, reason: r.refused, retryable: false };
     if (r.status >= 200 && r.status < 300) return { ok: true, value: undefined };
     if (r.status === 408 || r.status >= 500) return { ok: false, reason: `the address answered ${r.status} and did not confirm receipt`, retryable: true, unsure: true };
     return { ok: false, reason: `the address answered ${r.status} and refused the event`, retryable: r.status === 429 };

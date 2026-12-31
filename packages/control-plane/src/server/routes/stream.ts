@@ -4,12 +4,15 @@
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { events, runs } from "../../db/schema.ts";
 import type { RouteCtx } from "./index.ts";
+import { CHANGE_STREAM_PREFIX } from "../../../../../loki-ts/src/engine10/types.ts";
 import { currentActor } from "../actor.ts";
 import { within } from "../../db/company.ts";
 import { standingNow, tokenScopesNow, viewNow, type ScopedActor } from "../../db/tenancy.ts";
 import { browserEnded, runInOrg } from "../auth.ts";
 import { waitingBrowsers } from "./door.ts";
 
+/** The run ids of change streams and merge-queue streams, which get no runs row: two ranges of the primary key. */
+const RUNLESS = [CHANGE_STREAM_PREFIX, "merge-queue-"].map((p) => `(run_id >= '${p}' and run_id < '${p.slice(0, -1)}.')`).join(" or ");
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
 /** A tick returns frames to send, or frames plus end:true to send them and close the stream. */
@@ -99,13 +102,25 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/stream", (c) => {
     // tenancy: a scoped token hears of its organisation's runs only, and stops hearing when its access ends (as the stream of one run does)
     const actor = currentActor(), scoped = actor && actor.kind !== "owner" ? actor : null;
+    // A run's own row moves with its lines (last_seq, last_event_at), so a tick reads no events for it. Change and merge-queue streams have no
+    // runs row: their newest seq is kept here, and a source's are read again only when that source sent something. No clock is compared: a source's
+    // mark is its last_seen and the count of its lines of that moment, so a line committed late or by a server with a slow clock still changes it.
+    const seqs = new Map<string, string>(), heard = new Map<string, string>();
+    const readRunless = (): void => {
+      // the joined empty text keeps each count on the index of arrival times, not on every line of the source
+      for (const s of db.$client.query("select s.id id, s.last_seen t, (select count(*) from events e where e.received_at = s.last_seen and e.source_id || '' = s.id) n from sources s").all() as { id: string; t: string; n: number }[]) {
+        const mark = `${s.t}|${s.n}`;
+        if (heard.get(s.id) === mark) continue;
+        for (const e of db.$client.query(`select run_id r, max(seq) m from events where source_id = ? and (${RUNLESS}) group by run_id`).all(s.id) as { r: string; m: number }[]) seqs.set(`${s.id}:${e.r}`, String(e.m));
+        heard.set(s.id, mark);
+      }
+    };
     const snapshot = (who: ScopedActor | null): Map<string, string> => {
-      const m = new Map<string, string>(), seqs = new Map<string, string>();
-      for (const e of db.select({ s: events.sourceId, r: events.runId, m: sql<number>`max(${events.seq})` }).from(events).groupBy(events.sourceId, events.runId).all()) seqs.set(`${e.s}:${e.r}`, String(e.m));
-      if (!scoped) for (const [k, v] of seqs) m.set(k, v); // the owner also hears of change streams, which have no runs row
-      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt }).from(runs).where(who ? within({ orgs: [who.orgId], repos: who.repos }, runs.orgId, runs.originRepo) : undefined).all()) {
+      const m = new Map<string, string>();
+      if (!scoped) { readRunless(); for (const [k, v] of seqs) m.set(k, v); } // the owner also hears of change streams, which have no runs row
+      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt, q: runs.lastSeq, t: runs.lastEventAt }).from(runs).where(who ? within({ orgs: [who.orgId], repos: who.repos }, runs.orgId, runs.originRepo) : undefined).all()) {
         const k = `${r.s}:${r.r}`;
-        m.set(k, `${seqs.get(k) ?? ""}|${r.v ?? ""}|${r.e ?? ""}`);
+        m.set(k, `${r.q}|${r.t ?? ""}|${r.v ?? ""}|${r.e ?? ""}`);
       }
       return m;
     };

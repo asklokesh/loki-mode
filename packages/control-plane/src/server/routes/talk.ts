@@ -10,7 +10,7 @@ import type { Context } from "hono";
 import type { Expected } from "../../../../../loki-ts/src/measures/expected.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
+import { inOrg, ownerOrg } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { personKey } from "../auth.ts";
@@ -105,7 +105,7 @@ export function mount(ctx: RouteCtx): void {
   const plan = (o: string, thread: string, repo: string, goal: string, issue?: string): void => {
     const a = currentActor();
     if (!goal) { keep(o, thread, "loki", "Say what to do: start and then what to do."); return; }
-    if (tenantOf(db, repo) !== o || (a?.kind === "user" && a.repos !== null && !a.repos.includes(repo.toLowerCase()))) {
+    if (!inOrg(db, repo, o) || (a?.kind === "user" && a.repos !== null && !a.repos.includes(repo.toLowerCase()))) {
       act("refused", thread, "repo_not_in_org", traceOfAct(null, thread), o);
       keep(o, thread, "loki", "That repository is not one you may start work in, so nothing was started.");
       return;

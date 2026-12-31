@@ -180,12 +180,12 @@ const belongs = (ref: WorkRef, ev: readonly EventEnvelope[]): boolean => {
   const text = ref.kind === "goal" && task?.["source"] === "text" ? str(task["task"]) : null;
   return text !== null && [text, ownWords(text)].some((t) => workRefOf({ goal: t })?.id === ref.id); // a run that went on with the goal's pull request had what was left open added to the words
 };
-/** Oldest first. Runs stamped at the same moment order by run id, which sorts by start time: never by the order a folder happens to list them in. */
-export const byStart = (a: string, aId: string, b: string, bId: string): number => (a === b ? aId.localeCompare(bId) : a < b ? -1 : 1);
+/** Oldest first. Runs that started at the same moment go by their id, which begins with when it was made, never by the order the disk lists them. */
+export const byStart = (at: string, id: string, at2: string, id2: string): number => (at !== at2 ? (at < at2 ? -1 : 1) : id < id2 ? -1 : id > id2 ? 1 : 0);
 /** The record built from stored run folders (runs of other work are left out) and what the forge said of their pull requests. */
 export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: ReadonlyMap<string, RunOutcome> = new Map()): WorkRecord {
   const w = emptyWork(ref), read = runs.map((s) => ({ s, ev: readEvents(join(s.folder, "events.jsonl")) })).filter((x) => x.ev.length > 0 && belongs(ref, x.ev))
-    .sort((a, b) => byStart(a.ev[0]!.ts, a.s.run_id ?? basename(a.s.folder), b.ev[0]!.ts, b.s.run_id ?? basename(b.s.folder)));
+    .sort((a, b) => byStart(a.ev[0]!.ts, a.ev[0]!.run, b.ev[0]!.ts, b.ev[0]!.run));
   for (const { s, ev } of read) {
     const receipt = readReceiptJson(join(s.folder, "receipt.json")), run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
     const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;

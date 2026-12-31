@@ -41,7 +41,7 @@ import { resultLines } from "./result_lines.ts";
 import { pausedRuns, pausedSay } from "./routes/work.ts";
 import { startClash, startKeys } from "./routes/start.ts";
 import type { RouteCtx } from "./routes/index.ts";
-import { planStart, runCollect, spawnStart, spawnWatched, StartRequests } from "./spawn.ts";
+import { cliReason, logTail, planStart, runCollect, spawnStart, spawnWatched, StartRequests } from "./spawn.ts";
 
 /** Said where a start is asked for on a Hub that other machines reach: it starts nothing on its own machine. */
 export const STARTS_ELSEWHERE = "This Hub starts no work on its own machine, so a change in many repositories cannot be run from it. Run it on the machine that holds the checkouts.";
@@ -212,6 +212,13 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
   const bin = ctx.startBin ?? "loki";
   const prNow = memo(PAGE_MS, () => ctx.prs?.read().states ?? {});
   const pausedNow = memo(PAGE_MS, () => new Map(pausedRuns(ctx.db, null).map((p) => [`${p.source_id}/${p.run_id}`, p.why])));
+  /** A run's pull request as the Hub last read it: unread is null. */
+  const prRead = async (url: string | null, before: string | null | undefined, folder: string | null | undefined): Promise<Pick<Followed, "pr_state" | "pr_draft" | "owner_said">> => {
+    const seen = url ? prNow()[url] : undefined;
+    const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
+    return { pr_state: state, ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}),
+      ...(state === "closed" && before !== "closed" && url ? { owner_said: await closedWords(url, process.env, folder ?? null) } : {}) };
+  };
   const heardOf = (source: string, run: string): string | null => (sqlite.query("select max(received_at) m from events where source_id = ? and run_id = ?").get(source, run) as { m: string | null } | null)?.m ?? null;
 
   const rowOf = (rec: WideRecord, item: WideItem, t: { started_at: string; n: number }) => {
@@ -305,8 +312,9 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         const rq = requests.get(t.request_id), v = rq ? requests.view(rq) : null;
         const over = v ? (v.state === "starting" || v.state === "running" ? null : { why: v.reason }) : startOver(rec, item.repo, t.request_id, t.started_at);
         if (!over) return none;
-        // the process ended and no run began: the reason is all there is to say
-        return { ...none, ended: true, waits: over.why ?? "Loki ended before a run began." };
+        // the process ended and no run began: the reason is all there is to say. A Hub restarted since no longer holds the request, but its log is kept
+        const said = over.why === null && !rq && requests.dir && /^rq-[0-9]{14}-[a-f0-9]{8}$/.test(t.request_id) ? cliReason(logTail(join(requests.dir, `${t.request_id}.log`))) : null;
+        return { ...none, ended: true, waits: over.why ?? said ?? "Loki ended before a run began." };
       }
       const base = { source_id: row.sourceId, run_id: row.runId };
       const read = row.verdict === null ? null : readResult({ verdict: row.verdict, tampered: row.tampered === 1, attested: row.attested === 1, sig_checked: row.sigChecked === 1, reread: row.reread });
@@ -319,7 +327,9 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
         const quiet = heard === null ? 0 : Date.now() - Date.parse(heard);
         if (quiet > QUIET_MS) {
           const folder = runFolderOf(ctx.db, row.sourceId, row.runId);
-          if (folder && !runOwnerAlive(join(folder, ".loki", "runs", row.runId))) return { ...none, ...base, ended: true, pr_url: row.prUrl, waits: GONE };
+          // its pull request outlives it: a merged or closed one stays as it was read
+          if (folder && !runOwnerAlive(join(folder, ".loki", "runs", row.runId))) return { ...none, ...base, ended: true, pr_url: row.prUrl, waits: GONE,
+            ...(t.pr_state === "merged" || t.pr_state === "closed" ? { pr_state: t.pr_state } : await prRead(row.prUrl, t.pr_state, item.folder)) };
         }
         if (quiet > LOST_AFTER_MS) return { ...none, ...base, waits: LOST };
         return { ...none, ...base };
@@ -329,12 +339,10 @@ export function hubDeps(ctx: RouteCtx): WideDeps {
       if (dir && lastCheckOf(dir, row.runId) === "running") return { ...none, ...base, waits: "Loki is still checking this run." };
       const own = dir && isGoodLabel(word) ? resultOfRun(dir, row.runId) : null, held = own && !isGoodLabel(own.label) ? own : null;
       const label = held?.label ?? word;
-      const seen = row.prUrl ? prNow()[row.prUrl] : undefined;
-      const state = seen && (seen.state === "open" || seen.state === "merged" || seen.state === "closed") ? seen.state : null;
+      const pr = await prRead(row.prUrl, t.pr_state, item.folder);
       const left = isGoodLabel(label) || held ? null : resultLines(ctx.db, row.sourceId, row.runId);
       const why = held?.left[0] ? cut(redactSecrets(leftLine(held.left[0]))) : left ? cut(left.left_items[0]?.what ?? left.left) : null;
-      return { ended: true, ...base, label, lowered: read?.lowered ?? null, pr_url: row.prUrl, pr_state: state, cost_usd: row.costUsd, waits: null, why: why || null,
-        ...(state === "open" && typeof seen?.draft === "boolean" ? { pr_draft: seen.draft } : {}), ...(state === "closed" && t.pr_state !== "closed" && row.prUrl ? { owner_said: await closedWords(row.prUrl, process.env, item.folder) } : {}) };
+      return { ended: true, ...base, label, lowered: read?.lowered ?? null, pr_url: row.prUrl, cost_usd: row.costUsd, waits: null, why: why || null, ...pr };
     },
     async stop(rec, item, t) {
       if (!t.source_id || !t.run_id) { // it was started a moment ago: the run may have begun since the last look
@@ -441,12 +449,14 @@ function hold(rec: WideRecord, deps: WideDeps, why: string): void {
 const restsNow = (ctx: RouteCtx, rec: WideRecord): boolean => (rec.stage === "done" || rec.stage === "stopped"
   ? Date.now() - (lastDone.get(rec.id) ?? 0) < DONE_EVERY_MS : ctx.act !== ctx.app && (rec.stage === "pilot" || rec.stage === "rolling"));
 
-async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<void> {
+/** `stopped`: this Hub is closing, so its database may be gone. A pass then takes no further move, and what fails from then on is not written on the change: the
+ *  next Hub reads it again. */
+async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef, stopped: () => boolean): Promise<void> {
   const before = load(ref);
   if (!before || restsNow(ctx, before)) return;
   const got = await locked(ref, `hub:${process.pid}`, async () => {
     const rec = load(ref);
-    if (!rec || restsNow(ctx, rec)) return;
+    if (stopped() || !rec || restsNow(ctx, rec)) return;
     if (rec.stage === "done" || rec.stage === "stopped") lastDone.set(rec.id, Date.now());
     if (rec.stage === "scoping") {
       const rd = readerFor(ctx, rec);
@@ -455,8 +465,9 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<vo
     if (rec.held?.kind === "waits_merge") prSoon(ctx.db, (rec.held.waits ?? []).flatMap((x) => x.pr_url ?? []));
     // a pass yields between moves, so a long change never keeps the Hub from answering
     try {
-      while (await step(rec, deps)) await new Promise<void>((r) => setImmediate(r));
+      while (await step(rec, deps)) { await new Promise<void>((r) => setImmediate(r)); if (stopped()) break; }
     } catch (e) {
+      if (stopped()) { note(rec.id, e); return; } // said, never written on the change
       if (rec.stage !== "scoping") throw e;
       hold(rec, deps, `The repositories could not be read: ${redactSecrets((e as Error)?.message ?? String(e)).slice(0, 300)}`);
     }
@@ -465,7 +476,7 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<vo
 }
 
 /** One pass over every open wide change on this machine, taking each record's lock; called every 5 seconds and never twice at once. */
-export async function drive(ctx: RouteCtx, deps: WideDeps): Promise<void> {
+export async function drive(ctx: RouteCtx, deps: WideDeps, stopped: () => boolean = () => false): Promise<void> {
   if (driving) { again = true; return; }
   driving = true;
   try {
@@ -474,9 +485,10 @@ export async function drive(ctx: RouteCtx, deps: WideDeps): Promise<void> {
       let refs: WideRef[] = [];
       try { refs = allRefs(); } catch (e) { note("list", e); }
       for (const ref of refs) {
-        try { await driveOne(ctx, deps, ref); } catch (e) { note(ref.id, e); }
+        if (stopped()) break;
+        try { await driveOne(ctx, deps, ref, stopped); } catch (e) { note(ref.id, e); }
       }
-    } while (again);
+    } while (again && !stopped());
   } finally { driving = false; }
 }
 
@@ -490,10 +502,11 @@ function note(id: string, e: unknown): void {
 
 /** Starts the driver's timer: the first pass now, then every 5 seconds. Outside any request's actor, so a person's reading rights are never the Hub's. */
 export function startDriver(ctx: RouteCtx, deps: WideDeps): { kick: () => void; stop: () => void } {
-  const run = (): void => { void actorStore.exit(() => drive(ctx, deps)).catch((e) => note("driver", e)); };
+  let closed = false;
+  const run = (): void => { if (!closed) void actorStore.exit(() => drive(ctx, deps, () => closed)).catch((e) => note("driver", e)); };
   const timer = setInterval(run, PAGE_MS);
   timer.unref();
   const first = setTimeout(run, 0);
   first.unref();
-  return { kick: run, stop: () => { clearInterval(timer); clearTimeout(first); } };
+  return { kick: run, stop: () => { closed = true; clearInterval(timer); clearTimeout(first); } };
 }

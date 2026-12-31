@@ -62,7 +62,7 @@ optional  update check        [on]  disable: LOKI_AIRGAP=true or export LOKI_NO_
 ```
 
 It judges the provider `loki start` would use (the project's saved
-`loki provider set` choice, else `LOKI_PROVIDER`), and runs on both the default
+`loki config set provider` choice, else `LOKI_PROVIDER`), and runs on both the default
 route and `LOKI_LEGACY_BASH=1`. `--json` gives the same inventory for scripts.
 It covers the egress the engine configures, and names what it does not audit
 because it depends on the project: package installs (the app runner's npm, pip

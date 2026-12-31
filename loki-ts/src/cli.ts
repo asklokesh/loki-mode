@@ -22,9 +22,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         process.stdout.write(`# Loki skill guide, version ${getVersion()}\n\n${readFileSync(join(root, "loki-ts", "data", "skill-guide.md"), "utf8")}`);
         return 0;
       }
-      const { renderHelp } = await import("./cli/registry.ts");
+      const { renderHelp, renderCommandHelp } = await import("./cli/registry.ts");
       const { getVersion } = await import("./version.ts");
-      const text = renderHelp(getVersion(), cmd === "help" ? (rest[0] ?? "") : "");
+      const text = renderHelp(getVersion(), cmd === "help" ? (rest[0] ?? "") : "") ?? (cmd === "help" ? renderCommandHelp(rest) : null);
       if (text === null) { process.stderr.write(`loki help: no topic '${rest[0]}'. Try: loki help, loki help all, loki help renamed\n`); return 2; }
       process.stdout.write(text);
       return 0;
@@ -97,9 +97,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "doctor": {
       const { runDoctor } = await import("./commands/doctor.ts");
       const first = await import("./util/first_label.ts");
-      first.startFirstRunClock();
+      if (!rest.includes("--help") && !rest.includes("-h")) first.startFirstRunClock();
       const rc = await runDoctor(rest);
-      if (rest.some((a) => ["--json", "--parts", "--model"].includes(a)) || !first.firstRunOpen()) return rc;
+      if (rest.some((a) => ["--json", "--parts", "--model", "--help", "-h"].includes(a)) || !first.firstRunOpen()) return rc;
       const failed = "Fix the first line of that list, then check again: loki doctor";
       let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
       try { // local reads only: no model call, no network, no port
@@ -482,6 +482,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       if (rest[0] === "job") return p.runPracticeJob(rest[1] ?? "", deps, out);
       return p.runPractice(rest, process.cwd(), host, deps, out, (s) => { process.stderr.write(s); });
     }
+    case "compare-fixes": {
+      // Candidate code runs only through the same container sandbox as verify-pr.
+      const { runCompareFixes } = await import("./features/compare_fixes.ts");
+      return runCompareFixes(rest);
+    }
     case "verify-pr": {
       // VPR-2: PR code runs only through the VPR-1 container sandbox.
       const { runVerifyPr } = await import("./commands/verify_pr.ts");
@@ -553,7 +558,8 @@ if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("-
   if (options[1] === "--help" || options[1] === "-h") {
     process.stdout.write(usage + "\nRun the local store example in disposable repositories with a scripted provider and a simulated code host. Needs Git, Node, Python 3 and loopback access. No model account or external service.\n"); process.exit(0);
   }
-  try { process.exit(await (await import("./ship/tour.ts")).runDeliveryTour(options[1] === "--json")); }
+  // The tour's worker imports this chunk and calls runStore. The build drops an export nothing names, so name both here.
+  try { const { runDeliveryTour, runStore } = await import("./ship/tour.ts"); if (!runStore) throw new Error("no tour worker"); process.exit(await runDeliveryTour(options[1] === "--json")); }
   catch {
     const error = "Unable to start the local delivery tour. Check temporary folder access, Git, Node and Python 3.";
     if (options[1] === "--json") console.log(JSON.stringify({ ok: false, events: [], error }));

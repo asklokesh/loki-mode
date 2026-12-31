@@ -155,7 +155,7 @@
         "podSecurityContext": { "type": "object" },
         "containerSecurityContext": { "type": "object" },
         "rbac": { "type": "object" },
-        "networkPolicy": { "type": "object" }
+        "networkPolicy": { "type": "object", "properties": { "dns": { "type": ["object", "null"], "additionalProperties": false, "properties": { "to": { "type": "array", "items": { "type": "object", "minProperties": 1 } }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } } } } }
       }
     },
 

@@ -9,7 +9,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { kidOf, ownPublicKeys } from "../../../../../loki-ts/src/util/receipt_signer.ts";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -18,7 +18,7 @@ import { FILES_SCHEMA, MANIFEST, readPlain, safeRel, sha256Of, SUMS, type LeftOu
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { hasColumn, tableNames, type Db } from "../../db/migrate.ts";
+import { hashOf, hasColumn, tableNames, type Db } from "../../db/migrate.ts";
 import { PgDatabase } from "../../db/pg.ts";
 import * as schema from "../../db/schema.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
@@ -40,19 +40,10 @@ const KEPT = "doors/keys.key";
 const DUMP = "This Hub keeps its data in a database server: copy it with that server's own dump tool";
 
 const onServer = (s: unknown): boolean => s instanceof PgDatabase;
-const hashOf = (file: string): string => {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
-  try {
-    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
-  } finally {
-    closeSync(fd);
-  }
-  return hash.digest("hex");
-};
 
 // ---- receipts, logs, pictures and proof pages ----
 export const KEYS_FOLDER = "receipt-keys";
-export const ORG_SETTINGS = ["org_switches", "org_ready", "standing_rules", "targets", "playbooks"];
+export const ORG_SETTINGS = ["org_switches", "org_ready", "standing_rules", "targets", "playbooks", "cost_limits"];
 export const NEVER_COPIED = "Never in a copy of the files: kept keys, the keys of connections and of alert senders, the sealing key and every other kept secret, the knowledge index, and files that are only on other computers.";
 const SENT_NAME = /^(?:receipt\.json|events\.jsonl|app-proof\.json|seen\.json|[0-9a-f]{64}\.png|line-[0-9]{1,6}\.(?:local|base)\.sha)$/;
 const RUN_PICTURE = /^(?:(?:before_after\/(?:before|after)\/)?evidence\/[0-9a-f]{12}\/[A-Za-z0-9._-]{1,100}\.png|app-proof\/line-[0-9]{1,6}\.(?:local|base)\.png|before_after\/seen\.json)$/;
@@ -325,6 +316,42 @@ function fill(o: Collect): Collected {
   return { folder, count: files.length, left_out: left, unattributed };
 }
 
+/** The whole copy: the database, its checksum, the keys or their names, and the folder of files. Removes what it wrote when it fails. Shared by the route
+ *  and by `loki control backup` on the Hub's own computer when the Hub does not serve the route. */
+export function writeCopy(o: { sqlite: Database; to: string; withKeys: boolean; filesOnly: boolean; org: string; id: string; by: string; requestsDir: string | null }): Collected {
+  const { sqlite, to, withKeys } = o, folder = `${to}.files`, written: string[] = [];
+  let temp = "";
+  try {
+    const doc = secretStore(process.env).read(KEPT);
+    const kept = doc ? (JSON.parse(doc) as Record<string, string>) : {};
+    const collect = (records_sha256: string | null): Collected =>
+      collectFiles({ sqlite, folder, org: null, home: seenHome(o.requestsDir), requestsDir: o.requestsDir, kept: keptValues(doc), records_sha256 });
+    if (o.filesOnly) return collect(null);
+    temp = mkdtempSync(join(dirname(to), ".loki-backup-"));
+    const made = join(temp, "copy");
+    sqlite.query("vacuum into ?").run(made);
+    chmodSync(made, 0o600);
+    const sha256 = hashOf(made), size = statSync(made).size;
+    copyFileSync(made, to, constants.COPYFILE_EXCL);
+    written.push(to);
+    chmodSync(to, 0o600);
+    writeFileSync(`${to}.sha256`, `${sha256}\n`, { mode: 0o600, flag: "wx" });
+    written.push(`${to}.sha256`);
+    writeFileSync(`${to}.keys`, `${JSON.stringify(withKeys ? { values: kept } : { names: Object.keys(kept) })}\n`, { mode: 0o600, flag: "wx" });
+    written.push(`${to}.keys`);
+    const files = collect(sha256);
+    written.push(folder);
+    sqlite.query("insert into backups (id, org_id, file, size_bytes, with_keys, sha256, \"by\", at) values (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(o.id, o.org, to, size, withKeys ? 1 : 0, sha256, o.by, new Date().toISOString());
+    return files;
+  } catch (e) {
+    for (const f of written) rmSync(f, { recursive: f === folder, force: true });
+    throw e;
+  } finally {
+    if (temp) rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, act, db } = ctx;
   const orgOfCaller = (sqlite: Database): string => {
@@ -363,8 +390,7 @@ export function mount(ctx: RouteCtx): void {
     if (onServer(sqlite) && !filesOnly) return bad(c, DUMP, "database_server", 409);
     const to = typeof body?.to === "string" && isAbsolute(body.to) ? resolve(body.to) : "";
     if (!to) return bad(c, "to is the full path of the new file", "bad_body");
-    const folder = `${to}.files`;
-    const beside = filesOnly ? [folder] : [to, `${to}.sha256`, `${to}.keys`, folder];
+    const beside = filesOnly ? [`${to}.files`] : [to, `${to}.sha256`, `${to}.keys`, `${to}.files`];
     const taken = beside.find((f) => existsSync(f));
     if (taken) return bad(c, `${taken} exists already; a copy is never written over a file`, "exists", 409);
     const withKeys = body.with_keys === true;
@@ -373,40 +399,13 @@ export function mount(ctx: RouteCtx): void {
       audit(db, { kind: "backup.copy", target: to, result, detail: JSON.stringify({ by: actorLabel(), with_keys: withKeys, work: null, run: null, trace_id }), org: org || undefined });
     };
     record("intent");
-    let temp = "";
     let files: Collected;
-    const written: string[] = [];
     try {
-      const doc = secretStore(process.env).read(KEPT);
-      const kept = doc ? (JSON.parse(doc) as Record<string, string>) : {};
-      const collect = (records_sha256: string | null): Collected =>
-        collectFiles({ sqlite, folder, org: null, home: seenHome(ctx.requestsDir), requestsDir: ctx.requestsDir ?? null, kept: keptValues(doc), records_sha256 });
-      if (filesOnly) files = collect(null);
-      else {
-        temp = mkdtempSync(join(dirname(to), ".loki-backup-"));
-        const made = join(temp, "copy");
-        sqlite.query("vacuum into ?").run(made);
-        chmodSync(made, 0o600);
-        const sha256 = hashOf(made), size = statSync(made).size;
-        copyFileSync(made, to, constants.COPYFILE_EXCL);
-        written.push(to);
-        chmodSync(to, 0o600);
-        writeFileSync(`${to}.sha256`, `${sha256}\n`, { mode: 0o600, flag: "wx" });
-        written.push(`${to}.sha256`);
-        writeFileSync(`${to}.keys`, `${JSON.stringify(withKeys ? { values: kept } : { names: Object.keys(kept) })}\n`, { mode: 0o600, flag: "wx" });
-        written.push(`${to}.keys`);
-        files = collect(sha256);
-        written.push(folder);
-        sqlite.query("insert into backups (id, org_id, file, size_bytes, with_keys, sha256, \"by\", at) values (?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, org, to, size, withKeys ? 1 : 0, sha256, actorLabel(), new Date().toISOString());
-      }
+      files = writeCopy({ sqlite, to, withKeys, filesOnly, org, id, by: actorLabel(), requestsDir: ctx.requestsDir ?? null });
     } catch (e) {
-      for (const f of written) rmSync(f, { recursive: f === folder, force: true });
       record("failed");
       const why = e instanceof SyntaxError ? "the file of kept keys cannot be read" : redactSecrets((e as Error).message).slice(0, 200);
       return bad(c, `The copy could not be made: ${why}`, "not_copied", 409);
-    } finally {
-      if (temp) rmSync(temp, { recursive: true, force: true });
     }
     record("ok");
     return c.json({ ...answer(c, sqlite), files: { folder: files.folder, count: files.count, left_out: files.left_out } });

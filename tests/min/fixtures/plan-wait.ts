@@ -483,7 +483,7 @@ fi
     const built = runner();
     const plan = planner([receiver ? { ...round(["L1", "L2"]), orders: [{ ...ORD("a", ["L1", "L2"]), ...order }] } : { ...round(["L1", "L2"]), technical: { ...TECH,
       interfaces: [{ name: "orders", between: [".", "returns"], contract: "both amounts are handled" }] },
-      orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"] }] }, DONE]);
+      orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "returns", depends_on: ["a"], inputs: [{ from: "a", what: "the amounts", interface: "orders" }] }] }, DONE]);
     const live = (value: unknown) => JSON.stringify(value) === JSON.stringify(request);
     const progress: string[] = [], inputs: unknown[] = [];
     const confined = (opts: any) => {
@@ -665,7 +665,14 @@ await leg("W6 plan decisions pin the visible revision, replay exactly and refuse
   const second = await call(t, "GET", path), fresh = second.json.revision;
   ok(second.json.waiting && typeof fresh === "string" && fresh !== revision, "newly displayed plan has a new approval pin");
   // the waiting plan is one thing that waits for a person, everywhere it is counted
-  const row = async (): Promise<any> => (await call(t, "GET", "/v1/programs")).json.programs.find((x: any) => x.program_id === id);
+  // The list names a folder it has not finished reading under "skipped" and shows its goal on a later read, so read again while one is unread.
+  const row = async (): Promise<any> => {
+    for (let n = 0; ; n++) {
+      const list = (await call(t, "GET", "/v1/programs")).json, found = list.programs.find((x: any) => x.program_id === id);
+      if (found || n === 100 || !list.skipped?.length) return found;
+      await sleep(200);
+    }
+  };
   const { needsOfGoal } = await import(join(ROOT, "packages/control-plane/src/server/routes/needs.ts")), { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
   const seen = async (): Promise<unknown[]> => { const g = await row(); return [g.plan_waits, goalBucket(g), goalBucket(g) === "needs" ? needsOfGoal({ ...g, bucket: "needs" }, () => null).map((n: any) => [n.kind, n.actions[0].label]) : []]; };
   eq(await seen(), [true, "needs", [["hold", "Look at the plan"]]], "it is counted once in Needs you");
@@ -765,6 +772,14 @@ await leg("reading a goal asks the Hub first: a reached cap holds the goal befor
     caps.setCap(t.db, org, { scope: "person", subject: "mia", usd: 100 }, "ana");
     await run();
     eq([calls, caps.listCaps(t.db, org).reserved.map((h: { usd: number }) => h.usd)], [1, [1.5]], "read once, and its cost counts in the Hub");
+    // how deep to plan is a model call of its own, the second caller of heldJudging. A goal with a limit of its own asks no model here, so the Hub cap is all.
+    const oc = await import(join(LK, "features/opus_consult.ts"));
+    oc.__setJudgeCallForTests(async () => ({ text: JSON.stringify({ depth: "light", reason: "small" }), usd: 0.25, outcome: "ok" }));
+    try {
+      await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal: "Count what judging the depth costs", env: { HOME: process.env.HOME, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: "cap-owner" },
+        inject: { read: async () => ({ lines: ["one"], reading: { source: "model", job: null, assumptions: [] }, questions: [] }), plan: async () => ({ kind: "not_now", wave: 1, cause: "no_reply", line: "stop here", resets: null }), out: () => {}, askPerson: null } });
+    } finally { oc.__setJudgeCallForTests(null); }
+    eq(caps.listCaps(t.db, org).reserved.map((h: { usd: number }) => h.usd).sort(), [0.25, 1.5], "the depth call counts in the Hub too");
   } finally { globalThis.fetch = real; t.close(); }
 });
 

@@ -1,19 +1,21 @@
 // Montrics: the one page of numbers. Are we delivering, why was work not delivered, what waits on us, is cost under control.
 // The Hub counts (GET /v1/montrics, routes/montrics.ts). The page prints the recorded figures and formats the team's delivery rates as percentage points.
 // A figure with rows opens the corresponding list beside the page (MontricsRows.tsx).
-// The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
-// Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
+// The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; period=week&week= steps week by week. Copy summary writes the dates out in full.
+// Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you count is the answer of GET /v1/needs, the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { downloadMontricsCsv, get, getRunners, sendJson, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type Runner, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
+import { flushSync } from "react-dom";
+import { downloadMontricsCsv, get, getRunners, sendJson, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, HttpError, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type Runner, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { getPools, type PoolsAnswer } from "../lib/teams";
-import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
+import { decisionsCsvPath, figureSay, getStages, getTarget, improvedSay, removeTarget, ruleSay, scopeSay, setTarget, type CompareRead, type OutsideRead, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
-import { Bars, Columns, Tile, Tiles } from "./Chart";
+import { Bars, Columns } from "./Chart";
+import { poolSpent } from "./TeamPools";
 import { useFrame } from "./Shell";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
@@ -21,20 +23,23 @@ import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column, type Summary } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
 
-const DAY = 86_400_000;
+const DAY = 86_400_000, WEEK = 7 * DAY;
+/** The Monday, 00:00 UTC, of the week a moment is in. */
+const mondayOf = (t: number): number => { const d = Math.floor(t / DAY) * DAY; return d - ((new Date(d).getUTCDay() + 6) % 7) * DAY; };
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
-export interface Asked { /** the two Loki versions compared */ va?: string; vb?: string; period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
+export interface Asked { /** the Monday of the chosen week; absent is this week */ week?: string; /** the two Loki versions compared */ va?: string; vb?: string; period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
 /** The filters out of the address; anything the page does not know is dropped. */
 export function askedOf(q: Readonly<Record<string, string>> | undefined): Asked {
   const g = (k: string): string => q?.[k] ?? "";
-  const period = ["7", "30", "90", "dates"].includes(g("period")) ? g("period") : "30";
+  const period = ["week", "7", "30", "90", "dates"].includes(g("period")) ? g("period") : "30";
   const by = ["repo", "org", "team", "model", "person"].includes(g("by")) ? g("by") : "repo";
   const open = g("open").startsWith("/v1/montrics/rows?") ? g("open") : "";
   const version = (k: "va" | "vb"): Partial<Asked> => (/^[0-9A-Za-z.+-]{1,40}$/.test(g(k)) ? { [k]: g(k) } : {});
-  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open, ...version("va"), ...version("vb") };
+  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open, ...(period === "week" && Number.isFinite(mondayAt(g("week"))) ? { week: g("week") } : {}), ...version("va"), ...version("vb") };
 }
+const mondayAt = (date: string): number => (mondayOf(dateMs(date)) === dateMs(date) ? dateMs(date) : NaN);
 /** The period as the Hub is asked for it: UTC, from inclusive and to exclusive. 7, 30 and 90 days end at the end of today, so the question does not change all day. */
 const dateMs = (date: string): number => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
@@ -42,7 +47,11 @@ const dateMs = (date: string): number => {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date ? ms : NaN;
 };
 const validDates = (a: Pick<Asked, "from" | "to">): boolean => dateMs(a.from) <= dateMs(a.to);
-export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.now()): { from: string; to: string } {
+export function periodOf(a: Pick<Asked, "period" | "from" | "to" | "week">, now = Date.now()): { from: string; to: string } {
+  if (a.period === "week") {
+    const at = mondayAt(a.week ?? ""), start = at <= mondayOf(now) ? at : mondayOf(now); // a bad or a later week is this week
+    return { from: new Date(start).toISOString(), to: new Date(start + WEEK).toISOString() };
+  }
   if (a.period === "dates" && validDates(a)) return { from: new Date(dateMs(a.from)).toISOString(), to: new Date(dateMs(a.to) + DAY).toISOString() };
   return lastDays(Number(a.period) || 30, now);
 }
@@ -65,10 +74,30 @@ export function withScope(address: string, q: Record<string, string>): string {
   return `${address.slice(0, at)}?${sp.toString()}`;
 }
 /** What the page was asked for, in words, for the line a printed copy carries. */
-export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">): string {
-  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
-  return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${(p.read_at.now ?? p.read_at.runs).slice(0, 16).replace("T", " ")} UTC.`;
+export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">, soFar = false): string {
+  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo, p.scope.goal ? "one goal or wide change" : ""].filter(Boolean).join(", ");
+  return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${soFar ? ", so far" : ""}${scope ? `, ${scope}` : ""}. Read ${(p.read_at.now ?? p.read_at.runs).slice(0, 16).replace("T", " ")} UTC.`;
 }
+
+/** A printed copy carries what is folded away: every closed block opens, and what comes back closes those again. */
+export function openForPrint(root: ParentNode): () => void {
+  const shut = [...root.querySelectorAll<HTMLDetailsElement>("details:not([open])")];
+  for (const d of shut) d.open = true;
+  return () => { for (const d of shut) d.open = false; };
+}
+function useOnPrint(open: () => () => void): void {
+  useEffect(() => {
+    let shut: (() => void) | null = null;
+    const before = (): void => { shut ??= open(); }, after = (): void => { shut?.(); shut = null; };
+    window.addEventListener("beforeprint", before); window.addEventListener("afterprint", after);
+    return () => { window.removeEventListener("beforeprint", before); window.removeEventListener("afterprint", after); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** A share of fewer than 10 runs is said as its counts alone, never as a percent. */
+export const labelShare = (v: { verified: number; label_n: number; label_rate: number }): string => `${v.verified} of ${v.label_n} VERIFIED${v.label_n < 10 ? "" : ` (${Math.round(v.label_rate * 100)}%)`}`;
+/** The Hub refused the reader: what was shown before is not theirs to see any more. An organisation that left the company answers 404 org_not_found. */
+export const refused = (e: { status: number; code?: string }): boolean => e.status === 401 || e.status === 403 || (e.status === 404 && e.code === "org_not_found");
 
 /** How many pieces of work a figure is made of. */
 const ofPieces = (n: number): string => `from ${n} ${plural(n, "piece", "pieces")} of work`;
@@ -88,6 +117,9 @@ export const splitName = (name: string, owner: string | null): React.ReactNode =
   const short = name.slice(at + 1);
   return <span title={name}>{owner === name.slice(0, at) ? short : <>{name.slice(0, at + 1)}<br />{short}</>}</span>;
 };
+
+/** The split's rows: people are listed by name, never by how much they did. */
+export const splitRows = <T extends Pick<SplitRow, "key" | "name">>(rows: readonly T[], by: string): T[] => (by === "person" ? [...rows].sort((a, b) => (a.name ?? a.key).localeCompare(b.name ?? b.key)) : [...rows]);
 
 function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<string, string>; by: string; here: Record<string, string>; people: boolean; open: (rows: string) => void }) {
   const [got, setGot] = useState<{ by: string; rows: SplitRow[]; note: string } | null>(null);
@@ -113,15 +145,16 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     { key: "time", label: "Time to delivered", num: true, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },
     { key: "not", label: "Not delivered", num: true, cell: (r) => link(r.not_delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (r) => link(r.spent) },
+    { key: "spent", label: "Spent", num: true, cell: (r) => link(floorSpend(r.spent)) },
   ];
-  const rows = got ? (all ? got.rows : got.rows.slice(0, TOP)) : [];
+  const sorted = splitRows(got?.rows ?? [], by), rows = all ? sorted : sorted.slice(0, TOP);
   const owner = oneOwner((got?.rows ?? []).map((r) => r.name ?? r.key));
   return (
     <section className="lk-sect" data-testid="montrics-split">
       <h2>Where does it go well, and where not?</h2>
       <Tabs label="Split by" tabs={tabs} current={by} inPage />
       {by === "model" ? <p className="lk-f2 lk-sm">Models did different work, so this is not a ranking of models.</p> : null}
+      {by === "person" ? <p className="lk-f2 lk-sm">People did different work, so this is not a ranking of people.</p> : null}
       {/* eight columns do not fit a narrow page: figures scrolls them inside the table's own box, the name pinned, so none is dropped and the page never scrolls sideways */}
       <DataTable label="Split of the numbers" figures flush wrap columns={cols} rows={rows} rowId={(r) => r.key} loading={!got && !err} error={err ?? undefined}
         empty={<Empty title="Nothing to split in this period." />} />
@@ -194,6 +227,8 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   const [got, setGot] = useState<StagesAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  useOnPrint(() => { flushSync(() => setPrinting(true)); return () => setPrinting(false); });
   const key = JSON.stringify(q);
   useEffect(() => { setGot(null); }, [key]);
   useEffect(() => {
@@ -223,8 +258,8 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         {got.looks ? <p>{looksSay(got.looks)}</p> : null}
         {parts?.map((p) => (p.note ? <p key={p.key}>{p.note}</p> : null))}
         {parts?.length ? <>
-          <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
-          {open ? <>
+          <Fold label="Parts of building" open={open || printing} onToggle={() => setOpen(!open)} count={parts.length} />
+          {open || printing ? <>
             <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} flush wrap summary={partRow} />
             <ul className="lk-sm lk-f2">
               {parts.map((p) => {
@@ -251,9 +286,10 @@ function Counted({ text, runs }: { text: string; runs: RunRef[] }) {
 const kindSay = (k: HeldKind["kind"]): string => CAP(k.replace(/[_-]+/g, " "));
 /** What the outside said of Loki's holds and of its Verified, by Loki version; then two versions over the same work. */
 export function Outside({ page, onFilter }: { page: MontricsPage; onFilter: (k: string, v: string) => void }) {
-  const o = page.outside, c = page.compare;
+  const o = page.outside as OutsideRead | undefined, c = page.compare as CompareRead | undefined;
+  const [failed, setFailed] = useState("");
   if (!o || !c) return null;
-  const d = o.definitions;
+  const d = o.definitions, x = o.decisions, scope = x?.scope, improved = improvedSay(c);
   const pick = (key: "va" | "vb", label: string, value: string | null) => <div className="lk-line"><span>{label}</span><Segmented label={`${label} version`} value={value ?? ""} options={c.versions.slice(0, 4).map((v) => ({ value: v, label: v }))} onChange={(v) => onFilter(key, v)} /></div>;
   const said = (label: string): string => CAP(label.replace(/_/g, " ").toLowerCase());
   return (
@@ -267,12 +303,29 @@ export function Outside({ page, onFilter }: { page: MontricsPage; onFilter: (k: 
         </div>))}
       {o.verified_taken_back.map((v) => <div key={v.version ?? ""} className="lk-sm"><Counted text={`${versionName(v.version)}: ${v.n} of ${v.of} Verified changes taken back or repaired`} runs={v.runs} /></div>)}
       <p className="lk-f3 lk-sm">{d.wrong_holds.name}: {d.wrong_holds.rule} {d.right_holds.name}: {d.right_holds.rule}</p>
+      {x ? <div className="lk-sm">
+        <p>{d.wrong_approvals?.name ?? "Wrong approvals"}: {figureSay(x.wrong_approvals)}</p>
+        <p>{d.wrong_holds_of_correct?.name ?? "Wrong holds"}: {figureSay(x.wrong_holds)}</p>
+        <p className="lk-f2">Undecided: {x.undecided}</p>
+        {scope ? <>
+          <p className="lk-f3">{scopeSay(scope)}</p>
+          <Button onClick={() => { setFailed(""); downloadMontricsCsv(decisionsCsvPath(scope), "decisions.csv").catch((e: Error) => setFailed(e.message)); }}>Export these figures</Button>
+          {failed ? <p role="alert">{failed}</p> : null}
+        </> : null}
+      </div> : null}
       {c.versions.length > 1 ? <>
         <h3>Compare two versions</h3>
         {pick("va", "Earlier", c.a)}{pick("vb", "Later", c.b)}
         <p className="lk-sm">{c.flipped.length} of {c.both} pieces of work finished by both Loki {c.a} and Loki {c.b} read differently.</p>
         <ul className="lk-sm">{c.flipped.map((f) => <li key={f.a.run + f.b.run}>{f.title}: <RunLink r={f.a} text={`${c.a} ${said(f.a.label)}`} />, <RunLink r={f.b} text={`${c.b} ${said(f.b.label)}`} /></li>)}</ul>
         <p className="lk-f3 lk-sm">{d.flipped.rule}</p>
+        {improved === null ? null : <>
+          <p className="lk-sm">{improved}</p>
+          {c.missing?.length ? <ul className="lk-sm">{c.missing.map((m) => <li key={m.run.run}>{m.title}: no finished run of {m.lacks === "a" ? c.a : c.b}, <RunLink r={m.run} text="the other run" /></li>)}</ul> : null}
+          {c.shrunk?.length ? <ul className="lk-sm">{c.shrunk.map((f) => <li key={f.a.run + f.b.run}>{f.title}: <RunLink r={f.b} text={`${c.b}`} /> did not run {f.lost.join(", ")}</li>)}</ul> : null}
+          {c.checks_unknown?.length ? <ul className="lk-sm">{c.checks_unknown.map((f) => <li key={f.a.run + f.b.run}>{f.title}: check list not recorded</li>)}</ul> : null}
+          {c.rule ? <p className="lk-f3 lk-sm">{c.rule}</p> : null}
+        </>}
       </> : null}
     </div>
   );
@@ -353,7 +406,7 @@ interface CompanyNumbers { rows: CompanyNumber[]; can: { remove: boolean } }
 const numberKey = (n: CompanyNumber): string => JSON.stringify([n.org, n.goal, n.metric, n.source]);
 
 /** The company's own numbers by goal, each with where it came from and how old it is, beside what Loki counted for that goal in the period. */
-function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen: (rows: string) => void; changed: () => void }) {
+function ByGoal({ company, who, onOpen, changed }: { company: CompanyNumbers; who?: WhoAmI | null; onOpen: (rows: string) => void; changed: () => void }) {
   const [asked, setAsked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -362,6 +415,8 @@ function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen:
     sendJson("DELETE", "/v1/montrics/business", { ...(n.org ? { org: n.org } : {}), goal: n.goal, metric: n.metric, source: n.source })
       .then(() => { setAsked(null); changed(); }, (e: unknown) => { setErr(actionFailure(e)); if (outcomeUnknown(e)) changed(); }).finally(() => setBusy(false));
   };
+  // the Hub removes a number only for its owner or the organisation it is kept for
+  const removable = (n: CompanyNumber): boolean => !who || who.kind === "owner" || n.org === who.org;
   const counted = (f: Figure | undefined): React.ReactNode => !f ? "Goal not on this Hub" : <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.text}</button>;
   const cols: Column<CompanyNumber>[] = [
     { key: "goal", label: "Goal", cell: (n) => <a className="lk-tap" href={n.goal.startsWith("wc-") ? `#wide/${encodeURIComponent(n.goal)}` : href.goal(n.goal)} title={n.goal}>{n.goal_name ?? n.goal}</a> },
@@ -369,8 +424,8 @@ function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen:
     { key: "source", label: "Source", cell: (n) => n.source },
     { key: "age", label: "Measured", cell: (n) => <span title={n.measured_at}>{n.measured_at.slice(0, 10)}, {ago(n.measured_at) || "just now"}</span> },
     { key: "delivered", label: "Delivered", num: true, cell: (n) => counted(n.loki?.delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent) },
-    ...(company.can.remove ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => asked === numberKey(n)
+    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent && floorSpend(n.loki.spent)) },
+    ...(company.can.remove && company.rows.some(removable) ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => !removable(n) ? null : asked === numberKey(n)
       ? <><Button small busy={busy} onClick={() => remove(n)}>Confirm removal</Button> <Button small onClick={() => setAsked(null)}>Keep</Button></>
       : <Button small onClick={() => setAsked(numberKey(n))}>Remove</Button> }] : []),
   ];
@@ -447,7 +502,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
           {c.spent_usd === null ? `limit ${money(c.usd)} a month` : `${spentOf(c.spent_usd, c.unpriced_runs)} of ${money(c.usd)}`}
           {c.reached ? <b> (limit reached)</b> : null}
         </p>)}
-        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {t.spent_usd === null ? "spend not measured" : spentOf(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
+        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {poolSpent(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
           {t.spent_usd !== null && t.spent_usd >= (t.pool_usd ?? 0) ? <b> (budget reached)</b> : null}</p>)}
         {!own ? <p className="lk-f2 lk-sm">{!owner && admin ? "Spending limits and team budgets" : "Team budgets"} are shown for your own organisation only.</p> : null}
         {!capRows.length && caps !== "failed" && (own ? !budgets.length && pools !== "failed" : owner && caps)
@@ -489,18 +544,95 @@ function DatePair({ from, to, onFilter }: { from: string; to: string; onFilter: 
   return <>{field("from", "Start date (UTC)")}{field("to", "End date (UTC, inclusive)")}</>;
 }
 
-export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged, numbersChanged }: {
+/** In the cost answer and the tables, a spend with sessions or records left out of it is a floor. With no total at all it stays as it is. */
+const floorSpend = (f: Figure): Figure => (f.unmeasured && f.value !== null ? { ...f, text: f.text.startsWith("under ") ? `not known in full, the known part is ${f.text}` : `at least ${f.text}` } : f);
+
+/** What the Hub says of the work that was asked for. Absent on a server that does not count it. */
+export interface AccountNumbers { asked: Figure; stands: { stand: string; n: number; rows: string }[]; came_back: Figure }
+/** Plain words, or words that open rows (a "#" address is a page of the Hub). */
+export type Say = string | { text: string; rows: string };
+export interface WeekRow { q: string; lead: Say; more: Say[]; changes: string[] }
+export interface WeekAsked { cost?: AcceptedCost | null; needs: NeedsAnswer | null | undefined; filtered: boolean; /** the week is still going: no change is printed */ soFar: boolean; /** the target's line for the time, when one holds for this choice */ baseline?: string; now?: number }
+
+/** The five answers for the chosen period, in the server's own words. A count that is null reads "Not measured", never 0. */
+export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
+  const account = (page as MontricsPage & { account?: AccountNumbers }).account, a = page.activity;
+  const six = (id: MeasureId): Figure | undefined => page.six.find((f) => f.id === id);
+  const [delivered, kept, waiting, notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
+  const lead = (f: Figure | undefined): Say => (!f || f.value === null ? f ? { text: "Not measured", rows: f.rows } : "Not measured" : { text: f.text, rows: f.rows });
+  // two figures in one row say which change is whose
+  const changes = (...f: (Figure | undefined)[]): string[] => (o.soFar ? [] : f.filter((x) => x?.change).map((x, _, all) => (all.length > 1 ? `${x!.name}: ${x!.change}` : x!.change!)));
+  const end = (t: string): string => (/[.!?]$/.test(t) ? `${t} ` : `${t}. `);
+
+  const asked: WeekRow = account
+    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? `Not counted: ${end(account.asked.unmeasured)}` : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
+    : { q: "Worked on", lead: lead(a.sessions), more: [`Started on ${a.pieces} ${plural(a.pieces, "piece", "pieces")} of work.`], changes: changes(a.sessions) };
+
+  const shipped: Say[] = [];
+  if (kept) shipped.push(`${kept.name}: `, { text: kept.text, rows: kept.rows }, kept.note ? ` (${kept.note}). ` : ". ");
+  if (time) {
+    const say = time.value === null ? "Not measured" : time.n < 5 ? "Too few to say" : time.text;
+    const sample = delivered && time.n < delivered.n ? `Timed ${time.n} of ${delivered.n} delivered pieces` : ofPieces(time.n);
+    const moved = !o.soFar && time.value !== null && time.n >= 5 && time.n === delivered?.n ? o.baseline ?? time.change : null;
+    shipped.push("Time to delivered: ", { text: say, rows: time.rows }, ` (${moved ? `${moved}; ` : ""}${sample}).`);
+  }
+
+  // a total with sessions left out of it is a floor: the note says how many, the definition's own sentence what money is not in it
+  const floor = !!spent?.unmeasured && spent.value !== null;
+  const cost: Say[] = !spent?.unmeasured ? [] : [...(floor && spent.note ? [end(spent.note[0]!.toUpperCase() + spent.note.slice(1))] : []), end(spent.unmeasured)];
+  if (spent && delivered) {
+    const per = o.cost === undefined ? "reading" : o.cost === null ? "could not be read" : o.cost.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
+    const sample = !o.cost ? "Counted by merge date" : o.cost.accepted ? `${o.cost.accepted} merged changes, all retained tries` : "No accepted changes";
+    cost.push("Cost per accepted change ", { text: per, rows: o.cost?.rows ?? delivered.rows }, ` (${sample}). `);
+  }
+  cost.push(`Cost per such change: ${page.cost_per_kept}`);
+
+  const first = page.causes[0];
+  const failed: Say[] = first ? ["First cause: ", { text: `${first.cause} (${first.n})`, rows: first.rows }, ". "] : [];
+  // a count over merges or pull requests not read in full says so beside it
+  if (account) failed.push("Came back: ", lead(account.came_back), account.came_back.note ? ` (${account.came_back.note}).` : ".");
+  else if (kept?.note) failed.push(end(kept.note));
+
+  const oldest = page.waits.flatMap((w) => (w.oldest ? [w.oldest] : [])).sort()[0];
+  const oldestOf = page.waits.some((w) => !w.oldest) ? "The oldest with a known start" : "The oldest";
+  const decide: Say[] = oldest ? [`${oldestOf} began waiting ${ago(oldest, o.now)}. `] : page.waits.length ? ["How long the oldest has waited is not measured. "] : [];
+  const need = o.needs?.count, harm = o.needs?.groups?.harm ?? 0;
+  if (waiting) decide.push("Counted now, not over the period. ");
+  decide.push(`${o.filtered ? "Needs you, whole Hub" : "Needs you"}: `, o.needs === undefined ? "reading" : need === undefined ? "could not be read" : { text: String(need), rows: href.home() }, harm > 0 ? ` (${harm} could cause harm).` : ".");
+
+  return [
+    asked,
+    { q: "What shipped?", lead: lead(delivered), more: shipped, changes: changes(delivered, kept) },
+    { q: "What did it cost?", lead: lead(spent && floorSpend(spent)), more: cost, changes: changes(spent) },
+    { q: "What failed or came back?", lead: lead(notDelivered), more: failed, changes: changes(notDelivered, account?.came_back) },
+    { q: "What needs a decision?", lead: lead(waiting), more: decide, changes: changes(waiting) },
+  ];
+}
+const sayText = (s: Say): string => (typeof s === "string" ? s : s.text);
+/** The five rows as text, for a paste: the server's words and no person's name. */
+export const weekText = (rows: readonly WeekRow[]): string => rows.map((r) => `${r.q} ${sayText(r.lead)}. ${r.more.map(sayText).join("").trim()}${r.changes.length ? ` (${r.changes.join("; ")})` : ""}`).join("\n");
+const filteredBy = (q: Record<string, string>): boolean => !!(q["org"] || q["team"] || q["repo"] || q["goal"]);
+// the target and its baseline are of the whole organisation: a filtered figure, and one of several organisations, is not compared with them
+const baselineOf = (id: Speed, page: MontricsPage, q: Record<string, string>, target: TargetView | "reading" | "failed" | null | undefined): string | undefined => {
+  const known = typeof target === "object" ? target : null;
+  return known?.set && known.speed === id && known.base.ms !== null && page.filters.orgs.length < 2 && !filteredBy(q) ? `Against ${known.base.text} before the target` : undefined;
+};
+/** The Hub's sentence for a week still going: the comparison is cut out, and the week is not called "the last 7 days". */
+export const sayOfWeekSoFar = (say: string, change: string | null | undefined): string => (change ? say.replace(`, ${change}.`, ".") : say).replace("in the last 7 days", "in this week so far");
+const inProgress = (asked: Asked, page: MontricsPage): boolean => asked.period === "week" && Date.parse(page.period.to) > Date.now();
+
+export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged, numbersChanged, who }: {
+  /** who is reading: Remove is offered only where the Hub allows it */ who?: WhoAmI | null;
   page: MontricsPage; cost?: AcceptedCost | null; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
   said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | "reading" | "failed" | null; targetChanged?: () => void; numbersChanged?: () => void;
 }) {
   const company = (page as MontricsPage & { company?: CompanyNumbers }).company;
-  const byGoal = company ? <ByGoal company={company} onOpen={onOpen} changed={numbersChanged ?? (() => undefined)} /> : null;
-  // the target and its baseline are of the whole organisation: a filtered figure, and one of several organisations, is not compared with them
+  const byGoal = company ? <ByGoal company={company} who={who} onOpen={onOpen} changed={numbersChanged ?? (() => undefined)} /> : null;
   const known = typeof target === "object" ? target : null;
-  const baseline = (id: Speed): string | undefined => (known?.set && known.speed === id && known.base.ms !== null && page.filters.orgs.length < 2 && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${known.base.text} before the target` : undefined);
+  const baseline = (id: Speed): string | undefined => baselineOf(id, page, q, target);
+  const soFar = inProgress(asked, page), weekStart = asked.period === "week" ? Date.parse(periodOf(asked).from) : 0;
   const six = (id: MeasureId): Figure | undefined => page.six.find((f) => f.id === id);
-  const [delivered, kept, , notDelivered, time, spent] = (["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"] as const).map(six);
-  const waiting = six("waiting");
+  const [delivered, notDelivered, waiting] = (["delivered", "not_delivered", "waiting"] as const).map(six);
   const nothing = !!delivered && !!notDelivered && !!waiting && delivered.n === 0 && notDelivered.n === 0 && waiting.n === 0 && page.activity.sessions.n === 0 && needs?.count === 0;
   const rule = page.rule;
   const a = page.activity, d = page.deploys;
@@ -522,48 +654,46 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
   const options = (values: string[], names: Record<string, string> = {}, now = ""): { value: string; label: string }[] => [...(now && !values.includes(now) ? [now] : []), ...values].map((v) => ({ value: v, label: names[v] ?? v }));
   const one = (key: "org" | "team" | "repo", label: string, values: string[], names?: Record<string, string>) => ({ key, label, options: options(values, names, asked[key]), value: asked[key] ? [asked[key]] : [], onChange: (v: string[]) => onFilter(key, v[0] ?? "") });
   const filters = [
-    { key: "period", label: "Period", options: [{ value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }, { value: "dates", label: "Two dates" }], value: asked.period === "30" ? [] : [asked.period], onChange: (v: string[]) => onFilter("period", v[0] ?? "30") },
+    { key: "period", label: "Period", options: [...(asked.period === "7" ? [{ value: "7", label: "Last 7 days" }] : []), { value: "week", label: "Week" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }, { value: "dates", label: "Two dates" }], value: asked.period === "30" ? [] : [asked.period], onChange: (v: string[]) => onFilter("period", v[0] ?? "30") },
     one("org", "Organisation", page.filters.orgs, page.names?.orgs), one("team", "Team", page.filters.teams, page.names?.teams), one("repo", "Repository", page.filters.repos),
   ];
-  const groups = needs?.groups, needCount = needs?.count;
-  const needBars = groups ? NEED_GROUPS.filter((g) => groups[g] > 0).map((g) => ({ key: g, label: GROUP_WORDS[g], n: groups[g], text: String(groups[g]), rows: href.home() })) : [];
-  const few = (f: Figure | undefined): boolean => !!f && f.value !== null && f.n < 5;
-  const go = (rows: string): void => { if (rows.startsWith("#")) location.hash = rows; else onOpen(rows); };
+  const rows = weekRows(page, { cost, needs, filtered: filteredBy(q), soFar, baseline: baseline("time_to_delivered") });
+  // a row's first link is its number: data-testid "tile", as the tiles it took the place of
+  const say = (v: Say, i = 0, testid?: string): React.ReactNode => (typeof v === "string" ? v : <a key={i} data-testid={testid} className="lk-link lk-tap" href={v.rows.startsWith("#") ? v.rows : rowsHref(v.rows)}>{v.text}</a>);
   return (
     <section className="lk-split" data-testid="montrics">
       <div className="lk-head" data-testid="page-head">
-        <div className="lk-grow"><h1>Metrics</h1><p className="lk-facts">{printLine(page)}</p>{page.read_at.prs ? null : <p className="lk-f2 lk-sm">Pull request data is pending.</p>}</div>
-        <div className="lk-acts"><Button icon="copy" onClick={share}>Share link</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More Metrics actions" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
+        <div className="lk-grow"><h1>Metrics</h1><p className="lk-facts">{printLine(page, soFar)}</p>{page.read_at.prs ? null : <p className="lk-f2 lk-sm">Pull request data is pending.</p>}</div>
+        <div className="lk-acts"><Button icon="copy" onClick={share}>Copy summary</Button><Button icon="get" onClick={csv}>CSV</Button><MenuButton ariaLabel="More Metrics actions" icon="more" items={[{ label: "Print", onSelect: () => window.print() }]} /></div>
       </div>
       <div>
         {said ? <p className="lk-sm" role={said.bad ? "alert" : "status"}>{said.t}</p> : null}
-
+        {page.read_at.now && page.read_at.runs !== page.read_at.now ? <p className="lk-f2 lk-sm">Newest run data {page.read_at.runs.slice(0, 16).replace("T", " ")} UTC.</p> : null}
         <FilterBar filters={filters} />
         {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
         {asked.period === "dates" ? (
           <div className="lk-bar lk-even">
             <DatePair from={asked.from || page.period.from.slice(0, 10)} to={asked.to || day(Date.parse(page.period.to) - 1)} onFilter={onFilter} />
           </div>
+        ) : asked.period === "week" ? (
+          <div className="lk-acts">
+            <Button small onClick={() => onFilter("week", day(weekStart - WEEK))}>Earlier week</Button>
+            <Button small disabled={weekStart >= mondayOf(Date.now())} onClick={() => onFilter("week", day(weekStart + WEEK))}>Later week</Button>
+          </div>
         ) : null}
         {page.late.map((l) => <Note key={l.what}>{CAP(l.what)}: last read {ago(l.last) || l.last}.</Note>)}
-        <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"] || q["goal"]))}</p>
+        <p className="lk-say" aria-live="polite">{oneWait(soFar ? sayOfWeekSoFar(page.say, delivered?.change) : page.say, needs?.count, filteredBy(q))}</p>
         {rule && rule.lowered > 0 ? <p className="lk-f2 lk-sm" data-testid="rule-since">{ruleSay(rule)}</p> : null}
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
         {nothing ? <><Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty>{company?.rows.length ? byGoal : null}</> : <>
-          <Tiles>
-            {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
-            {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
-            {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] || q["goal"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
-            {time ? <Tile label="Time to delivered" value={time.value === null && delivered?.n ? "Time not measured" : time.text}
-              state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)}
-              change={time.n === delivered?.n && time.value !== null ? baseline("time_to_delivered") ?? time.change ?? undefined : undefined}
-              sample={delivered && time.n < delivered.n ? `Timed ${time.n} of ${delivered.n} delivered pieces` : ofPieces(time.n)} /> : null}
-            {spent && delivered ? <Tile label="Cost per accepted change"
-              value={cost ? !cost.accepted ? "No accepted changes" : cost.per_accepted_usd === null ? "Full cost unavailable" : dollars(cost.per_accepted_usd) :
-                cost === null ? "Unavailable" : "Reading"}
-              state={cost?.per_accepted_usd == null ? "missing" : "value"}
-              href={rowsHref(cost?.rows ?? delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
-          </Tiles>
+          <section className="lk-sect" data-testid="montrics-week" aria-label="Five answers">
+            <ul className="lk-left">{rows.map((r) => <li key={r.q}><div>
+              <h2 className="lk-label">{r.q}</h2>
+              <p className="lk-say">{say(r.lead, 0, "tile")}</p>
+              <p className="lk-f2 lk-sm">{r.more.map((v, i) => say(v, i))}</p>
+              {r.changes.length ? <p className="lk-xs lk-f3">{r.changes.join("; ")}</p> : null}
+            </div></li>)}</ul>
+          </section>
           {page.scorecard ? <section className="lk-sect" aria-label="Scorecard" data-testid="montrics-scorecard">
             <h2>Scorecard</h2>
             <FactList items={[...page.scorecard.map((g): [string, React.ReactNode] => [g.name, <><a className="lk-tap" href={rowsHref(g.rows)}>{g.text}</a>{g.note ? <span className="lk-f3 lk-sm"> {g.note}</span> : null}</>]),
@@ -585,14 +715,10 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
         <aside className="lk-rail" aria-label="More answers">
           {page.scope.team && page.delivery_baseline !== undefined && <DeliveryBaseline report={page.delivery_baseline} />}
           <section className="lk-sect">
-            <h2>What needs a person?</h2>
-            {q["org"] || q["team"] || q["repo"] || q["goal"] ? <p className="lk-f3 lk-sm">Across the whole Hub, not only this choice.</p> : null}
-            {needs === undefined ? <Loading what="Reading what waits" rows={2} /> : needBars.length ? <Bars aria="Waiting on you" onOpen={go} items={needBars} /> : <p className="lk-f2 lk-sm">{needs ? "Nothing is waiting on a person." : "This could not be read."}</p>}
-          </section>
-          <section className="lk-sect">
             <h2>Why was work not delivered?</h2>
             <p className="lk-f2 lk-sm">{!notDelivered ? "What was not delivered is not read." : notDelivered.n === 0 ? "Nothing failed in the period." : page.causes.length ? `${notDelivered.n} in the period, by cause.` : `${notDelivered.n} in the period. No cause was sent for them.`}</p>
             {page.causes.length ? <Bars aria="Causes" onOpen={onOpen} items={page.causes.slice(0, 5).map((c) => ({ key: c.cause, label: c.cause, note: c.whose === "not known" ? undefined : `to fix: ${c.whose}`, n: c.n, text: String(c.n), rows: c.rows }))} /> : null}
+            {page.causes.length > 5 ? <p className="lk-f3 lk-sm">Top 5 of {page.causes.length} causes.</p> : null}
           </section>
           <section className="lk-sect">
             <h2>Is cost under control?</h2>
@@ -602,7 +728,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
           </section>
           <details className="lk-sect">
             <summary className="lk-tap">Releases, versions, time and activity</summary>
-            {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${v.verified} of ${v.label_n} VERIFIED (${Math.round(v.label_rate * 100)}%)${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
+            {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${labelShare({ ...v, label_rate: v.label_rate })}${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
             <Outside page={page} onFilter={onFilter} />
             <p className="lk-f2 lk-sm">{d.coverage?.state === "unavailable" ? "Deployment counts are unconfirmed for this selection."
               : d.coverage ? `${d.coverage.signed} from signed deployment records${d.coverage.attributed_legacy ? `, ${d.coverage.attributed_legacy} attributed from legacy change records` : ""}${d.taken_back.n ? `, ${d.taken_back.n} taken back` : ""}${d.held.n ? `, ${d.held.n} held` : ""}.`
@@ -681,8 +807,9 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const asked = askedOf(route.query), q = questionOf(asked), key = JSON.stringify(q);
   const invalidDates = asked.period === "dates" && !validDates(asked);
   useFrame({ title: "Metrics" }); // the page draws its own heading
+  useOnPrint(() => openForPrint(document));
   const [answer, setAnswer] = useState<{ key: string; who: WhoAmI | null; page: MontricsPage } | null>(null);
-  const [failure, setErr] = useState<{ key: string; who: WhoAmI | null; status: number; message: string } | null>(null);
+  const [failure, setErr] = useState<{ key: string; who: WhoAmI | null; status: number; code?: string; message: string } | null>(null);
   const page = answer?.key === key && answer.who === who ? answer.page : null;
   const err = failure?.key === key && failure.who === who ? failure : null;
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
@@ -709,7 +836,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     const n = ++seq.current;
     if (invalidDates) return;
     await Promise.all([
-      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ key, who, status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
+      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) { const failed = { key, who, status: e instanceof HttpError ? e.status : 0, code: e instanceof HttpError ? e.code : undefined, message: (e as Error).message }; if (refused(failed)) setAnswer(null); /* numbers the reader may no longer see never come back under a later failure */ setErr(failed); } throw e; }),
       get<AcceptedCost>(`/v1/montrics/accepted-cost?${new URLSearchParams(q)}`, { fresh: true }).then(
         (x) => { if (n === seq.current) setCostRead({ key, viewer: who, value: x }); },
         () => { if (n === seq.current) setCostRead({ key, viewer: who, value: null }); },
@@ -733,14 +860,20 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const onFilter = (k: string, v: string): void => {
     if (k === "dates") { const [from, to] = v.split(" "); set({ from: from || null, to: to || null, open: null }); return; }
     if (k === "period" && v === "dates") { const p = periodOf(asked); set({ period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), open: null }); return; }
-    set({ [k]: v === "30" && k === "period" ? null : v || null, ...(k === "period" && v !== "dates" ? { from: null, to: null } : {}), open: null, ...(k === "org" ? { team: null, repo: null } : k === "team" ? { repo: null } : {}) });
+    set({ [k]: v === "30" && k === "period" ? null : v || null, ...(k === "period" && v !== "dates" ? { from: null, to: null, week: null } : {}), open: null, ...(k === "org" ? { team: null, repo: null } : k === "team" ? { repo: null } : {}) });
+  };
+  const summary = (link: string): string => {
+    const soFar = inProgress(asked, page!);
+    return [printLine(page!, soFar), weekText(weekRows(page!, { cost, needs, filtered: filteredBy(q), soFar, baseline: baselineOf("time_to_delivered", page!, q, target) })), link].join("\n");
   };
   const share = (): void => {
-    // fixed dates, so the same link shows the same numbers tomorrow
-    const p = periodOf(asked), link = `${location.origin}${location.pathname}${withQuery("#montrics", { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1), org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by, va: asked.va, vb: asked.vb })}`;
+    // fixed dates, so the same link shows the same numbers tomorrow; a week still going is linked as a week, so the page it opens still says so far
+    const p = periodOf(asked), dates = inProgress(asked, page!) ? { period: "week", week: p.from.slice(0, 10) } : { period: "dates", from: p.from.slice(0, 10), to: day(Date.parse(p.to) - 1) };
+    const link = `${location.origin}${location.pathname}${withQuery("#montrics", { ...dates, org: asked.org, team: asked.team, repo: asked.repo, goal: asked.goal, by: asked.by === "repo" ? "" : asked.by, va: asked.va, vb: asked.vb })}`;
     // a phone offers its own share sheet; a sheet the person closes is no failure
-    if (touch && typeof navigator.share === "function") { navigator.share({ title: "Metrics", url: link }).catch(() => undefined); return; }
-    void copyText(link).then((ok) => setSaid({ t: ok ? "Link copied. It holds the dates in full." : link, bad: false }));
+    const text = summary(link);
+    if (touch && typeof navigator.share === "function") { navigator.share({ title: "Metrics", text }).catch(() => undefined); return; }
+    void copyText(text).then((ok) => setSaid({ t: ok ? "Summary copied. Its link holds the dates in full." : text, bad: false }));
   };
   const csv = (): void => { downloadMontricsCsv(`/v1/montrics.csv?${new URLSearchParams(Object.entries(q).filter(([, v]) => v))}`).catch((e: Error) => setSaid({ t: e.message, bad: true })); };
   if (invalidDates) return <section className="lk-pad lk-sect">
@@ -749,8 +882,8 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     <DatePair from={asked.from} to={asked.to} onFilter={onFilter} />
     <Button onClick={() => onFilter("period", "30")}>Use last 30 days</Button>
   </section>;
-  if (err && (!page || err.status === 401 || err.status === 403)) {
-    return err.status === 401 || err.status === 403
+  if (err && (!page || refused(err))) {
+    return refused(err)
       ? <section className="lk-pad"><NotAllowed>You are not allowed to read these numbers. Ask an admin of this Hub for read access to runs.</NotAllowed></section>
       : <section className="lk-pad"><ErrorNote what={err.message} action={<Button onClick={reread}>Try again</Button>} /></section>;
   }
@@ -760,7 +893,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     <>
       <div className="lk-scroll" tabIndex={0} role="group" aria-label="Metrics">
         {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
-        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} />
+        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} who={who} />
         <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs} names={page.names?.orgs} readAt={page.read_at.runs} />
         {who && (who.kind === "owner" || who.kind === "user") && (who.kind === "owner" || who.held_to === null) ?
           <InstallationHistory key={key} who={who} period={page.period} /> : null}

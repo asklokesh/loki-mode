@@ -198,7 +198,7 @@ export function App() {
       ? { scope: viewerScope, address: location.hash || href.home() } : null;
   }
   const backHref = previousList.current?.scope === viewerScope ? previousList.current.address : detailReturn ?? href.view(last);
-  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : backRoute.hub === "settings" ? "Audit log" : TITLES[backRoute.view];
+  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : backRoute.hub === "settings" ? "Audit log" : backRoute.state === "needs" ? TITLES.needs : backRoute.state === "done" ? "Done" : TITLES[backRoute.view];
   const lastRef = useRef(backHref); lastRef.current = backHref;
   // the palette's part is asked when it is first wanted; a press before it arrived stays in palOpen (or keysOpen) and opens it then
   const [pal, setPal] = useState<Awaited<ReturnType<typeof palette>> | null>(null), newSeen = useRef(false);
@@ -245,7 +245,7 @@ export function App() {
   const wasGoal = useRef(false);
   useEffect(() => { const on = route.hub === "goals" && !!route.goal; if (wasGoal.current && !on) readGoals(true); wasGoal.current = on; }, [route.hub, route.goal]);
   // the menu badge and the tab title: the server's one count of the queue; red only when its first group, what could cause harm, holds something
-  const owed = useNeeds(tick), queue = owed.a, needs = queue?.count ?? queue?.total ?? 0, unread = !queue && !!owed.error, side = useSide(tick, later);
+  const owed = useNeeds(tick), queue = owed.a, needs = queue?.can.answer === false ? 0 : queue?.count ?? queue?.total ?? 0, unread = !queue && !!owed.error, side = useSide(tick, later);
   const repos = d.repos;
   const repoKnown = useRepoKnown(route.hub === "repo" ? route.repo ?? null : null, repos, d.loading);
   // Stop everything: with a stop in force the button goes to where it is lifted, else it opens the dialog

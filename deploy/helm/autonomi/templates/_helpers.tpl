@@ -218,7 +218,7 @@ it is set to false.
 {{- fail "profile.workerOnly requires NetworkPolicy and explicit security.networkPolicy.workerEgress rules for DNS, the Hub, source control and model access." }}
 {{- end }}
 {{- range $rule := .Values.security.networkPolicy.workerEgress }}
-{{- if or (not (kindIs "map" $rule)) (not (kindIs "slice" $rule.to)) (not $rule.to) }}
+{{- if or (not (kindIs "map" $rule)) (and (not (hasKey $rule "clusterDNS")) (or (not (kindIs "slice" $rule.to)) (not $rule.to))) }}
 {{- fail "Each workerEgress rule in profile.workerOnly must name a destination in to." }}
 {{- end }}
 {{- end }}
@@ -839,4 +839,41 @@ Boxes (boxes.enabled, default false). Everything below renders nothing and chang
   value: {{ .Values.boxes.sandboxApiVersion | quote }}
 - name: LOKI_INSTALL_ID
   value: {{ include "autonomi.boxes.installId" . | quote }}
+{{- end }}
+
+{{/* The one place a chart rule lets pods ask names from: the cluster's own DNS pods (CoreDNS carries k8s-app: kube-dns too), or the
+peers in security.networkPolicy.dns.to on dns.port. No default is written in values.yaml: a new key there renames every worker Job. */}}
+{{- define "autonomi.dnsRule" -}}
+{{- $dns := .Values.security.networkPolicy.dns | default dict }}
+{{- $port := int ($dns.port | default 53) -}}
+- to:
+{{- if $dns.to }}
+    {{- toYaml $dns.to | nindent 4 }}
+{{- else }}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+{{- end }}
+  ports:
+    - {port: {{ $port }}, protocol: UDP}
+    - {port: {{ $port }}, protocol: TCP}
+{{- end }}
+
+{{/* A hand-written egress list, with each {clusterDNS: true} entry replaced by the rule above. Called with a dict: root, rules. */}}
+{{- define "autonomi.egress" -}}
+{{- $root := .root }}
+{{- range $i, $rule := .rules }}
+{{- if $i }}{{ "\n" }}{{ end }}
+{{- if and (kindIs "map" $rule) (hasKey $rule "clusterDNS") }}
+{{- if or (ne (len $rule) 1) (ne (toString $rule.clusterDNS) "true") }}
+{{- fail "An egress entry with clusterDNS is written clusterDNS: true and nothing else." }}
+{{- end }}
+{{- include "autonomi.dnsRule" $root }}
+{{- else }}
+{{- toYaml (list $rule) }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -4,7 +4,7 @@
 // FC-BASELINE-PER-PACKAGE: fullSuiteSpecs is the one list of full-suite commands; verify runs it and the intake baseline records it.
 import { cmdSilenceS } from "../engine10/types.ts";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, posix, relative } from "node:path";
 import { harnessLoad } from "../runner/load_owner.ts"; import { hangReason } from "../runner/worker_proc.ts";
 import { changedForLines, failListOf, jsWorkspace, suiteEmptyOnBase, type WorkspaceMember } from "../runner/repo_profile.ts";
 import { vitestCount } from "../util/test_report.ts"; import { invocation, classifyCheck, corroboratePass, failureExcerpt, failureShape, suiteFacts, firstError, fullSuiteCmd, goRunner, exitCodedId, isExitCodedScript, NO_TESTS_REASON, plainTestEnv, stripAnsi, suiteTails, UNMEASURED_REASON, unmeasuredTail } from "../util/check_result.ts";
@@ -275,6 +275,26 @@ export async function suiteMeasured(cls: { result: string; reason?: string }, ex
   const r = await (await import("../engine10/proof_rerun.ts")).suiteNotices({ ...o, baseSha: o.baseSha }); // lazy: that module reads this one
   return "noticed" in r ? { cls: { result: "pass", count: r.noticed } } : r;
 }
+/** The folders the .NET projects in `root` reference, read from the project files themselves. A dependency that no project file carries is not one, and
+ *  neither is a reference under a condition or one that does not build its target. */
+function projectReferences(repoDir: string, root: string): string[] {
+  const tag = `(?:[^>"']|"[^"]*"|'[^']*')*?`;
+  const unsure = new RegExp(`<!--[\\s\\S]*?-->|<Choose\\b[\\s\\S]*?</Choose>|<ItemGroup\\b${tag}\\bCondition\\s*=${tag}>[\\s\\S]*?</ItemGroup>`, "g");
+  const ref = new RegExp(`<ProjectReference\\b${tag}(?:/>|>[\\s\\S]*?</ProjectReference>)`, "g");
+  try {
+    return readdirSync(join(repoDir, root)).filter((f) => /\.(?:cs|fs|vb)proj$/.test(f))
+      .flatMap((f) => readFileSync(join(repoDir, root, f), "utf8").replace(unsure, "").match(ref) ?? [])
+      .flatMap((m) => { const to = /\bInclude\s*=\s*"([^"]+)"/.exec(m)?.[1]; return to && !/\bCondition\s*=|ReferenceOutputAssembly/.test(m) ? [posix.dirname(posix.join(root, to.replaceAll("\\", "/")))] : []; });
+  } catch { return []; }
+}
+/** A .NET library with no tests of its own that a .NET project with tests references: that project's tests compile the library's source, so they are its
+ *  tests (one solution run covered it before the projects were listed apart). Followed through other libraries. A library at the root would take every
+ *  file no other package owns, so it is never counted. */
+export function testsThroughDependents(api: ProjectApi, repoDir: string, lib: string): { name: string; root: string }[] {
+  if (lib === "." || !api.packages().find((p) => p.root === lib)?.cite.some((c) => /\.(?:cs|fs|vb)proj$/.test(c))) return [];
+  const reaches = (from: string, seen: Set<string>): boolean => projectReferences(repoDir, from).some((d) => d === lib || (!seen.has(d) && reaches(d, seen.add(d))));
+  return api.packages().filter((p) => p.root !== lib && /(?:^|[\s/])dotnet\s/.test(p.commands.test?.cmd ?? "") && reaches(p.root, new Set()));
+}
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
@@ -306,8 +326,9 @@ export async function runPackageSuites(
   const depSkipped: { name: string; cmd: string; why: string }[] = [];
   if (sc && opts.changed && opts.dependentPlan && loose === undefined) {
     const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, edges);
-    const plan = sp.dependents.length ? await opts.dependentPlan(sp.dependents, sp.owned).catch(() => null) : null;
-    const ap = applyDependentPlan(sc.run, sp.dependents, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
+    const asTests = new Set(api.packages().filter((p) => !p.commands.test && sp.owned.includes(p.root)).flatMap((p) => testsThroughDependents(api, repoDir, p.root).map((q) => q.root))), skippable = sp.dependents.filter((d) => !asTests.has(d.cwd)); // a changed library's only tests are never left out
+    const plan = skippable.length ? await opts.dependentPlan(skippable, sp.owned).catch(() => null) : null;
+    const ap = applyDependentPlan(sc.run, skippable, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
   }
   const specs = sc ? sc.run : opts.ownedOnly ? ownedSuites(all, opts.changed ?? []) : all; // NTF: the suites of the packages that own the changed files, never the whole workspace
   if (!specs.length && !sc) return false;
@@ -349,8 +370,9 @@ export async function runPackageSuites(
   if (testless.length) for (const f of unprovenFiles) notProven.add(`changed file ${f} belongs to no package and no passing check exercised it`);
   for (const pkg of testless) {
     const note = `full suite: package ${pkg.name} defines no test command`, owns = !product || product.length === 0 || product.some((f) => { const o = api.packageOf(f); return f.startsWith('"') || (o ? o.root === pkg.root : isRoot(pkg)); });
-    const proven = (opts.proofFiles ?? []).some((f) => api.packageOf(f)?.root === pkg.root) || execProves(repoDir, opts, (c) => api.packageOf(c)?.root === pkg.root);
-    notProven.add(ran && !(owns && !proven) ? NA_PREFIX + note : note);
+    const via = testsThroughDependents(api, repoDir, pkg.root).map((q) => suiteName(api.packages(), q)), tested = via.length > 0 && via.every((n) => checks.some((c) => c.name === n && c.result === "pass"));
+    const proven = tested || (opts.proofFiles ?? []).some((f) => api.packageOf(f)?.root === pkg.root) || execProves(repoDir, opts, (c) => api.packageOf(c)?.root === pkg.root);
+    notProven.add(ran && !(owns && !proven) ? NA_PREFIX + note + (tested ? `; the tests of the packages that depend on it passed (${via.join(", ")})` : "") : note);
   }
   return true;
 }

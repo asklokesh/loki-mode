@@ -1,13 +1,16 @@
 // The checks `loki verify` runs over a change: build, tests, syntax, made-up data, secrets, dependencies, the running app (boot_gate.ts) and the spec
 // lock. Each one adds a row that says what it ran and how it ended, and a finding for what it found. New file: it replaces the gates of
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
+import { estateUnchecked } from "../engine10/testmap.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
-import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
-import { installHint } from "../util/stack_tools.ts";
+import { classifyCheck, fullSuiteCmd, javaSummary, packageTestEntry } from "../util/check_result.ts";
+import { dotnetSummary } from "../util/dotnet_test.ts";
+import { buildTestMap, NO_RUNNER_SETUP } from "../engine10/testmap.ts";
+import { dependencyNote, installHint, missingDependency, missingStackTool, repoTestCommand, stackRunner } from "../util/stack_tools.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -71,6 +74,8 @@ const isFile = (path: string): boolean => {
 const at = (dir: string, rel: string): string => `${dir}/${rel}`;
 const quiet = (cmd: string, args: readonly string[], cwd?: string): boolean => spawnSync(cmd, args, { cwd, stdio: "ignore" }).status === 0;
 
+const notFound = (out: string): string => { const name = missingDependency(out); return name ? `; ${dependencyNote(name)}` : ""; };
+
 // ---- build ----
 export async function buildGate(c: Change, f: Findings): Promise<void> {
   const has = (n: string): boolean => existsSync(join(c.tree, n));
@@ -85,7 +90,7 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
   if (r.code === 0) return f.gate("build", "pass", b.runner, `${b.said} succeeded`);
   // a build stopped by the time limit still holds the change, but it is not called a failed build
   const how = r.timedOut ? `Build did not finish: ${b.short} ran past ${gateTimeoutS()}s` : `Build failed: ${b.short} exited ${r.code}`;
-  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
+  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})${notFound(r.out)}`);
   f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `${how}. ${lastLines(r.out)}`);
 }
 
@@ -178,13 +183,26 @@ function suiteOf(tree: string): Suite | null {
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
   if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: `rust project detected but cargo not on PATH${installHint("cargo")}` };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
-  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
+  if (files.length > 0 && onPath("node")) return { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] };
+  // Java and .NET: the engine's own full-suite command for the stack. javac only for the layout its runner can run (testmap.ts).
+  const names = readdirSync(tree), named = stackRunner(names);
+  const stack = named && named !== "javac" ? named : existsSync(join(tree, "src/test/java")) && buildTestMap(tree).runners.includes("javac") ? "javac" as const : null;
+  if (stack) {
+    const miss = missingStackTool(names.length && named ? names : ["T.java"], process.env, tree);
+    if (miss) return { runner: stack, missing: `${miss.tool} is not installed (${miss.install})` };
+    const c = fullSuiteCmd(stack, tree);
+    return { runner: stack, argv: [c.cmd, ...c.args] };
+  }
+  return null;
 }
 
 export async function testsGate(c: Change, f: Findings): Promise<void> {
   const s = suiteOf(c.tree);
-  if (!s) return f.gate("tests", "skipped", "", "no test framework detected");
+  if (!s) return f.gate("tests", "skipped", "", `no test framework detected: loki verify runs npm test, pytest, unittest, go, cargo, node --test, maven, gradle, dotnet and javac tests. ${NO_RUNNER_SETUP}`);
   if (!s.argv) return f.gate("tests", "inconclusive", s.runner, s.missing ?? "");
+  const jvm = ["maven", "gradle", "javac", "dotnet"].includes(s.runner);
+  // A change may not hand in the command that judges it.
+  if (jvm && repoTestCommand(c.tree) && c.names.some((n) => /(?:^|\/)loki\.ya?ml$/.test(n))) return f.gate("tests", "inconclusive", s.runner, "this change edits loki.yaml, which names the test command");
   const limitS = gateTimeoutS();
   const r: GateRun = await runGate(s.argv, c.tree, limitS);
   if (r.timedOut || r.code === 124) return f.gate("tests", "inconclusive", s.runner, `test run timed out after ${limitS}s`);
@@ -198,16 +216,22 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
     const measured = classifyCheck({ kind: "test", ok: true, out: r.out });
     if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
   }
+  if (r.code === 0 && jvm) {
+    const counted = javaSummary(r.out) ?? dotnetSummary(r.out);
+    if (!counted || counted.executed === 0 || counted.failed > 0) return f.gate("tests", "inconclusive", s.runner, "No passing test result could be confirmed");
+  }
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");
   // 126 and 127 are the shell's words for a command it could not start: no test ran, and the change stays held
   const unstarted = r.code === 126 || r.code === 127;
-  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})`);
+  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})${notFound(r.out)}`);
   f.finding("High", "tests", `deterministic:${s.runner}`, "", `${unstarted ? `A command of the test run under ${s.runner} could not be started` : `Tests failed under ${s.runner}`} (exit ${r.code}). ${lastLines(r.out)}`);
 }
 
 // ---- syntax of the changed files ----
 export async function staticGate(c: Change, f: Findings): Promise<void> {
   if (c.names.length === 0) return f.gate("static_analysis", "skipped", "", "no changed files in diff");
+  const estate = estateUnchecked(c.names, c.top); // a SAP, Salesforce or mainframe file is never covered by another file's passing test
+  if (estate.length) f.gate("estate", "inconclusive", "", estate.map((l) => l.replace(/^not checked: /, "")).join("; "));
   const typescript = onPath("tsc") ? "tsc" : "bun";
   // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
   const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);

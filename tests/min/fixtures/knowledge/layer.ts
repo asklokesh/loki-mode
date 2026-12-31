@@ -831,6 +831,8 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   down = true;
   const failed = await broken.sync(broken.store.source(bs.id));
   cell("an_error_answer_from_the_tracker_removes_nothing", !failed.ok && failed.note.includes("try later") && broken.store.items(bs.id).length === 2, failed);
+  const kept = broken.store.source(bs.id);
+  cell("a_failed_read_stays_on_its_source", !!kept.note?.includes("try later") && kept.synced_at !== null && broken.map().sources.find((x: any) => x.id === bs.id)?.note === kept.note, kept);
 }
 
 // ---- the document store ----
@@ -870,6 +872,68 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   put(api, { "src/remove.ts": "export function removeCustomer(): void {}\n" });
   commit(api, {});
   cell("a_document_older_than_its_code_is_reported", k.drift()[0]?.reasons[0].includes("src/remove.ts changed after the document was last edited"), k.drift());
+}
+
+// ---- reusable workflows and actions across repositories ----
+{
+  const { promisedBy } = await at("knowledge/workflows.ts");
+  const { callerCheck } = await at("commands/verify_pr.ts");
+  const { recordMove } = await at("knowledge/pushes.ts");
+  const CALLED = ".github/workflows/x.yml";
+  const takes = "on:\n  workflow_call:\n    inputs:\n      env:\n        type: string\njobs: {}\n";
+  const caller = `on: push\njobs:\n  call:\n    uses: o/r/${CALLED}@main\n    with:\n      env: prod\n`;
+  const base = join(tmp, "kl", "wf-base"), head = join(tmp, "kl", "wf-head");
+  put(base, { [CALLED]: takes });
+  put(head, { [CALLED]: "on:\n  workflow_call:\njobs: {}\n" });
+
+  const unconnected = callerCheck(base, head, [CALLED], "o/r", null, "main");
+  cell("with_no_repository_to_read_a_removed_input_is_a_note_only", unconnected.holds.length === 0 && unconnected.notes.some((x: string) => x.includes('input "env" is removed') && x.includes("loki knowledge add")), unconnected);
+
+  const old = layer();
+  await old.sync(old.connect(repo("caller-old", { ".github/workflows/ci.yml": caller })));
+  // a checkout's rights are read again at each question, so the snapshot that runs out here is a host's
+  old.store.replace(old.connect("github:acme/secret").id, { readers: [LOCAL], items: [], ttl_s: 60 });
+  const fresh = refusal(() => old.workflowView("o/r"));
+  clock += 61_000;
+  const late = refusal(() => old.workflowView("o/r"));
+  cell("callers_past_the_time_to_live_are_refused", fresh === "answered" && late === "stale_snapshot", [fresh, late]);
+
+  const k = layer();
+  const sources: any[] = [];
+  for (const name of ["caller-a", "caller-b"]) {
+    const s = k.connect(repo(name, { ".github/workflows/ci.yml": caller }));
+    await k.sync(s);
+    sources.push(k.store.source(s.id));
+  }
+  const listed = (v: any): string => v.callers.map((c: any) => c.repo).sort().join();
+  const all = k.workflowView("o/r"), mine = k.workflowView("o/r", { asker: LOCAL, repos: ["caller-a"] });
+  cell("a_caller_the_person_may_not_read_is_not_listed", listed(all) === "caller-a,caller-b" && listed(mine) === "caller-a" && mine.repositories === 1 && !JSON.stringify(mine).includes("caller-b"), [all, mine]);
+
+  k.index.db.query("update indexed set declared = json_remove(declared, '$.workflows') where source_id in (?, ?)").run(sources[0].id, sources[1].id);
+  k.index.read.clear();
+  const live = k.workflowView("o/r");
+  cell("an_index_from_before_workflows_is_read_live", listed(live) === "caller-a,caller-b" && live.unread.length === 0, live);
+
+  // An index whose calls were parsed before bracket reads were seen is not believed, at an unchanged commit.
+  k.index.db.query("update indexed set declared = json_set(declared, '$.importVersion', 2, '$.workflows.calls', json('[]')) where source_id in (?, ?)").run(sources[0].id, sources[1].id);
+  k.index.read.clear();
+  const reparsed = k.workflowView("o/r");
+  cell("calls_parsed_before_bracket_reads_are_read_live", listed(reparsed) === "caller-a,caller-b" && reparsed.unread.length === 0, reparsed);
+
+  recordMove(k.store, sources[1], "3".repeat(40));
+  const pushed = k.workflowView("o/r");
+  const said = callerCheck(base, head, [CALLED], "o/r", pushed, "main");
+  cell("a_pushed_and_unread_repository_is_named_as_unread", pushed.unread.join() === "caller-b" && said.notes.some((x: string) => x.startsWith("1 connected repository was not read at the current commit")) && said.detail.includes("not read at the current commit: caller-b") && !said.notes.join().includes("caller-b"), [pushed.unread, said]);
+
+  const action = "runs:\n  using: composite\n  steps: []\n";
+  const built = layer();
+  await built.sync(built.connect(repo("built-actions", { "build/x/action.yml": action, "dist/y/action.yml": action, "node_modules/z/action.yml": action })));
+  const callees = Object.keys(built.workflowView("o/r").callees["built-actions"] ?? {}).sort().join();
+  cell("an_action_under_build_or_dist_is_read_and_one_under_node_modules_is_not", callees === "build/x,dist/y", callees);
+
+  const promised = (yaml: string): any => promisedBy(CALLED, yaml);
+  const forms = [promised("on: workflow_call\n"), promised("on: [push, workflow_call]\n"), promised("on:\n  workflow_call:\n    inputs:\n      x:\n        required: true\n        type: string\n")];
+  cell("workflow_call_is_read_as_a_string_a_list_and_a_map_under_a_bare_on", forms.every((f: any) => f !== null) && forms[2].inputs.x === true && promised("on: push\n") === null, forms);
 }
 
 // ---- the brief of a run, and the Hub's MCP service ----
@@ -922,6 +986,7 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const rpc = (method: string, params: unknown) => ({ jsonrpc: "2.0", id: 1, method, params });
   put(home, { "bin/loki": `#!/bin/bash\necho "$* $LOKI_CONTROL_DB" > "${home}/asked"\nsleep 1\necho '[{"ok":false}]'\nexit 1\n` });
   chmodSync(join(home, "bin/loki"), 0o755);
+  mkdirSync(join(home, ".loki/control"), { recursive: true }); // createApp makes no folder for its store
   const hub = createApp({ dbPath: join(home, ".loki/control/control.db"), token: "t0ken", loopbackOnly: true, repoDir: tmp, startBin: join(home, "bin/loki") });
   const tools = await (await call(hub.app, rpc("tools/list", {}))).json();
   cell("mcp_offers_two_read_only_tools", tools.result.tools.map((t: any) => t.name).join() === "knowledge_find,knowledge_map" && tools.result.tools.every((t: any) => t.annotations.readOnlyHint === true), tools);

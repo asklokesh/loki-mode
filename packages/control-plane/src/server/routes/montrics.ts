@@ -518,6 +518,8 @@ function numberOf(x: unknown, source: unknown, now: number): BusinessNumber | st
   const goal = goalIdOf(n.goal), metric = wordsOf(n.metric, 100), from = wordsOf(source, 100), unit = n.unit === undefined || n.unit === "" ? "" : wordsOf(n.unit, 40);
   if (!from) return "source must name where the numbers come from, in at most 100 characters";
   if (!goal) return "goal must be a goal id: letters, digits, dot, dash or underscore, at most 128 characters";
+  const unglued = goal.replace(/(?<=[A-Za-z0-9])sk-/g, "sk."); // "risk-..." and "task-..." are words, not a key prefix
+  if (redactSecrets(unglued) !== unglued) return "goal looks like a secret, not a goal id";
   if (!metric) return "metric must be a name of at most 100 characters";
   if (unit === null) return "unit must be at most 40 characters";
   if (typeof n.value !== "number" || !Number.isFinite(n.value)) return "value must be a number";
@@ -601,7 +603,7 @@ function mountNumbers(ctx: RouteCtx): void {
   app.delete("/v1/montrics/business", async (c) => {
     if (!maySendNumbers()) return err(c, 403, whole, "not_allowed");
     const b = await bodyOf(c);
-    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 100), source = wordsOf(b?.source, 100);
+    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 1000), source = wordsOf(b?.source, 1000); // wider than a send: redaction can make a stored name longer than 100, and it must still be named here
     if (!b || !goal || !metric || !source) return err(c, 400, "name the goal, the metric and the source", "bad_body");
     const org = numbersOrg(db, b.org);
     if (org === undefined) return err(c, 404, "no such organisation", "org_not_found");

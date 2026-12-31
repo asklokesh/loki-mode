@@ -4,6 +4,11 @@ Complete REST API documentation for Loki Mode.
 
 **#677:** the classic FastAPI server this page documents was removed. The Control Plane is the only API server (`/v1/*`, see docs/control-plane-migration.md). The `/api/*` and `/metrics` paths listed here are no longer answered. The list below is kept as a record of the removed server (audited against its source on 2026-04-26).
 
+## Control Plane changes
+
+- `POST /v1/needs/accept-group` must send `seen`, the items you were shown.
+- `PUT /v1/montrics/business` (`org:admin`) stores your business numbers for a goal.
+
 ---
 
 ## Overview
@@ -20,9 +25,7 @@ Loki Mode provides a unified HTTP API + Dashboard server for session management,
 
 Start the server:
 ```bash
-loki dashboard start
-# or directly:
-LOKI_DIR=.loki PYTHONPATH=/path/to/loki-mode python3 -m uvicorn dashboard.server:app --host 127.0.0.1 --port 57374
+loki dashboard start    # the Control Plane, on http://127.0.0.1:47821
 ```
 
 ### Configuration
@@ -63,7 +66,7 @@ Get detailed session status. Reads from `.loki/` flat files (dashboard-state.jso
 ```json
 {
   "status": "running",
-  "version": "13.126.0",
+  "version": "13.135.0",
   "uptime_seconds": 1234.5,
   "active_sessions": 1,
   "running_agents": 3,
@@ -975,16 +978,16 @@ Scoped tokens live in the Control Plane store. `LOKI_ENTERPRISE_AUTH` enables no
 loki enterprise token create my-token --org <org> --role operator --expires 30
 
 # Use token in requests
-curl -H "Authorization: Bearer loki_xxx..." http://127.0.0.1:47821/v1/runs
+curl -H "Authorization: Bearer lkt_..." http://127.0.0.1:47821/v1/runs
 ```
 
 See [[Enterprise Features]] for details.
 
 ---
 
-## Recently Added Endpoints
+## More Removed Endpoints
 
-The following endpoints existed in the removed classic server but were not previously documented above. They are included here in summary form.
+These also belonged to the removed classic server.
 
 ### Discovery
 
@@ -1103,12 +1106,6 @@ other services (database, cache) are still running.
 - `GET /favicon.svg` -- favicon (excluded from OpenAPI schema).
 - `GET /` -- dashboard root (excluded from OpenAPI schema).
 - `GET /{full_path:path}` -- catch-all for SPA routing (excluded from OpenAPI schema).
-
-### Deprecated
-
-No endpoints documented in this page were found missing from the classic server as of the verification date. If a deprecation is needed in a future release, it will be marked here.
-
----
 
 ## See Also
 

@@ -82,9 +82,9 @@ kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
 [ "$(cat "$T/w1b.rc" 2>/dev/null)" = 0 ] && ok "W1 loki_wait_http returns 0 once a server answers" || bad "W1 server leg: rc $(cat "$T/w1b.rc" 2>/dev/null)"
 
 # W2: loki_cmd with no limit prints what v11.182.0 printed, and the step log holds one start and one end line for the item
+( . "$HP"; LOKI_PROOF_TOKEN=tk LOKI_STEP_LOG="$T/steps2.log" loki_cmd 1 "x" true > "$T/c2.out" )
 if [ -s "$BASE_HP" ]; then
   ( . "$BASE_HP"; LOKI_PROOF_TOKEN=tk loki_cmd 1 "x" true > "$T/c2.base" )
-  ( . "$HP"; LOKI_PROOF_TOKEN=tk LOKI_STEP_LOG="$T/steps2.log" loki_cmd 1 "x" true > "$T/c2.out" )
   cmp -s "$T/c2.base" "$T/c2.out" && ok "W2 loki_cmd prints the same line as the v11.182.0 helper ($(cat "$T/c2.out"))" || bad "W2 loki_cmd line differs: base [$(cat "$T/c2.base")] new [$(cat "$T/c2.out")]"
 else
   echo "  SKIP: W2 byte comparison (commit c6990c747 is not in this clone)"

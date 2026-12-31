@@ -804,6 +804,70 @@ for (const [who, token] of askers) {
   const all = oneWait(text, 23, false), some = oneWait(text, 23, true), none = oneWait("Nothing waits on people.", 2, false);
   say("patch 13.23.1: one number waits on people on Montrics", all.includes("23 wait on people; the oldest") && some.includes("17 wait on people in this choice") && none === "2 wait on people.", [all, some, none]);
 }
+// left behind on Montrics: a refusal drops the numbers, a small share is no percent, Remove only where the Hub allows it, and a printed copy says and shows the whole
+{
+  const m = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`);
+  const { renderToStaticMarkup } = await import(`${root}/packages/control-plane/ui/node_modules/react-dom/server.js`), { createElement } = await import(`${root}/packages/control-plane/ui/node_modules/react/index.js`);
+  const gone = [m.refused({ status: 404, code: "org_not_found" }), m.refused({ status: 403 }), m.refused({ status: 404 }), m.refused({ status: 500 })];
+  say("an organisation that left the company takes its numbers off the page", JSON.stringify(gone) === "[true,true,false,false]", gone);
+  const shares = [m.labelShare({ verified: 1, label_n: 2, label_rate: 0.5 }), m.labelShare({ verified: 5, label_n: 10, label_rate: 0.5 })];
+  say("a version's VERIFIED share of under 10 runs is no percent", JSON.stringify(shares) === JSON.stringify(["1 of 2 VERIFIED", "5 of 10 VERIFIED (50%)"]), shares);
+  const fig = (id: string) => ({ id, name: id, value: 1, n: 1, of: null, text: "1", note: "", change: null, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const number = (org: string) => ({ org, goal: `g-${org}`, goal_name: null, metric: "sign-ups", source: "billing", value: 1, unit: "", measured_at: "2026-12-01T00:00:00Z", received_at: "2026-12-01T00:00:00Z", loki: null });
+  const page = { period: { from: "2026-11-22T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" }, days: 30, scope: { goal: "g-1" }, read_at: { now: "2026-12-21T12:00:00.000Z", runs: "2026-12-20T08:30:00.000Z", prs: null }, late: [], say: "",
+    six: ["delivered", "kept", "waiting", "not_delivered", "time_to_delivered", "spent"].map(fig), cost_per_delivered: "", cost_per_kept: "", activity: { sessions: fig("sessions"), pieces: 1, running: fig("running"), lost: fig("lost"), repositories: 1, people: 1 }, weeks: [],
+    causes: [1, 2, 3, 4, 5, 6, 7].map((n) => ({ cause: `cause ${n}`, whose: "not known", n: 1, rows: "" })), waits: [], deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("held") }, time_buckets: [], removed: null,
+    check: { checked_at: null, differences: null, say: "" }, filters: { orgs: ["mine", "theirs"], teams: [], repos: [] }, people_names: false, definitions: [],
+    company: { rows: [number("mine"), number("theirs")], can: { remove: true } } };
+  const draw = (who: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page, who, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  const offers = (h: string): number => h.match(/>Remove<\/button>/g)?.length ?? 0;
+  const mine = draw({ kind: "user", org: "mine" }), owner = draw({ kind: "owner" }), one = offers(mine), all = offers(owner);
+  // a period with no work: the company's own numbers are still shown, under the words that say nothing happened; a choice with no number sent has no such table
+  const idle = { ...page, six: page.six.map((f: any) => ({ ...f, n: 0, value: 0, text: "0" })), activity: { ...page.activity, sessions: { ...fig("sessions"), n: 0, value: 0, text: "0" } } };
+  const quiet = (company: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: { ...idle, company }, needs: { count: 0, items: [] }, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  const shown = quiet(page.company), bare = quiet({ rows: [], can: { remove: true } });
+  say("with no work in the period the company's numbers are still shown", shown.includes("No work activity in this period") && shown.includes('data-testid="montrics-company"') && shown.includes("sign-ups: 1") && bare.includes("No work activity in this period") && !bare.includes('data-testid="montrics-company"'), [shown.includes("No work activity"), shown.includes("montrics-company"), bare.includes("montrics-company")]);
+  say("Remove is offered to an organisation's admin for its own numbers only", one > 0 && all === one * 2 && offers(draw({ kind: "user", org: "else" })) === 0, [one, all]);
+  say("a number whose goal this Hub does not know says so", mine.includes("Goal not on this Hub"));
+  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", one goal or wide change") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
+  const none = renderToStaticMarkup(createElement(m.MontricsView, { page: { ...page, read_at: { ...page.read_at, runs: page.read_at.now } }, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  say("with no run data the time of the read is not called the newest run data", !none.includes("Newest run data"));
+  say("five causes of seven are called the top five", mine.includes("Top 5 of 7 causes."));
+  const blocks = [{ open: false }, { open: false }], shut = m.openForPrint({ querySelectorAll: () => blocks });
+  const during = blocks.map((b) => b.open); shut();
+  say("printing opens the folded sections and closes them after", during.every(Boolean) && blocks.every((b) => !b.open), [during, blocks]);
+}
+
+// Metrics by the week: the bounds, the five answers and the order of people.
+{
+  const m = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`);
+  const week = (a: Record<string, string>, iso: string): string[] => Object.values(m.periodOf(m.askedOf(a), Date.parse(iso))).map((x: any) => x.slice(0, 10));
+  say("week bounds: a Sunday night is still the week of its Monday, and Monday starts the next", JSON.stringify([week({ period: "week" }, "2026-12-27T23:59:59Z"), week({ period: "week" }, "2026-12-28T00:00:00Z")]) === JSON.stringify([["2026-12-21", "2026-12-28"], ["2026-12-28", "2027-01-04"]]), week({ period: "week" }, "2026-12-27T23:59:59Z"));
+  const bad = ["2026-12-15", "2026-13-01", "last", "2027-02-01"].map((w) => week({ period: "week", week: w }, "2026-12-30T12:00:00Z")[0]);
+  say("a week that is no Monday, no date or later than now is this week, and an earlier Monday is kept", bad.every((d) => d === "2026-12-28") && week({ period: "week", week: "2026-12-14" }, "2026-12-30T12:00:00Z")[0] === "2026-12-14" && m.askedOf({ period: "week", week: "2026-12-15" }).week === undefined, bad);
+  say("an old period=7 link still reads 7 days", JSON.stringify(week({ period: "7" }, "2026-12-30T12:00:00Z")) === JSON.stringify(["2026-12-24", "2026-12-31"]), week({ period: "7" }, "2026-12-30T12:00:00Z"));
+  const fig = (id: string, value: number | null, text: string, change: string | null = null) => ({ id, name: id, value, n: value ?? 0, of: null, text, note: "", change, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
+  const page = { six: [fig("delivered", 4, "4", "2 more"), fig("kept", 1, "1"), fig("waiting", 0, "0"), fig("not_delivered", 0, "0"), fig("time_to_delivered", null, "Not measured"), fig("spent", null, "$0.00")], cost_per_kept: "Not measured", activity: { sessions: fig("sessions", 7, "7 sessions"), pieces: 6 }, causes: [], waits: [] };
+  const rows = m.weekRows(page, { needs: null, filtered: false, soFar: false }), text = m.weekText(rows);
+  say("with no account the first answer is Worked on, from the sessions", rows.length === 5 && rows[0].q === "Worked on" && text.startsWith("Worked on 7 sessions. Started on 6 pieces of work."), text);
+  say("a null spend reads Not measured, never a zero", text.includes("What did it cost? Not measured.") && !text.includes("$0.00"), text);
+  say("a week in progress prints no change", m.weekText(rows).includes("2 more") && !m.weekText(m.weekRows(page, { needs: null, filtered: false, soFar: true })).includes("2 more"));
+  const part = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, value: 4, text: "$4.00", note: "failed work included; 2 without a full price", unmeasured: "What these sessions cost beyond their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with sessions left out reads as at least that much, with how many", part.includes("What did it cost? at least $4.00. Failed work included; 2 without a full price."), part);
+  const none = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, unmeasured: "Sessions with no price are in it only for their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with no total at all keeps the server's sentence as it is", none.includes("What did it cost? Not measured. Sessions with no price are in it only for their known part."), none);
+  const failedRead = m.weekText(m.weekRows(page, { cost: null, needs: null, filtered: false, soFar: false }));
+  say("an accepted cost that could not be read is not said as not measured", failedRead.includes("Cost per accepted change could not be read"), failedRead);
+  const waits = m.weekText(m.weekRows({ ...page, waits: [{ on: "answer", n: 1, oldest: "2026-12-29T00:00:00Z", rows: "" }, { on: "decide", n: 1, oldest: null, rows: "" }] }, { needs: null, filtered: false, soFar: false, now: Date.parse("2026-12-30T00:00:00Z") }));
+  say("with a wait of unknown age the oldest is only the oldest with a known start", waits.includes("The oldest with a known start began waiting"), waits);
+  const soFarSay = m.sayOfWeekSoFar("Loki delivered 4 pieces of work in the last 7 days, 2 more than the 7 days before. Nothing waits on people.", "2 more than the 7 days before");
+  say("the Hub's sentence for a week in progress compares with nothing", soFarSay === "Loki delivered 4 pieces of work in this week so far. Nothing waits on people.", soFarSay);
+  const counted = m.weekText(m.weekRows({ ...page, account: { asked: { ...fig("asked", 3, "3"), unmeasured: "Some starts are not recorded" }, stands: [], came_back: { ...fig("came_back", 1, "1"), note: "2 pull requests not read" } } }, { needs: null, filtered: false, soFar: false }));
+  say("the counts the Hub sends keep what was not read beside them, and waiting says it is counted now", counted.includes("Some starts are not recorded") && counted.includes("Came back: 1 (2 pull requests not read).") && counted.includes("Counted now, not over the period."), counted);
+  say("a copy of one goal's numbers says so", m.printLine({ period: { from: "2026-12-21T00:00:00Z", to: "2026-12-28T00:00:00Z" }, scope: { goal: "g1" }, read_at: { runs: "2026-12-30T00:00:00Z" } }).includes("one goal or wide change"));
+  const people = m.splitRows([{ key: "b", name: "Zed" }, { key: "a", name: "Amy" }], "person").map((r: any) => r.name);
+  say("people are listed by name", JSON.stringify(people) === JSON.stringify(["Amy", "Zed"]), people);
+}
 
 // ---- ends one-story: the page, the list and Montrics tell a piece of work by the same run ----
 {
@@ -954,4 +1018,116 @@ for (const [who, token] of askers) {
   const missing = await call(a, "GET", "/v1/cost/run?source=src-cost&run=retry-b", tokens.ann!);
   say("9.5 no retained subtotal does not become measured zero",
     missing.body.spent_usd === null && missing.body.spend_coverage === "partial" && missing.body.bought?.per_merged_usd === null, missing.body);
+}
+
+// ---- A company's own numbers (PUT and DELETE /v1/montrics/business): removal, redaction, and who sees them ----
+{
+  const { a, tokens } = hub(), goal = "g-1";
+  const send = (who: string, metric: string, source: string, value: number, measured_at: string) => call(a, "PUT", "/v1/montrics/business", tokens[who]!, { source, numbers: [{ goal, metric, value, measured_at }] });
+  const seen = async (who: string) => ((await call(a, "GET", "/v1/montrics", tokens[who]!)).body.company?.rows ?? []) as { metric: string; source: string; value: number }[];
+  const drop = (who: string, metric: string, source: string) => call(a, "DELETE", "/v1/montrics/business", tokens[who]!, { goal, metric, source });
+  await send("ann", "signups", "crm", 1, "2026-01-01");
+  await send("ann", "signups", "crm", 2, "2026-01-02");
+  const gone = await drop("ann", "signups", "crm"), after = await seen("ann"), unknown = await drop("ann", "signups", "crm");
+  await send("ann", "signups", "crm", 3, "2026-01-01");
+  const again = await seen("ann");
+  say("numbers 1: a removal takes away every earlier send, a later send shows again, an unknown number is 404",
+    gone.status === 200 && after.length === 0 && unknown.status === 404 && again.length === 1 && again[0]!.value === 3, [gone, after, unknown, again]);
+  await drop("ann", "signups", "crm");
+  const secret = "ghp_" + "Z9".repeat(18), long = "x".repeat(84) + " token=a"; // 92 characters sent, 101 once redacted
+  await send("ann", long, `crm ${secret}`, 1, "2026-01-01");
+  const shown = (await seen("ann"))[0]!, kept = JSON.stringify(a.db.$client.query("select detail from actions").all());
+  const removed = await drop("ann", shown.metric, shown.source);
+  say("numbers 2: a secret in a metric or source is stored redacted, and the number can still be removed by what is shown",
+    !JSON.stringify(shown).includes(secret) && !kept.includes(secret) && shown.metric.includes("token=[REDACTED]") && removed.status === 200 && (await seen("ann")).length === 0, [shown, removed]);
+  const { createCompany, holdTo, placeOrg, setCompanyMember } = await import(`${cp}/db/company.ts`);
+  await send("ann", "mrr", "billing", 5, "2026-01-03");
+  await send("cat", "mrr", "billing", 9, "2026-01-03");
+  const values = async (who: string) => (await seen(who)).map((r) => r.value).sort();
+  const red = await values("ann"), blue = await values("cat");
+  createCompany(a.db, { id: "co" }); placeOrg(a.db, "red", "co"); placeOrg(a.db, "blue", "co");
+  setCompanyMember(a.db, { company: "co", userId: "ann", role: "viewer" });
+  const both = await values("ann");
+  holdTo(a.db, { org: "red", userId: "bob", teams: [], repos: ["red/api"], by: "ann" });
+  const heldPage = await call(a, "GET", "/v1/montrics", tokens.bob!);
+  say("numbers 3: one organisation reads no other's, a company reader reads each, a held person gets no company field",
+    JSON.stringify(red) === "[5]" && JSON.stringify(blue) === "[9]" && JSON.stringify(both) === "[5,9]" && heldPage.status === 200 && !("company" in heldPage.body), [red, blue, both, heldPage.status]);
+  const sendBatch = (source: string | undefined, numbers: unknown[]) => call(a, "PUT", "/v1/montrics/business", tokens.ann!, { source, numbers });
+  const good = { goal, metric: "batch", value: 1, measured_at: "2026-01-01" };
+  const bad = [{ ...good, measured_at: new Date(Date.now() + 86_400_000).toISOString() }, { ...good, measured_at: "2026-01-01T10:00:00" }, { ...good, value: "5" }, { ...good, goal: undefined }];
+  const answers = [await sendBatch(undefined, [good]), ...(await Promise.all(bad.map((n) => sendBatch("crm", [good, n]))))];
+  say("numbers 5: a batch with one bad number (future, no zone, not a number, no source, no goal) records nothing",
+    answers.every((r) => r.status === 400 && r.body.code === "bad_number") && !(await seen("ann")).some((r) => r.metric === "batch"), answers);
+  const order = async () => (await seen("ann")).filter((r) => r.metric === "order").map((r) => `${r.source} ${r.value}`).sort();
+  await send("ann", "order", "crm", 2, "2026-01-02");
+  await send("ann", "order", "crm", 1, "2026-01-01");
+  const older = await order();
+  await send("ann", "order", "crm", 3, "2026-01-02");
+  await send("ann", "order", "web", 4, "2026-01-01");
+  const equal = await order();
+  say("numbers 6: an older measured time sent later does not replace a newer one, an equal one takes the later send, and two sources are two rows",
+    JSON.stringify(older) === '["crm 2"]' && JSON.stringify(equal) === '["crm 3","web 4"]', [older, equal]);
+  const asGoal = await sendBatch("crm", [good, { ...good, goal: secret }]);
+  await sendBatch("crm", [{ ...good, metric: "unit", unit: secret }]);
+  const stored = (a.db.$client.query("select target, detail from actions where kind like 'montrics.%'").all() as { target: string; detail: string }[]).map((r) => `${r.target} ${r.detail}`).join("\n");
+  const worded = await sendBatch("crm", [{ ...good, goal: "risk-reduction-program-2026", metric: "worded" }]);
+  say("numbers 7b: a goal id whose words hold sk- is taken", worded.status === 200, [worded]);
+  say("numbers 7: the goal and unit of a sent number are checked before it is kept",
+    asGoal.status === 400 && !stored.includes(secret) && stored.includes('"unit":"[REDACTED') && !(await seen("ann")).some((r) => r.metric === "batch"), [asGoal, stored.includes(secret)]);
+}
+
+// ---- A goal's figures beside a company's number: a long goal (program- changes) and a wide change (wc-) count their work; an unknown goal has none ----
+{
+  const { a, tokens } = hub(), long = "0123456789abcdef", wide = "wc-0123456789ab";
+  for (const [i, change] of [`program-${long}`, `${wide}.ba9876543210`].entries()) await ingest(a, "src-goals", `goal-run-${i}`, eventsOf(`goal-run-${i}`, "red/api", "merged_new", 3, { change_id: change }));
+  for (const r of a.db.select().from(schema.runs).all()) if (r.prUrl) a.db.insert(schema.prState).values({ prUrl: r.prUrl, state: "merged", mergedAt: at(2), checkedAt: new Date(NOW).toISOString() }).onConflictDoNothing().run();
+  await call(a, "PUT", "/v1/montrics/business", tokens.ann!, { source: "crm", numbers: [long, wide, "0000000000000000"].map((goal) => ({ goal, metric: "signups", value: 1, measured_at: "2026-01-01" })) });
+  const got: unknown[] = [];
+  let same = true;
+  for (const who of [tokens.ann!, "owner-token"]) {
+    const rows = ((await call(a, "GET", "/v1/montrics", who)).body.company?.rows ?? []) as { goal: string; loki: Record<"delivered" | "spent", { n: number; value: number | null; rows: string }> | null }[];
+    for (const goal of [long, wide]) {
+      const loki = rows.find((r) => r.goal === goal)?.loki;
+      for (const f of loki ? [loki.delivered, loki.spent] : []) {
+        const listed = (await call(a, "GET", f.rows, who)).body.total;
+        got.push([goal, f.n, listed, f.rows]);
+        same &&= f.n > 0 && listed === f.n && f.rows.includes(`goal=${goal}`);
+      }
+      same &&= !!loki;
+    }
+    same &&= rows.find((r) => r.goal === "0000000000000000")?.loki === null;
+  }
+  say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, asked by an admin and by the owner, and an unknown goal has none", same, got);
+}
+
+// Load (tests/night/load.ts times it at 10,000 runs): the facts behind every Montrics page are read in as many statements for 40 more
+// runs as for none, and events by run and type, and actions by kind and target, are read through their own index.
+{
+  const mf = await import(`${cp}/server/montrics_facts.ts`);
+  const { a } = hub(), client = a.db.$client as any;
+  const add = async (from: number, to: number) => { for (let i = from; i < to; i++) await ingest(a, "src-load", `load-${i}`, eventsOf(`load-${i}`, "red/api", "merged_new", 2)); };
+  const reads = (): number => {
+    mf.factsOf(a.db, undefined); // whatever the first read after a write brings up to date is not counted
+    mf.forgetFacts(a.db);
+    let n = 0;
+    const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: client.query, prepare: client.prepare };
+    for (const how of ["query", "prepare"] as const) client[how] = function (...args: unknown[]) {
+      const s = (real[how] as any).apply(client, args);
+      if (seen.some((x) => x.s === s)) return s;
+      const own: Record<string, unknown> = {};
+      for (const run of ["all", "get", "values"]) { const f = s[run]; own[run] = f; s[run] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+      seen.push({ s, own });
+      return s;
+    };
+    try { mf.factsOf(a.db, undefined); } finally { Object.assign(client, real); for (const x of seen) Object.assign(x.s, x.own); }
+    return n;
+  };
+  await add(0, 5);
+  const few = reads();
+  await add(5, 45);
+  const many = reads();
+  say("load: the Montrics facts take no more statements for 45 runs than for 5", few > 0 && many <= few + 2, { few, many });
+  const plan = (sql: string): string => JSON.stringify(client.query(`explain query plan ${sql}`).all());
+  const byRun = plan("select data from events where run_id in ('a', 'b') and type = 'cost'"), byTarget = plan("select id from actions where kind = 'x' and target = 'y'");
+  say("load: events by run and type, and actions by kind and target, use their index", byRun.includes("events_run_type") && byTarget.includes("actions_kind_target"), { byRun, byTarget });
 }

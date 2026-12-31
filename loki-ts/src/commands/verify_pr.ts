@@ -817,9 +817,12 @@ export const dockerBin = (env: NodeJS.ProcessEnv): string => env["LOKI_VPR_DOCKE
 /** Makes sure the image is present: an image Loki pinned is pulled once, explicitly, if missing; an image named in LOKI_VPR_IMAGE must already be there. The sandbox itself never pulls (--pull never). */
 export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessEnv = process.env): { ok: true } | { blocked: string } {
   const docker = dockerBin(env), e = tokenFreeEnv(env);
-  const have = spawnSync(docker, ["image", "inspect", image], { env: e, stdio: "ignore", timeout: 60_000 });
+  const have = spawnSync(docker, ["image", "inspect", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 });
   if (have.error) return { blocked: `docker not found (${docker})` };
   if (have.status === 0) return { ok: true };
+  // A daemon that does not answer also fails `image inspect`: that is not a missing image. Its words are read, not repeated: they can name a home folder or a host.
+  const said = String(have.stderr ?? "");
+  if (/cannot connect|failed to connect|error during connect|permission denied|daemon running|WSL (2|integration)/i.test(said)) return { blocked: `docker does not answer (${/permission denied/i.test(said) ? "this user may not use its socket" : "see what docker info says on this machine"})` };
   if (!pinned) return { blocked: `image not present locally: ${image} (Loki pulls only its own pinned images; pull it or unset LOKI_VPR_IMAGE)` };
   // Twice: a registry that drops one download of a large image is common, and nothing about the pull request.
   const once = (): ReturnType<typeof spawnSync> => spawnSync(docker, ["pull", "--quiet", image], { env: e, encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 900_000, killSignal: "SIGKILL" });
@@ -2781,7 +2784,8 @@ Docs: docs/verify-pr.md
 `;
 
 const ADDRESS_USAGE = `Usage: loki address <owner/repo#N> [--post] [--update] [--seen FILE]
-  Answer review comments on a pull request Loki opened (head branch loki/<run id>, with its receipt). Run it on the PR branch at the PR head.
+  Answer review comments on a pull request. On one Loki opened (head branch loki/<run id>, with its receipt), run it on the PR branch at the PR head;
+  the lines from here to LOKI_PR_RESPOND_MAX are about that case. For any other pull request see the paragraph after them.
   Each open item gets one Loki 10 run on the branch: a review thread, a review summary, a plain comment on the pull request or on its issue (a model call decides whether it asks for a change, and so for a reply that opens a thread again), a failing check on the head commit, and a conflict with the base branch. Comments count only from a user with write access. A plain comment, or a reply that opens a thread again, that only asks why or how starts no run: it is answered from the run's record.
   Its change lands on the branch only when that run's own receipt is VERIFIED and measures from the branch tip. Replies are written to .loki/address/<owner>-<repo>-<N>/.
   --post  push the branch and post one reply per comment (off by default). Never merges the PR and never resolves a thread.
@@ -2789,6 +2793,9 @@ const ADDRESS_USAGE = `Usage: loki address <owner/repo#N> [--post] [--update] [-
   --seen FILE  where comments judged to ask for nothing are remembered (default: .loki/address/<owner>-<repo>-<N>/seen.json).
   LOKI_PR_RESPOND_MAX bounds comments per call (default 5); LOKI_PR_RESPOND_CMD replaces the run command (it must print the --json result line).
   Same as: loki verify-pr respond <owner/repo#N> [--post]
+  On an open pull request Loki did not open (its branch in the same repository): without --post it lists the open items and starts nothing. With --post,
+  run it on that branch at its head: each item gets one run that opens its own pull request into the branch, and one reply naming it. Loki never pushes
+  to, merges or updates the branch and never resolves a thread. The run uses your environment, as loki "<task>" does. --update, --watch and --seen are refused there.
 
 Usage: loki address <owner/repo#N> --watch [--post] [--update] [--interval SECONDS] [--once] [--dir DIR]
   Keep following one pull request Loki opened, from any folder: each pass reads it and, when its head, comments, checks or mergeable state changed,
@@ -2799,12 +2806,23 @@ Usage: loki address <owner/repo#N> --watch [--post] [--update] [--interval SECON
   Spend is bounded by the address limits: a run starts only when the pull request changed, at most LOKI_PR_RESPOND_MAX items a pass, 2 verified
   fixes per check, 2 failed tries per state. Steps aside while PR Steward's label (claude-pr-steward-watching) is on it.
 `;
+/** One open item of a pull request Loki did not open, as one terminal line. Its words come from others: control characters are taken out. */
+const itemLine = (c: { kind: string; path: string; line: number | null; author: string; title?: string; body: string }): string => {
+  const what = c.kind === "thread" ? `review comment on ${c.path || "the pull request"}${c.line ? ` line ${c.line}` : ""}` : c.kind === "review" ? "review" : c.title ?? c.kind;
+  const words = c.kind === "check" || c.kind === "conflict" ? "" : `: ${c.body.split("\n")[0]!.slice(0, 100)}`;
+  return `${what}${c.author ? ` by ${c.author}` : ""}${words}`.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ");
+};
 /** R1 `loki address <o/r#N> [--post]` (and `loki verify-pr respond`): util/pr_lessons.ts respondToReview with one Loki 10 run per item as the fixer.
  *  The run builds on the PR head (LOKI_PR_BASE keeps base_guard.ts stackedOnLokiRun from moving the base to the target tip), opens no PR and
  *  prints its --json result line; the child never sees a GitHub token. */
 export async function runAddress(args: readonly string[], out: (s: string) => void = (s) => void process.stdout.write(s), err: (s: string) => void = (s) => void process.stderr.write(s)): Promise<number> {
   if (args.includes("--help") || args.includes("-h")) return (out(ADDRESS_USAGE), 0);
-  if (args.includes("--watch")) { if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2); return (await import("./issues_watch.ts")).runPrWatch(args); } // before the checkout tests: the watch runs from any folder, in fresh clones
+  if (args.includes("--watch")) {
+    if (args.includes("--seen")) return (err(ADDRESS_USAGE), 2);
+    const ref = args.find((a) => /^[\w.-]+\/[\w.-]+#\d+$/.test(a));
+    if (ref && await (await import("../util/pr_lessons.ts")).notLokiPr(ref)) return (err(`loki address --watch: ${ref} is not a Loki pull request, so there is nothing for a watch to follow there\n`), 1);
+    return (await import("./issues_watch.ts")).runPrWatch(args);
+  } // before the checkout tests: the watch runs from any folder, in fresh clones
   const si = args.indexOf("--seen"), seenFile = si >= 0 ? args[si + 1] : undefined;
   if (si >= 0 && (!seenFile || seenFile.startsWith("-"))) return (err(ADDRESS_USAGE), 2);
   const post = args.includes("--post"), update = args.includes("--update"), follows = args.includes("--check-follows") /* a start's own flag: it goes on with the whole pull request */, rest = args.filter((a, i) => a !== "--post" && a !== "--update" && a !== "--check-follows" && i !== si && (si < 0 || i !== si + 1));
@@ -2818,6 +2836,17 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED); // the fix was stopped, it did not fail: nothing is answered or pushed, so the next look finds the comment as open as it was
     return parseFixRun(String(r.stdout ?? ""));
   };
+  // A pull request Loki did not open: the run is the person's own, with their environment, and opens its pull request into the head branch.
+  const propose = async (c: Parameters<typeof addressTask>[0], headRef: string, baseRef: string) => {
+    const r = spawnSync(bin!, [...pre, addressTask(c, headRef), "--base-current", "--json"], { stdio: ["ignore", "pipe", "inherit"], cwd: process.cwd(), env: { ...process.env, LOKI_PR_BASE: headRef /* never the default branch, whatever the shell holds */, LOKI_ADDRESS_BASE: baseRef /* what is merged in from it is not the run's change */, LOKI_PR_FORK: "0", LOKI_NO_BROWSER: "1", LOKI_PR_PROPOSES: "1" /* the pull request says to merge it first */ }, encoding: "utf8", maxBuffer: 16 << 20 });
+    if (r.signal || r.status === EXIT.CANCELLED || r.status === 143) process.exit(EXIT.CANCELLED);
+    return parseFixRun(String(r.stdout ?? ""));
+  };
+  const settle = async (runId: string): Promise<void> => { // the run's last check holds the checkout until it ends and returns it to the head branch
+    const { deepAlive } = await import("../util/base_guard.ts"), runDir = join(process.cwd(), ".loki", "runs", runId);
+    if (deepAlive(runDir)) out(`loki: waiting for the last check of run ${runId} before the next comment\n`);
+    while (deepAlive(runDir)) await new Promise((r) => setTimeout(r, 2000));
+  };
   const wants = async (c: Parameters<typeof addressTask>[0]): Promise<"change" | "none" | "answer" | null> => { // one tool-less call: the model decides, never a keyword
     const { toolLessCall } = await import("../runner/sdk_invoker.ts"), { resolveClaudeModel, roleModel } = await import("../util/claude_model.ts"), { modelRouteModel } = await import("../providers/model_routes.ts"), { fence } = await import("../util/pr_lessons.ts");
     const r = await toolLessCall({ model: roleModel("helper") || modelRouteModel() || resolveClaudeModel("haiku"), maxTokens: 200, thinking: "off", timeoutMs: 60_000,
@@ -2828,15 +2857,30 @@ export async function runAddress(args: readonly string[], out: (s: string) => vo
     return m ? (m[1] as "change" | "answer" | "none") : null;
   };
   try {
-    const r = await respondToReview(process.cwd(), rest[0]!, { fix, post, wants, ...(update ? { update } : {}), ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
+    const r = await respondToReview(process.cwd(), rest[0]!, { fix, propose, settle, post, wants, ...(update ? { update } : {}), ...(follows ? { follows } : {}), ...(seenFile ? { seenFile: resolve(seenFile) } : {}) });
     if (update && r.update) {
       out(`loki: ${updateWords(r.update)}\n`);
       return r.update.state === "not_updated" ? 1 : 0;
     }
+    for (const w of r.own?.incomplete ?? []) out(`loki: ${w}, so there may be more than is listed here.\n`);
+    if (r.own && !post) {
+      for (const c of r.own.open) out(`loki: ${itemLine(c)}\n`);
+      for (const c of r.own.stopped) out(`loki: ${itemLine(c)} (still failing after earlier proposals; it needs a person)\n`);
+      if (r.own.waiting > 0) out(`loki: ${r.own.waiting} more wait for a later call.\n`);
+      if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
+      if (r.own.open.length) out(`loki: Nothing was started. To propose the fixes: loki address ${rest[0]} --post\n`);
+      else if (!r.own.incomplete.length) out("loki: Nothing there asks Loki for a change.\n");
+      return 0;
+    }
     for (const e of r.entries) out(`loki: ${r.entries.length > 1 ? `On ${e.title ?? (e.path || "the review")}: ` : ""}${replyWords(e.reply)}\n`); // the same sentences the pull request gets
-    if (!r.entries.length) out("loki: Nothing there asks Loki for a change.\n");
+    if (!r.entries.length && !r.own?.halted && !r.own?.incomplete.length) out("loki: Nothing there asks Loki for a change.\n");
+    if (r.own?.questions) out(`loki: ${r.own.questions} question${r.own.questions === 1 ? " is" : "s are"} left for a person to answer.\n`);
+    if (r.own?.waiting) out(`loki: ${r.own.waiting} more wait for a later call.\n`);
     if (r.denied > 0) out(`loki: ${r.denied} comment${r.denied === 1 ? "" : "s"} by people who cannot write to this repository ${r.denied === 1 ? "was" : "were"} left alone.\n`);
     if (r.entries.length && !r.posted) out(`loki: Nothing was pushed or posted.${r.fixed > 0 || r.entries.some((e) => e.status === "answered") ? ` To publish it: loki address ${rest[0]} --post` : ""}\n`);
+    for (const w of r.own?.unsent ?? []) err(`loki: ${w}\n`);
+    if (r.own?.halted) return (err(`loki: ${r.own.halted}\n`), 1);
+    if (r.own?.unsent.length) return 1;
     if (r.unjudged > 0) return (out(`loki: ${r.unjudged} comment${r.unjudged === 1 ? "" : "s"} could not be judged this time. Next: run it again\n`), 75);
     return 0;
   } catch (e) {

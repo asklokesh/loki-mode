@@ -14,10 +14,12 @@ const amount = (v: number): string => `$${v.toFixed(2)}`;
 /** The runs behind a team's figure for the month, as rows. */
 export const teamRuns = (team: string, month: string, today: string, org?: string): string =>
   `#montrics?period=dates&from=${month}-01&to=${today}&team=${encodeURIComponent(team)}${org ? `&org=${encodeURIComponent(org)}` : ""}`;
+/** What a team spent this month, said the one way here and on Metrics: a part that is not fully priced is "at least", and a sum of nothing is not measured. */
+export const poolSpent = (spent: number | null, unpriced: number | null | undefined): string => ((unpriced ?? 0) > 0 ? `at least ${amount(spent ?? 0)}` : moneyText(spent));
 const used = (r: PoolRow): string => {
   const n = r.unpriced_runs ?? 0, more = n > 0 ? `, ${n} ${n === 1 ? "run has" : "runs have"} no full price` : "";
   if (r.pool_usd === null) return `no pool is set${more}`;
-  return `${n > 0 ? `at least ${amount(r.spent_usd ?? 0)}` : moneyText(r.spent_usd)} of ${amount(r.pool_usd)} this month${more}`;
+  return `${poolSpent(r.spent_usd, n)} of ${amount(r.pool_usd)} this month${more}`;
 };
 /** A region's idle workers; null is not known, never 0. */
 export const idleWords = (n: number | null): string => (n === null ? "idle count unknown" : `${n} idle`);

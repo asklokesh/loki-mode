@@ -5,9 +5,10 @@ import type { DeliveryRecord } from "../../../../loki-ts/src/ship/deliver.ts";
 import type { LinkRow } from "../../../../loki-ts/src/ship/journey_links.ts";
 import { maskForModel } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { tenantOf, inOrg } from "../db/tenancy.ts";
 import { recordAction } from "./audit.ts";
 import { runInOrg, type currentActor } from "./auth.ts";
+import { readResult } from "./integrity.ts";
 
 type Reader = ReturnType<typeof currentActor>;
 export interface TimelineCtx {
@@ -33,7 +34,7 @@ export interface Timeline {
 
 interface PRow { id: string; repo: string | null; title: string; state: string; item_id: string | null; at: string; decided_at: string | null; kind: string | null; cause: string | null }
 interface Item { id: string; change_id: string | null; repo: string | null; state: string; created_at: string; finished_at: string | null }
-interface Run { source_id: string; run_id: string; change_id: string | null; started_by: string | null; origin_repo: string | null; org_id: string | null; started_at: string | null; ended_at: string | null; verdict: string | null }
+interface Run { source_id: string; run_id: string; change_id: string | null; started_by: string | null; origin_repo: string | null; org_id: string | null; started_at: string | null; ended_at: string | null; verdict: string | null; tampered: number; attested: number | null; sig_checked: number | null; reread: string | null }
 interface Sig { id: string; source: string; text: string; at: string; stand_in: number; measure: string | null }
 
 const marks = (n: number): string => Array(n).fill("?").join(", ");
@@ -44,7 +45,7 @@ const onlyRepos = (who: Reader): readonly string[] | null => (who && who.kind !=
 export function seesRepo(t: Pick<TimelineCtx, "db" | "org" | "reader">, repo: string | null): boolean {
   const only = onlyRepos(t.reader);
   if (!repo) return only === null;
-  return tenantOf(t.db, repo) === t.org && (only === null || only.includes(repo.toLowerCase()));
+  return inOrg(t.db, repo, t.org) && (only === null || only.includes(repo.toLowerCase()));
 }
 
 const causeChanges = (p: PRow): { change: string; run_id: string | null }[] =>
@@ -117,8 +118,8 @@ function scopeOf(t: TimelineCtx, id: string): Scope {
     const c = [...changes], by = [...itemIds].map((x) => `queue:${x}`);
     if (!c.length && !by.length) return;
     const where = [c.length ? `change_id in (${marks(c.length)})` : "", by.length ? `started_by in (${marks(by.length)})` : ""].filter(Boolean).join(" or ");
-    for (const r of q.query(`select source_id, run_id, change_id, started_by, origin_repo, org_id, started_at, ended_at, verdict from runs where ${where}`).all(...c, ...by) as Run[]) {
-      if ((r.org_id ?? owner) !== org) continue;
+    for (const r of q.query(`select source_id, run_id, change_id, started_by, origin_repo, org_id, started_at, ended_at, verdict, tampered, attested, sig_checked, reread from runs where ${where}`).all(...c, ...by) as Run[]) {
+      if ((r.org_id ?? owner ?? "") !== org) continue;
       if (t.reader && t.reader.kind !== "owner" && !runInOrg(t.db, r.source_id, r.run_id, t.reader)) continue;
       runs.set(`${r.source_id}\n${r.run_id}`, r);
       if (r.change_id) changes.add(r.change_id);
@@ -214,7 +215,7 @@ export function timelineOf(t: TimelineCtx, id: string): Timeline | null {
     return { id: p.id, title, state: p.state, expected, reading: expected ? readingOf(expected, signals, s) : null, suggested_measure: m ? { name: m.name, unit: m.unit } : null };
   });
   for (const x of s.items) rows.push({ at: x.created_at, kind: "work", say: `Work ${x.id} was queued. It is ${x.state}.` });
-  for (const r of s.runs) rows.push({ at: r.started_at, kind: "run", say: r.ended_at ? `A run ended: ${r.verdict ?? "verdict not known"}.` : "A run started. No end is recorded.", source: r.source_id, run: r.run_id });
+  for (const r of s.runs) rows.push({ at: r.started_at, kind: "run", say: r.ended_at ? `A run ended: ${readResult(r).word ?? "verdict not known"}.` : "A run started. No end is recorded.", source: r.source_id, run: r.run_id });
   for (const { repo, r, why } of s.records) {
     const name = `${repo} change ${r.change}`;
     if (why === "cause") {

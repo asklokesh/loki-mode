@@ -3,7 +3,7 @@
 # Sourced by autonomy/loki; defines cmd_chat. Free text goes to the provider
 # in the current mode; slash commands delegate to existing loki commands.
 
-_LOKI_CHAT_SYSTEM_PROMPT="You are running inside Loki Mode chat. Be concise. Prefer small, verifiable changes. Loki commands available to the user: loki start (also --workspace and --deploy; deploy takes --destination, --canary, --env-file, --domain and --health-url), loki quick, loki verify (loki verify --url https://host checks a live deploy against its provenance), loki receipt, loki undo. During a run, /steer sends a mid-run directive via loki steer (applied at the next plan or implement stage); /pause and /resume control the run, and /answer replies to a blocked run."
+_LOKI_CHAT_SYSTEM_PROMPT="You are running inside Loki Mode chat. Be concise. Prefer small, verifiable changes. Loki commands available to the user: loki start (also --workspace and --deploy; deploy takes --destination, --canary, --env-file, --domain and --health-url), loki \"<task>\" --no-pr for one small change, loki verify (loki verify --url https://host checks a live deploy against its provenance), loki receipt, loki undo. During a run, /steer sends a mid-run directive via loki steer (applied at the next plan or implement stage); /pause and /resume control the run, and /answer replies to a blocked run."
 
 _chat_loki_bin() {
     local d="${_LOKI_SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -41,8 +41,7 @@ _chat_help() {
 Loki chat commands:
   /plan              read-only mode (no edits)
   /build             edit mode
-  /run <prd|brief>   loki start with this session's model and provider, in the background (alias /start)
-  /start <prd|brief> alias of /run
+  /run <prd|brief>   loki start with this session's model and provider, in the background
   /status            loki status
   /steer <msg>       send a mid-run directive via loki steer (shows the "Steer rev N received" ack)
   /stop              loki stop
@@ -53,11 +52,9 @@ Loki chat commands:
   /deploy [--destination D] [--canary] [--env-file F] [--domain H] [--health-url U] [--auto-rollback]
                      loki deploy --execute after you confirm (gated on a VERIFIED receipt)
   /attach            attach to the current or most recent loki start run in this repo
-  /quick <task>      loki quick
   /edit <change>     apply one change (build mode for this turn)
   /verify [path] [--max-age 7d]  loki verify (a receipt path, group receipt, or age limit)
   /receipt           loki receipt
-  /answer <text>     answer the question a run is waiting on (loki answer)
   /model <id>        set model for this session
   /provider <name>   switch provider (claude, opencode)
   /cost              loki cost
@@ -126,7 +123,7 @@ _chat_run_launch() {
             return 1
             ;;
     esac
-    before_dir="$(_chat_local_run_dir)"; before_state="$(_chat_run_state "$before_dir")"
+    before_dir="$(_chat_local_run_dir 0)"; before_state="$(_chat_run_state "$before_dir")"
     _chat_run_start "$loki" "$input" < /dev/null > "$log" 2>&1 &
     pid=$!
     local wait_s="${LOKI_CHAT_START_WAIT:-15}"
@@ -139,8 +136,8 @@ _chat_run_launch() {
     while :; do
         iter=$(( iter + 1 ))
         local nd ns
-        nd="$(_chat_local_run_dir)"; ns="$(_chat_run_state "$nd")"
-        if [ "$ns" = "running" ] && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
+        nd="$(_chat_local_run_dir "$pid")"; ns="$(_chat_run_state "$nd")"
+        if [ "$ns" = "running" ] && _chat_run_is_ours "$nd" "$pid" && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
             echo "Run started in the background (pid $pid). Output: $log"
             return 0
         fi
@@ -248,9 +245,22 @@ _chat_load_fail() {
 # Run a delegate without letting a non-zero exit end the session (autonomy/loki runs under set -e).
 _chat_do() { local _rc=0; "$@" || _rc=$?; [ "$_rc" -eq 0 ] || echo "(exit $_rc)"; return 0; }
 
-# Newest loki start run under this folder's .loki: engine10 run dir first, then legacy session state.
-_chat_local_run_dir() {
+# Newest loki start run of this repository (engine10 run dir first, then legacy session state). `internal run-dirs`
+# also names the runs that worked in a worktree of their own; without it, only the runs under this folder's .loki are seen.
+# With <pid of a start>, a run elsewhere that does not descend from it is passed over, so another session's later run
+# cannot hide the one just started.
+_chat_local_run_dir() { # [pid of a start]
     local root="${LOKI_DIR:-.loki}" d newest=""
+    while IFS= read -r d; do
+        [ -d "$d" ] || continue
+        d="${d#"$PWD"/}"
+        if [ -n "${1:-}" ]; then
+            case "$d" in "$root"/runs/*) ;; *) [ -f "$d/run.pid" ] && _chat_run_is_ours "$d" "$1" || continue ;; esac
+        fi
+        newest="$d"; break
+    done < <(LOKI_USAGE_REPORTED=1 "${loki:-$(_chat_loki_bin)}" internal run-dirs </dev/null 2>/dev/null | awk '/\/runs\/e10-[^\/]*$/ { a[++n] = $0 } END { while (n > 0) print a[n--] }')
+    if [ -n "$newest" ]; then echo "$newest"; return 0; fi
+    newest=""
     for d in "$root"/runs/e10-*/; do [ -d "$d" ] && newest="${d%/}"; done
     echo "$newest"
 }
@@ -293,6 +303,22 @@ _chat_short_path() {
 }
 
 # True when the pid file at $1 holds a live pid (plain number or run.pid JSON).
+# A run under this folder's .loki is taken as before. One found elsewhere (another worktree of the repository) is
+# this start's only when its run.pid descends from the start, so another session's run is not reported as this one.
+_chat_run_is_ours() { # <run dir> <pid of the start>
+    local p i=0
+    case "$1" in "${LOKI_DIR:-.loki}"/runs/*) return 0 ;; esac
+    p="$(head -n1 "$1/run.pid" 2>/dev/null | tr -d '[:space:]')" || return 1
+    case "$p" in '{'*) p="$(printf '%s' "$p" | sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p')" ;; esac
+    while [ "$i" -lt 32 ]; do
+        case "$p" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        [ "$p" = "$2" ] && return 0
+        p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d '[:space:]')" || return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 _chat_pidfile_live() {
     local f="$1" pid
     [ -f "$f" ] || return 1
@@ -598,7 +624,7 @@ cmd_chat() {
     fi
 
     if [ ! -t 0 ]; then
-        echo "loki chat needs an interactive terminal (use loki quick for one-shot tasks)" >&2
+        echo "loki chat needs an interactive terminal (use loki \"<task>\" --no-pr for one-shot tasks)" >&2
         return 2
     fi
 

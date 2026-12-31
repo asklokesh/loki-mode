@@ -6,8 +6,9 @@
 // unless asked for (with their count), and the serving machine's projects counted from folders that still exist (GET /v1/fleet/summary).
 import { queueWorkers } from "../lib/hubHealth";
 import { useEffect, useState } from "react";
-import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWork, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
-import { useStops } from "../lib/data";
+import { forgetRunner, getQueueStats, getRunnerKeys, getRunners, getWorkIndex, liftStopById, notServed, postStop, type Runner, type RunnerKeyRow, type RunnersResponse, type StopView } from "../api";
+import { useGoals, useStops } from "../lib/data";
+import { goalsOn } from "./WorkList";
 import { day } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { setQuery, useRoute } from "../lib/router";
@@ -16,6 +17,7 @@ import { Button, ConfirmDialog, Dialog, MenuButton, PageHead, Select, SidePanel,
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar, type Column, type Group, type Summary } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } from "./Status";
+import { StopEffects } from "./StopEffects";
 
 export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
@@ -129,7 +131,7 @@ function StopNotes({ stops, busy, onLift, onRetry, canAct }: { stops: StopView[]
 
 const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
 
-export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string }
+export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string; repo?: string }
 /** Stop everything, or one run, goal or organisation (scope): a reason and a typed word, then the stop is in force until a person lifts it.
  *  With one in force it shows the stops and Lift, and no form. */
 export function StopEverything({ onClose, onDone, scope }: { onClose: () => void; onDone?: () => void; scope?: StopScope }) {
@@ -182,6 +184,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
     <Dialog title={scope?.kind === "goal" ? "Stop this goal on every runner?" : scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
       <p>The Hub asks runners to stop active work and blocks jobs in this scope from starting until a person lifts the stop. Commits, pull requests and records are kept.
         {scope?.kind === "goal" ? " Use Stop on the goal page for work started without a runner." : !scope || scope.kind === "org" ? " The Hub also requests cancellation of pending automatic merges. Check any unconfirmed requests on the code host." : ""}</p>
+      {scope?.kind === "goal" ? <><p className="lk-f2">Below is what the goal's own record shows. The block on runners applies either way.</p><StopEffects programId={scope.target} repo={scope.repo} /></> : null}
       <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">{refused}</Note> : null}
@@ -263,7 +266,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       {d.fleet ? (
         <section className="lk-sect" aria-label="Projects on this machine">
           <h2>Projects on the machine that serves this page</h2>
-          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", String(d.runningNow ?? d.fleet.running_runs)], ["Measured spend, all time, this machine only", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
+          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", d.runningNow === null ? "Not known" : String(d.runningNow ?? d.fleet.running_runs)], ["Measured spend, all time, this machine only", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
           <p className="lk-f2 lk-sm">From that machine's own Loki project registry, counting only folders that still exist and are not temporary.{d.fleet.skipped_folders ? ` ${d.fleet.skipped_folders} registered folder${d.fleet.skipped_folders === 1 ? " is" : "s are"} gone or temporary and not counted.` : ""}</p>
         </section>
       ) : null}
@@ -281,6 +284,8 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
   const [again, setAgain] = useState(0);
   const { stops, mayStop: owner } = useStops(`${tick}:${again}`);
   const { busy, run } = useDo();
+  // The Running tab counts long goals beside the server's pieces. Until the goals were read once, how many run is not known.
+  const goals = useGoals(tick), runningGoals = goalsOn(goals.data?.programs ?? [], "running").length, goalsUnread = !goals.data && goals.served && goals.here;
   useEffect(() => {
     let alive = true;
     const put = (p: Partial<RunnersData>): void => { if (alive) setD((o) => ({ ...o, ...p })); };
@@ -288,7 +293,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
     getRunners(server).then((r) => put({ rows: r.runners, thresholds: r.thresholds, err: null, missing: false, hiddenGone: r.hidden_gone ?? 0, counts: r.counts, newest: r.newest_version ?? null }))
       .catch((e: unknown) => put({ rows: null, err: (e as Error).message, missing: notServed(e) }));
     getFleetSummary().then((f) => put({ fleet: typeof f.total_runs === "number" && (f.total_runs > 0 || (f.skipped_folders ?? 0) > 0) ? f : null })).catch(() => put({ fleet: null }));
-    getWork({ limit: 1 }).then((w) => put({ runningNow: w.counts.running })).catch(() => put({ runningNow: null })); // the Running list's own count
+    getWorkIndex({ limit: 1 }).then((w) => put({ runningNow: w.states.running })).catch(() => put({ runningNow: null })); // the Running list's own count
     // a sign-in that may not read the queue, or a Hub with no queue, shows no line
     getQueueStats().then(async (s) => {
       const queued = s.queued ?? s.states?.queued ?? 0, leased = s.leased ?? s.states?.leased ?? 0;
@@ -306,7 +311,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
   let origin: string | null = null;
   try { origin = globalThis.location?.origin && globalThis.location.origin !== "null" ? globalThis.location.origin : null; } catch { origin = null; }
   const then = (f: () => Promise<unknown>, said: string): void => void run(async () => { await f(); setAgain((n) => n + 1); return said; });
-  return <RunnersView under={under} org={org} d={d} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
+  return <RunnersView under={under} org={org} d={d.runningNow == null ? d : { ...d, runningNow: goalsUnread ? null : d.runningNow + runningGoals }} origin={origin} owner={owner} busy={busy} query={query} onQuery={setQuery} stops={stops} stopBusy={busy}
     onForget={(id) => then(() => forgetRunner(id), "Forgotten. If it reports again it comes back.")}
     onLift={(id) => then(async () => { await liftStopById(id); hubChanged(); }, "The stop is lifted.")}
     onRetry={(s) => void run(async () => {

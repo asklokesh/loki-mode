@@ -11,7 +11,8 @@
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
 //   DELETE /v1/tools/:id           remove (with ?forget=1 only the kept key is forgotten); POST /v1/tools/:id/restore brings it back
 //   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides; a writing call is sent once (../tool_effects.ts)
-//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }
+//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }, and confirm_unfinished: true
+//                                      with "not_done" when no end of the send is recorded
 //   GET    /v1/tools/calls?run=    the calls
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -48,6 +49,9 @@ const loopback = (host: string): boolean => {
   const h = host.replace(/\.$/, "");
   return /^(.+\.)?localhost$/.test(h) || h === "[::1]" || h === "[::]" || /^(127|0)(\.\d+){3}$/.test(h) || /^\[::ffff:(7f[0-9a-f]{2}|[0-9a-f]{1,2}):/.test(h);
 };
+
+/** The key_ref of a server with no catalog entry whose sign-in a person forgot: nothing is sent to it until the server is saved again. */
+export const FORGOTTEN = "none:forgotten";
 
 /** The name of a secret as readSecret takes it, or the sentence that refuses it. Only an environment name, and never one of Loki's own or a code host's. */
 export function keyRef(v: unknown): { ref: string | null } | { no: string } {
@@ -104,7 +108,7 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
 }
 
 /** The operations this process is sending now: no status read and no person settles one of these as not done. */
-const sending = new Set<string>();
+export const sending = new Set<string>();
 // The key_ref of a server whose key or client was pasted on a page: a mark, not an environment variable.
 const MADE = /^env:TOOL_[0-9A-F]{12}_KEY$/;
 const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : undefined);
@@ -216,7 +220,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
     const said = r?.ok ? statusSaid(r.value.text) : null;
     audit(ctx.db, { kind: "tool.status_read", target: `${s.name}/${tool}`, result: said ?? "unknown", org, detail: JSON.stringify({ goal, work, run: run?.run_id ?? null, session: null, trace_id: trace, operation: id, status_tool: status }) });
     // "not done" frees the call only once its send is over (ms is set): an unfinished send on another Hub could still arrive
-    if (said === "done") settle(sqlite, had, "allowed", had.ms);
+    if (said === "done") settle(sqlite, had, "allowed", null); // no answer of the call itself, so no time taken: never shown as answered
     else if (said === "not_done" && had.ms !== null) release(sqlite, had, had.ms);
     had = effectOf(sqlite, org, id);
   }
@@ -299,11 +303,11 @@ export function mount(ctx: RouteCtx): void {
       const t = testOf(s.last_test), rules = rulesOf(sqlite(), s), listed = listedOf(s);
       const state = s.state ?? "not_tested";
       return {
-        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, key_kept: !!s.key_ref && (MADE.test(s.key_ref) || keyKept(s.key_ref.slice(4))), removed: s.removed_at !== null, signed_in: signedIn(org, s.id), last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
+        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref === FORGOTTEN ? null : s.key_ref, key_kept: !!s.key_ref && (MADE.test(s.key_ref) || keyKept(s.key_ref.slice(4))), removed: s.removed_at !== null, signed_in: signedIn(org, s.id), last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
         catalog: s.catalog ?? null, state, do: state === "not_approved" ? rowOf(s.catalog)?.approve || "Ask the service's administrator to approve this connection." : (TODO[state] ?? null), writes: !!s.writes, uses: s.uses ?? null,
         tools: [...new Set([...listed.keys(), ...rules.keys()])].map((name) => {
           const x = listed.get(name), r = rules.get(name);
-          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null, held_mark: held(r, x) ? toolMark(x!) : null, status_tool: statusTool(sqlite(), s.id, name) };
+          return { name, description: x?.description ?? "", rule: r?.rule ?? "refuse", read_only: x?.readOnly ?? null, held: held(r, x) ? x!.description : null, held_mark: held(r, x) ? toolMark(x!) : null, gone: gone(r, x), status_tool: statusTool(sqlite(), s.id, name) };
         }),
         calls_7d: sqlite().query("select id from tool_calls where server_id = ? and at >= ?").all(s.id, since).length,
       };
@@ -322,7 +326,9 @@ export function mount(ctx: RouteCtx): void {
     const servers = () => sqlite().query("select * from tool_servers where org_id = ? and removed_at is null order by name").all(org) as Server[];
     // the answer is from the kept lists, so a server that never answers holds back no other; one that cannot be listed keeps its last list
     if (c.req.query("fresh") === "1") for (const s of servers()) refreshing.set(s.id, relist(sqlite(), org, s, false).catch(() => null));
-    const tools = servers().flatMap((s) => {
+    // a server the Hub holds no sign-in for (forgotten, or never made) offers no tool
+    const signedOut = (s: Server): boolean => s.key_ref === FORGOTTEN || (!!rowOf(s.catalog) && !s.key_ref && !signedIn(org, s.id));
+    const tools = servers().filter((s) => !signedOut(s)).flatMap((s) => {
       const listed = listedOf(s);
       return [...rulesOf(sqlite(), s)].filter(([name, r]) => r.rule === "allow" && !gone(r, listed.get(name)) && !held(r, listed.get(name)) && (!!s.writes || listed.get(name)?.readOnly === true)).map(([name, r]) => {
         const t = r.seen ?? listed.get(name);
@@ -414,7 +420,8 @@ export function mount(ctx: RouteCtx): void {
     // a sign-in still waiting was begun for the earlier settings
     if (have && replaced) { try { dropToken(sqlite(), org, sid); sqlite().query("delete from tool_sign_ins where org_id = ? and server_id = ?").run(org, sid); } catch { return notKept(); } }
     if (have) {
-      if (moved) { sqlite().query("delete from tool_rules where server_id = ?").run(sid); forgetStatusTools(sqlite(), sid); }
+      // the link uses name the old server's tools and addresses
+      if (moved) { sqlite().query("delete from tool_rules where server_id = ?").run(sid); forgetStatusTools(sqlite(), sid); sqlite().query("update tool_servers set uses = null where id = ?").run(sid); }
       sqlite().query("update tool_servers set address = ?, key_ref = ?, removed_at = null, last_test = ?, real_at = ?, catalog = ?, fields = ?, writes = ?, state = ? where id = ?")
         .run(url.href, ref, moved ? null : have.last_test, moved ? null : have.real_at, service, kept, moved ? 0 : (have.writes ?? 0), replaced ? null : have.state, sid);
     } else sqlite().query("insert into tool_servers (id, org_id, name, address, key_ref, added_by, at, removed_at, last_test, catalog, fields, writes) values (?, ?, ?, ?, ?, ?, ?, null, null, ?, ?, 0)").run(sid, org, name, url.href, ref, actorLabel(), at, service, kept);
@@ -430,15 +437,17 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), s = serverOf(org, c.req.param("id"));
     if (!s) return no(c, "no such tool server", "not_found", 404);
     if (c.req.query("forget") === "1") {
-      const g = keyGate(ctx, c), why = g || !s.key_ref ? null : keepKey(s.key_ref.slice(4), null);
+      // only a key pasted for this server is deleted: a named secret's kept key may belong to another door
+      const g = keyGate(ctx, c), why = g || !s.key_ref || !MADE.test(s.key_ref) ? null : keepKey(s.key_ref.slice(4), null);
       if (g) return g;
       if (why) return no(c, why, "not_kept", 409);
-      const had = signedIn(org, s.id);
+      const had = signedIn(org, s.id) || !!s.key_ref;
       // a sign-in still waiting for its answer goes too, so it cannot put a token back
       try { dropToken(sqlite(), org, s.id); sqlite().query("delete from tool_sign_ins where org_id = ? and server_id = ?").run(org, s.id); }
       catch { return no(c, "The sign-in could not be forgotten.", "not_kept", 409); }
       // the name of a secret goes too, or the next call would send it
-      sqlite().query("update tool_servers set key_ref = null, state = ? where id = ?").run(had ? "not_signed_in" : null, s.id);
+      // with no catalog entry a null key_ref means "send no key", so a forgotten one is marked
+      sqlite().query("update tool_servers set key_ref = ?, state = ? where id = ?").run(had && !rowOf(s.catalog) ? FORGOTTEN : null, had ? "not_signed_in" : null, s.id);
       record("tool.key.forget", s.name, "ok", org);
       return answer(c, `What the Hub kept to sign in to ${s.name} is deleted. Runs cannot use its tools and no note is written to it until someone signs in or adds a key again. The service itself may still list Loki as allowed.`);
     }
@@ -468,7 +477,9 @@ export function mount(ctx: RouteCtx): void {
     if (typeof writes === "boolean") {
       sqlite().query("update tool_servers set writes = ? where id = ?").run(writes ? 1 : 0, s.id);
       record("tool.writes", s.name, writes ? "on" : "off", org);
-      return answer(c, `Writes are now ${writes ? "on" : "off"} for ${s.name}.`);
+      // rules outlive the switch: turning it on allows again what was allowed before, so those tools are named
+      const listed = listedOf(s), back = writes ? [...rulesOf(sqlite(), s)].flatMap(([n, r]) => (r.rule === "allow" && listed.has(n) && listed.get(n)!.readOnly !== true && !held(r, listed.get(n)) ? [n] : [])) : [];
+      return answer(c, `Writes are now ${writes ? "on" : "off"} for ${s.name}.${back.length ? ` Allowed to write now: ${back.sort().join(", ")}.` : ""}`);
     }
     const name = tool as string, listed = listedOf(s).get(name);
     if (reread) {
@@ -481,13 +492,15 @@ export function mount(ctx: RouteCtx): void {
     if (rule === "allow" && !s.writes && listed?.readOnly !== true) return no(c, `${name} is not known to be read-only. Turn writes on for ${s.name} first.`, "writes_off", 409);
     // status_tool: the tool that says what happened to an operation of this one; null takes it away, leaving it out keeps it
     const status = b?.["status_tool"];
+    // sent with the rule as it is, it only chooses the status tool: a changed description is not thereby read and approved
+    const statusOnly = status !== undefined && rulesOf(sqlite(), s).get(name)?.rule === rule;
     if (status !== undefined) {
       if (status !== null && (typeof status !== "string" || !status || status.length > 200 || status === name)) return no(c, "status_tool is the name of another tool, or null", "bad_body", 400);
       if (!hasStatusReads(sqlite())) return no(c, "A status read is not available on this Hub yet.", "not_available", 409);
       setStatusTool(sqlite(), s.id, name, status, actorLabel());
     }
     // allow keeps the description it was allowed with; refuse leaves the one there is
-    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" ? ", seen = coalesce(excluded.seen, tool_rules.seen)" : ""}`)
+    sqlite().query(`insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (server_id, tool) do update set rule = excluded.rule, by = excluded.by, at = excluded.at${rule === "allow" && !statusOnly ? ", seen = coalesce(excluded.seen, tool_rules.seen)" : ""}`)
       .run(s.id, name, rule as string, actorLabel(), new Date().toISOString(), rule === "allow" && listed ? approvedOf(listed) : null);
     record("tool.rule", `${s.name}/${name}`, rule as string, org);
     return answer(c, `${name} on ${s.name} is now ${rule === "allow" ? "allowed" : "refused"}.`);
@@ -528,11 +541,13 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), id = c.req.param("id"), e = isOperation(id) ? effectOf(sqlite(), org, id) : null;
     if (!e) return no(c, "no such call", "not_found", 404);
     if (e.outcome !== "unsure") return no(c, "This call is not waiting for a decision.", "not_unsure", 409);
+    // a card names the send it was drawn for: the same id is used again after "did not happen", and an old press never decides a newer send
+    if (b?.["at"] !== undefined && b["at"] !== e.at) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     if (sending.has(id)) return no(c, "This call is still being sent.", "still_sending", 409);
     // no end of the send is recorded: it may still be on its way from another Hub, so freeing the call takes a second yes
     if (verdict === "not_done" && e.ms === null && b?.["confirm_unfinished"] !== true)
       return no(c, "No end of this send is recorded, so it may still arrive. Check the service, then send confirm_unfinished true with the verdict.", "send_unfinished", 409);
-    if (verdict === "done") settle(sqlite(), e, "allowed", e.ms);
+    if (verdict === "done") settle(sqlite(), e, "allowed", null); // recorded on a word, not answered
     else if (!release(sqlite(), e, e.ms)) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     record("tool.decide", id, verdict, org);
     return c.json({ outcome: verdict === "done" ? "allowed" : "failed", say: verdict === "done" ? "Recorded as done. It is not sent again." : "Recorded as not done. The same call may be sent again.", can: {} });

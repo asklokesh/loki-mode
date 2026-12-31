@@ -12,6 +12,7 @@ import { ListRow, ListRows } from "./Table";
 import { href, useRoute } from "../lib/router";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
+import { draftFields, useDraft } from "../lib/started";
 
 export const JOBS_NOT_ALLOWED = "Your sign-in may not read the recurring jobs of this Hub. Ask the person who runs it.";
 const CAUSE: Record<LineRun["cause"], string> = { schedule: "on schedule", webhook: "from a signed call", once: "started by hand" };
@@ -151,23 +152,27 @@ const offerId = (o: JobOffer): string => `${o.key} ${o.repo ?? ""}`;
 /** The form for a new job: the Hub writes its file. A person who is not on the Hub's own machine gets the file to add to the repository instead. */
 function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offers: JobOffer[]; start: { key: string; repo?: string } | null; made: () => void; onClose: () => void }) {
   const first = start ? offers.find((o) => o.key === start.key && (!o.repo || !start.repo || o.repo === start.repo || o.repo.endsWith(`/${start.repo}`))) : undefined;
-  const [from, setFrom] = useState(first ? offerId(first) : ""), [name, setName] = useState(first ? slug(first.name) : ""), [repo, setRepo] = useState(first?.repo ?? start?.repo ?? "");
-  const [cron, setCron] = useState(first ? "0 9 * * 1" : ""), [what, setWhat] = useState(first?.what ?? ""), [opens, setOpens] = useState(false), [busy, setBusy] = useState(false);
+  // the fields are one draft, over what the form opens with, so a reload keeps them; closing the dialog drops them
+  const [kept, setKept] = useDraft(`job.${JSON.stringify([start?.key ?? null, start?.repo ?? null])}`);
+  const typed = draftFields(kept) as Partial<{ from: string; name: string; repo: string; cron: string; what: string; opens: boolean }>;
+  const { from = first ? offerId(first) : "", name = first ? slug(first.name) : "", repo = first?.repo ?? start?.repo ?? "",
+    cron = first ? "0 9 * * 1" : "", what = first?.what ?? "", opens = false } = typed;
+  const put = (more: typeof typed): void => setKept(JSON.stringify({ ...typed, ...more }));
+  const close = (): void => { setKept(""); onClose(); };
+  const [busy, setBusy] = useState(false);
   const [file, setFile] = useState<{ name: string; text: string; why: string } | null>(null), [bad, setBad] = useState("");
   const offer = offers.find((o) => offerId(o) === from), read = cron ? null : whenOf(what);
   const pick = (id: string): void => {
     const o = offers.find((x) => offerId(x) === id);
-    setFrom(id); setBad("");
-    if (!o) return;
-    setWhat(o.what); setName(slug(o.name)); setCron("0 9 * * 1");
-    if (o.repo) setRepo(o.repo);
+    setBad("");
+    put(o ? { from: id, what: o.what, name: slug(o.name), cron: "0 9 * * 1", ...(o.repo ? { repo: o.repo } : {}) } : { from: id });
   };
   const make = (): void => {
     if (!what.trim() || !repo.trim()) { setBad("Say what the job should do and in which repository."); return; }
     if (!cron && !read) { setBad("Say how often, for example every Monday, or choose a schedule."); return; }
     const body = { repo: repo.trim(), what: what.trim(), name: slug(name), open_pull_requests: opens, ...(cron ? { cron, zone: "local" } : {}) };
     setBusy(true);
-    doAction({ id: "start_again", label: "Make the job", primary: true, method: "POST", path: "/v1/jobs", body, ask: [], confirm: null, instead: null }, {}).then((t) => { toast({ text: t }); made(); onClose(); }, (e) => {
+    doAction({ id: "start_again", label: "Make the job", primary: true, method: "POST", path: "/v1/jobs", body, ask: [], confirm: null, instead: null }, {}).then((t) => { toast({ text: t }); made(); close(); }, (e) => {
       setBusy(false);
       const other = e instanceof HttpError && (e.code === "not_here" || e.code === "scope_missing" /* a person signed in from elsewhere */ || e.code === "repo_not_local" || e.status === 404 || e.status === 405);
       if (!other) { setBad(said(e)); return; }
@@ -178,7 +183,7 @@ function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offe
   };
   if (file) {
     return (
-      <Dialog title="Add this file to the repository" onClose={onClose} foot={<><Button onClick={onClose}>Done</Button><CopyButton text={file.text} label="Copy the file" /></>}>
+      <Dialog title="Add this file to the repository" onClose={close} foot={<><Button onClick={close}>Done</Button><CopyButton text={file.text} label="Copy the file" /></>}>
         <p>{file.why}</p>
         <p>Save it as <b>loki/jobs/{file.name}.json</b>{repo.trim() ? ` in ${repo.trim()}` : ""} and commit it. The Hub reads it, and the job waits in Needs you for a person to turn it on.</p>
         <pre className="lk-code">{file.text}</pre>
@@ -186,15 +191,15 @@ function AddJob({ me, offers, start, made, onClose }: { me?: string | null; offe
     );
   }
   return (
-    <Dialog title="Add a recurring job" slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} onClick={make}>Make the job</Button></>}>
-      <TextArea label="What should Loki keep doing?" autoFocus value={what} error={bad || undefined} onChange={(e) => { setWhat(e.target.value); setBad(""); }} help="Say the goal and how often. For example: delete code that nothing uses, every Monday." />
+    <Dialog title="Add a recurring job" slim onClose={close} foot={<><Button onClick={close}>Cancel</Button><Button kind="main" busy={busy} onClick={make}>Make the job</Button></>}>
+      <TextArea label="What should Loki keep doing?" autoFocus value={what} error={bad || undefined} onChange={(e) => { put({ what: e.target.value }); setBad(""); }} help="Say the goal and how often. For example: delete code that nothing uses, every Monday." />
       {read ? <p className="lk-f2">Read from your sentence: {read.say.replace(/^E/, "e")}.</p> : null}
       {offers.length ? <div className="lk-field"><span className="lk-label">Start from</span><Select label="Start from" value={from} options={[{ value: "", label: "Your own words" }, ...offers.map((o) => ({ value: offerId(o), label: o.repo ? `${o.name} in ${o.repo.replace(/^github\.com\//, "")}` : o.name }))]} onChange={pick} /></div> : null}
       {offer?.tests && offer.repo ? <p className="lk-f2">{offer.tests.length === 1 ? "1 test" : `${offer.tests.length} tests`} of {offer.repo.replace(/^github\.com\//, "")} gave two results on the same commit.</p> : null}
-      <TextField label="Repository" kind="code" value={repo} onChange={(e) => { setRepo(e.target.value); setBad(""); }} help="For example acme/billing-api." />
-      <div className="lk-field"><span className="lk-label">Schedule</span><Select label="Schedule" value={cron} options={WHEN.map(([value, label]) => ({ value, label }))} onChange={(v) => { setCron(v); setBad(""); }} /></div>
-      <TextField label="Name" kind="name" value={name} onChange={(e) => setName(e.target.value)} help="Used for the file name. Left empty, it comes from the sentence." />
-      <Checkbox label="This job may open pull requests" checked={opens} onChange={setOpens} />
+      <TextField label="Repository" kind="code" value={repo} onChange={(e) => { put({ repo: e.target.value }); setBad(""); }} help="For example acme/billing-api." />
+      <div className="lk-field"><span className="lk-label">Schedule</span><Select label="Schedule" value={cron} options={WHEN.map(([value, label]) => ({ value, label }))} onChange={(v) => { put({ cron: v }); setBad(""); }} /></div>
+      <TextField label="Name" kind="name" value={name} onChange={(e) => put({ name: e.target.value })} help="Used for the file name. Left empty, it comes from the sentence." />
+      <Checkbox label="This job may open pull requests" checked={opens} onChange={(v) => put({ opens: v })} />
       <p className="lk-f2 lk-sm">Without it the job opens a draft pull request at most.</p>
     </Dialog>
   );

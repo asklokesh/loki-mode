@@ -29,6 +29,9 @@ import { canonicalIssueRef } from "../../../../../loki-ts/src/engine10/events.ts
 import { displayLabel, holdClassOf, isSignInStep, WORDS_PR_NEXT } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import { readResult } from "../integrity.ts";
 import { answerStands } from "../answers.ts";
+import { diedSay } from "../reconcile.ts";
+import { readRunControl } from "../../../../../loki-ts/src/util/run_control.ts";
+import { stoppedFor } from "../stopper.ts";
 import { appsDir, childEnv } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter, utcText } from "../runs.ts";
@@ -38,7 +41,7 @@ import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, loc
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
-import { actionsOf, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
+import { actionsOf, deliveriesRead, deliveryNeeds, deliveryRepos, heldDeployNeeds, hostAsk, jobRepos, mayDistrust, noQueue, wideRepos } from "./needs.ts";
 import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
@@ -117,7 +120,7 @@ export function eventsOf(db: Db, rows: Row[], where: ReturnType<typeof and>): Ma
 }
 
 /** Who a piece of work waits on, and why in one sentence. Null: nobody. */
-export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "held" | "unknown" | "look"; why: string }
+export interface Waiting { on: "answer" | "review" | "decide" | "start_again" | "next_step" | "check" | "paused" | "held" | "unknown" | "look"; why: string; /** its process ended before the run did */ died?: true }
 /** A new app this Hub made: its folder's own name and the full path on the machine that runs the Hub (empty for anybody but the owner: no server path leaves the machine). */
 export interface AppRef { name: string; folder: string }
 /** Something stands out about a run: its record was edited after it was signed, the watch paused it, or Loki refused requests it made. */
@@ -135,7 +138,7 @@ const OK_VERDICT = /^(VERIFIED|ALREADY_SATISFIED)/, INTEGRITY_VERDICT = /^(TAMPE
  *  A later attempt replaces the work's newest attempt, and a person's acknowledgement (stored with who and when) holds for that attempt only.
  *  A person's mark "not trusted" comes before every advice to use the work: an edited record that has it no longer waits, an open pull request or items to approve wait with
  *  "do not merge it", and nothing it made is called delivered. A question with an answer that stands is being worked on; a finished new app of this Hub waits to be looked at. */
-export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown; asks_host?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; answered?: boolean; /** it was started from words, so the same words go on with its pull request, on the machine it ran on */ words?: boolean; checks?: PrChecks | null }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
+export function waitingOf(a: { verdict: string; pr: string | null | undefined; hasPr: boolean; outcome: { command?: unknown; ended?: unknown; next?: unknown; label?: unknown; asks_host?: unknown } | null; paused?: string | null; app?: boolean; distrusted?: boolean; /** what to say when its process ended before the run did */ died?: string | null; answered?: boolean; /** it was started from words, so the same words go on with its pull request, on the machine it ran on */ words?: boolean; checks?: PrChecks | null }): { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null } {
   const v = a.verdict.toUpperCase(), who = whoOf(a);
   if (a.distrusted && INTEGRITY_VERDICT.test(v)) return { bucket: "history", waiting: null };
   if (INTEGRITY_VERDICT.test(v)) return { bucket: "needs", waiting: { on: "check", why: recordSay(v) } };
@@ -152,6 +155,7 @@ export function waitingOf(a: { verdict: string; pr: string | null | undefined; h
   if (who === "you") return { bucket: "needs", waiting: { on: "decide", why: "The run left items that need a decision." } };
   if (who === "loki" && a.words && a.hasPr && !String(a.outcome?.command ?? "").startsWith("loki start --resume")) return { bucket: "needs", waiting: a.distrusted ? { on: "check", why: DISTRUSTED_SAY } : { on: "start_again", why: `${WORDS_PR_NEXT}.` } };
   if (who === "loki") return { bucket: "needs", waiting: { on: "start_again", why: LOKIS_TURN } };
+  if (a.died && !a.distrusted) return { bucket: "needs", waiting: { on: "start_again", why: a.died, died: true } }; // nobody stopped it, so it does not leave quietly for the history
   if (STOPPED_VERDICT.test(v) || a.outcome?.ended === "stopped") return { bucket: "history", waiting: null };
   if (OK_VERDICT.test(v) && !a.hasPr && a.distrusted) return { bucket: "history", waiting: null };
   if (OK_VERDICT.test(v) && !a.hasPr && a.app) return { bucket: "needs", waiting: { on: "look", why: "Your app is built and its checks pass. Try it on the machine that runs this Hub, then mark it as seen." } };
@@ -566,12 +570,18 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
   const marked = new Set(db.select({ s: runTrust.sourceId, r: runTrust.runId }).from(runTrust).where(eq(runTrust.state, "not_trusted")).all().map((x) => `${x.s}/${x.r}`));
   const homes = new Map(db.select({ s: localRepos.sourceId, p: localRepos.realpath }).from(localRepos).all().map((x) => [x.s, x.p])), appOf = appFolders();
   const viewer = currentActor(), showsPath = !viewer || viewer.kind === "owner";
+  const died = new Map((db.$client.query("select target t, detail d from actions where kind = 'run.stopped' order by id").all() as { t: string; d: string | null }[]).map((x) => [x.t, x.d]));
+  const told = new Set((db.$client.query("select target t from actions where kind = 'run.stop' and result = 'ok'").all() as { t: string }[]).map((x) => x.t));
+  // a person's Stop or pause that the process did not live to write down still stands
+  const asked = (r: Row): boolean => { const folder = runFolderOf(db, r.sourceId, r.runId), c = folder ? readRunControl(join(folder, ".loki", "runs", r.runId), {}) : null; return c === "pause" || c === "cancel"; };
+  // a part of a long goal is started again by its goal, and a run a standing stop covers was stopped by a person
+  const diedOf = (r: Row): string | null => r.verdict === "STOPPED" && died.has(`${r.sourceId}/${r.runId}`) && !told.has(`${r.sourceId}/${r.runId}`) && !asked(r) && !r.changeId?.startsWith("program-") && !stoppedFor(db.$client, { org: r.orgId ?? "", run: r.runId }) ? diedSay(died.get(`${r.sourceId}/${r.runId}`) ?? null) : null;
   return (a) => {
     const r = a.latest, made = appOf(homes.get(r.sourceId), r.originRepo), distrusted = marked.has(keyOf(r));
     const read = { app: made && !showsPath ? { ...made, folder: "" } : made, distrusted };
     if (!r.endedAt && a.paused) return { ...read, bucket: "needs", waiting: { on: "paused", why: a.paused }, later: null, queue: null, ack: null, answered: false, doing: "PAUSED" };
     const answered = !!r.endedAt && a.verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, r.sourceId, r.runId, now);
-    const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered, words: !r.issueRef, checks: checksFor(db, r.orgId, a.prUrl) }) : null, queue, a.pr);
+    const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered, words: !r.issueRef, checks: checksFor(db, r.orgId, a.prUrl), died: diedOf(r) }) : null, queue, a.pr);
     const doing = doingOf({ ended: !!r.endedAt, answered: answered && w.bucket === "running", paused: false, queue: w.later ?? (w.waiting?.on === queue?.ending ? queue : null) });
     const ack = w.waiting ? ackKeys(a.id, changeOf(r), r.issueRef, r.originRepo)
       .map(key => acks.get(key)).find(mark => mark?.sourceId === r.sourceId && mark.runId === r.runId) : undefined;
@@ -739,7 +749,7 @@ export function listWork(db: Db, q: WorkQuery) {
       ...(issue?.repositoryIssue ? { issue_host: issue.host } : {}),
       label: l.label, reason: l.reason, lowered: parseRun(shown).lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting?.why === LOKIS_TURN && lines && !lines.can_rerun ? { on: w.waiting.on, why: goalSentence(lines.next) } : w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
-      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
+      pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null, merged_at: pr?.merged_at ?? null } : null,
       shown: { source_id: shown.sourceId, run_id: shown.runId },
       latest: {
         source_id: latest.sourceId, run_id: latest.runId, status: lp.status, current_stage: latest.endedAt ? null : liveInfo(stageEvs.get(keyOf(latest)) ?? []).current_stage,
@@ -1086,7 +1096,7 @@ export function mount(ctx: RouteCtx): void {
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), ...overlapsOf(c, asked.view, q.cursor), caps: capsOf(c, null) });
   };
-  app.get("/v1/work", (c) => {
+  app.get("/v1/work", async (c) => {
     const q = c.req.query();
     // a person asking for a repository outside what they may see is told what they are told for one that does not exist: a list of zeros would read as their own, empty
     const who = currentActor();
@@ -1103,6 +1113,7 @@ export function mount(ctx: RouteCtx): void {
     const view = asked.view, checking = !q.cursor && readPrs(c);
     const held = view || !ownerHere(ctx, c) ? [] : heldDeployNeeds(ctx).map((n) => n.repo ?? "");
     // a list asked for by organisation or company holds work only, as the company page counts it
+    if (!c.req.query("org") && !c.req.query("company")) await deliveriesRead(ctx);
     const jobs = c.req.query("org") || c.req.query("company") ? [] : [...jobRepos(ctx.jobs?.needs(c) ?? []), ...wideRepos(wideNeeds(ctx, currentActor())), ...deliveryRepos(deliveryNeeds(ctx))];
     const goals = view ? [] : goalsSeenBy(ctx, c), parts = new Set(goalPieces(goals));
     syncWork(db);
@@ -1264,7 +1275,7 @@ export function mount(ctx: RouteCtx): void {
     const asks = mine?.trust === "not_trusted" ? null : hostAsk(db, own, db.select({ o: runs.orgId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.o ?? null, seen), lines = afterGone(asks?.lines ?? own, gone);
     const deployment_history = mine?.trust === "not_trusted" ? undefined : workDeploymentHistory(ctx, c, source, run);
     if (deployment_history) c.header("Cache-Control", "private, no-store");
-    return c.json({ lines, odd, stand_in: asks?.ask ?? null, actions: actionsOf({ asking: asks?.ask.said === false, run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? own : null /* as in needs.ts: a start that cannot work is a button that is off, with its reason */, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone }),
+    return c.json({ lines, odd, stand_in: asks?.ask ?? null, actions: actionsOf({ asking: asks?.ask.said === false, run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, died: mine?.waiting?.died, lines: mine ? own : null /* as in needs.ts: a start that cannot work is a button that is off, with its reason */, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone }),
       ...(deployment_history ? { deployment_history } : {}) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the

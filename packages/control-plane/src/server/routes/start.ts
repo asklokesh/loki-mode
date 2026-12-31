@@ -3,6 +3,7 @@
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { parseCapUsd } from "../../../../../loki-ts/src/e10ext/budget_cap.ts";
 import { captureWorkspaceApproval, delegatedWorkspaceMatches, delegatedWritersMatch, frozenLinesHash, goalResumePin, readGoalResume, type GoalResumePin, hubGoalMatches, hubGoalRequest, hubPlanConsent, matchesHubApproval, outcomeAgreementProblem, outcomeId, outcomeInput, planOutcomeState, programKey, programRecordPath, prospectiveWorkspaceWriters, readProgram, receiverCurrent, singleWriterDigest, workspaceWriterDigest, type HubGoalRequest, type OutcomeExpectation, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { safeGit, safeGitSpawn } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
@@ -1359,7 +1360,7 @@ export function mount(ctx: RouteCtx): void {
     const target = typeof (body as { target?: unknown } | null)?.target === "string" ? (body as { target: string }).target : undefined;
     // The dashboard sends the repository's name as it shows it (the GitHub name). When no known folder has that name, the name is resolved through the
     // checkouts Loki has seen and the origins their runs recorded; one match becomes the path, several stay ambiguous, none is refused as before.
-    const b = body as (RunOpts & { repo?: unknown; new_app?: unknown; resume_goal?: unknown; request_id?: unknown; leased_goal?: unknown; make_repo?: unknown }) | null, known = [repoDir, ...registryRepos(), ...(folder ? [folder] : [])];
+    const b = body as (RunOpts & { repo?: unknown; new_app?: unknown; resume_goal?: unknown; request_id?: unknown; leased_goal?: unknown; make_repo?: unknown; no_limit?: unknown }) | null, known = [repoDir, ...registryRepos(), ...(folder ? [folder] : [])];
     // a goal that is continued goes on in the folder that holds its record, also when two folders share that name (the Goals page then sends x/good) or the Hub has not listed it yet
     let resumeGoal: GoalResumePin | undefined;
     if (b?.resume_goal !== undefined) {
@@ -1380,6 +1381,8 @@ export function mount(ctx: RouteCtx): void {
     }
     const plan = planStart(body, known, ctx.startBin);
     if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return { status: plan.status ?? 400, body: { error: plan.error } }; }
+    // "Go on with no limit": the goal's record keeps the limit a person set, so lifting it is said out loud. A limit this Hub itself was started under stays.
+    if (resumeGoal && b?.no_limit === true && b.budget === undefined && parseCapUsd(process.env.LOKI_BUDGET_LIMIT) === null && !(Number(process.env.LOKI_BUDGET_LIMIT) > 0)) plan.env = { ...plan.env, LOKI_BUDGET_LIMIT: "0" };
     return { plan, target, body, resumeGoal };
   };
   type Refusal = { status: 403 | 409; code: "agent_refused" | "not_local" | "stopped"; error: string };

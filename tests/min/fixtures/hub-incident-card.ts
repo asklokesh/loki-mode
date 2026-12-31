@@ -37,4 +37,5 @@ for (const none of [undefined, []]) {
   ok(html.includes("This Hub does not send the steps of an incident. Update it.") && !html.includes("<ol") && html.includes(">Repair it</button>"), `no steps: ${html}`);
 }
 const viewer = card(ids.map((id) => step(id)), false);
-ok(ids.every((id) => viewer.includes(`say-${id}`)) && !viewer.includes("<button"), `a viewer: ${viewer}`);
+// reading the timeline is the one press a viewer has; every press that decides something is gone
+ok(ids.every((id) => viewer.includes(`say-${id}`)) && (viewer.match(/<button[^>]*>.*?<\/button>/g) ?? []).map((x) => x.replace(/<[^>]+>/g, "")).join("|") === "Show the timeline", `a viewer: ${viewer}`);

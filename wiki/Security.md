@@ -26,7 +26,7 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 | **Python Code Injection** | Input validation | Server-side endpoints that accept user input validate against injection patterns before processing |
 | **Memory Leak** | Resource cleanup | Fixed a memory leak in the SSE (Server-Sent Events) endpoint where client disconnections were not properly releasing resources |
 | **Signal Blocking** | Signal handler hardening | Signal handlers (SIGTERM, SIGINT) are now properly configured to prevent signal blocking during critical shutdown operations |
-| **Unrestricted CORS** | Configurable origins | CORS is now configurable via the `LOKI_DASHBOARD_CORS` environment variable. Default is localhost-only (`http://localhost:57374,http://127.0.0.1:57374`) |
+| **Unrestricted CORS** | Configurable origins | CORS was made configurable in the removed classic server; `LOKI_DASHBOARD_CORS` is no longer read (see below) |
 | **WebSocket Auth Gap** | Token query param | WS /ws endpoint requires auth token when enterprise/OIDC enabled |
 | **SETUID/SETGID Caps** | Capability removal | Docker sandbox no longer grants SETUID/SETGID capabilities |
 | **CORS Wildcard** | Runtime warning | Warning logged when LOKI_DASHBOARD_CORS=* (overly permissive) |
@@ -45,7 +45,7 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 
 | Data | Sent | Notes |
 |------|------|-------|
-| Your code | Yes | Sent to AI provider for analysis |
+| Your code | Yes | Sent to your provider, which also reviews a high-risk change unless you name another reviewer |
 | Spec content (PRD/issue/YAML) | Yes | Required for task understanding |
 | Learnings | No | Stored locally only |
 | API keys | No | Never logged or transmitted |
@@ -92,8 +92,11 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/ru
 Organisations have members with a role (`owner`, `admin`, `operator`, `member`, `viewer`) who sign in through your identity provider, and scoped API tokens:
 
 ```bash
+loki enterprise org create acme --name "Acme"   # once
 loki enterprise token create dash-bot --org acme --role viewer
 ```
+
+`LOKI_GITHUB_ACCESS=repo` and `loki onboard access` check how far the GitHub sign-in reaches ([[Enterprise Features]]).
 
 A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. A team grants no role of its own (`loki enterprise scope` holds a member to repositories). See `docs/authorization.md`.
 
@@ -167,11 +170,7 @@ export LOKI_SANDBOX_READONLY=true  # default false
 
 Nothing to enable. Loki keeps three records:
 
-| Record | Where | Integrity |
-|--------|-------|-----------|
-| Run event log | `.loki/runs/<run id>/events.jsonl`, append-only, written only by the run's supervisor | bound into the receipt by `events_sha256` |
-| Receipt | `.loki/runs/<run id>/receipt.json`, sealed at the end of the run | signed with an Ed25519 key (`LOKI_RECEIPT_SIGNING_KEY`, `LOKI_RECEIPT_SIGNING_KEY_FILE`, else `~/.loki/keys/receipt-ed25519.pem` generated on first use) |
-| Hub actions | the Control Plane's `actions` table, `GET /v1/audit` (owner token or `org:admin`) | none beyond the database; the writer never stores secrets |
+Run event log, signed receipt and Hub actions (`GET /v1/audit`); see [[Audit Logging]].
 
 ```bash
 loki verify <run id>     # signature, event log hash, seq continuity, no tamper.detected event
@@ -184,10 +183,7 @@ does not protect against someone who controls that machine. Lines appended to
 the event log after the seal are not covered. See
 `docs/AUDIT-CHAIN-THREAT-MODEL.md`.
 
-Export and stream: `loki audit export` and `loki audit stream`. Hub rows are
-kept until an organisation sets `loki enterprise retention <org> --audit DAYS`.
-Actions outside the Hub (a `loki start` on a laptop) are recorded only in the
-run's event log and receipt. Full details: [[Audit Logging]].
+Export and stream with `loki audit export` and `loki audit stream`.
 
 Removed: the hash-chained dashboard audit log under `~/.loki/dashboard/audit/`,
 its syslog forwarding, `loki enterprise audit`, and `LOKI_ENTERPRISE_AUDIT` /

@@ -1,11 +1,12 @@
 // engine10/testmap.ts -- runner detection and the impacted-test map (E-05). Runners come from real files only (ENGINE.md section 8). Each changed file maps to tests that import/reference it, unioned with a same-stem floor so Go or import-free tests never drop to zero (under-selecting is unsafe). Pure read. EngineTestMap extends types.ts TestMap without editing it.
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs"; import { spawnSync } from "node:child_process";
 import { basename, dirname, extname, join, sep } from "node:path";
+import { kindOf } from "../estate/cobol.ts";
 import { listProjectFiles } from "../util/safe_git.ts";
 import { loadProjectApi } from "../project_model/resolve.ts"; import { languageBytes } from "../project_model/linguist.ts"; 
 import { attachScope, scopeRefs } from "../project_model/scope.ts";
 import { importTargets } from "../features/dependents.ts"; import { readJsResolve } from "../util/js_resolve.ts";
-import { CS_TEST_RE, DOTNET_MANIFEST_RE, JAVA_TEST_RE, missingStackTool, pascalWords, repoTestCommand, toolOk } from "../util/stack_tools.ts"; export { missingStackTool };
+import { CS_TEST_RE, DOTNET_MANIFEST_RE, JAVA_TEST_RE, missingStackTool, pascalWords, repoTestCommand, stackRunner, toolOk } from "../util/stack_tools.ts"; export { missingStackTool };
 import { projectInterpreter, pytestPython } from "../util/python.ts"; export { projectInterpreter };
 import type { RunnerName, TestMap, TestMapProvider, TestRef } from "./types.ts";
 import type { kindsIn } from "./kind_checks.ts";
@@ -28,12 +29,28 @@ export interface EngineTestMap extends TestMap {
 }
 /** Detected runner first; the language holding most runnable sources picks its stdlib runner, else Loki's own bun runs the Wall's bun:test file (docs, plugins, config, JS/TS). Off with LOKI_WALL_HARNESS_RUNNER=0 or no bun on PATH, then the repo's own toolchain (RX-1); `focus` (changed or sealed files) picks the toolchain in a polyglot repo. */
 export const harnessRunners = (runners: RunnerName[], files: readonly string[] = [], env: NodeJS.ProcessEnv = process.env, root?: string, focus: readonly string[] = []): RunnerName[] => pickHarnessRunners(runners, files, env, root, focus).filter((r) => toolOk(r, env, root)); // HV1-03b: a Java or .NET build tool that is not installed is never a runner (the Wall then skips with the tool named, see missingStackTool) instead of a base run that cannot start
-/** FR05: one plain reason no test can run in this repo on this machine, or null when one can. Same decision as the Wall (harnessRunners): no runnable detected runner, no Wall harness runner, and no committed verify.test_command. Intake prints it before any session. */
-export function untestableReason(runners: RunnerName[], files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string, kinds?: ReturnType<typeof kindsIn>): string | null {
-  if ((root && repoTestCommand(root)) || harnessRunners(runners, files, env, root).length > 0) return null;
-  const miss = missingStackTool(files, env, root);
-  return miss ? `${miss.tool} is not installed (${miss.install})` : `no test runner Loki can use was found (Loki runs ${[...RUNNER_ORDER, "unittest"].join(", ")} tests)${kinds ? kindWords(kinds) : ""}`;
+/** A Salesforce metadata file, by the type before "-meta.xml": a web project's feed-meta.xml is not one. */
+export const SALESFORCE_META = /\.(?:cls|trigger|page|component|object|field|permissionset|permissionsetgroup|profile|flow|layout|tab|app|labels|js|resource|workflow|validationRule|listView|recordType|flexipage|customPermission|namedCredential|remoteSite|connectedApp|md|testSuite|email|quickAction|globalValueSet|cmp|evt|design)-meta\.xml$/i;
+/** ESTATE-UNCHECKED: the files of a SAP, Salesforce or mainframe estate that no check of Loki's runs and no other file's test stands for, as one line per kind; [] when
+ *  there are none. A .cls is Apex only beside its -meta.xml or in a Salesforce project (LaTeX has .cls too). COBOL is left alone where a compiler (cobc) is installed, since a
+ *  project's own tests may build it. */
+export function estateUnchecked(files: readonly string[], root: string, env: NodeJS.ProcessEnv = process.env): string[] {
+  const sf = existsSync(join(root, "sfdx-project.json")), apex = (f: string): boolean => /\.trigger$/i.test(f) || (/\.cls$/i.test(f) && (sf || existsSync(join(root, `${f}-meta.xml`))));
+  const cobc = !!Bun.which("cobc", { PATH: env.PATH ?? "" });
+  // a library member has no ending: the reader's own rule, by the folder it is in
+  const member = (f: string, ...kinds: string[]): boolean => !extname(f) && !/^(?:README|LICEN[CS]E|NOTICE|CHANGELOG|Makefile|Dockerfile)$/i.test(basename(f)) && kinds.includes(kindOf(f) ?? "");
+  return ([["Apex", apex], ["Salesforce metadata", (f) => SALESFORCE_META.test(f)], ["ABAP", (f) => /\.(?:abap|asddls|asdcls|asddlxs|asbdef|srvdsrv)$/i.test(f)], ["COBOL", (f) => !cobc && (/\.(?:cbl|cob|cobol|ccp|pco|sqb|cpy|copybook|cpb)$/i.test(f) || member(f, "program", "copybook"))], ["JCL", (f) => /\.(?:jcl|prc)$/i.test(f) || member(f, "jcl")]] as [string, (f: string) => boolean][])
+    .flatMap(([kind, is]) => { const hit = files.filter(is); return hit.length ? [`not checked: Loki runs no ${kind} here, and no other file's test stands for it: ${hit.slice(0, 5).join(", ")}${hit.length > 5 ? ` and ${hit.length - 5} more` : ""}`] : []; });
 }
+/** FR05: one plain reason no test can run in this repo on this machine, or null when one can. Same decision as the Wall (harnessRunners): no runnable detected runner, no Wall harness runner, and no committed verify.test_command of a build-tool stack (only those run it). Intake prints it before any session. */
+export function untestableReason(runners: RunnerName[], files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string, kinds?: ReturnType<typeof kindsIn>): string | null {
+  if ((root && stackRunner(files) !== null && repoTestCommand(root)) || harnessRunners(runners, files, env, root).length > 0) return null;
+  const miss = missingStackTool(files, env, root);
+  const estate = root ? estateUnchecked(files, root, env).map((l) => `. ${l[0]!.toUpperCase()}${l.slice(1)}`).join("") : "";
+  return miss ? `${miss.tool} is not installed (${miss.install})` : `no test runner Loki can use was found (Loki runs ${[...RUNNER_ORDER, "unittest"].join(", ")} tests)${kinds ? kindWords(kinds) : ""}${estate}`;
+}
+/** How to get a check in a repository whose test runner Loki does not know. */
+export const NO_RUNNER_SETUP = 'To have your own tests run, add a package.json whose "test" script calls them; Loki then runs them with npm test';
 /** What Loki does check in a repository with no test runner it can use; "" when it holds none of those kinds of file. */
 function kindWords({ checked, tool_missing, no_check }: ReturnType<typeof kindsIn>): string {
   const not = tool_missing.map((m) => `${m.kind}: ${m.tool} is not installed`);
@@ -152,6 +169,10 @@ export function buildTestMap(root: string, options: { cargoProof?: boolean } = {
     else if (name === "pom.xml") mark("maven", rel);
     else if (DOTNET_MANIFEST_RE.test(name)) mark("dotnet", rel);
     else if (/^(?:build|settings)\.gradle(?:\.kts)?$/.test(name) || name === "gradlew") mark("gradle", rel);
+  }
+  // javac: Java tests under src/test/java with a main of their own and no build tool, which is what the plain javac runner can run.
+  if (!files.some((f) => /(?:^|\/)(?:pom\.xml|build\.xml|build\.sbt|BUILD(?:\.bazel)?|(?:build|settings)\.gradle(?:\.kts)?|gradlew)$/.test(f))) {
+    for (const rel of files) if (/(?:^|\/)src\/test\/java\/.*Test\.java$/.test(rel)) { const t = readText(join(root, rel)); if (/\bstatic\s+void\s+main\s*\(/.test(t) && !/\borg\.(?:junit|testng)\b/.test(t)) mark("javac", rel); }
   }
   const pyUnittest = "pytest" in evidence && !pyCfg && pytestFallbackOn() && !pytestImportable(root); // PYTEST-FALLBACK
   if (pyUnittest) { delete evidence.pytest; for (let k = marks.length - 1; k >= 0; k--) if (marks[k]![0] === "pytest") marks.splice(k, 1); }

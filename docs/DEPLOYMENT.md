@@ -1211,6 +1211,8 @@ If you need machine-readable output, redirect the sample command to stderr and c
 
 ### Try the whole flow locally
 
+Known fault: the example currently stops partway, after it reports the simulated earlier reviews, and exits 1. It does not reach the merge, release or rollback steps described below.
+
 Run `loki tour --delivery` with a working Bun runtime, Bash, Git, Node.js 20+, Python 3 and loopback access.
 If you have an npm archive, follow the [archive commands](#check-an-extracted-archive) to run without installing.
 Allow several minutes. Use a private temporary directory that permits running scripts.
@@ -1912,6 +1914,10 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
+To take back a yes before the build moves, the same person runs `loki deploy yes --target web --environment production --commit SHA --by Dana --withdraw`.
+Without `--commit` it takes back every yes of theirs for that target and environment. A move already being prepared stops at its next check before
+it writes. A withdrawal changes nothing that is already running; use `loki deploy rollback` for that.
+
 Set `TARGET_SHA256` to the digest of the target you reviewed. The CLI checks this optional argument against the current target before recording the
 approval. `loki deploy plan production --target web --json` includes `plans[].target_sha256`. The approval and any answers to holds are signed by this
 machine's key. They show who said it on this machine; they do not show that a second
@@ -1955,7 +1961,8 @@ For a settlement the receiver adds `"status":"settled"`. Sign each ordered tuple
 `[id,status_or_null,outcome_sha256]`. For an unsettled order provide exactly `id`
 and `status` with `pending`, `failed` or `unknown`, and sign `[id,status,null]`.
 Missing receiver orders stay unknown. Multiple results for one order count as a
-duplicate. A reused event ID, invalid signature, partial sender or stale observation
+duplicate. When the sender report matches the approved intake and the receiver report does not, the
+answer names each order that is not settled once as approved, by the first 12 characters of its ID. A reused event ID, invalid signature, partial sender or stale observation
 cannot establish a clear batch. Recovery also needs a new customer check on each
 of the same two installations.
 
@@ -2641,9 +2648,26 @@ or catalog changed after retirement. Older signed retirements can still reverse
 against their original catalog and fence. After reversal Loki reads the old
 column again.
 
+To rehearse on PostgreSQL instead of a SQLite file, add `"engine": "postgres"`
+beside `drain` and store `POSTGRES_ADMIN_URL` for the `migrations` step. The
+address must name `127.0.0.1`, `::1` or `localhost`; Loki cannot tell a forwarded
+port from a local server, so do not point it at a tunnel. The database is named
+`<target>-<environment>`, and Loki refuses a server that already has that database
+or login. The two queue tables and the target table are ordinary tables in
+`public` without row security or inheritance, the names in `drain` are lower case,
+and `partition` and `schema_version` are text with whole numbers for `generation`
+and `sealed`. The writer lock is an exclusive lock on every table of that database,
+asked for without waiting: a producer or worker still inside a transaction holds
+the retirement. PostgreSQL copies a database only while nobody is connected to it,
+so stop the app first. `loki deploy database rebind` does not cover this engine.
+
 This exercises the previous SQL projection only. It does not run the earlier
 application or check external workers. Keep old producers stopped. Loki cannot
-attest to an external queue, Postgres or Neon, and refuses this option in production.
+attest to an external queue, a hosted PostgreSQL or Neon, and refuses this option in production.
+
+`bash tests/min/delivery.sh schema` runs this rehearsal on synthetic data, SQLite
+and a private PostgreSQL, and prints what it measured. PostgreSQL does not start
+as root; without `initdb`, `pg_ctl` and `postgres` that part is reported as skipped.
 Targets without `database.drain` keep the ordinary migration checks.
 
 #### Recover an existing database
@@ -2708,9 +2732,23 @@ These fields of a `production.targets[]` entry are optional. A value that cannot
 | `service` | `owner`; `budget` (`amount`, `currency`, optionally `period`, `url`, `field`); `recovery` (`plan`, optionally `exercised_at`); `review_at` (a date) | The Hub lists what is missing and raises a card when the review date has come. |
 | `traces` | One of `url`, or `file` (a path inside the repository) | Failing request traces of an incident window go into the incident record and the repair brief. |
 
+##### Settings for a limited release
+
+`LOKI_CANARY_COHORT` is the JSON shown under "Compare customer outcomes before promotion" below. For a target with `exposure`:
+
+- `target` is the target's name and `url` is your HTTPS trial monitor.
+- `prior` is the full commit live in production now, so change it for each release.
+- `max_exposure_bps` is at most `limit_percent` times 100.
+- The monitor returns the target's `url.production` as `preview`.
+
+A production build recorded before the target's configuration changed (adding `exposure` or editing `limit_percent` changes it) cannot be returned to by Loki.
+The plan and the deploy warn about this before a limited run. When a limited run stops part way, `loki deploy environments` and `loki deploy history`
+say that a share of users may still be on the build and how to take it back. When its result was never recorded, check the share in your pipeline.
+
 After a deploy whose health check passed, Loki also opens the live pages in a browser on this machine and reports accessibility findings,
 compared with the build before. It reads the pages the journeys and the build's app proof name. It is a report only and holds nothing. Without a browser or
-a live address it says that accessibility was not checked.
+a live address it says that accessibility was not checked. A deploy or preview with no target gets the same report; where its address did not serve this commit's
+build record, the reading says that the build answering is not confirmed and is filed under no commit.
 
 #### Optional isolated preview writes
 

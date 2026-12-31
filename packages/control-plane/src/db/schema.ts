@@ -24,6 +24,7 @@ export const events = sqliteTable("events", {
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId, t.seq] }),
   index("events_run_seq").on(t.runId, t.seq),
+  index("events_run_type").on(t.runId, t.type, t.seq), // SQLite holds no statistics here and walked every event of a type for each chunk of runs
   index("events_type_ts").on(t.type, t.ts),
   index("events_received").on(t.receivedAt),
 ]);
@@ -574,8 +575,8 @@ export const queueItems = sqliteTable("queue_items", {
 export const campaigns = sqliteTable("campaigns", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
-  kind: text("kind").notNull().default("issues"), // issues: each item is an issue | instruction: one instruction applied to each item's repository checkout
-  instruction: text("instruction"), // kind instruction: the text, stored once here and never copied into an item
+  kind: text("kind").notNull().default("issues"), // issues: each item is an issue. instruction is only found on stored rows: a create with it is refused (loki wide)
+  instruction: text("instruction"), // only on stored rows of kind instruction: its text
   specSha256: text("spec_sha256").notNull(),
   state: text("state").notNull(),
   sealed: integer("sealed").notNull().default(0),
@@ -604,7 +605,7 @@ export const campaignItems = sqliteTable("campaign_items", {
   seq: integer("seq").notNull(),
   ref: text("ref").notNull(),
   repo: text("repo").notNull(),
-  path: text("path"), // kind instruction: the local checkout the worker runs in (its working directory only)
+  path: text("path"), // only on stored rows of kind instruction: the local checkout the worker ran in
   state: text("state").notNull(),
   queueItemId: text("queue_item_id"),
   changeId: text("change_id"),
@@ -1712,3 +1713,10 @@ export const targets = sqliteTable("targets", {
   by: text("by").notNull(),
   at: text("at").notNull(),
 });
+// The packages of a repository's scans, for version drift (server/drift_facts.ts).
+export const holePackages = sqliteTable("hole_packages", {
+  orgId: text("org_id").notNull(), repo: text("repo").notNull(), ecosystem: text("ecosystem").notNull(), name: text("name").notNull(),
+  version: text("version").notNull(), file: text("file").notNull(), firstSeen: text("first_seen").notNull(), scanId: text("scan_id").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.repo, t.file, t.ecosystem, t.name, t.version] })]);
+// A limit a person set on the cost of one accepted change. No row: no limit.
+export const costLimits = sqliteTable("cost_limits", { orgId: text("org_id").primaryKey(), usd: real("usd").notNull(), by: text("by").notNull(), at: text("at").notNull() });
