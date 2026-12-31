@@ -2476,7 +2476,7 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
 });
 await leg("#992 retention passes over a repository under a team's own retention and still prunes the rest", async () => {
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString();
-  tenants(u.db);
+  tenants(u.db); ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/held"] });
   for (const [run, repo] of [["held", "acme/held"], ["plain", "acme/api"]] as const) await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "s", run_id: run, events: [{ ...started(run, repo), ts: old }, { ...ev(run, 1, "run.completed", { verdict: "FAILED" }), ts: old }] } });
   // as after `org repos --remove` moved an enrolled repository here: the team's mark, and no team application of this organisation
   sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', 'retention.team_repo', 'acme/held', 'ok', 'beta')").run(old);
