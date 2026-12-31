@@ -723,6 +723,23 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     say(!blindView.ok && blindView.unsure === true && /could not be read back/.test(blindView.reason), "github: a disarm that exits 0 and cannot be read back is unsure");
     prView = { state: "OPEN", autoMergeRequest: null };
   }
+  { // the queue is read, then the pull request, then the queue again; each row gives the queue's answers in order
+    const timed = async (queue: unknown[], state: "OPEN" | "MERGED") => {
+      const seen: string[] = [];
+      const got = await githubAdapter({ gh: async (argv) => {
+        if (argv[1] === "graphql") { seen.push("queue"); return inQueue(queue.length ? queue.shift() : false); }
+        if (argv[1] === "view") { seen.push("view"); return { code: 0, stderr: "", stdout: JSON.stringify({ state, autoMergeRequest: null }) }; }
+        seen.push("disarm"); return { code: 0, stderr: "", stdout: "" };
+      } }).disarmMerge!({ ...ask, change: "7" });
+      return { ok: got.ok, reason: got.ok ? "" : got.reason, order: seen.join(" ") };
+    };
+    const left = await timed([true], "MERGED"); // plant: judge by the state read after a queue that then merged
+    say(!left.ok && /in the merge queue/.test(left.reason) && left.order === "disarm queue view", "github: a change queued before the read and merged after it is reported as in the merge queue");
+    const entered = await timed([false, true], "OPEN"); // plant: read the queue once
+    say(!entered.ok && /in the merge queue/.test(entered.reason) && entered.order === "disarm queue view queue", "github: a change that enters the queue between the two reads is not reported as off");
+    const unread = await timed([null, false], "OPEN"); // plant: let a later queue answer stand for a first one that failed
+    say(!unread.ok && /did not say whether it is in a merge queue/.test(unread.reason) && unread.order === "disarm queue view", "github: a failed first queue read is never reported as off");
+  }
   say((await took(() => merger.setStatus({ ...ask, sha: head, state: "success", description: "ok", context: "Loki merge policy" }))) === want(["api", "-X", "POST", `repos/o/r/statuses/${head}`, "-f", "state=success", "-f", "context=Loki merge policy", "-f", "description=ok"]), "github: a named status is posted on the commit");
   sent.length = 0;
   const no = [await merger.armMerge({ ...ask, change: "7", head: "main" }), await merger.armMerge({ ...ask, change: "7 --admin", head }), await merger.branchRules({ ...ask, branch: "../x" })];
