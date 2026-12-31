@@ -1,4 +1,5 @@
 // Control Plane auth: bearer token on every /v1 call, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
+import { fromAhead } from "../db/reads.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -535,7 +536,7 @@ export function askedView(c: Context, db: Db): { view: View | undefined } | Resp
  *  organisation of their company (#1028). `write`: what changes a run stays with its own organisation. */
 export function runInOrg(db: Db, source: string, run: string, who: ScopedActor, write = false): boolean {
   if (!who.orgId) return false;
-  const r = db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const r = fromAhead(db.$client, `of ${source}/${run}`, () => db.select({ org: runs.orgId, repo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get() ?? null);
   if (!r) return false;
   return covers({ orgs: [who.orgId], repos: who.repos }, r.org, r.repo) || (!write && who.company !== null && r.org !== null && who.company.orgs.includes(r.org));
 }

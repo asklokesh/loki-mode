@@ -9,10 +9,11 @@ import { fourLines, HOLD_LABELS, labelOf, leftLines, NOT_PROVEN_YET, NO_RERUN_NE
 import type { Db } from "../db/migrate.ts";
 import { prState, runs } from "../db/schema.ts";
 import { damagedRuns } from "../db/unreadable.ts";
+import { forgetAhead, fromAhead } from "../db/reads.ts";
 import { readResult } from "./integrity.ts";
 import { diffStatFor, readRunJson, runDirFor } from "./diffstat.ts";
 import { hubVersion, wordsFolder } from "./repos.ts";
-import { deliveryIn, loadEvents, loweredFacts, runDetail } from "./runs.ts";
+import { deliveryIn, loadEvents, loweredFacts, runDetail, runRow } from "./runs.ts";
 import { runChecks } from "./routes/work.ts";
 
 export type Who = "you" | "loki" | "nobody";
@@ -91,7 +92,7 @@ export function heldFor<T>(db: Db, key: string, make: () => T, again = false): T
 /** runDirFor, held: the folder of a run, else the copy that outlived it. */
 export const dirHeld = (db: Db, source: string, run: string, again = false): ReturnType<typeof runDirFor> => heldFor(db, `dir ${source}/${run}`, () => runDirFor(db, source, run), again);
 /** How many folders this Hub knows: an answer about what can run here is asked again when it changes. */
-export const folderCount = (db: Db): number => (db.$client.query("select count(*) n from local_repos").get() as { n: number }).n;
+export const folderCount = (db: Db): number => fromAhead(db.$client, "folders", () => (db.$client.query("select count(*) n from local_repos").get() as { n: number }).n);
 /** wordsFolder, held until a folder is added or dropped. */
 const wordsHeld = (db: Db, source: string, run: string, originRepo: string | null): string | null =>
   heldFor(db, `words ${source}/${run} ${originRepo ?? ""} ${folderCount(db)}`, () => wordsFolder(db, source, run, originRepo));
@@ -109,9 +110,10 @@ export const lineComputes = (): number => computed;
 let version: string | null = null;
 /** The lines as they were last made (run_lines, migration 0056), when they were made from what stands now. A store that cannot keep them computes them each time. */
 function keptLines(db: Db, source: string, run: string): { key: string; stamp: string; lines: string } | null {
-  try { return db.$client.query("select key, stamp, lines from run_lines where source_id = ? and run_id = ?").get(source, run) as { key: string; stamp: string; lines: string } | null; } catch { return null; }
+  try { return fromAhead(db.$client, `lines ${source}/${run}`, () => db.$client.query("select key, stamp, lines from run_lines where source_id = ? and run_id = ?").get(source, run) as { key: string; stamp: string; lines: string } | null); } catch { return null; }
 }
 function keepLines(db: Db, source: string, run: string, key: string, stamp: string, lines: ResultLines): void {
+  forgetAhead(db.$client, `lines ${source}/${run}`);
   try { db.$client.query("insert into run_lines (source_id, run_id, key, stamp, lines) values (?, ?, ?, ?, ?) on conflict(source_id, run_id) do update set key = excluded.key, stamp = excluded.stamp, lines = excluded.lines").run(source, run, key, stamp, JSON.stringify(lines)); } catch { /* a store opened read only */ }
 }
 
@@ -120,7 +122,7 @@ function keepLines(db: Db, source: string, run: string, key: string, stamp: stri
  *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own.
  *  The work index collects cache writes for its own transaction, after the files have all been read. */
 export function resultLines(db: Db, source: string, run: string, pr?: string | null, pending?: (() => void)[]): ResultLines | null {
-  const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread, prUrl: runs.prUrl, lastSeq: runs.lastSeq }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const row = runRow(db, source, run);
   if (!row?.endedAt) return null;
   const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
   const tampered = row.tampered === 1, attested = row.attested === 1, checked = row.sigChecked === 1;
@@ -250,7 +252,7 @@ export function storyOf(db: Db, a: { shown: { source: string; run: string }; lat
  *  has no record of it, so a start here would begin from nothing and open a second one. On the machine it ran on it goes on with that pull request.
  *  pr: the state of the pull request when the caller read it. */
 export function noNewStart(db: Db, source: string, run: string, pr?: string | null): string | null {
-  const row = db.select({ endedAt: runs.endedAt, issueRef: runs.issueRef, prUrl: runs.prUrl, originRepo: runs.originRepo }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+  const row = runRow(db, source, run);
   if (!row?.endedAt || !row.prUrl || row.issueRef) return null;
   const state = pr !== undefined ? pr : db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state;
   return state === "merged" || state === "closed" || wordsHeld(db, source, run, row.originRepo) ? null : WORDS_PR_NEXT;

@@ -19,7 +19,7 @@ import { riskOf } from "./risk_reading.ts";
 import { hubVersion } from "./repos.ts";
 import { HOLD_LABELS, plainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { dirHeld, resultLines, shownOf, type ResultLines } from "./result_lines.ts";
-import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt, utcText } from "./runs.ts";
+import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt, utcText, runRow } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources, unnamedFolders } from "./routes/workspace.ts";
 import { addressBase, addressPiece, derive, eventsOf, groupOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
@@ -49,7 +49,7 @@ export function proofLabel(verdict: string, ended: boolean): ProofLabel {
 }
 /** Whether this Hub checked the signature of a run's record. */
 export type SigState = "checked" | "not_checked";
-export const sigOf = (db: Db, source: string, run: string): SigState => (db.select({ s: runs.sigChecked }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.s === 1 ? "checked" : "not_checked");
+export const sigOf = (db: Db, source: string, run: string): SigState => (runRow(db, source, run)?.sigChecked === 1 ? "checked" : "not_checked");
 /** Every promise is met and the word is still not a pass: the count alone would not say what is missing. */
 export const heldAllMet = (label: string, proven: number, total: number): boolean => (label === "not_proven" || label === "failed") && total > 0 && proven >= total;
 const MISSING_MAX = 160;
@@ -212,7 +212,7 @@ const upsert = (db: Db, { put, members, saves }: ReturnType<typeof build>): void
 
 // ---- keeping it true ----
 const meta = (db: Db, k: string): string | null => (db.$client.query("select v from work_meta where k = ?").get(k) as { v: string } | null | undefined)?.v ?? null;
-const setMeta = (db: Db, k: string, v: string): void => { db.$client.query("insert into work_meta (k, v) values (?, ?) on conflict(k) do update set v = excluded.v").run(k, v); };
+const setMeta = (db: Db, k: string, v: string): void => { if (meta(db, k) === v) return; db.$client.query("insert into work_meta (k, v) values (?, ?) on conflict(k) do update set v = excluded.v").run(k, v); };
 const count = (db: Db, q: string, ...a: string[]): string => { try { const r = db.$client.query(q).get(...a) as Record<string, unknown> | null | undefined; return Object.values(r ?? {}).map((x) => String(x ?? "")).join(","); } catch { return "none"; } };
 
 /** Counts and newest times of what a piece depends on that arrives as no event: the pull requests read, the marks and acks of people, the queue, the answers, the folders of this machine. */

@@ -1,6 +1,7 @@
 // Records the Hub cannot read. New file: schema.ts describes the tables and migrate.ts opens the store; no db module owns what happens to a damaged cell.
 // A damaged row never takes a page down and is never counted as passed: a damaged cell reads as UNREADABLE, the piece of work that holds it is left out of
 // the lists and counted in a sentence, and a label of success on it is lowered to NOT_PROVEN. Nothing is deleted.
+import { fromAhead } from "./reads.ts";
 import { Database } from "bun:sqlite";
 import { sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
@@ -51,7 +52,7 @@ function lower(sqlite: Database, rows: { s: string; r: string }[]): void {
   } catch (e) { process.stderr.write(`loki control: a label on a damaged record could not be lowered (${(e as Error).message.split("\n")[0]}). The record is still left out of the lists.\n`); }
 }
 
-export const damagedRuns = (sqlite: Database): ReadonlySet<string> => look(sqlite).runs;
+export const damagedRuns = (sqlite: Database): ReadonlySet<string> => fromAhead(sqlite, "damaged", () => look(sqlite).runs);
 export const damagedAudit = (sqlite: Database): number => look(sqlite).audit;
 /** The work ids that hold a damaged run: a piece of work with one unreadable attempt is left out whole, so an older attempt never stands for it. */
 export function damagedWork(sqlite: Database): ReadonlySet<string> {

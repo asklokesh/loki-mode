@@ -215,6 +215,8 @@ export class PgDatabase {
       return got.message;
     }
   }
+  /** As bun:sqlite's. */
+  get inTransaction(): boolean { return this.depth > 0; }
   send(sql: string, args: unknown[]): { rows: unknown[][]; names: string[]; n: number } { return this.raw(toPg(sql), args); }
   query(sql: string): PgStatement { return new PgStatement(this, sql); }
   prepare(sql: string): PgStatement { return new PgStatement(this, sql); }

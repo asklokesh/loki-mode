@@ -30,9 +30,11 @@ import { ranOf, riskOf, sayWrong, type RanView, type RiskView } from "../risk_re
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
-import { loadEvents, titleOf } from "../runs.ts";
+import { CARD_COLUMNS, envelopeOf, loadEvents, titleOf } from "../runs.ts";
+import { fromAhead, together } from "../../db/reads.ts";
 import { itemState, runView } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
+import type { Db } from "../../db/migrate.ts";
 import type { Database } from "bun:sqlite";
 import { actorStore, type Actor } from "../actor.ts";
 import { allowedKinds, NEVER_ALONE, type AloneKind } from "../../../../../loki-ts/src/ship/merge_policy.ts";
@@ -59,9 +61,9 @@ import { wideNeeds } from "./wide.ts";
 import { serviceReviewNeeds } from "../service_record.ts";
 import { toolNeeds } from "../tool_needs.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
-import { events, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
+import { events, localRepos, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { proofMissing, proofSaid, refreshRuns, sigOf, syncWork, waitingRows, type IndexRow, type SigState } from "../work_index.ts";
@@ -916,7 +918,7 @@ function alikeOf(ctx: RouteCtx, repo: string | null, run: { source_id: string; r
   const owner = repo.split("/").at(-2) ?? repo;
   return { key: `${owner.toLowerCase()}|${category}`, owner, category };
 }
-const changeOfWork = (ctx: RouteCtx, work: string): string | null => ctx.db.select({ c: workIndex.changeId }).from(workIndex).where(eq(workIndex.id, work)).get()?.c ?? null;
+const changeOfWork = (ctx: RouteCtx, work: string): string | null => fromAhead(ctx.db.$client, `change ${work}`, () => ctx.db.select({ c: workIndex.changeId }).from(workIndex).where(eq(workIndex.id, work)).get()?.c ?? null);
 /** The station a change still waits for, or the update that met a conflict: either turns its card into a hold. */
 function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
   const change = n.run ? changeOfWork(ctx, n.id) : null;
@@ -936,6 +938,33 @@ function heldOf(ctx: RouteCtx, org: string, n: Need): Need | null {
 }
 const ownerOrgOf = (sqlite: Database): string => (sqlite.query("select id from orgs where owner = 1 limit 1").get() as { id: string } | null)?.id ?? "";
 const orgNow = (ctx: RouteCtx): string => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : ownerOrgOf(ctx.sqlite ?? ctx.db.$client); };
+/** The rows the cards of a page are told from, one query for each kind of row instead of one for each card. A row that is not there is remembered as such. */
+function readCards(db: Db, have: Map<string, unknown>, cards: readonly { work: string; source: string; run: string }[]): void {
+  const fresh = cards.filter((c) => !have.has(`run ${c.source}/${c.run}`));
+  if (!fresh.length) return;
+  const keys = new Set(fresh.map((c) => `${c.source}/${c.run}`)), ids = [...new Set(fresh.map((c) => c.run))], sources = [...new Set(fresh.map((c) => c.source))];
+  for (const k of keys) { have.set(`run ${k}`, null); have.set(`of ${k}`, null); have.set(`lines ${k}`, null); have.set(`verify ${k}`, null); have.set(`events ${k}`, []); }
+  for (const r of db.select(CARD_COLUMNS).from(runs).where(inArray(runs.runId, ids)).all()) {
+    const k = `${r.sourceId}/${r.runId}`;
+    if (keys.has(k)) { have.set(`run ${k}`, r); have.set(`of ${k}`, { org: r.orgId, repo: r.originRepo }); }
+  }
+  for (const e of db.select().from(events).where(inArray(events.runId, ids)).orderBy(asc(events.seq)).all()) {
+    const k = `${e.sourceId}/${e.runId}`;
+    if (keys.has(k)) (have.get(`events ${k}`) as unknown[]).push(envelopeOf(e));
+  }
+  const picked = JSON.stringify(ids);
+  for (const x of db.$client.query("select source_id s, run_id r, data d from events where run_id in (select value from json_each(?)) and type = 'stage.completed' and stage = 'verify' order by seq").all(picked) as { s: string; r: string; d: string }[])
+    if (keys.has(`${x.s}/${x.r}`)) have.set(`verify ${x.s}/${x.r}`, { d: x.d });
+  try {
+    for (const x of db.$client.query("select source_id s, run_id r, key, stamp, lines from run_lines where run_id in (select value from json_each(?))").all(picked) as { s: string; r: string; key: string; stamp: string; lines: string }[])
+      if (keys.has(`${x.s}/${x.r}`)) have.set(`lines ${x.s}/${x.r}`, { key: x.key, stamp: x.stamp, lines: x.lines });
+  } catch { for (const k of keys) have.delete(`lines ${k}`); } // a store that keeps none says so to each reader
+  for (const source of sources) if (!have.has(`path ${source}`)) have.set(`path ${source}`, null);
+  for (const x of db.select({ source: localRepos.sourceId, realpath: localRepos.realpath }).from(localRepos).where(inArray(localRepos.sourceId, sources)).all()) have.set(`path ${x.source}`, { realpath: x.realpath });
+  const works = [...new Set(fresh.map((c) => c.work))];
+  for (const w of works) have.set(`change ${w}`, null);
+  for (const w of db.select({ id: workIndex.id, change: workIndex.changeId }).from(workIndex).where(inArray(workIndex.id, works)).all()) have.set(`change ${w.id}`, w.change);
+}
 /** Holds and the groups of alike yeses, put on the cards of one page. */
 function gated(ctx: RouteCtx, cards: Need[]): Need[] {
   const org = orgNow(ctx);
@@ -1065,6 +1094,9 @@ export function mount(ctx: RouteCtx): void {
     let offset = 0;
     if (q.cursor) { try { offset = Math.max(0, Number((JSON.parse(Buffer.from(q.cursor, "base64url").toString("utf8")) as { o?: unknown }).o) || 0); } catch { offset = 0; } }
     const first = offset === 0, page = queue.slots.slice(offset, offset + PAGE);
+    // What each card of the page is told from is read for the whole page at once; nothing from here to the answer waits (db/reads.ts together).
+    return together(db.$client, (have) => {
+    readCards(db, have, page.flatMap((s) => (s.row ? [{ work: s.row.id, source: s.row.latestSource, run: s.row.latestRun }] : [])));
     // the pieces of work of this page, read the way the list reads them, in one query
     const read = new Map(listWork(db, { include_hidden: true, only: page.flatMap((s) => (s.row ? [s.row.id] : [])), limit: Math.max(page.length, 1) }).work.map((w) => [w.id, w]));
     const out: Need[] = [];
@@ -1082,6 +1114,7 @@ export function mount(ctx: RouteCtx): void {
           ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig, ...(missing !== undefined ? { missing } : {}) } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });
     }
+    readCards(db, have, out.flatMap((n) => (n.run ? [{ work: n.id, source: n.run.source_id, run: n.run.run_id }] : []))); // the attempt a card stands on, where it is not the newest
     out.splice(0, out.length, ...withWritten(ctx, gated(ctx, out), canAct));
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
@@ -1091,6 +1124,7 @@ export function mount(ctx: RouteCtx): void {
     const odd = first ? out.filter((n) => n.group === "harm" && n.odd).map((n) => ({ ...n, id: `odd:${n.id}` })) : [];
     const next = offset + PAGE < queue.slots.length ? Buffer.from(JSON.stringify({ o: offset + PAGE })).toString("base64url") : null;
     return c.json({ queue: out, groups: queue.groups, count: total, items: first ? out.filter((n) => !n.risk) : out.filter((n) => !n.risk), changes, odd, total, next_cursor: next, can: { answer, start }, others: 0 } satisfies NeedsAnswer);
+    });
   });
 
   // Many pieces of work marked as seen at once, and the undo. Only stopped and old pieces may be (markable); each is marked for the attempt it stands on, as one at a time (POST /v1/work/:id/ack).

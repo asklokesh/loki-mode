@@ -5,6 +5,7 @@ import { currentLabel, labelVersionOf, RETIRED_LABELS, type EventEnvelope } from
 import type { Db } from "../db/migrate.ts";
 import { readableRuns, UNREADABLE, WHY_UNREADABLE } from "../db/unreadable.ts";
 import { events, prState, runs } from "../db/schema.ts";
+import { fromAhead } from "../db/reads.ts";
 import { blockedCard } from "./answer.ts";
 import { adviceFromEvents, displayFactsOf, displayLabel, holdItemId, plainHold, runEndedOf, textOnlyPlain, type DisplayItem, type ItemAdvice, type PlainHold } from "../../../../loki-ts/src/engine10/hold_labels.ts";
 import { diffStatFor, diffStatSoon, mergeFor, readRunJson, runDirFor, runJsonState } from "./diffstat.ts";
@@ -38,10 +39,15 @@ function recordedOriginHost(start: EventEnvelope | null): string | null {
   catch { return null; }
 }
 
+export const envelopeOf = (r: typeof events.$inferSelect): EventEnvelope => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope;
 export function loadEvents(db: Db, sourceId: string, runId: string): EventEnvelope[] {
-  return db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).orderBy(asc(events.seq)).all()
-    .map((r) => ({ v: 1, seq: r.seq, ts: r.ts, run: r.runId, type: r.type, stage: r.stage, data: r.data }) as EventEnvelope);
+  return fromAhead(db.$client, `events ${sourceId}/${runId}`, () => db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).orderBy(asc(events.seq)).all().map(envelopeOf));
 }
+/** The columns of a run that its card is read from, one run at a time or a page of them together. */
+export const CARD_COLUMNS = { sourceId: runs.sourceId, runId: runs.runId, endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread,
+  prUrl: runs.prUrl, lastSeq: runs.lastSeq, issueRef: runs.issueRef, originRepo: runs.originRepo, orgId: runs.orgId };
+export const runRow = (db: Db, source: string, run: string) =>
+  fromAhead(db.$client, `run ${source}/${run}`, () => db.select(CARD_COLUMNS).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get() ?? null);
 
 /** The task size the plan stage recorded (`variant` data.size, else the plan stage's own data.size: small, normal or large); null when the run never sized. */
 const sizeOf = (evs: EventEnvelope[]): string | null =>
