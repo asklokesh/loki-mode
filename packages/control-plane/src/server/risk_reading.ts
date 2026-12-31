@@ -8,7 +8,7 @@ import { isAgentActor } from "./agent_actor.ts";
 import { audit } from "./audit.ts";
 import type { NeedAction } from "./routes/needs.ts";
 import { loadEvents } from "./runs.ts";
-import { CHECKS_MAX_ITEMS, checkFolder, checksFor } from "./routes/work.ts";
+import { CHECKS_MAX_ITEMS, checkFolder, checksReadFor } from "./routes/work.ts";
 
 export interface RiskView {
   tier: "high" | "medium" | "low"; reading: "look" | "routine"; reasons: string[];
@@ -79,12 +79,32 @@ const RESULT: Readonly<Record<string, RanResult>> = { pass: "passed", fail: "fai
 const RAN_ORDER: readonly RanResult[] = ["failed", "not_run", "flaky", "passed"];
 const textOf = (v: unknown, max: number): string | null => (typeof v === "string" ? v.slice(0, max) : null);
 
-/** The checks a run recorded, the newest result of each. Names, commands and reasons are a run's text: shown as text only. */
+// many checks share these names (every held-out test is "holdout", every failed checklist item "checklist"), so all of the latest verify attempt's are kept
+const SHARED = ["holdout", "checklist"] as const;
+/** The newest result of each check name. The verify stage's stored checks win over its events: a failed checklist item is only there. */
+function recorded(db: Db, source: string, run: string): [string, Rec][] {
+  const by = new Map<string, Rec[]>();
+  const forget = (): void => { for (const n of SHARED) by.delete(n); };
+  for (const e of loadEvents(db, source, run)) {
+    const d = e.data as Rec | undefined;
+    if (e.type === "test.result" && typeof d?.["name"] === "string") {
+      const name = d["name"];
+      by.set(name, (SHARED as readonly string[]).includes(name) ? [...(by.get(name) ?? []), d] : [d]);
+    } else if (e.stage === "verify" && e.type === "stage.started") forget();
+    else if (e.stage === "verify" && e.type === "stage.completed" && Array.isArray(d?.["checks"])) {
+      forget();
+      const last = new Map<string, Rec[]>();
+      for (const c of d["checks"] as (Rec | null)[]) if (typeof c?.["name"] === "string") last.set(c["name"], [...(last.get(c["name"]) ?? []), c]);
+      for (const [name, list] of last) by.set(name, list);
+    }
+  }
+  return [...by].flatMap(([name, list]) => list.map((d): [string, Rec] => [name, d]));
+}
+
+/** The checks a run recorded (recorded above). Names, commands and reasons are a run's text: shown as text only. */
 export function ranOf(db: Db, source: string, run: string, prUrl: string | null, actor: Actor | null): RanView | null {
   if (notTheirs(db, source, run, orgOf(actor))) return null;
-  const newest = new Map<string, Rec>();
-  for (const e of loadEvents(db, source, run)) if (e.type === "test.result" && typeof e.data?.["name"] === "string") newest.set(e.data["name"] as string, e.data as Rec);
-  const all: RanRow[] = [...newest].map(([name, d]) => {
+  const all: RanRow[] = recorded(db, source, run).map(([name, d]) => {
     const cmd = textOf(d["cmd"], 2000);
     return { name, cmd, cwd: textOf(d["cwd"], 400) ?? (cmd ? checkFolder(name, cmd) : null), result: (Object.hasOwn(RESULT, String(d["result"])) ? RESULT[String(d["result"])]! : "not_run"),
       seconds: typeof d["duration_s"] === "number" ? d["duration_s"] : null, why: textOf(d["reason"], 600) };
@@ -92,7 +112,7 @@ export function ranOf(db: Db, source: string, run: string, prUrl: string | null,
   const counts: Record<RanResult, number> = { passed: 0, failed: 0, flaky: 0, not_run: 0 };
   for (const r of all) counts[r.result]++;
   const own = db.$client.query("select org_id o from runs where source_id = ? and run_id = ?").get(source, run) as { o: string | null } | null | undefined;
-  const host = own ? checksFor(db, own.o, prUrl) : null;
+  const host = own ? checksReadFor(db, own.o, prUrl) : null;
   return { known: all.length > 0, counts, rows: all.slice(0, CHECKS_MAX_ITEMS), cut: Math.max(0, all.length - CHECKS_MAX_ITEMS), host: host ? { red: host.red, running: host.running } : null };
 }
 

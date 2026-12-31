@@ -487,6 +487,9 @@ try {
   await post("bare", [{ name: "lint", result: "not_run", reason: "no tool" }, { name: "unit", result: "odd-word" }]);
   await post("many", Array.from({ length: 300 }, (_, i) => ({ name: `t${i}`, cmd: "npm test", result: i === 299 ? "fail" : "pass" })));
   await post("green", [{ name: "unit", cmd: "npm test", result: "fail" }, { name: "unit", cmd: "npm test", result: "pass", duration_s: 2 }]);
+  await post("held", [{ name: "holdout", cmd: "holdout", result: "fail" }, { name: "holdout", cmd: "holdout", result: "pass" }]);
+  const held = ranOf(db, "s", "held", null, null);
+  same([held.counts.failed, held.counts.passed], [1, 1], "a failed held-out check beside a passed one");
   const none = ranOf(db, "s", "none", null, null);
   same([none.known, none.rows, none.host], [false, [], null], "no events");
   const bare = ranOf(db, "s", "bare", null, null);
@@ -497,6 +500,8 @@ try {
   const url = "https://github.com/o/ran/pull/1";
   checkReads.set(url, { red: ["build"], running: [], at: Date.now() });
   const green = ranOf(db, "s", "green", url, null);
+  checkReads.set(url, { red: [], running: [], at: Date.now() });
+  same(ranOf(db, "s", "green", url, null).host, { red: [], running: [] }, "host checks read with none red or running");
   checkReads.delete(url);
   same([green.counts, green.rows[0].seconds, green.host], [{ passed: 1, failed: 0, flaky: 0, not_run: 0 }, 2, { red: ["build"], running: [] }], "a red host check beside all passed");
   close();

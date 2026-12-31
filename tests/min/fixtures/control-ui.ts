@@ -2364,7 +2364,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(/<a [^>]*href="https:\/\/github.com\/acme\/api\/pull\/7\/files"/.test(h) && t.includes("src/db.ts A query was added."), "a place links only when the server gave an address");
       ok(/<details><summary[^>]*>Details<\/summary>.*Loki read the risk wrong.*<\/details>/s.test(h) && !/Approve|Merge/i.test(t), "the way to say it is wrong is under Details, and nothing approves or merges");
       const b = plain(panel(needs(a, "b")));
-      ok(b.includes("Loki read this as a routine change.") && b.includes("The record names no check that was skipped.") && b.includes("A person says whether Loki read this change wrongly.") && !b.includes("Loki read the risk wrong"), `a routine change, or an agent who sees a button: ${b.slice(0, 400)}`);
+      ok(b.includes("Loki read this as a routine change.") && !b.includes("Not looked at") && b.includes("A person says whether Loki read this change wrongly.") && !b.includes("Loki read the risk wrong"), `a routine change, or an agent who sees a button: ${b.slice(0, 400)}`);
       ok(plain(panel(needs(answer([{ ...need("d", risk()), actions: [act("start_again", { label: "Start it again" })] }]), "d"))).includes("Start it again"), "a button of the need stays with it");
       ok(!plain(panel(needs(answer([need("n", null)]), "n"))).includes("How closely to read it"), "a need with no stored reading draws a reading");
     });

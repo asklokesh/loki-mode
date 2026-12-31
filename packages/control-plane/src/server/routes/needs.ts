@@ -792,7 +792,9 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     const at = repositories(ctx.repoDir, null).find((r) => sameRepo(r.key, x.origin_repo!) || sameRepo(x.origin_repo!, r.key));
     const files = at ? diffStatFor(db, run.source_id, run.run_id)?.files : undefined;
     const category = files?.length ? categoryOf(files.map((f) => f.path)) : null;
-    n.alone_say = (at && aloneRead.get(at.dir)?.kinds.find((k) => k.category === category)?.say) || null;
+    const kind = at && aloneRead.get(at.dir)?.kinds.find((k) => k.category === category);
+    // a kind that merges alone is not why this one waits, so its policy sentence is not offered as the reason
+    n.alone_say = kind && !(kind.allowed && kind.record.meets && kind.github_app_id) ? kind.say : null;
   }
   const one = o.canAct ? mergeOne(ctx, x, row, !!held) : null;
   if (one) { const after = n.actions.findIndex((a) => a.id === "open_pr"); n.actions.splice(after < 0 ? n.actions.length : after + 1, 0, one); }

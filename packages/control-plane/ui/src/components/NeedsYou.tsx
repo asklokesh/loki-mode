@@ -217,7 +217,7 @@ interface Ran {
 }
 type WithRan = Need & { ran?: Ran | null; alone_say?: string | null };
 const RAN_WORD: Record<RanResult, string> = { passed: "passed", failed: "failed", flaky: "flaky", not_run: "not run" };
-const hostSay = (h: Ran["host"]): string => (h === null ? "Code host checks: not read." : [h.red.length ? `Code host checks red: ${h.red.join(", ")}.` : "", h.running.length ? `Code host checks still running: ${h.running.join(", ")}.` : ""].filter(Boolean).join(" "));
+const hostSay = (h: Ran["host"]): string => (h === null ? "Code host checks: not read." : !h.red.length && !h.running.length ? "Code host checks: none red or still running." : [h.red.length ? `Code host checks red: ${h.red.join(", ")}.` : "", h.running.length ? `Code host checks still running: ${h.running.join(", ")}.` : ""].filter(Boolean).join(" "));
 
 /** Which checks ran and which did not: a sentence of counts, what did not pass, the passed ones folded, and one line for the code host. */
 function WasRun({ ran }: { ran: Ran }) {
@@ -227,14 +227,14 @@ function WasRun({ ran }: { ran: Ran }) {
       <h3 className="lk-label">What was run</h3>
       {ran.known ? <p>{c.failed} failed, {c.not_run} not run, {c.flaky} flaky, {c.passed} passed.{ran.cut > 0 ? ` ${ran.cut} of them are not listed.` : ""}</p> : <p>The record does not say which checks ran.</p>}
       {other.length > 0 ? (
-        <ul className="lk-left">{other.map((r) => (
-          <li key={r.name}>
+        <ul className="lk-left">{other.map((r, i) => (
+          <li key={i}>
             <div className="lk-long"><b>{r.name}</b>: {RAN_WORD[r.result]}{r.cmd ? <pre className="lk-code">{r.cmd}</pre> : null}{r.cwd ? <p className="lk-f3 lk-sm">in {r.cwd}</p> : null}{r.why ? <p className="lk-sm">{r.why}</p> : null}</div>
             <span />
           </li>
         ))}</ul>
       ) : null}
-      {passed.length > 0 ? <details><summary>Passed checks</summary><ul className="lk-left">{passed.map((r) => <li key={r.name}><span className="lk-long">{r.name}{r.seconds !== null ? `, ${r.seconds} s` : ""}</span><span /></li>)}</ul></details> : null}
+      {passed.length > 0 ? <details><summary>Passed checks</summary><ul className="lk-left">{passed.map((r, i) => <li key={i}><span className="lk-long">{r.name}{r.seconds !== null ? `, ${r.seconds} s` : ""}</span><span /></li>)}</ul></details> : null}
       {ran.host?.red.length ? <Note tone="bad">{hostSay(ran.host)}</Note> : <p className="lk-f2">{hostSay(ran.host)}</p>}
     </section>
   );
@@ -277,8 +277,7 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
           <ul className="lk-left">{r.look.slice(0, 3).map((l, i) => { const at = `${l.path}${l.line ? `:${l.line}` : ""}`, h = safeHttpsHref(l.href); return <li key={i}><span>{h ? <a href={h} target="_blank" rel="noopener noreferrer">{at}</a> : at} {l.why}</span><span /></li>; })}</ul>
         </>
       ) : null}
-      <h3 className="lk-label">Not looked at</h3>
-      {r.not_checked.length > 0 ? <ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul> : null}
+      {r.not_checked.length > 0 ? <><h3 className="lk-label">Not looked at</h3><ul className="lk-left">{r.not_checked.map((x, i) => <li key={i}><span>{x}</span><span /></li>)}</ul></> : null}
       <details><summary>Details</summary><div className="lk-field"><p>{recordSay(r.record)}</p><WrongCall a={r.wrong_call} mine={r.mine} onDone={onDone} />{r.protect ? <p className="lk-text">{r.protect.text}</p> : null}</div></details>
     </section>
   );
