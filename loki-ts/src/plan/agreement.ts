@@ -21,7 +21,7 @@ function statedTerms(goal: string): Stated {
   const said = new Map<string, Map<string, string>>(); // per name, each value once however it is capitalised or punctuated
   let fenced = false;
   for (const line of goal.split("\n")) { // a line of a code block is an example, not a term
-    if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
+    if (/^\s*(`{3,}[^`]*$|~~~)/.test(line)) { fenced = !fenced; continue; } // ```words``` on one line opens nothing
     if (fenced || /^( {4}|\t)/.test(line)) continue;
     const m = /^(owner|baseline|deadline|customers|constraints?|exceptions?|reversal|rollback):[ \t]*(\S.*)$/i.exec(line.trim());
     if (!m) continue;
