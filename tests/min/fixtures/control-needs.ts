@@ -563,3 +563,68 @@ try {
 } catch (e) {
   console.log(`FAIL ${WAIT_LEG}: ${e instanceof Error ? e.message : String(e)}`);
 }
+
+// One /v1/needs answer asks the store for the rows of a whole page, not for each card, and reading an index nothing moved in writes nothing.
+// Plants: routes/needs.ts readCards doing nothing (the statements grow with the cards); work_index.ts setMeta writing an unchanged value (rows change on a read).
+{
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { syncWork } = await import(join(server, "work_index.ts"));
+  const tn = await import(join(root, "packages/control-plane/src/db/tenancy.ts"));
+  const h = createApp({ dbPath: join(dir, "cards.db"), token: "owner-token-for-cards", tenancy: true, repoDir: dir, ghImpl: async () => { throw new Error("unexpected host read"); } });
+  tn.createOrg(h.db, { id: "red" });
+  tn.addProjectRepos(h.db, { orgId: "red", repos: ["red/api"] });
+  tn.createUser(h.db, { id: "ann" });
+  tn.setMembership(h.db, { orgId: "red", userId: "ann", role: "admin" });
+  const ann = tn.createToken(h.db, { orgId: "red", name: "ann", userId: "ann" }).token;
+  const ask = async (path: string, token: string, body?: unknown) => (await h.app.request(path, { method: body ? "POST" : "GET",
+    headers: { host: "localhost", authorization: "Bearer " + token, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) })).json();
+  // a run the watch paused asks for a person by itself, one card for each
+  const pause = async (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      const run = `paused-${i}`, ev = (seq: number, type: string, data: Record<string, unknown>) => ({ v: 1, run, seq, ts: new Date().toISOString(), stage: null, type, data });
+      await ask("/v1/ingest", "owner-token-for-cards", { source: "cards", run_id: run, events: [ev(0, "run.started", { origin_repo: "red/api", task_source: "text" }), ev(1, "watch.paused", { why: `it stood out ${i}` })] });
+    }
+  };
+  const sq = h.db.$client as any;
+  const statements = async (run: () => unknown): Promise<number> => {
+    let n = 0;
+    const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: sq.query, prepare: sq.prepare };
+    for (const how of ["query", "prepare"] as const) sq[how] = function (...args: unknown[]) {
+      const s = (real[how] as any).apply(sq, args);
+      if (seen.some((x) => x.s === s)) return s;
+      const own: Record<string, unknown> = {};
+      for (const name of ["all", "get", "values"]) { const f = s[name]; own[name] = f; s[name] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+      seen.push({ s, own });
+      return s;
+    };
+    try { await run(); } finally { Object.assign(sq, real); for (const x of seen) Object.assign(x.s, x.own); }
+    return n;
+  };
+  const page = async (): Promise<[number, number]> => {
+    await ask("/v1/needs", ann);
+    let cards = 0;
+    const n = await statements(async () => { cards = (await ask("/v1/needs", ann)).queue.length; });
+    return [cards, n];
+  };
+  try {
+    await pause(0, 2);
+    const [few, a1] = await page();
+    await pause(2, 14);
+    const [many, a2] = await page();
+    const NEEDS = "needs: a page of many cards takes no more statements than a page of two";
+    console.log(few >= 2 && many >= few + 8 && a2 <= a1 + 4 ? `PASS ${NEEDS}` : `FAIL ${NEEDS}: ${JSON.stringify({ few, a1, many, a2 })}`);
+    // a row this connection changes is counted by the store itself (Postgres has no such counter: the row is SQLite's)
+    const changed = (): number => (sq.query("select total_changes() n").get() as { n: number }).n;
+    const INDEX = "work index: reading it again when nothing moved changes no row";
+    syncWork(h.db);
+    if (process.env.LOKI_TEST_PG) {
+      const at = (): string => (sq.query("select txid_current_snapshot()::text m").get() as { m: string }).m;
+      const before = at(); syncWork(h.db); const after = at();
+      console.log(before === after ? `PASS ${INDEX}` : `FAIL ${INDEX}: ${before} then ${after}`);
+    } else {
+      const before = changed(); syncWork(h.db); const after = changed();
+      console.log(before === after ? `PASS ${INDEX}` : `FAIL ${INDEX}: ${before} then ${after}`);
+    }
+  } finally { h.close(); }
+}
