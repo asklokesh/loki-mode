@@ -22,5 +22,20 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "A mail server you may send through, a sender and a recipient."
+  ],
+  "on_failure": [
+    {
+      "when": "The message is not taken or gets no answer: it is recorded and not sent again here; any other channel that is set still gets its turn.",
+      "then": "skipped"
+    }
+  ],
+  "resumes": [
+    "None. A second call sends the notice again."
+  ],
+  "stops": [
+    "Turned off with loki doctor --parts notices/email --off, after which nothing is sent."
+  ]
 }

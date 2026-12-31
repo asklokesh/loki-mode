@@ -19,5 +19,20 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": false,
-  "remove_instead": "Leave it alone; nothing calls this part unless you run loki doctor --model."
+  "remove_instead": "Leave it alone; nothing calls this part unless you run loki doctor --model.",
+  "permissions": [
+    "An address that can be reached, and its key when it wants one."
+  ],
+  "on_failure": [
+    {
+      "when": "The endpoint does not answer or refuses the key: the check says so and gives no verdict on the model.",
+      "then": "skipped"
+    }
+  ],
+  "resumes": [
+    "Running the check again is safe: it writes nothing."
+  ],
+  "stops": [
+    "It stops with no verdict when it has no model to ask about."
+  ]
 }

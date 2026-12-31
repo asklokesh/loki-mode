@@ -21,6 +21,7 @@ import { comparisonId } from "../metrics/compare_arms.ts";
 import { confirmItem, outsideTextsOf, recordMade, recordUsed, standingOf } from "../util/provenance.ts";
 import { learnedHere, loadLessons, recordUse } from "../util/pr_lessons.ts"; // used inside function bodies only
 import { withFileLockSync } from "../util/atomic.ts";
+import { ownersOf } from "../knowledge/edges.ts";
 
 export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000;
@@ -28,7 +29,22 @@ export const KINDS = ["test", "setup", "run", "convention", "quirk", "map"] as c
 export const SOURCES = ["code", "issue-text", "external"] as const;
 export type Kind = (typeof KINDS)[number]; export type Source = (typeof SOURCES)[number];
 export interface Citation { path: string; symbol: string }
-export interface Fact { id: string; kind: Kind; scope: string; text: string; citation: Citation; source: Source; supersedes: string[] }
+/** Who answers for a fact, when to look at it again, and the last day it is given to a run. All optional: none is assumed where none is written down. */
+export interface Terms { owner?: string | null; review_by?: string | null; expires?: string | null }
+export interface Fact extends Terms { id: string; kind: Kind; scope: string; text: string; citation: Citation; source: Source; supersedes: string[] }
+const OWNER_NAME = /^[\w.:/@+-]{1,100}$/;
+const dayOk = (d: string): boolean => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().startsWith(d);
+/** Past its last day (UTC). A date that cannot be read counts as past: nobody can say the fact is still in date. No date: not expired. */
+export const expired = (expires: string | null | undefined, now: Date = new Date()): boolean => !!expires && (!dayOk(expires) || now.toISOString().slice(0, 10) > expires);
+/** Why these values cannot be written down, or null. */
+export function termsProblem(t: Terms): string | null {
+  if (t.owner && (!OWNER_NAME.test(t.owner) || redactSecrets(t.owner) !== t.owner)) return "owner must be one name, such as @ann or group:payments";
+  for (const [k, v] of [["review by", t.review_by], ["expires", t.expires]] as const) if (v && !dayOk(v)) return `${k} must be a date, YYYY-MM-DD`;
+  return null;
+}
+export const termsWords = (t: Terms): string => `${t.owner ? `owner ${t.owner}` : "no owner"}, review by ${t.review_by || "no date"}, expires ${t.expires || "no date"}`;
+/** The values that are set, and no key for the others, so a fact without them is written as it always was. */
+const termsIn = (t: Terms): Terms => ({ ...(t.owner ? { owner: String(t.owner) } : {}), ...(t.review_by ? { review_by: String(t.review_by) } : {}), ...(t.expires ? { expires: String(t.expires) } : {}) });
 /** confirmedBy: "check:<name>" when a check that ran is what the run learned the fact from; it keeps the fact out of the unproven list (util/provenance.ts). */
 export type NewFact = Omit<Fact, "id" | "supersedes"> & { supersedes?: string[]; confirmedBy?: string };
 export interface Dropped { id: string; file: string; text: string; reason: string }
@@ -57,13 +73,14 @@ export function refuseShape(f: NewFact): string | null {
   if (stripInvisible(c.symbol).trim().length < 3 || c.symbol.length > 120 || /[\r\n]/.test(c.symbol)) return "the cited symbol must be 3 to 120 characters on one line";
   for (const s of [text, c.path, c.symbol]) if (redactSecrets(s) !== s || /\[REDACTED/i.test(s)) return "it looks like a secret";
   if (/(^|[\s"'=:])\/(Users|home|private\/var|var\/folders)\//.test(text)) return "it names a path of this machine";
+  const terms = termsProblem(f); if (terms) return terms;
   if (f.supersedes !== undefined && (!Array.isArray(f.supersedes) || f.supersedes.some((x) => !HEX12.test(String(x))))) return "supersedes must list 12 hex fact ids";
   return null;
 }
 /** The fact cleaned for storage: invisible characters stripped, whitespace collapsed, id computed. */
 export const normalize = (f: NewFact): Fact => {
   const g = { kind: f.kind, scope: f.scope, text: squash(f.text), citation: { path: stripInvisible(f.citation.path), symbol: stripInvisible(f.citation.symbol).trim() }, source: f.source };
-  return { id: factId(g), ...g, supersedes: [...(f.supersedes ?? [])] };
+  return { id: factId(g), ...g, ...termsIn(f), supersedes: [...(f.supersedes ?? [])] };
 };
 
 // ---------- git reads (a commit, never the working tree) ----------
@@ -125,7 +142,7 @@ export function parseKnowFile(text: string): KnowFile {
     if (l === "---") return r;
     if (inFacts && /^\s+- /.test(l)) {
       let o: Record<string, unknown>; try { o = JSON.parse(l.replace(/^\s+- /, "")) as Record<string, unknown>; } catch { r.bad.push(`line ${i + 1}: not a JSON fact`); continue; }
-      const nf: NewFact = { kind: o["kind"] as Kind, scope: String(o["scope"] ?? "."), text: String(o["text"] ?? ""), citation: (o["citation"] ?? {}) as Citation, source: o["source"] as Source, supersedes: (o["supersedes"] ?? []) as string[] };
+      const nf: NewFact = { kind: o["kind"] as Kind, scope: String(o["scope"] ?? "."), text: String(o["text"] ?? ""), citation: (o["citation"] ?? {}) as Citation, source: o["source"] as Source, supersedes: (o["supersedes"] ?? []) as string[], ...termsIn(o as Terms) };
       const why = refuseShape(nf); if (why) { r.bad.push(`line ${i + 1}: ${why}`); continue; }
       r.facts.push(normalize(nf)); continue;
     }
@@ -137,18 +154,23 @@ export function parseKnowFile(text: string): KnowFile {
 }
 export function renderKnowFile(h: { run: string; base: string; visibility?: string }, facts: Fact[], title: string): string {
   const fm = ["---", `schema: ${SCHEMA}`, `run: ${h.run}`, `base: ${h.base}`, `visibility: ${h.visibility ?? "repository"}`, "facts:",
-    ...facts.map((f) => `  - ${JSON.stringify({ id: f.id, kind: f.kind, scope: f.scope, citation: f.citation, source: f.source, supersedes: f.supersedes, text: f.text })}`), "---"];
+    ...facts.map((f) => `  - ${JSON.stringify({ id: f.id, kind: f.kind, scope: f.scope, citation: f.citation, source: f.source, supersedes: f.supersedes, ...termsIn(f), text: f.text })}`), "---"];
   const body = [`# ${title}`, "", "Facts Loki verified about this repository. Each cites a file and a symbol in it; Loki gives a fact to later runs only while that symbol is still in that file on the default branch. Edit or delete a fact in a pull request like any other file. Loki never edits this file again.", "",
-    ...facts.map((f) => `- ${f.kind}${f.scope === "." ? "" : ` [${f.scope}]`}: ${f.text} (${f.citation.path}, \`${f.citation.symbol.replace(/`/g, "'")}\`${f.source === "code" ? "" : `, from ${f.source}`})`)];
+    ...facts.map((f) => `- ${f.kind}${f.scope === "." ? "" : ` [${f.scope}]`}: ${f.text} (${f.citation.path}, \`${f.citation.symbol.replace(/`/g, "'")}\`${f.source === "code" ? "" : `, from ${f.source}`})${f.owner || f.review_by || f.expires ? ` [${termsWords(f)}]` : ""}`)];
   return fm.join("\n") + "\n" + body.join("\n") + "\n";
 }
 
 // ---------- the read path ----------
 
-export interface Read { ref: string | null; files: string[]; kept: (Fact & { file: string })[]; dropped: Dropped[] }
+/** `expired`: facts that would be kept but for their last day. They are also in `dropped`, never in `kept`, and stay in their files. */
+export interface Read { ref: string | null; files: string[]; kept: (Fact & { file: string })[]; expired: (Fact & { file: string })[]; dropped: Dropped[] }
+/** Whether any knowledge file at `ref` holds a fact with a last day: the files are parsed and no citation is read. */
+export function hasExpiry(repoDir: string, ref: string): boolean {
+  return knowEntries(repoDir, ref).some((e) => e.size <= MAX_FILE_BYTES && parseKnowFile(gitOut(repoDir, ["cat-file", "blob", e.blob]) ?? "").facts.some((f) => !!f.expires));
+}
 /** Every knowledge file at `ref`; each fact kept only if its shape is valid, it is not superseded, its citation holds at `ref`, and it fits the budget. */
 export function readKnowledge(repoDir: string, ref: string | null, budget = READ_BUDGET_CHARS, env: NodeJS.ProcessEnv = process.env): Read {
-  const r: Read = { ref, files: [], kept: [], dropped: [] };
+  const r: Read = { ref, files: [], kept: [], expired: [], dropped: [] };
   if (!ref) return r;
   const all: (Fact & { file: string })[] = [], runOf = new Map<string, string>();
   knowEntries(repoDir, ref).sort((a, b) => (a.path === KNOW_INDEX ? -1 : b.path === KNOW_INDEX ? 1 : a.path < b.path ? -1 : 1)).forEach((e, i) => {
@@ -169,6 +191,7 @@ export function readKnowledge(repoDir: string, ref: string | null, budget = READ
     if (standing.item(item) === "withdrawn" || (fileRun !== "" && standing.run(fileRun) === "not_trusted")) { drop(`withdrawn: run ${fileRun || "that made it"} is marked not trusted`); continue; }
     if (standing.item(item) === "unproven") { drop("unproven: learned in a run that read text from outside the team, and no check or person has confirmed it"); continue; }
     if (!citationHolds(repoDir, ref, f.citation)) { drop(`cited symbol ${JSON.stringify(f.citation.symbol)} is not in ${f.citation.path} at ${ref.slice(0, 12)}`); continue; }
+    if (expired(f.expires)) { r.expired.push(f); drop(`expired on ${f.expires}; it stays in ${f.file}`); continue; }
     const size = f.text.length + f.citation.path.length + f.citation.symbol.length + 16;
     if (used + size > budget) { drop(`over the ${budget} character budget`); continue; }
     used += size; r.kept.push(f);
@@ -201,12 +224,12 @@ const day = (d: Date): string => d.toISOString().slice(0, 10).replace(/-/g, "");
 export const FOLDER_WORDS = ["checked", "note", "review"] as const;
 export type FolderWord = (typeof FOLDER_WORDS)[number];
 export const FOLDER_CHECKED = ".loki-knowledge/checked", FOLDER_NOTES = ".loki-knowledge/notes";
-export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; revision: string; text: string /* "" in a list */ }
+export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; owner?: string | null; review_by?: string | null; expires?: string | null; committed: boolean; revision: string; text: string /* "" in a list */ }
 type Head = Omit<FolderFile, "path" | "committed" | "revision"> & { symbols: string[] };
 type FolderRefusal = { refused: string; code?: "folder_file_changed" };
 const FOLDERS = ["checked", "notes", "reviews", "runs"];
 const OWN_PATH = /^(checked|notes|reviews)\/[A-Za-z0-9_.-]+\.md$/, ANY_PATH = /^((checked|notes|reviews|runs)\/)?[A-Za-z0-9_.-]+\.md$/;
-const HEAD_LINE = /^(subject|run|commit|rests on|symbol|old|by):\s*(.*)$/;
+const HEAD_LINE = /^(subject|run|commit|rests on|symbol|old|by|owner|review by|expires):\s*(.*)$/;
 const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
 const mask = (t: string): string => redactSecrets(stripInvisible(t));
 const oneLine = (t: string): string => squash(mask(t));
@@ -271,7 +294,9 @@ function splitHead(text: string): { keys: Map<string, string[]>; body: string } 
   let i = 0;
   for (; i < lines.length && lines[i]!.trim() !== ""; i++) {
     const m = HEAD_LINE.exec(lines[i]!);
-    if (!m) return { keys: new Map(), body: lines.join("\n").trim() };
+    // "expires: after the migration" or "owner: the payments team runs this" in an older note is its text, not a header
+    const v = m?.[2]!.trim() ?? "";
+    if (!m || (v !== "" && (((m[1] === "expires" || m[1] === "review by") && !/^\d{4}-/.test(v)) || (m[1] === "owner" && !OWNER_NAME.test(v))))) return { keys: new Map(), body: lines.join("\n").trim() };
     keys.set(m[1]!, [...(keys.get(m[1]!) ?? []), m[2]!.trim()]);
   }
   return { keys, body: lines.slice(i).join("\n").trim() };
@@ -284,11 +309,11 @@ function parseHead(text: string): Head {
   }
   const { keys, body } = splitHead(text), one = (k: string): string | null => keys.get(k)?.[0] || null;
   const word = (FOLDER_WORDS as readonly string[]).includes(first) ? (first as FolderWord) : "note";
-  return { word, subject: one("subject") ?? firstLine(body), run: one("run"), commit: one("commit"), restsOn: (one("rests on") ?? "").split(",").map((x) => x.trim()).filter(relOk), old: one("old"), by: one("by"), symbols: keys.get("symbol") ?? [], text: body };
+  return { word, subject: one("subject") ?? firstLine(body), run: one("run"), commit: one("commit"), restsOn: (one("rests on") ?? "").split(",").map((x) => x.trim()).filter(relOk), old: one("old"), by: one("by"), symbols: keys.get("symbol") ?? [], owner: one("owner"), review_by: one("review by"), expires: one("expires"), text: body };
 }
 function renderFile(h: Head): string {
   const line = (k: string, v: string | null): string[] => (v ? [`${k}: ${squash(v)}`] : []);
-  return [h.word, `subject: ${squash(h.subject)}`, ...line("run", h.run), ...line("commit", h.commit), ...line("rests on", h.restsOn.join(", ")), ...h.symbols.flatMap((s) => line("symbol", s)), ...line("old", h.old), ...line("by", h.by), "", h.text, ""].join("\n");
+  return [h.word, `subject: ${squash(h.subject)}`, ...line("run", h.run), ...line("commit", h.commit), ...line("rests on", h.restsOn.join(", ")), ...h.symbols.flatMap((s) => line("symbol", s)), ...line("old", h.old), ...line("by", h.by), ...line("owner", h.owner ?? null), ...line("review by", h.review_by ?? null), ...line("expires", h.expires ?? null), "", h.text, ""].join("\n");
 }
 const tracked = (repoDir: string): Set<string> => new Set((gitOut(repoDir, ["ls-files", "-z", "--", `${KNOW_DIR}/`]) ?? "").split("\0").filter(Boolean).map((p) => p.slice(KNOW_DIR.length + 1)));
 const gitPath = (repoDir: string, name: string): string | null => {
@@ -313,7 +338,7 @@ function writeIndex(repoDir: string): void {
   if (isLink(at) || was?.startsWith("---") || tracked(repoDir).has("INDEX.md")) return;
   const lines = walk(dir).filter((e) => e.file && ANY_PATH.test(e.path) && e.path !== "INDEX.md" && e.path !== "KNOWLEDGE.md").map((e) => {
     const h = parseHead(readFileSync(join(dir, e.path), "utf8"));
-    return `- ${e.path} | ${h.word} | ${squash(h.subject)}${h.old ? " | old" : ""}`;
+    return `- ${e.path} | ${h.word} | ${squash(h.subject)}${h.old ? " | old" : ""}${expired(h.expires) ? " | expired" : ""}`;
   });
   if (lines.length || was !== null) putAtomic(at, lines.map((l) => `${l}\n`).join(""));
 }
@@ -398,7 +423,8 @@ function drawReviews(repoDir: string, ref: string | null): { ids: string[]; draw
     if (t !== null && sha256(parseHead(t).text) === x.sha) rmSync(join(root, path), { force: true });
   }
   if (JSON.stringify(now) !== JSON.stringify(was)) putAtomic(at, `${JSON.stringify(now)}\n`);
-  return { ids, drawn };
+  const past = new Set(Object.entries(now).filter(([p]) => expired(parseHead(textOf(join(root, p)) ?? "").expires)).map(([, x]) => x.id));
+  return { ids: ids.filter((x) => !past.has(x)), drawn }; // an expired note is not recorded as given to the run
 }
 /** Whether a file may be given to run `id`: not one of a run marked not trusted, and not a note of another run that read text from outside the team until a person
  *  has corrected it (util/provenance.ts). The run that wrote a note keeps it. */
@@ -447,7 +473,8 @@ function openFolderLocked(repoDir: string, runId: string, base?: string): { file
     const kept = textOf(join(root, e.path));
     if (kept === null) continue; // deleted in the Hub since the folder was listed
     let text = kept;
-    if (!mayGive(standing, e.path, parseHead(text), id)) {
+    const head = parseHead(text);
+    if (!mayGive(standing, e.path, head, id) || expired(head.expires)) {
       withhold(e.path);
       continue;
     }
@@ -496,6 +523,12 @@ function openFolderLocked(repoDir: string, runId: string, base?: string): { file
   writeLaid(repoDir, { head: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? "", files, seen, run: runId });
   return out;
 }
+const CODEOWNERS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+/** The CODEOWNERS owner of a cited path, only while those files are as they are at `ref`, so a session cannot name one by editing them. Else no owner. */
+function ownerAt(repoDir: string, ref: string | null | undefined, path: string | undefined): string | null {
+  if (!ref || !path || CODEOWNERS.some((f) => textOf(join(repoDir, f))?.trim() !== blobAt(repoDir, ref, f)?.trim())) return null;
+  return ownersOf(repoDir, path)[0]?.owner ?? null;
+}
 /** After a session: its new files under notes/ are stored as notes; every other change to the folder is put back. `left`: only the notes, for a run that is
  *  over: what changed since may be a person's. */
 export function takeNotes(repoDir: string, runId: string, left = false, agent: string | null = null): { taken: string[]; putBack: string[]; masked: number } {
@@ -527,7 +560,8 @@ function takeNotesLocked(repoDir: string, runId: string, left = false, agent: st
       const text = mask(body).trim(), typed = keys.get("subject")?.[0] ?? firstLine(body), subject = oneLine(typed);
       if (text !== body.trim() || subject !== squash(typed)) out.masked++;
       const restsOn = (keys.get("rests on")?.[0] ?? "").split(",").map((x) => x.trim()).filter((p) => relOk(p) && existsSync(join(repoDir, p)) && mask(p) === p);
-      const next = renderFile({ word: "note", subject, run: id, commit: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? null, restsOn, old: null, by: null, symbols: [], text });
+      const dated = (k: string): string | null => { const v = keys.get(k)?.[0] ?? ""; return dayOk(v) ? v : null; };
+      const next = renderFile({ word: "note", subject, run: id, commit: gitOut(repoDir, ["rev-parse", "HEAD"])?.trim() ?? null, restsOn, old: null, by: null, symbols: [], owner: ownerAt(repoDir, was?.head, restsOn[0]), review_by: dated("review by"), expires: dated("expires"), text });
       const had = mine.get(sha256(text)), name = had ?? putNew(root, `notes/${day(new Date())}-${id}-${slug(subject)}.md`, next);
       recordMade(repoDir, { item: `note:${name}`, run: runId, agent, outside }); // also for one stored before a stop: its line may be missing
       mine.set(sha256(text), name);
@@ -632,8 +666,12 @@ export function correctFolderFile(repoDir: string, path: string, text: string, b
 function correctLocked(repoDir: string, path: string, text: string, by: string, revision?: string): FolderFile | FolderRefusal {
   const source = changeSource(repoDir, path, revision);
   if ("refused" in source) return source;
-  const root = twin(repoDir), h = parseHead(source.text);
-  const body = mask(splitHead(text).body).trim(), person = oneLine(by);
+  const root = twin(repoDir), was = parseHead(source.text), typed = splitHead(text);
+  const set = (k: string, old: string | null | undefined): string | null => (typed.keys.has(k) ? typed.keys.get(k)![0] || null : old ?? null);
+  const h: Head = { ...was, owner: set("owner", was.owner), review_by: set("review by", was.review_by), expires: set("expires", was.expires) };
+  const problem = termsProblem({ owner: typed.keys.get("owner")?.[0], review_by: typed.keys.get("review by")?.[0], expires: typed.keys.get("expires")?.[0] });
+  if (problem) return { refused: problem };
+  const body = mask(typed.body).trim(), person = oneLine(by);
   let to = path;
   if (h.word === "checked") {
     const subject = oneLine(firstLine(body) || h.subject);
@@ -667,7 +705,7 @@ export function writeRunFolder(repoDir: string, ref: string, runId: string, add:
   const refused: { text: string; reason: string }[] = [], files: string[] = [];
   let count = 0;
   try {
-    const known = new Set(readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER).kept.map((f) => f.id)), outside = opts.runDir ? outsideTextsOf(opts.runDir) : [];
+    const had = readKnowledge(repoDir, ref, Number.MAX_SAFE_INTEGER), known = new Set([...had.kept, ...had.expired].map((f) => f.id)), outside = opts.runDir ? outsideTextsOf(opts.runDir) : [];
     count = known.size;
     const run = RUN_RE.test(runId) ? runId : "run";
     for (const f of add) {
@@ -695,7 +733,7 @@ export function writeRunFolder(repoDir: string, ref: string, runId: string, add:
         other = held(rel);
       }
       if (other) continue;
-      putAtomic(join(dir, rel), renderFile({ word: "checked", subject: n.text, run, commit: ref, restsOn: [n.citation.path], old: null, by: null, symbols: [n.citation.symbol], text: n.text }));
+      putAtomic(join(dir, rel), renderFile({ word: "checked", subject: n.text, run, commit: ref, restsOn: [n.citation.path], old: null, by: null, symbols: [n.citation.symbol], owner: n.owner ?? ownerAt(repoDir, ref, n.citation.path), review_by: n.review_by, expires: n.expires, text: n.text }));
       files.push(rel);
       recordMade(repoDir, { item: `fact:${n.id}`, run: runId, agent: opts.agent ?? null, outside, ...(f.confirmedBy ? { confirmedBy: f.confirmedBy } : {}) }, opts.env ?? process.env);
     }
@@ -905,7 +943,7 @@ export function renderKnowledgeShow(s: ReturnType<typeof knowledgeShow>): string
   if (!s.on) return "Committed repository knowledge: off (LOKI_KNOWLEDGE is off).\n";
   const write = s.write ? "loki.yaml asks for it, so a run that opens a pull request opens a second one with what it learned" : "what a run learns stays on this machine; to get it as pull requests of its own: loki knowledge on";
   return [`Committed repository knowledge (${KNOW_DIR}/ at ${s.read?.slice(0, 12)}, the default branch at this base; never the working tree): ${s.kept.length} fact${s.kept.length === 1 ? "" : "s"} a run would be given, ${s.dropped.length} dropped; ${write}`,
-    ...s.kept.map((f) => `  ${f.kind.padEnd(10)} ${f.text}  (${f.citation.path}: ${f.citation.symbol}; ${f.file})`), ...s.dropped.map((d) => `  dropped ${d.id || "-"} ${d.file}: ${d.reason}`)].join("\n") + "\n";
+    ...s.kept.map((f) => `  ${f.kind.padEnd(10)} ${f.text}  (${f.citation.path}: ${f.citation.symbol}; ${f.file}; ${termsWords(f)})`), ...s.dropped.map((d) => `  dropped ${d.id || "-"} ${d.file}: ${d.reason}`)].join("\n") + "\n";
 }
 /** `loki knowledge on|off`: sets knowledge.write in loki.yaml (loki.yml when only that exists) in the working tree, for the user to commit. Keeps every other
  *  line; edits an existing write key in block or one-line flow form, else adds it under knowledge:, else appends a knowledge block. Returns the file. */

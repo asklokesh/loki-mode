@@ -13,6 +13,7 @@ import { remoteAddress } from "./host_names.ts";
 import { singleWriterDigest, workspaceWriterDigest, type WriterScope, type WorkspaceApprovalMember } from "../plan/record.ts";
 import { approvedSlugOnHost } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import type { PullAsk, PullFacts, PullReads } from "./pull_reader.ts";
 
 const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const NO_FORGE: Record<Exclude<HostCall, "openOrUpdatePr">, string> = {
@@ -123,6 +124,10 @@ export interface RestThreads {
   resolve(w: Wire, id: string, thread: string): Promise<AdapterResult>;
 }
 export interface RestDialect {
+  /** What verify-pr reads about one change (pull_reader.ts), and the ref that holds its head. */
+  /** Left out: verify-pr cannot read this host's changes, or the host keeps no ref for a change's head. */
+  pull?(w: Wire, id: string): Promise<AdapterResult<PullFacts>>;
+  headRef?(id: number): string;
   /** Left out: this host cannot resolve a thread, so restHost offers no placeFindings and findings stay in the pull request text. */
   threads?: RestThreads;
   system: string; title: string; tokenName: string; pushUser: string; draftPrefix: string; slugOk: RegExp;
@@ -216,7 +221,7 @@ async function restFindings(t: RestThreads, w: Wire, change: string, head: strin
   return { ok: true, value: { placed, settled, skipped } };
 }
 
-export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
+export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter & PullReads {
   /** The calls no REST host answers yet, each with the sentence a person is given. */
   const notYet: Partial<Record<HostCall, string>> = {
     branchRules: `Loki cannot read branch rules on ${d.title} yet, so a person merges there.`,
@@ -226,10 +231,13 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
   const f: typeof fetch = o.fetchImpl ?? (((u: string | URL | Request, i?: RequestInit) => fetch(u, i)) as typeof fetch);
   const target = (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): { w: Wire; token: string } | { err: string } => {
     const refused = originRefusal(a.repoDir, a.pinnedOrigin);
-    if (refused) return { err: refused };
-    const p = remoteParts(a.pinnedOrigin);
+    return refused ? { err: refused } : wireFor(a.pinnedOrigin, a.env);
+  };
+  /** The address is the pin: the key goes to it over https and nowhere else. */
+  const wireFor = (origin: string, env?: NodeJS.ProcessEnv): { w: Wire; token: string } | { err: string } => {
+    const p = remoteParts(origin);
     if (!p || !d.slugOk.test(p.slug)) return { err: `the pinned origin is not a ${d.title} repository address Loki can read` };
-    const token = ((a.env ?? process.env)[d.tokenName] ?? "").trim();
+    const token = ((env ?? process.env)[d.tokenName] ?? "").trim();
     if (!token) return { err: `${d.tokenName} is not set, so ${d.title} cannot be asked` };
     if (!secureUrl(p.base)) return { err: `the address of this ${d.title} server is not https, so no key was sent` };
     const root = d.root(p.slug);
@@ -252,7 +260,16 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
   const changeId = (v: string): string | null => (CHANGE.test(v) ? v : null);
   const bad = (what: string): { ok: false; reason: string; retryable: boolean } => fail(`${what} is not in a form Loki will send`);
   const keyed = async (a: { repoDir: string; pinnedOrigin: string; env?: NodeJS.ProcessEnv }): Promise<{ w: Wire; token: string } | { ok: false; reason: string; retryable: boolean }> => { const t = target(a); return "err" in t ? fail(t.err) : t; };
+  /** Reads for verify-pr, which has no checkout of the repository: no write goes this way. */
+  const reading = async <T>(a: PullAsk, run: (w: Wire, id: string) => Promise<AdapterResult<T>>): Promise<AdapterResult<T>> => {
+    const t = wireFor(a.remote, a.env), id = changeId(a.change);
+    if ("err" in t) return fail(t.err);
+    return id === null ? bad("the change number") : run(t.w, id);
+  };
   return {
+    pullAccess: { user: d.pushUser, ...(d.headRef ? { headRef: d.headRef } : {}) },
+    ...(d.pull ? { readPull: (a: PullAsk) => reading(a, (w, id) => d.pull!(w, id)) } : {}),
+    pullComments: (a) => reading(a, (w, id) => d.comments(w, id)),
     system: d.system,
     title: d.title,
     standIn: false,
