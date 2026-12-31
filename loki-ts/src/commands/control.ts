@@ -14,7 +14,7 @@ import { backfill } from "../../../packages/control-plane/src/shipper/backfill.t
 import { isPgUrl, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { listSinks, putSink, removeSink } from "../../../packages/control-plane/src/server/audit_stream.ts";
-import { compareOutbound, exportLines, isFormat, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
+import { compareOutbound, exportLines, goalTrailLines, isFormat, isGoalId, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE, tokenExpired } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -34,7 +34,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { openLink, openPage } from "../../../packages/control-plane/src/server/auth.ts";
 const REPO_ROOT = installRoot(); // the Hub belongs to the install, never to the kept copy a run works from (util/engine_copy.ts)
 
-const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "setup", "help"] as const;
+const CONTROL_SUBCOMMANDS = ["serve", "open", "backfill", "prune", "copy", "audit", "stop", "status", "unattended", "runners", "notify", "jobs", "holes", "chat", "playbooks", "tools", "signals", "book", "a2a", "env", "train", "backlog", "preview", "estate", "teams", "numbers", "events", "share", "service", "link", "connect", "backup", "restore", "setup", "drill", "upgrade-preview", "leave", "help"] as const;
 
 export const DEFAULT_PORT = 47821;
 /** The port the Hub binds when none is chosen. LOKI_CONTROL_DEFAULT_PORT moves it for tests only (a test must never probe 47821); unlike
@@ -129,9 +129,16 @@ Commands:
                                  Send this Hub's events to another system
   events stations list | add <name> <address> --secret-ref N | test <id> | remove <id>
                                  Your own steps: each is asked about an open change and may hold it
-  backup <file> [--with-keys]    Copy this Hub's store to a file, with its checksum and the names of the kept keys beside it (keep all three together)
+  backup <file> [--with-keys]    Copy this Hub's store to a file, with its checksum, the names of the kept keys, and <file>.files (receipts, logs, pictures, proof pages)
+  backup <file> --files-only     The <file>.files folder alone, also for a Hub on a database server
+  backup <file> --check          Offline: check a copy and its files against their checksums
   restore <file>                 Put such a copy back, with the Hub stopped; the store it replaces is kept aside
   restore --loaded               After loading a database server dump: end its sign-ins and hold its queue
+  drill [--db PATH]              Rehearse a lost worker and a stale approval on throwaway work (asks first)
+  upgrade-preview [--db STORE] [--json]
+                                 List the migrations this version would apply and the backup step; changes nothing
+  leave [export|verify|delete|uninstall] [--export FILE] [--db STORE] [--json]
+                                 Check each step of leaving; deletes nothing (docs/leaving.md)
   setup [me|team|company] [--yes] | --undo
                                  Turn on the parts that fit you after one yes, with what each uses; --undo puts the last set-up back
   runners keys | trust <runner-id> <kid> | revoke <runner-id> <kid>
@@ -2026,14 +2033,14 @@ function auditCheck(args: string[], out: (s: string) => void): number {
 
 /** `loki control audit export` (#850): from the Hub at LOKI_CONTROL_URL when one is named, else from this machine's store, which is only read. */
 export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => void process.stdout.write(s)): Promise<number> {
-  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n       loki audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE\n       loki audit check FILE [--pubkey PEM]   (run as: loki control audit check)\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
+  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --goal ID [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n       loki audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE\n       loki audit check FILE [--pubkey PEM]   (run as: loki control audit check)\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
   if (args[0] === "stream") return auditStream(args.slice(1), env);
   if (args[0] === "check") return auditCheck(args.slice(1), out);
   if (args[0] !== "export") { process.stderr.write(`${usage}       loki audit stream add|list|remove\n`); return 2; }
   if (args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { out(usage); return 0; }
   const outbound = args[1] === "--outbound";
   const compareFlags = ["--network-log", "--allowlist", "--until"];
-  const rest = args.slice(outbound ? 2 : 1), known = ["--since", "--format", "--org", "--db", ...(outbound ? compareFlags : [])];
+  const rest = args.slice(outbound ? 2 : 1), known = ["--since", "--format", "--org", "--db", ...(outbound ? compareFlags : ["--goal"])];
   const compare = compareFlags.some(f => rest.includes(f));
   for (let i = 0; i < rest.length; i += 2) {
     if (compare && (!known.includes(rest[i]!) || rest.indexOf(rest[i]!) !== i)) return err("unknown or repeated comparison argument");
@@ -2046,13 +2053,17 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
     return err("comparison requires --outbound, an increasing --since and --until window, --network-log and --allowlist");
   if (since === null) return err(`--since '${raw}' is not a valid ISO 8601 date (use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)`);
   if (!isFormat(format)) return err("--format must be jsonl or csv");
+  const goal = flag(rest, "--goal");
+  if (goal !== undefined && !isGoalId(goal)) return err("--goal must be a goal id of 16 hex characters");
+  if (goal !== undefined && since !== undefined) return err("--goal cannot be combined with --since");
   if (outbound && (!org || !flag(rest, "--db") || format !== "jsonl" || isPgUrl(flag(rest, "--db")!)))
     return err("outbound reporting needs --org and a local SQLite --db file in JSONL format");
   if (env.LOKI_CONTROL_URL && flag(rest, "--db") === undefined) {
-    const url = baseUrl(env), q = new URLSearchParams({ format, ...(since ? { since } : {}), ...(org ? { org } : {}) });
+    const url = baseUrl(env), q = new URLSearchParams({ format, ...(since ? { since } : {}), ...(org ? { org } : {}), ...(goal ? { goal } : {}) });
     try {
       const r = await fetch(`${url}/v1/audit/export?${q}`, { headers: hubHeaders(env, url) });
       if (!r.ok || !r.body) { const said = (await r.json().catch(() => null)) as { error?: string } | null; process.stderr.write(`loki audit export: the Hub at ${url} answered ${r.status}${said?.error ? `: ${said.error}` : ""}\n`); return 1; }
+      if (goal && !r.headers.get("content-disposition")?.includes(`-goal-${goal}`)) { process.stderr.write(`loki audit export: the Hub at ${url} does not export one goal; update it\n`); return 1; }
       const dec = new TextDecoder();
       for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) out(dec.decode(chunk, { stream: true }));
       return 0;
@@ -2069,7 +2080,7 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
       try { return compareOutbound(sqlite, org!, since!, until!, networkFile(log!), networkFile(policy!), out); }
       catch { process.stderr.write("loki audit export: comparison unavailable. Check the local files, scope, time window and size. No match established.\n"); return 1; }
     }
-    for (const line of outbound ? outboundLines(sqlite, org!, since) : exportLines(sqlite, { org, since }, format)) out(line);
+    for (const line of outbound ? outboundLines(sqlite, org!, since) : goal ? goalTrailLines(sqlite, { org, goal }, format) : exportLines(sqlite, { org, since }, format)) out(line);
     return 0;
   } catch (e) { process.stderr.write(`loki audit export: ${(e as Error).message.split("\n")[0]}\n`); return 1; } finally { sqlite?.close(); }
 }
@@ -2320,6 +2331,8 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
   if (sub === "stop" && rest[0] === "--all") return rest.length === 1 ? await killSwitch(env) : (process.stderr.write(`loki control stop --all: unexpected argument '${rest[1]}'\nUsage: loki control stop [--all | --goal ID [--reason TEXT]]\n`), 2);
   // help and a wrong flag of share and link are answered with the Hub off too: neither reaches a Hub
   if ((sub === "share" || sub === "link") && rest.some((a) => a === "-h" || (a.startsWith("--") && !["--port", "--name", "--cert", "--key", "--setup", "--away", "--through", "--address"].includes(a)))) return (sub === "share" ? shareCmd : linkCmd)(rest, env);
+  // both only read the store and this computer's files, so they work with the Hub off
+  if (sub === "upgrade-preview" || sub === "leave") return (await import("./control_exit.ts")).controlExitCmd(sub, rest, env);
   if (env.LOKI_CONTROL === "0") { process.stdout.write(`${OFF_LINE}\n`); return 0; }
   switch (sub) {
     case "serve": return serve(rest, env);
@@ -2357,6 +2370,11 @@ export async function runControl(args: string[], env: NodeJS.ProcessEnv = proces
     case "backup": return (await import("./backup.ts")).backupCmd(rest, env, { url: namedHub(env) ?? baseUrl(env) });
     case "restore": return (await import("./backup.ts")).restoreCmd(rest, env);
     case "setup": return setupCmd(rest, env, namedHub(env) ?? baseUrl(env));
+    case "drill": {
+      if (rest.includes("--help") || rest.includes("-h")) { const { DRILL_USAGE } = await import("./control_drill.ts"); process.stdout.write(DRILL_USAGE); return 0; }
+      const store = storeOrRefuse(rest, env, "drill");
+      return store === null ? 2 : (await import("./control_drill.ts")).drillCmd(rest, env, { store });
+    }
     case "backfill": {
       if (missingValue(rest, "--repo")) { process.stderr.write("loki control backfill: --repo needs a value\nUsage: loki control backfill [--repo DIR | DIR]\n"); return 2; }
       const dir = resolve(flag(rest, "--repo") ?? rest.find((a) => !a.startsWith("-")) ?? process.cwd());

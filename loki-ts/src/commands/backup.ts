@@ -1,4 +1,5 @@
-// loki control backup and loki control restore: the whole Hub in one file, and back. New file: no command file owns a copy of the Hub's store.
+// loki control backup and loki control restore: the whole Hub in one file with its receipts, logs, pictures and proof pages in a folder beside it, and back.
+// New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -8,18 +9,22 @@ import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WOR
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
 import { pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { PgDatabase } from "../../../packages/control-plane/src/db/pg.ts";
+import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
+import { collectFiles, keptValues, NEVER_COPIED, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
+import { readPlain, sha256Of, verifyFiles } from "./export_verify.ts";
 import { defaultPort, liveControlPlane, storeAt } from "./control.ts";
 
-const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID]\n";
+const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID] [--files-only]\n       loki control backup <file> --check   (offline: the copy and its files against their checksums)\n";
 const RESTORE_USAGE = "Usage: loki control restore <file> [--org ID --into COPY [--dry-run]]\n       loki control restore --loaded    (after loading a database server dump, before the Hub starts)\n";
-/** What the whole-Hub copy does not carry (routes/backup.ts takes the database and doors/keys.key). */
-const NOT_COPIED = "NOT in this copy: receipts, logs and pictures that runners sent, proof pages, the keys of connections and of alert senders, the sealing key, and every other kept secret. They are lost with this computer's disk; keep them yourself.";
+/** What the whole-Hub copy does not carry (routes/backup.ts takes the database, the files and doors/keys.key). */
+const NOT_COPIED = `${NEVER_COPIED} Keep those yourself.`;
 /** The document the Hub keeps the handed-over keys in. */
 const KEPT = "doors/keys.key";
 const NOT_AGENT = "a person does this; an agent's session cannot";
@@ -108,6 +113,34 @@ function validate(copy: Snapshot): void {
   } finally { sqlite.close(); }
 }
 
+/** Where this Hub keeps the start logs beside its store; a Hub on a database server keeps none. */
+const requestsOf = (store: string): string | null => (isPgUrl(store) ? null : join(dirname(resolve(store)), "requests"));
+
+function said(f: BackupFiles): void {
+  out(`${f.count} files are in ${f.folder}. ${f.left_out.length} were left out; manifest.json there names each one and why.`);
+}
+
+/** The files of one organisation, beside its records. What could not be attributed is named here, to the person running this, and only counted in the copy. */
+function orgFiles(sqlite: Database, store: string, file: string, org: string, records: string | null, env: NodeJS.ProcessEnv): void {
+  const requestsDir = requestsOf(store);
+  const f = collectFiles({ sqlite, folder: resolve(`${file}.files`), org, home: seenHome(requestsDir), requestsDir, kept: keptValues(secretStore(env).read(KEPT)), records_sha256: records });
+  said(f);
+  if (f.unattributed.length) out(`Left out because their organisation could not be established (${f.unattributed.length}):\n${f.unattributed.map((u) => `  ${u.path}: ${u.why}`).join("\n")}`);
+}
+
+/** The files of an organisation alone, which also works when the store is a database server. */
+function orgFilesOnly(file: string, org: string, env: NodeJS.ProcessEnv): number {
+  const store = storeAt(env);
+  try {
+    const sqlite = isPgUrl(store) ? (new PgDatabase(store.trim(), { readonly: true }) as unknown as Database) : new Database(store, { readonly: true });
+    try {
+      if (!sqlite.query("select 1 x from orgs where id = ? and owner = 0 and company_id is null").get(org)) throw new Error("expected one standalone, non-owner organisation");
+      orgFiles(sqlite, store, file, org, null, env);
+    } finally { sqlite.close(); }
+    return 0;
+  } catch (e) { return fail("backup", redactSecrets((e as Error).message).slice(0, 200)); }
+}
+
 function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJS.ProcessEnv): number {
   const [file, flag, org, into, target, mode] = args, backup = what === "backup", dry = mode === "--dry-run";
   if (!file || file.startsWith("--") || flag !== "--org" || !org || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(org) ||
@@ -129,9 +162,11 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         const copy = db.transaction(() => snapshot(db, org))();
         validate(copy);
         const data = JSON.stringify(copy);
+        if (existsSync(`${file}.files`)) throw new Error(`${file}.files exists already; a copy is never written over a file`);
         writeFileSync(file, data, { flag: "wx", mode: 0o600 });
         writeFileSync(`${file}.sha256`, createHash("sha256").update(data).digest("hex"), { flag: "wx", mode: 0o600 });
         out(JSON.stringify(copy.counts));
+        orgFiles(db, store, file, org, sha256Of(data), env);
         process.stderr.write("This organisation copy carries its queue items with their requests and results, its grants and its knowledge. It does not carry campaigns: a copy of the whole Hub (loki control backup <file>) does.\n");
       } else {
         const data = readFileSync(file);
@@ -162,28 +197,95 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         } catch (e) { db.exec("rollback"); throw e; }
         out(`${dry ? "Dry run" : "Restored"} ${org} ${JSON.stringify(copy.counts)}`);
         out(WORK_NOT_CARRIED);
+        if (existsSync(`${file}.files`)) out(`The files of the organisation are not put back by this: they stay readable in ${resolve(`${file}.files`)}.`);
       }
     } finally { db.close(); }
     return 0;
   } catch (e) { return fail(what, redactSecrets((e as Error).message).slice(0, 200)); }
 }
 
+/** Offline: the copy against its checksum, and the folder of files against its list. Needs no Hub. */
+function checkCopy(path: string): number {
+  const problems: string[] = [];
+  const data = readPlain(path);
+  let records: string | null = null;
+  if (data) {
+    records = sha256Of(data);
+    if (records !== (readPlain(`${path}.sha256`)?.toString("utf8").trim() ?? "")) problems.push(`${path} does not match ${path}.sha256`);
+  }
+  const files = verifyFiles(`${path}.files`);
+  problems.push(...files.problems);
+  const of = files.manifest?.records_sha256;
+  if (of && of !== records) problems.push("the files were written for another copy than this one");
+  if (!data && of) problems.push(`there is no file ${path}`);
+  if (problems.length) return fail("backup", problems.join("\n"));
+  out(`${data ? "The copy matches its checksum. " : ""}${files.files} files match the list. The list is not signed, so this does not show who made the copy.`);
+  return 0;
+}
+
 export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
-  if (rest.includes("--org")) return orgCopy("backup", rest, env);
-  const files = rest.filter((a) => !a.startsWith("--")), flags = rest.filter((a) => a.startsWith("--"));
-  if (files.length !== 1 || flags.some((f) => f !== "--with-keys")) { process.stderr.write(BACKUP_USAGE); return 2; }
+  const filesOnly = rest.includes("--files-only"), args = rest.filter((a) => a !== "--files-only");
+  if (args.includes("--check")) {
+    const at = args.filter((a) => a !== "--check");
+    if (at.length !== 1 || at[0]!.startsWith("--")) { process.stderr.write(BACKUP_USAGE); return 2; }
+    return checkCopy(resolve(at[0]!));
+  }
+  if (args.includes("--org")) {
+    if (!filesOnly) return orgCopy("backup", args, env);
+    const [file, flag, org] = args;
+    if (args.length !== 3 || !file || file.startsWith("--") || flag !== "--org" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(org ?? "")) { process.stderr.write(BACKUP_USAGE); return 2; }
+    if (agentSeated(env)) return fail("backup", NOT_AGENT);
+    return orgFilesOnly(file, org!, env);
+  }
+  const files = args.filter((a) => !a.startsWith("--")), flags = args.filter((a) => a.startsWith("--"));
+  if (files.length !== 1 || flags.some((f) => f !== "--with-keys") || (filesOnly && flags.length)) { process.stderr.write(BACKUP_USAGE); return 2; }
   if (agentSeated(env)) return fail("backup", NOT_AGENT);
   const to = resolve(files[0]!);
   let res: Response;
   try {
-    res = await fetch(`${o.url}/v1/backup`, { method: "POST", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ to, with_keys: flags.length > 0 }) });
+    res = await fetch(`${o.url}/v1/backup`, { method: "POST", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ to, with_keys: flags.length > 0, files_only: filesOnly }) });
   } catch (e) { return fail("backup", `the Hub did not answer (${(e as Error).message})`); }
-  const a = (await res.json().catch(() => ({}))) as { error?: string; last?: { file: string; size_bytes: number | null; with_keys: boolean } | null };
-  if (!res.ok || !a.last) return fail("backup", a.error ?? `the Hub answered HTTP ${res.status}`);
-  out(`Copied this Hub to ${a.last.file} (${a.last.size_bytes ?? 0} bytes).`);
-  out(a.last.with_keys ? `The kept keys are in ${a.last.file}.keys: keep it as safe as the keys themselves.` : `No key is in this copy; ${a.last.file}.keys names the ones handed over in Settings, to paste again.`);
+  const a = (await res.json().catch(() => ({}))) as { error?: string; files?: BackupFiles; last?: { file: string; size_bytes: number | null; with_keys: boolean } | null };
+  if (!res.ok || (!filesOnly && !a.last)) return fail("backup", a.error ?? `the Hub answered HTTP ${res.status}`);
+  if (filesOnly) {
+    // an older Hub ignores files_only and writes its usual copy
+    if (!a.files) return fail("backup", "this Hub did not say it wrote the files; upgrade it first");
+    out("The database is not in this copy.");
+  } else {
+    out(`Copied this Hub to ${a.last!.file} (${a.last!.size_bytes ?? 0} bytes).`);
+    out(a.last!.with_keys ? `The kept keys are in ${a.last!.file}.keys: keep it as safe as the keys themselves.` : `No key is in this copy; ${a.last!.file}.keys names the ones handed over in Settings, to paste again.`);
+  }
+  if (a.files) said(a.files);
+  else out("This Hub put no receipts, logs, pictures or proof pages beside the copy.");
   out(NOT_COPIED);
   return 0;
+}
+
+/** Puts back what the Hub itself keeps beside its store. A file that is there already stays, and run folders stay in the copy: they belong to repositories. */
+function restoreFiles(folder: string, home: string, paths: readonly string[]): void {
+  let put = 0, kept = 0;
+  const refused: string[] = [];
+  for (const path of paths) {
+    const [top, ...rest] = path.split("/");
+    const under = top === "seen" || top === "proof-pages" ? top : top === "logs" ? "requests" : null;
+    if (!under || (top === "proof-pages" && path.endsWith("/index.html"))) continue;
+    let dir = home;
+    try {
+      // one folder at a time, so that a link in the way is never written through
+      for (const part of [under, ...rest.slice(0, -1)]) {
+        dir = join(dir, part);
+        if (!lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 });
+        if (!lstatSync(dir).isDirectory()) throw new Error("not a folder");
+      }
+      const to = join(dir, rest[rest.length - 1]!);
+      if (lstatSync(to, { throwIfNoEntry: false })) { kept++; continue; }
+      copyFileSync(join(folder, path), to, constants.COPYFILE_EXCL);
+      chmodSync(to, 0o600);
+      put++;
+    } catch { refused.push(path); }
+  }
+  out(`Put back ${put} files${kept ? `; ${kept} were there already and were left as they are` : ""}. Run folders stay readable in ${join(folder, "runs")}.`);
+  if (refused.length) out(`Could not put back:\n${refused.map((p) => `  ${p}`).join("\n")}`);
 }
 
 /** True when a Hub that uses this store, or one that does not say which it uses, answers on this computer. */
@@ -274,6 +376,8 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   let want = "";
   try { want = readFileSync(`${file}.sha256`, "utf8").trim(); } catch { return fail("restore", `${file}.sha256 is missing, so the copy cannot be checked`); }
   if (hashOf(file) !== want) return fail("restore", "the copy does not match its sha256 file; it was changed or is not whole");
+  const folder = `${file}.files`, files = lstatSync(folder, { throwIfNoEntry: false }) ? verifyFiles(folder) : null;
+  if (files && (!files.ok || files.manifest?.records_sha256 !== want)) return fail("restore", `${folder} is not the files of this copy as they were written (${files.problems[0] ?? "it names another copy"}); move it aside to restore without them`);
   // One private directory owns the copy and any sidecars SQLite creates, and excludes concurrent restores. Never reuse a directory left by an interrupted restore.
   const stage = `${store}.restoring`, next = join(stage, "copy");
   try {
@@ -329,6 +433,8 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   }
   out(`Restored this Hub from ${file}.`);
   if (existsSync(aside)) out(`The store that was here is kept at ${aside}.`);
+  if (files) restoreFiles(folder, dirname(resolve(store)), files.manifest!.files.map((f) => f.path));
+  else out(`${folder} is missing, so no receipts, logs, pictures or proof pages were put back.`);
   try {
     if (existsSync(`${file}.keys`)) {
       const k = JSON.parse(readFileSync(`${file}.keys`, "utf8")) as { values?: Record<string, string>; names?: string[] };
