@@ -2472,7 +2472,12 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   eq(stands.map(([kind]) => sq.query("select count(*) n from actions where kind = ?").get(kind).n), [1, 1, 1, 1], "what a live allowance, a switch or a waiting repair still reads is kept");
   const rows = sq.query("select actor, target, detail, org_id from actions where kind = 'retention.prune' order by id").all() as { actor: string; target: string; detail: string; org_id: string }[];
   eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
-  eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
+  eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known");
+  // two admins: a save that names what it read is refused once another has saved since
+  const expected = { runs: 90, events: null, audit: 30, facts: null }, put = (body: object) => call(u, "PUT", "/v1/org/retention", { tok: k.ada.token, body });
+  eq((await put({ facts: 60, expected })).status, 200, "what was read still stands");
+  const stale = await put({ runs: 7, expected }); eq([stale.status, stale.json.code, stale.json.current], [409, "changed", { ...expected, facts: 60 }], "changed since: nothing saved");
+  eq((await call(u, "GET", "/v1/org/retention", { tok: k.ada.token })).json.retention.runs, 90, "the other admin's settings stand"); u.close();
 });
 // A company's own numbers (routes/montrics.ts). Plants: maySendNumbers returning false, or numbersOrg reading viewOf -> the first leg; montrics.business added to
 // prune.ts KEPT_ACTIONS -> the second.
@@ -2581,6 +2586,18 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq(auth.requiredScope("GET", "/v1/unknown"), null, "unknown is undeclared");
   eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
+});
+await leg("routes declared for the owner alone open nothing to a token, and the journey links and customer effect routes answer the owner (plant: a row given org:admin or runs:read; journeyLinks or customerEffect left out of routeModules)", async () => {
+  const rows = [["POST", "/v1/learning/lessons/c-1/replay"], ["POST", "/v1/learning/lessons/c-1/keep"], ["PUT", "/v1/montrics/cost-limit"], ["DELETE", "/v1/montrics/cost-limit"], ["GET", "/v1/holes/drift"],
+    ["GET", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges/1/resolve"], ["POST", "/v1/goals/g/runbook-proposals/m/decide"],
+    ["GET", "/v1/journey-links"], ["POST", "/v1/journey-links"], ["GET", "/v1/customer-effect"]] as const;
+  eq(rows.map(([m, p]) => auth.requiredScope(m, p)), Array(rows.length).fill("machine"), "scopes");
+  const v = mk({ token: OWNER, tenancy: true }), k = tenants(v.db);
+  for (const who of [k.ada, k.alice, k.vic]) for (const [m, p] of rows) eq((await call(v, m, p, { tok: who.token, body: m === "GET" ? undefined : {} })).status, 403, `${m} ${p}`);
+  eq((await call(v, "GET", "/v1/journey-links", { tok: OWNER })).json.code, "repo_required", "journey links are mounted");
+  const effect = await call(v, "GET", "/v1/customer-effect", { tok: OWNER });
+  eq([effect.status, effect.json.lines, effect.json.total], [200, [], 0], "customer effect is mounted");
+  v.close();
 });
 await leg("what there is to see of a run: only a person who sees its repository, only the pictures the record names with their hash, and only a PNG under a plain name is taken", async () => {
   const v = mk({ token: OWNER, tenancy: true }), home = join(T, `app-${n}`);

@@ -11,7 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
 import { askTargetYes, gate, noYes, targetOf, targetYes } from "./gate.ts";
-import { DEPLOY_HELP } from "./help.ts";
+import { deployHelp } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
 import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
 import type { DeployProvider, DeployRequest, DeployResult } from "./providers.ts";
@@ -43,7 +43,7 @@ export function parseDeployArgs(args: readonly string[], env: NodeJS.ProcessEnv 
     const next = args[i + 1] ?? "";
     switch (a) {
       case "--help": case "-h": case "help":
-        for (const l of DEPLOY_HELP) out(l);
+        for (const l of deployHelp()) out(l);
         return { done: 0 };
       case "--execute": o.execute = true; break;
       case "--allow-unanchored": return bad("loki deploy: --allow-unanchored is removed; a run receipt always records the commit it verified, so there is no unanchored receipt to allow.", 2);
@@ -482,6 +482,12 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     err("  Record this yourself: a deploy with no record of itself is unevidenced.");
   }
   if (rec && !to) await recordOnChange(dir, rec, env); // a target's deploy is put on its Change by moveTo, with its own statement
+  // The pages of a deploy with no target, read last so a slow or interrupted read loses no record. A target's move reads them in moveTo. A report only,
+  // and only of a build that is still there; filed under this commit only when the address said it serves it.
+  if (!to && rc === 0 && healthStatus !== "FAILED_HEALTH" && !rbAttempted && deployedUrl) {
+    const { untargetedPages } = await import("./after_deploy.ts");
+    for (const l of await untargetedPages({ repoDir: dir, where: `${command.split(" ")[0]!} ${destination || "production"}`, live: deployedUrl, proof: { runDir: dirname(rp), head: auth.head }, build: liveBinding === "VERIFIED" ? anchor : null, env })) out(l);
+  }
   const ended = rc !== 0 ? rc : healthStatus === "FAILED_HEALTH" ? (postRb === "FAILED_HEALTH" ? 5 : 4) : dom.rc !== 0 ? 6 : failed.length ? 4 : 0;
   return { rc: ended, ran: true, url: deployedUrl, unhealthy: healthStatus === "FAILED_HEALTH", tookBack: rbAttempted && rbExit === 0 };
 }

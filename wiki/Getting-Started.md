@@ -16,6 +16,7 @@ Get Loki Mode running in under 5 minutes.
 
 ```bash
 loki doctor
+loki                  # what needs you (Hub: dashboard)
 loki "fix the login redirect loop" --no-pr   # a task
 loki owner/repo#123                          # a GitHub, GitLab or Jira issue to a pull request
 loki verify                                  # re-check the newest signed receipt
@@ -99,15 +100,8 @@ loki start my-app.md
 
 ### Step 3: Monitor Progress
 
-Open the dashboard:
-
 ```bash
 loki dashboard open
-```
-
-Or check status via CLI:
-
-```bash
 loki status
 loki status --follow
 ```

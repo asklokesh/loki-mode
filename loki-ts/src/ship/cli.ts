@@ -25,12 +25,13 @@ import { completed, controllerEvidence, controllerObservation, imageEvidence, in
 import { exposureWords, type LimitedRecord } from "./deploy.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
-import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
+import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, PLANT_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { containProgram, deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, outcomeInbox, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { recordDir, repoId } from "../util/repo_record.ts";
 import { guardLines, guardsClear, guardWindow } from "./business_outcome.ts";
+import { goalConditions } from "./cli_outcome.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -134,7 +135,8 @@ const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without 
   loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
   loki merge policy rule [--branch main] [--github-app-id N]       Preview the GitHub ruleset
 
-The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} reviewed or checked and stood, and none taken back.
+The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} reviewed or checked and stood, none taken back,
+and of at least ${PLANT_BAR.judged} wrong versions planted here (loki verify-pr --history planted), none passed.
 Unattended delivery requires the same positive GitHub App ID on the signed allow and every matching active status rule.
 The host enforces the sender. Use check --post only for a manual report with delivery off. ${HOLD_NOTICE}
 `;
@@ -875,9 +877,10 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
     const guards = view.measurement
       ? await guardWindow(recordDir(repoId(process.cwd()), env), view.boundary, view.measurement, env) : null;
     const guardText = guards ? `\n${guardLines(guards).join("\n")}` : "";
-    const say = status + detail + guardText + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
-    return answerWith(a, requestFile === null || (view.observation === "met" && guardsClear(guards)), say,
-      guards ? { ...view, guards } : view);
+    const conditions = goalConditions(process.cwd(), program, recordDir(repoId(process.cwd()), env), view.boundary, view.measurement, guards);
+    const say = status + detail + guardText + conditions.text + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
+    return answerWith(a, requestFile === null || (view.observation === "met" && guardsClear(guards) && conditions.clear), say,
+      { ...view, ...(guards ? { guards } : {}), ...conditions.view });
   } catch (e) {
     return answerWith(a, false, e instanceof Error ? redactSecrets(e.message.split("\n", 1)[0]!) : "The measurement boundary could not be confirmed.");
   }
