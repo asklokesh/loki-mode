@@ -5135,7 +5135,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         try {
           has(await limits(hubOwner, "", "Limits shown for Home Org.", "Team Core", "Choose an organisation"), ["Limits shown for Home Org.", "lee@home", "No Hub-wide limit on open queue items is set.", "Choose an organisation to see its own limit."], ["bo@beta"]);
           has(await limits(hubOwner, "?org=beta", "Team budgets are shown for your own organisation only.", "bo@beta", "takes at most"), ["Limits shown for Beta Org.", "bo@beta", "Team budgets are shown for your own organisation only.", "Beta Org takes at most 0 open queue items."], ["Team Core", "lee@home"]);
-          has(await limits(reader, "?org=beta", "are shown for your own organisation only."), ["Spending limits and team budgets are shown for your own organisation only."], ["lee@home", "bo@beta", "Team Core"]);
+          has(await limits(reader, "?org=beta", "Spending limits and team budgets are shown for your own organisation only."), ["Spending limits and team budgets are shown for your own organisation only."], ["lee@home", "bo@beta", "Team Core"]);
           has(await limits(hubOwner, "?team=quiet", "Limits shown for Home Org.", "lee@home"), ["(limit reached)", "Spending limits are for the whole organisation and are not split by team."], ["No spending limit", "Team Core"]);
         } finally { hub.stop(true); }
       });
