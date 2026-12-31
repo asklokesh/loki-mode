@@ -5,8 +5,9 @@
 // This step starts after every build and check session has ended. Deploy credentials are taken out of the process environment first
 // (credentials.ts) and handed only to the provider commands spawned here. Ported from cmd_deploy and _deploy_try_execute in autonomy/loki.
 
+import { spawnRead } from "../util/child_output.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
@@ -173,7 +174,6 @@ function providerIo(dir: string, secrets: Record<string, string>) {
       return await new Promise((res) => {
         let text = "", part = "";
         const show = (t: string): void => { const m = mask(t); text += m; process.stdout.write(m); };
-        const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env: env(), stdio: ["inherit", "pipe", "pipe"] });
         const take = (b: Buffer): void => {
           if (!masks) { text += b.toString("utf8"); process.stdout.write(b); return; }
           part += b.toString("utf8"); // whole lines only: a value cut in two by a chunk would not be found
@@ -181,10 +181,7 @@ function providerIo(dir: string, secrets: Record<string, string>) {
           if (at > 0) { show(part.slice(0, at)); part = part.slice(at); }
         };
         const end = (rc: number): void => { if (part) show(part); part = ""; res({ rc, text }); };
-        child.stdout.on("data", take);
-        child.stderr.on("data", take);
-        child.on("error", () => end(127));
-        child.on("close", (code) => end(code ?? 1));
+        void spawnRead(argv, { cwd: dir, env: env(), stdin: "inherit", onData: take }).done.then((e) => end(e.error ? 127 : e.code ?? 1));
       });
     },
     capture(argv: readonly string[]): { rc: number; text: string } {

@@ -5,10 +5,10 @@
 // Both folders are on the credential list every session is refused (util/credential_env.ts HOME_CREDENTIAL_STORES). A person types values into a form
 // on this machine's loopback address, or pipes one in; a value is never an argument, never printed, and never written to a record, an event or a log.
 // Each value names the steps it is for, and only those steps get it, in the environment of the one child they start, with that child's output masked.
+import { spawnRead } from "../util/child_output.ts";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { spawn } from "node:child_process";
 import { maskOutbound } from "../util/redact.ts";
 import { recordDir as recordDirOf, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import type { Environment } from "./ledger.ts";
@@ -210,27 +210,18 @@ const OUTPUT_MAX = 2_000_000;
 export function runStep(argv: readonly string[], o: { cwd: string; secrets: Record<string, string>; extra?: Record<string, string>; timeoutMs: number; env?: NodeJS.ProcessEnv; /** stdout as printed, for a caller that only compares it: never show or keep it */ raw?: boolean }): Promise<StepRun> {
   const base = o.env ?? process.env;
   const plain = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"].flatMap((k) => (base[k] ? [[k, base[k]!]] : [])));
-  return new Promise((done) => {
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    let size = 0;
-    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: { ...plain, ...o.extra, ...o.secrets }, stdio: ["pipe", "pipe", "pipe"] });
-    const timer = setTimeout(() => p.kill("SIGKILL"), o.timeoutMs);
-    const keep = (to: Buffer[]) => (b: Buffer) => {
-      size += b.length;
-      if (size <= OUTPUT_MAX) to.push(b);
-    };
-    const end = (code: number, note = ""): void => {
-      clearTimeout(timer);
-      const text = Buffer.concat(out).toString("utf8");
-      done({ code, stdout: o.raw ? text : maskValues(text, o.secrets), stderr: maskValues(Buffer.concat(err).toString("utf8") + note, o.secrets) });
-    };
-    p.stdout.on("data", keep(out));
-    p.stderr.on("data", keep(err));
-    p.stdin.on("error", () => undefined);
-    p.stdin.end();
-    p.on("error", (e) => end(127, e.message));
-    p.on("close", (code) => end(code ?? 1));
+  const out: Buffer[] = [];
+  const err: Buffer[] = [];
+  let size = 0;
+  const { child, done } = spawnRead(argv, { cwd: o.cwd, env: { ...plain, ...o.extra, ...o.secrets }, onData: (chunk, stream) => {
+    size += chunk.length;
+    if (size <= OUTPUT_MAX) (stream === 1 ? out : err).push(chunk);
+  } });
+  const timer = setTimeout(() => child?.kill("SIGKILL"), o.timeoutMs);
+  return done.then((ended) => {
+    clearTimeout(timer);
+    const text = Buffer.concat(out).toString("utf8"), note = ended.error?.message ?? "";
+    return { code: ended.error ? 127 : ended.code ?? 1, stdout: o.raw ? text : maskValues(text, o.secrets), stderr: maskValues(Buffer.concat(err).toString("utf8") + note, o.secrets) };
   });
 }
 

@@ -916,6 +916,18 @@ await leg("X4 a step's output is masked in every common spelling of the value", 
   eq([r.code, r.stdout.includes(v), r.stdout.includes(Buffer.from(v).toString("base64")), r.stdout.includes("[S]"), r.stderr.trim()], [0, false, false, true, ""], "masked, and the caller's other variables are not passed on");
   yes(!secrets.maskValues(`q=${encodeURIComponent(v)}`, { S: v }).includes(encodeURIComponent(v)), "url form");
 });
+await leg("X4b a step settles when its child has exited, with all it wrote, although the end of its output never arrives", async () => {
+  // what the child leaves running holds both outputs open, so their end never arrives, as when the runtime loses that event
+  const dir = mkRepo(), left = join(dir, "left.pid");
+  const stop = (): void => { try { process.kill(Number(readFileSync(left, "utf8").trim()), "SIGKILL"); } catch { /* gone */ } };
+  let waited: ReturnType<typeof setTimeout> | undefined;
+  const step = secrets.runStep(["bash", "-c", 'sleep 60 & echo $! > left.pid; printf "%300000s|" ""; echo first >&2; echo second > /dev/stderr; exit 3'], { cwd: dir, secrets: {}, timeoutMs: 600_000 });
+  try {
+    const r = await Promise.race([step, new Promise<null>((no) => { waited = setTimeout(() => no(null), 30_000); })]);
+    yes(r !== null, "the step is still waiting 30 seconds after its child exited");
+    eq([r!.code, r!.stdout.length, r!.stdout.endsWith("|"), r!.stderr], [3, 300_001, true, "first\nsecond\n"], "the exit code and every byte written before the exit");
+  } finally { clearTimeout(waited); stop(); }
+});
 await leg("X5 canary: with values stored and a build moved, no session may read the store and no record, event, statement or output holds a value", async () => {
   const dir = mkRepo({ targets: [target({ database: { provider: "rehearsal" }, read_only_checks: ["check.sh"] })] });
   put(dir, { "check.sh": 'echo "token is $PROBE_TOKEN"; curl -fsS "$LOKI_LIVE_URL/" >/dev/null\n' });

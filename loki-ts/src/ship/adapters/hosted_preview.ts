@@ -6,9 +6,11 @@
 // New file: deploy.ts owns the deploy of a proven build; nothing owned a preview's life (make, look, remove). The state of one preview is
 // .loki/previews/<id>.json, signed with the receipt key, so `loki deploy down` removes only what Loki made.
 
+import { StringDecoder } from "node:string_decoder";
+import { spawnRead } from "../../util/child_output.ts";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -108,25 +110,25 @@ export function readsDatabase(dir: string, at = "HEAD"): boolean {
 /** Runs one provider command with the deploy credentials, and with the target's own values (`given`) when it is one of the allow list. Its output is shown with
  *  every value in `hide` and `given` and every secret shape taken out; stdout is returned. */
 async function runHost(dir: string, argv: readonly string[], hide: readonly string[], given: Record<string, string> = {}): Promise<{ rc: number; stdout: string; cut?: boolean }> {
-  return await new Promise((done) => {
-    const child = spawn(argv[0]!, argv.slice(1), { cwd: dir, env: { ...providerEnv(), ...given }, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    const clean = (line: string): string => redactSecrets(hide.reduce((t, v) => (v ? t.split(v).join("***") : t), maskValues(line, given)));
-    const show = (stream: NodeJS.ReadableStream, keep: boolean): Promise<void> => new Promise((ended) => {
-      let rest = "";
-      stream.setEncoding("utf8");
-      stream.on("data", (text: string) => {
-        if (keep) stdout += text;
-        const lines = (rest + text).split("\n");
-        rest = lines.pop() ?? "";
-        for (const l of lines) out(`  ${clean(l)}`);
-      });
-      stream.on("end", () => { if (rest) out(`  ${clean(rest)}`); ended(); });
-    });
-    const shown = Promise.all([show(child.stdout, true), show(child.stderr, false)]);
-    child.on("error", () => done({ rc: 127, stdout: "" }));
-    child.on("close", (code) => { void shown.then(() => done({ rc: code ?? 1, stdout, cut: code === null })); });
-  });
+  let stdout = "";
+  const clean = (line: string): string => redactSecrets(hide.reduce((t, v) => (v ? t.split(v).join("***") : t), maskValues(line, given)));
+  // whole lines only are shown, so a value cut in two by a chunk is still found
+  const part = [{ text: new StringDecoder("utf8"), rest: "" }, { text: new StringDecoder("utf8"), rest: "" }];
+  const { done } = spawnRead(argv, { cwd: dir, env: { ...providerEnv(), ...given }, onData: (chunk, stream) => {
+    const p = part[stream - 1]!, text = p.text.write(chunk);
+    if (stream === 1) stdout += text;
+    const lines = (p.rest + text).split("\n");
+    p.rest = lines.pop() ?? "";
+    for (const l of lines) out(`  ${clean(l)}`);
+  } });
+  const { code, error } = await done;
+  if (error) return { rc: 127, stdout: "" };
+  for (const p of part) {
+    const tail = p.text.end(), rest = p.rest + tail;
+    if (part[0] === p) stdout += tail;
+    if (rest) out(`  ${clean(rest)}`);
+  }
+  return { rc: code ?? 1, stdout, cut: code === null };
 }
 
 /** A new, empty database: its own Neon project, so no data, role or password is shared with any other. The address is returned and never printed or stored. */
