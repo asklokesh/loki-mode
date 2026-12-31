@@ -253,6 +253,21 @@ export function waitsOf(rec: WideRecord, repos: readonly string[]): { repo: stri
   });
 }
 
+/** The first owner by name who closed a pull request of this change unmerged, has repositories of it that have not started, and was not asked about
+ *  yet (rec.owner_no). repo: the first by name they closed. A repository with no owner never answers for one. */
+export function ownerNo(rec: WideRecord): { owner: string; repo: string; repos: string[] } | null {
+  const ins = rec.items.filter((i) => i.place === "in");
+  const owners = [...new Set(ins.flatMap((i) => i.owners))].sort((a, b) => a.localeCompare(b));
+  for (const owner of owners) {
+    if (rec.owner_no?.includes(owner)) continue;
+    const theirs = ins.filter((i) => i.owners.includes(owner));
+    const closed = theirs.filter((i) => changeTry(i)?.pr_state === "closed").map((i) => i.repo).sort((a, b) => a.localeCompare(b))[0];
+    const repos = theirs.filter((i) => i.state === "none" || i.state === "waiting").map((i) => i.repo);
+    if (closed !== undefined && repos.length > 0) return { owner, repo: closed, repos };
+  }
+  return null;
+}
+
 /** plan.per_owner_open, when a person set it: the owner whose pull requests of this change (open, or about to be) are already that many, and how many. Null:
  *  nothing holds the item back. */
 export function ownerFull(rec: WideRecord, item: WideItem): { owner: string; open: number } | null {

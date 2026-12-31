@@ -1061,6 +1061,28 @@ git -C "$VC" checkout -q -B feat main; printf '{"name":"a","lockfileVersion":3,"
 printf '{"mode":"fail","fail_kind":"network"}\n' > "$T/vc-bin/holes.json"
 LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null; vc_rc=$?
 [ "$vc_rc" = 1 ] && [ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11 an audit that could not reach the registry is inconclusive: CONCERNS (1), never a pass" || bad "VC11 rc $vc_rc: $(vcf 'g["dependency_audit"]')"
+printf '{' > "$VC/package-lock.json"; vcc "cut lockfile"; printf '{"advisories":[]}\n' > "$T/vc-bin/holes.json"
+LOKI_HOLE_SCANNER=standin LOKI_HOLE_STANDIN="$T/vc-bin/holes.json" vcv main --no-llm >/dev/null
+[ "$(vcf 'g["dependency_audit"]["status"]')" = inconclusive ] && ok "VC11b a changed lockfile that cannot be parsed is never a passed audit" || bad "VC11b: $(vcf 'g["dependency_audit"]')"
+mkdir -p "$VC/.loki/state"; printf '{"version":1,"revision":"0000","requirements":[{"id":"R1","status":"covered"}]}\n' > "$VC/.loki/state/requirements-map.json"
+vcv main --no-llm >/dev/null
+[ "$(vcf 'd["verification"]["requirements"]["status"], d["verification"]["requirements"]["covered"]')" = "('other_revision', None)" ] && ok "VC11c a requirements map of another commit is not this change's coverage" || bad "VC11c: $(vcf 'd["verification"]["requirements"]')"
+vc_label="$(cd "$ROOT/loki-ts" && bun -e '
+const [repo, head] = process.argv.slice(1), r = await import(process.cwd() + "/src/verify/record.ts");
+console.log(r.verificationRecord("VERIFIED", { head_sha: head, merge_base_sha: head, worktree_clean_at_grade: true }, [{ gate: "tests", status: "pass" }], repo, repo + "/.loki").label);' "$VC" "$(git -C "$VC" rev-parse HEAD)" 2>&1 | tail -1)"
+case "$vc_label" in "VERIFIED (scoped: "*"requirement coverage unknown (map of another revision)"*) ok "VC11c the label says coverage is unknown for a map of another commit" ;; *) bad "VC11c label: $vc_label" ;; esac
+rm -f -- "$VC/.loki/state/requirements-map.json"
+# three readers: an apostrophe in page text, `.test("x")` in a test, and a tsc that refuses named files (TS5112)
+VC_R="$T/vc-readers"; mkdir -p "$VC_R/bin" "$VC_R/src"; printf '#!/bin/sh\necho "error TS5112: tsconfig.json is present"\nexit 1\n' > "$VC_R/bin/tsc"; chmod +x "$VC_R/bin/tsc"
+printf 'export const n: number = 1;\n' > "$VC_R/src/ok.ts"
+printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <div><p>Don\x27t wait</p><ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul></div>;\n' > "$VC_R/src/p.tsx"
+printf 'it("matches", () => { expect(re.test("abc")).toBe(true); });\n' > "$VC_R/src/a.test.js"
+printf 'await t.test("doesn\x27t crash", () => { run(); });\n' > "$VC_R/src/b.test.js"
+vc_read="$(cd "$ROOT/loki-ts" && PATH="$VC_R/bin:$PATH" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), m = await import(root + "mock_scan.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f);
+console.log(f.rows[0].status, m.scanMockData(["src/p.tsx"], d).hit !== null, q.verifyFast(d, "", false).findings.filter((x) => x.rule === "assertionless_test").map((x) => x.path).join());' "$VC_R" 2>&1 | tail -1)"
+[ "$vc_read" = "pass true src/b.test.js" ] && ok "VC11d a tsc that checks nothing falls back to a real parse, an apostrophe hides no mock list, and a method named test is no test while a subtest with an apostrophe is one" || bad "VC11d gave: $vc_read"
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
@@ -1110,6 +1132,14 @@ py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ens
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
 (cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "autonomy/lib"); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import project_registry, audit_verify' 2>"$T/pylib.err") && ok "the registry and audit check modules the CLI uses load from autonomy/lib with no web framework installed" || bad "registry and audit check import: $(head -c 300 "$T/pylib.err")"
+# A registry file that cannot be read is copied aside before anything overwrites it, and readers do not crash on it.
+mkdir -p "$T/reg-home/.loki/dashboard" "$T/reg-proj"; printf '\377{bad' > "$T/reg-home/.loki/dashboard/projects.json"
+(cd "$ROOT" && HOME="$T/reg-home" python3 -I -c 'import glob, sys; sys.path.insert(0, "autonomy/lib"); import project_registry as r
+assert r.list_projects() == []
+r.register_project(sys.argv[1])
+kept = glob.glob(str(r.REGISTRY_FILE) + ".corrupt-*")
+assert len(kept) == 1 and open(kept[0], "rb").read() == b"\xff{bad", kept
+assert len(r.list_projects()) == 1' "$T/reg-proj" 2>"$T/reg.err") && ok "an unreadable projects.json is kept as a .corrupt copy before it is rewritten" || bad "unreadable projects.json: $(tail -c 300 "$T/reg.err")"
 for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
@@ -1529,6 +1559,17 @@ const shadow = u.noticeOnRun("11.212.1", { ...base, fetcher, cacheFile: process.
 console.log(JSON.stringify({ first, second, third, nextDay, sameDay, off, shadow, calls, lines: out.length, line: out[0], shadowLine: out[2].startsWith("Loki Mode 99.0.0 is installed at ") }));' 2>&1 | tail -1)"
 nr_want='{"first":false,"second":true,"third":false,"nextDay":true,"sameDay":false,"off":false,"shadow":true,"calls":3,"lines":3,"line":"Loki Mode 11.220.0 is available; you are running 11.212.1. Update: npm i -g loki-mode  (or bun install -g loki-mode). LOKI_NO_UPDATE_CHECK=1 turns this off.\n","shadowLine":true}'
 [ "$nr" = "$nr_want" ] && ok "newer-release notice: never waits on the registry, one line at most once a day, off with LOKI_NO_UPDATE_CHECK=1, a shadowed copy named first" || bad "newer-release notice: $nr"
+# A failed fetch keeps the notice's shownAt record, and a cache stamped in the future is not taken as fresh.
+ucf="$(cd "$ROOT/loki-ts" && UC="$T/update-fail.json" bun -e '
+const u = await import("./src/util/update_check.ts");
+const { writeFileSync, readFileSync } = await import("node:fs");
+const f = process.env.UC, put = (o) => writeFileSync(f, JSON.stringify(o));
+put({ checkedAt: 1000, latest: "11.220.0", shownAt: 2000 });
+await u.resolveLatest(1000 + 2 * 86400000, async () => null, f);
+const kept = JSON.parse(readFileSync(f, "utf-8")).shownAt;
+put({ checkedAt: 9e12, latest: "11.220.0" });
+console.log(kept + " " + await u.resolveLatest(5000, async () => "11.230.0", f));' 2>&1 | tail -1)"
+[ "$ucf" = "2000 11.230.0" ] && ok "update check: a failed fetch keeps shownAt; a future checkedAt is fetched again" || bad "update check failure/clock leg gave: $ucf"
 nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 [ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
 
@@ -2273,5 +2314,68 @@ docs/INSTALLATION.md|**Montrics**
 STALE
 grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
 [ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
+
+# Config file parsing (autonomy/lib/config-map.sh, loki_yaml.py). Plant: revert either file; each leg fails.
+cm="$T/cm"; mkdir -p "$cm/other" "$cm/mike"
+cat > "$cm/other/yq" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] && { echo "yq 3.4.3"; exit 0; }
+echo wrong
+SH
+# Stands in for mikefarah yq holding `dashboard.port: false`: `//` swallows false.
+cat > "$cm/mike/yq" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] && { echo "yq (https://github.com/mikefarah/yq/) version v4.44.1"; exit 0; }
+case "$*" in *".dashboard.port //"*) echo ;; *".dashboard.port |"*) echo false ;; esac
+SH
+chmod +x "$cm/other/yq" "$cm/mike/yq"
+cm_port() { env -u LOKI_DASHBOARD_PORT PATH="$1:$PATH" bash -c '. "$1/autonomy/lib/config-map.sh"; loki_apply_config_file "$2" >/dev/null 2>&1; printf "%s" "${LOKI_DASHBOARD_PORT:-unset}"' _ "$ROOT" "$2"; }
+printf 'dashboard:\n  port: 1234\n' > "$cm/a.yaml"
+v="$(cm_port "$cm/other" "$cm/a.yaml")"; [ "$v" = 1234 ] && ok "config: a yq that is not mikefarah is not used" || bad "config: foreign yq gave $v"
+v="$(cm_port "$cm/mike" "$cm/a.yaml")"; [ "$v" = false ] && ok "config: a false value is kept with yq" || bad "config: false became $v"
+printf 'LOKI_DASHBOARD_PORT="1234" \r\n' > "$cm/a.env"
+v="$(cm_port "$cm/other" "$cm/a.env")"; [ "$v" = 1234 ] && ok "config: a CRLF .env value loses the CR and its quotes" || bad "config: CRLF .env gave $(printf %q "$v")"
+printf 'dashboard:\n  port: a#b\n' > "$cm/b.yaml"; printf 'dashboard:\n  port: # none\n' > "$cm/c.yaml"
+v="$(cm_port "$cm/other" "$cm/b.yaml") $(cm_port "$cm/other" "$cm/c.yaml")"; [ "$v" = "a#b unset" ] && ok "config: without yq, # starts a comment only after a space" || bad "config: comment handling gave $v"
+cm_bad=""
+printf '{"dashboard": \n' > "$cm/broken.json"; printf '[1]\n' > "$cm/list.json"; printf 'dashboard: [1\n' > "$cm/broken.yaml"
+cm_files="broken.json list.json"; python3 -c "import yaml" 2>/dev/null && cm_files="$cm_files broken.yaml"  # without a YAML parser validate says INCOMPLETE
+for f in $cm_files; do
+    o="$(bash -c '. "$1/autonomy/lib/config-map.sh"; loki_config_validate_file "$2"' _ "$ROOT" "$cm/$f" 2>&1)"; r=$?
+    case "$r $o" in "1 "*ERROR*) ;; *) cm_bad="$cm_bad $f:rc=$r" ;; esac
+done
+[ -z "$cm_bad" ] && ok "config validate: a malformed or non-mapping file is an ERROR" || bad "config validate passed:$cm_bad"
+o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import loki_yaml as y; c = {"models": None}; y.apply_env(c, y.load_schema(), {"LOKI_MODEL_FAST": "m"}); print(c["models"]["cheap"])' "$ROOT/autonomy/lib" 2>&1)"
+[ "$o" = m ] && ok "loki.yaml: an env override applies over a section left empty" || bad "loki.yaml empty section: $o"
+
+echo "TEST: cost detail, diff risk, wiki file list, end-of-run summary and the plan-mode guard"
+LB="$T/lib-cases"; mkdir -p "$LB/.loki/metrics/efficiency" "$LB/.loki/context" "$LB/repo/sub"
+printf '{"iteration":1,"cost_usd":0.1,"input_tokens":5,"cache_read_tokens":1}' > "$LB/.loki/metrics/efficiency/iteration-1.json"
+printf '{"iteration":2,"cost_usd":0.1,"tokens_measured":false}' > "$LB/.loki/metrics/efficiency/iteration-2.json"
+o="$(python3 -I "$ROOT/autonomy/lib/cost-summary.py" "$LB" --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["total_input_tokens"], d["total_output_tokens"], d["cache_hit_ratio"])' 2>&1)"
+[ "$o" = "None None None" ] && ok "cost detail: a token total with an unmeasured or missing count is unknown" || bad "cost detail token totals: $o"
+o="$(printf 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old\n\033[32m+++ new\033[m\n' | python3 -I "$ROOT/autonomy/lib/review_risk.py" --json)"
+case "$o" in *'"2 changed lines"'*) ok "review --risk counts changed lines that start with ++ or --, colored or not" ;; *) bad "review --risk line count: $o" ;; esac
+git -C "$LB/repo" init -q && git -C "$LB/repo" config user.email t@example.com && git -C "$LB/repo" config user.name t
+printf 'one\n' > "$LB/repo/é.py"; printf 'one\n' > "$LB/repo/sub/a.txt"
+git -C "$LB/repo" add é.py sub/a.txt && git -C "$LB/repo" commit -qm base
+o="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); import wiki_index as w; print("\u00e9.py" in w.list_source_files(sys.argv[2]))' "$ROOT" "$LB/repo" 2>&1)"
+[ "$o" = True ] && ok "wiki: a tracked file with a non-ASCII name is indexed" || bad "wiki non-ASCII file: $o"
+printf '{"totals":{"total_cost_usd":1.5}}' > "$LB/.loki/context/tracking.json"
+o="$(env -u LOKI_SUMMARY_COST LOKI_SUMMARY_JSON=1 LOKI_DIR="$LB/.loki" bash -c '. "$1/autonomy/lib/run-summary.sh"; loki_run_summary 0' _ "$ROOT" 2>&1)"
+case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file is not this run's cost" ;; *) bad "run summary cost: $o" ;; esac
+o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
+[ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
+
+
+# loki receipt chain and passport live in the bash CLI, found from the TypeScript source's own folder: a space in the path must not hide it.
+# Plant: in loki-ts/src/commands/proof.ts proofFallthroughToBash, read `new URL(".", import.meta.url).pathname` again; it says Unknown subcommand.
+# The source is a real copy (a link would resolve back to this tree); the bash CLI is a stand-in that says what it was asked.
+SP="$T/sp ace"; mkdir -p "$SP/loki-ts" "$SP/autonomy"
+cp -R "$ROOT/loki-ts/src" "$SP/loki-ts/src"
+for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig.json autonomy/lib packages VERSION; do ln -s "$ROOT/$f" "$SP/$f"; done
+printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
+sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
+[ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
 
 finish

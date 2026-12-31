@@ -20,9 +20,10 @@ import { isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
+import { awayStore } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { actorLabel, currentActor, isLoopbackHost, requiredScope } from "../auth.ts";
-import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
+import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, revokeToken, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { managedWorktree, repoNames, startFolder } from "../repos.ts";
 import { originOk } from "./start.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
@@ -279,6 +280,22 @@ export function mount(ctx: RouteCtx): void {
     // review 4 item 1: tables that cannot be read give unknown counts, never a 500 (rule 3)
     app.get("/v1/tenancy", (c) => { try { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !tokenExpired(t.expires_at, now)).length }); } catch { return c.json({ on: true, tokens: null, active: null }); } });
     app.get("/v1/org/tokens", (c) => { const org = orgHere(c); return c.json({ org, tokens: listTokens(db, { orgId: org, all: true }) }); });
+    // Revoke a key, or end a sign-in. An admin reaches the keys of people and programs; an owner's key and a service's key are the Hub's owner's alone.
+    app.post("/v1/org/tokens/:id/revoke", (c) => {
+      if (awayStore.getStore()) return c.json({ error: "This is changed on the computer that runs this Hub, not through its away address.", code: "home_only" }, 403);
+      const org = orgHere(c), a = scoped(c), id = c.req.param("id"), rows = () => listTokens(db, { orgId: org, all: true });
+      const key = org ? rows().find((t) => t.id === id) : undefined; // an empty organisation would list every one's
+      if (!key) return c.json({ error: "no such key" }, 404);
+      const refuse = (status: 400 | 403, error: string) => { if (!key.revoked_at) audit(db, { kind: "tenancy.token.revoke", target: id, result: "refused", detail: key.name, org }); return c.json({ error }, status); };
+      if (a?.tokenId === id) return refuse(400, "This is the sign-in you are using. Sign out instead.");
+      const role = key.user_id ? listMembers(db, org).find((m) => m.user_id === key.user_id)?.role : key.role;
+      if (a && !["viewer", "member", "operator", "admin"].includes(role ?? "")) return refuse(403, "Only the person who runs this Hub revokes this key.");
+      if (!key.revoked_at) {
+        revokeToken(db, { ref: id, orgId: org });
+        audit(db, { kind: "tenancy.token.revoke", target: id, result: "ok", detail: key.name, org });
+      }
+      return c.json({ org, tokens: rows() });
+    });
   }
   app.get("/v1/repo/knowledge", (c) => {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);

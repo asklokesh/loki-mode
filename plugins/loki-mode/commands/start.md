@@ -15,6 +15,6 @@ user does something else. Do not start building the task yourself.
    permission-bypass flags of your own; `loki start` owns its provider setup.
 3. Report in at most five lines: that the run started in the background, the
    command to check progress (`loki status`), and where results land:
-   `.loki/review/HANDOFF.md` (read it with `/loki-mode:handoff`) and the
-   evidence verdict (`/loki-mode:loki-verify --fast`).
+   `.loki/review/HANDOFF.md` (read it with `/loki-mode:handoff`) and the run's
+   verdict (`loki verify` with no arguments in a terminal, or `loki status`).
 4. If `loki start` exits non-zero, show its first error line verbatim and stop.

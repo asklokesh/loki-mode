@@ -622,6 +622,9 @@ for c in edit quick models plan resume cost; do
 done
 [ -z "$old_bad" ] && ok "first screen: old front-page names still run (edit quick models plan resume cost)" || bad "old names that no longer run:$old_bad"
 
+# The front door: which sentences read the runs, and the next step for a stopped run (fixtures/front-now.ts).
+fn="$(mkdir -p "$T/front-now" && env HOME="$T/front-now" bun "$ROOT/tests/min/fixtures/front-now.ts" 2>&1)" && ok "front door: sentences and the next step for a stopped run" || bad "front door: $(grep -v '^ok' <<< "$fn" | head -3 | tr '\n' ' ')"
+
 # RM6 begin
 # The stored claude.ai sign-in ending soon: one plain line before any spend, never a block (a stub `claude auth status`).
 RM6B="$T/rm6-bin"; RM6J="$T/rm6.json"; mkdir -p "$RM6B"

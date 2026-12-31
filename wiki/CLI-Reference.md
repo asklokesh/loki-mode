@@ -23,17 +23,17 @@ loki doctor
 ## Quick Start Examples
 
 ```bash
-# Check a bundled sample receipt offline
+# Replay a signed sample receipt offline (no provider, no spend)
 loki tour
 
-# Fix a tiny bug in a temporary repository (asks before it spends)
+# A tiny real task in a temporary repository (asks before spending)
 loki tour --live
 
 # One small task (no pull request is opened)
 loki quick "add dark mode to the app"
 
-# Build something new in an empty folder
-loki "<what you want done>"
+# Say what you want done
+loki "add a health check endpoint"
 
 # Start with a spec (PRD markdown file)
 loki start ./prd.md

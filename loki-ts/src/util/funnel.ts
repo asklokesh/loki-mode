@@ -3,8 +3,9 @@
 // bounded enums cross: never a path, a brief or an error text.
 import { spawn } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { constants, existsSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { open, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
 import { listProjectFiles, safeGit, tokenFreeEnv } from "./safe_git.ts";
@@ -312,4 +313,64 @@ export async function withRunFunnel(args: readonly string[], invoke: () => Promi
     await recordFirstPr(state, code, result);
   } catch { /* telemetry must not affect the engine result */ }
   return code;
+}
+
+// First use, kept on this machine only: each attempt to connect to a Hub and to ask a first question, with how it ended.
+// Nothing here reaches emitFunnel or telemetry.sh. A record holds the step, times and exit code: never an address or a question.
+export const FIRST_USE_STEPS = ["connect", "question"] as const;
+export type FirstUseStep = (typeof FIRST_USE_STEPS)[number];
+/** "no_end_recorded": the process stopped without writing an end (killed, power lost), or is still running. */
+export type FirstUseEnd = "completed" | "failed" | "abandoned" | "no_end_recorded";
+export interface FirstUseAttempt { id: string; step: FirstUseStep; at: string; end: FirstUseEnd; ended_at: string | null }
+const firstUseFile = (env: NodeJS.ProcessEnv): string => join(env["HOME"] || homedir(), ".loki", "first-use.jsonl");
+
+/** The first-use step this command is an attempt at, or null. Help, status and `connect off` are not attempts. */
+export function firstUseStep(argv: readonly string[]): FirstUseStep | null {
+  if (argv.some((a) => a === "--help" || a === "-h")) return null;
+  if (argv[0] === "ask") return "question";
+  const connects = (argv[0] === "control" || argv[0] === "dashboard") && argv[1] === "connect";
+  return connects && !!argv[2] && argv[2] !== "off" && argv[2] !== "help" ? "connect" : null;
+}
+
+/** Null when nothing has been recorded here. Throws when the file cannot be read. Lines that do not parse are counted, not guessed. */
+export async function readFirstUse(env: NodeJS.ProcessEnv = process.env): Promise<{ attempts: FirstUseAttempt[]; unreadable_lines: number } | null> {
+  let text: string;
+  try { text = await snapshot(firstUseFile(env), 1024 * 1024); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code === "ENOENT") return null; throw err; }
+  const attempts = new Map<string, FirstUseAttempt>();
+  let unreadable = 0;
+  for (const line of text.split("\n")) {
+    if (!line) continue;
+    let r: { id?: unknown; step?: unknown; at?: unknown; exit?: unknown } | null = null;
+    try { r = JSON.parse(line); } catch { /* counted below */ }
+    const step = FIRST_USE_STEPS.find((s) => s === r?.step);
+    if (typeof r?.id !== "string" || typeof r.at !== "string" || Number.isNaN(Date.parse(r.at))) { unreadable++; continue; }
+    const open = attempts.get(r.id);
+    if (step) attempts.set(r.id, { id: r.id, step, at: r.at, end: "no_end_recorded", ended_at: null });
+    else if (open && typeof r.exit === "number") {
+      open.end = r.exit === 0 ? "completed" : r.exit === 130 || r.exit === 143 ? "abandoned" : "failed";
+      open.ended_at = r.at;
+    } else unreadable++;
+  }
+  return { attempts: [...attempts.values()], unreadable_lines: unreadable };
+}
+
+/** Call before the command runs. Writes the start now and the end when the process exits, so an interrupted attempt is kept.
+ *  A step that has completed once is no longer first use and records nothing more. CI is not a person's first use. */
+export async function beginFirstUse(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  try {
+    const step = firstUseStep(argv);
+    if (!step || env["CI"]) return;
+    if ((await readFirstUse(env))?.attempts.some((a) => a.step === step && a.end === "completed")) return;
+    const file = firstUseFile(env), id = crypto.randomUUID();
+    const append = (row: object): void => {
+      const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+      try { writeSync(fd, `${JSON.stringify(row)}\n`); } finally { closeSync(fd); }
+    };
+    mkdirSync(join(file, ".."), { recursive: true });
+    append({ id, step, at: new Date().toISOString() });
+    process.once("exit", (exit) => {
+      try { append({ id, exit, at: new Date().toISOString() }); } catch { /* stays no_end_recorded */ }
+    });
+  } catch { /* a local record never changes the command */ }
 }

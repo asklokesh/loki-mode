@@ -124,6 +124,7 @@ const EVENT_WORDS: Record<WideEvent["kind"], string> = {
   "wide.item.again": "Sent a repository again",
   "wide.item.left_out": "Left a repository out",
   "wide.stopped": "Stopped",
+  "wide.resumed": "Let the stopped change go on",
   "wide.done": "Finished",
   "wide.undo.planned": "Looked at what taking it back would do",
   "wide.undo.applied": "Took it back",

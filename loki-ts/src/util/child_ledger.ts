@@ -1,5 +1,5 @@
 // COST-WALL: the TS side of the child-session cost ledger. Mirrors loki_child_ledger_append in
-// autonomy/lib/claude-flags.sh and the reader autonomy/lib/efficiency_cost.py read_child_ledger:
+// autonomy/lib/claude-flags.sh. sumChildLedger below reads the ledger:
 // one JSON line per provider child session in <lokiDir>/metrics/child-sessions.jsonl with
 // phase, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, usd, source.
 // usd is OMITTED (never 0) when the cost is unknown; the reader then reports a lower bound.

@@ -198,9 +198,11 @@ export function reviewSources(roots: Record<string, string | null>, proposed: Re
   } catch { /* Missing objects, dirty checkouts and malformed documents are not leads. */ }
   const topics = new Map<string, { senders: string[]; receivers: string[]; earlier: string[]; relevant: boolean }>();
   const file = "asyncapi.json";
+  const unread: string[] = []; // skipped members are named, so "no matching sender" is never the only word on them
   for (const [dir, repo] of members) if (repo) try {
     if (!lstatSync(join(dir, file), { throwIfNoEntry: false })?.isFile()) continue;
-    const head = current(dir);
+    let head: string | null;
+    try { head = current(dir); } catch { unread.push(`${repo}: checkout not read (uncommitted changes or unreadable)`); continue; }
     if (!head) continue;
     const ops = eventOperations(json(dir, head, file));
     if (!ops.length) continue;
@@ -232,7 +234,7 @@ export function reviewSources(roots: Record<string, string | null>, proposed: Re
     const earlier = row.earlier.length ? ". Earlier sender: " + row.earlier.join(", ") : "";
     events.push(`Event ${topic}: ${senders}. Check receivers ${row.receivers.join(", ")}${earlier}. Confirm the broker and delivery independently.`);
   }
-  return { leads, events };
+  return { leads, events, unread };
 }
 
 /** Proposed `after` lists and the evidence for each inferred edge, from manifests, imports and generator configs. */

@@ -54,7 +54,9 @@ exits 2 with "PRD file not found".
 Inside a git repository, `loki start` and `loki quick` with no task resume an
 interrupted run when there is one; otherwise they print the `loki "<goal>"`
 usage and exit 64. A bare `loki start` takes `LOKI_PRD_FILE` as its PRD, and
-outside a repository it shows the offline sample receipt.
+outside a repository it shows the offline sample receipt. `loki "<goal>"` in
+an empty folder creates the repository first. `loki tour` replays the sample
+receipt offline, and `loki tour --live` tries a tiny real task.
 
 A flag Loki 10 does not support (for example `--simple`, `--parallel`,
 `--github`, `--sandbox`, `--max-iterations`) is refused with exit 2 and a line
@@ -638,9 +640,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.124.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.125.0
     with:
-      version: '13.124.0'
+      version: '13.125.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

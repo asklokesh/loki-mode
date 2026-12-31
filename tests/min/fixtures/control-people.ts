@@ -405,8 +405,9 @@ await leg("the way back: with no provider an invited sign-in has no end by time 
   eq((await fetch(link.json.url, { redirect: "manual" })).headers.get("location"), seen.headers.get("location"), "a second open shows the same page");
   const first = await press(link.json.url); eq([first.status, first.token.startsWith("lkt_")], [200, true], "the press signs in");
   const again = await fetch(link.json.url, { redirect: "manual" }); eq([again.status, why(again.headers.get("location")!).get("why")], [302, "invite_used"], "not twice");
+  const l3 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "PUT", "/v1/org/members/ivy@acme.example?org=acme", adm, { role: "member" })).status, 200, "role changed after the link was made"); eq((await press(l3.json.url)).status, 200, "the link still signs in"); ok(audits(h, "link.use").some((x) => JSON.stringify(x).includes("role member")), "the audit names the role the person has now, not the one when the link was made");
   const l2 = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq((await api(h, "DELETE", `/v1/org/invites/${l2.json.id}?org=acme`, adm)).status, 200, "taken back"); eq(why((await fetch(l2.json.url, { redirect: "manual" })).headers.get("location")!).get("why"), "invite_used", "and then opens nothing");
-  eq((await api(h, "GET", "/v1/org/invites?org=acme", adm)).json.invites.filter((i: { for_user: string | null }) => i.for_user === "ivy@acme.example").length, 2, "links are listed with the person they are for");
+  eq((await api(h, "GET", "/v1/org/invites?org=acme", adm)).json.invites.filter((i: { for_user: string | null }) => i.for_user === "ivy@acme.example").length, 3, "links are listed with the person they are for");
   const ended = await api(h, "DELETE", "/v1/org/members/ivy@acme.example/sessions?org=acme", adm); eq([ended.status, ended.json.ended >= 2, (await api(h, "GET", "/v1/whoami", tok)).status, (await api(h, "GET", "/v1/whoami", first.token)).status], [200, true, 401, 401], "every sign-in of the person ends"); eq(audits(h, "session.end_all").length, 1, "audited");
   await oidcOn(h, "acme"); const e = h.db.$client.query("select count(*) n from api_tokens where user_id = 'ivy@acme.example' and expires_at is null and revoked_at is null").get() as { n: number }; eq(e.n, 0, "with a provider no sign-in is left without an end");
   const t = await api(h, "POST", "/v1/org/invites?org=acme", OWNER, { role: "viewer" }); eq(t.status, 409, "and invites stop"); const k = await api(h, "POST", "/v1/org/members/ivy@acme.example/link?org=acme", adm, {}); eq(k.status, 200, "a link still works while the provider is not required");
@@ -418,7 +419,9 @@ await leg("the first administrator: the owner makes a person an admin of the Hub
   const bad = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "", email: "x" }); eq(bad.status, 400, "a name and an address are needed");
   const r = await api(h, "POST", "/v1/setup/admin", OWNER, { name: "Ana Root", email: "Ana@Corp.example" }); eq([r.status, typeof r.json.token], [200, "string"], "made");
   const me = await api(h, "GET", "/v1/me", r.json.token); eq([me.json.name, me.json.role, me.json.org], ["Ana Root", "admin", org], "an admin of the owner's organisation");
-  eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited"); h.stop();
+  eq((await api(h, "POST", "/v1/setup/admin", r.json.token, { name: "Eve", email: "eve@corp.example" })).status >= 400, true, "not for a signed-in admin"); eq(audits(h, "setup.admin").map((x) => x.result), ["refused", "ok"], "audited");
+  eq((await api(h, "DELETE", "/v1/org/members/ana@corp.example", OWNER)).status, 200, "removed"); eq((await api(h, "POST", "/v1/setup/admin", OWNER, { name: "Ana Root", email: "ana@corp.example" })).status, 200, "made again");
+  eq((h.db.$client.query("select active a from identities where org_id = ? and user_id = 'ana@corp.example'").get(org) as { a: number }).a, 1, "let back in, so the company sign-in takes them"); h.stop();
 });
 await leg("the original setup receipt survives a lost reply with no second grant or sign-in", async () => {
   const h = hub();
@@ -715,6 +718,26 @@ await leg("people: a run counts for its person under this machine's code host lo
   eq((await api(h, "GET", "/v1/org/caps?org=main", OWNER)).json.caps.map((c: { spent_usd: number; reached: boolean }) => [c.spent_usd, c.reached]), [[4, true]], "and listed as reached");
   await cap("ana", 100); await cap("*", 1); eq([await stop("AnaHub"), await stop("ana")], [true, false], "the cap for each person still holds the login: the match loosens nothing");
   delete process.env.GH_CONFIG_DIR; h.stop();
+});
+await leg("where data goes: a pin from a Hub elsewhere is refused and listed as refused, and an admin's token cannot set the pin", async () => {
+  const h = hub(); ORG(h); const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  try {
+    const set = (tok: string, region: string | null) => api(h, "PUT", "/v1/org/region?org=acme", tok, { region }), store = async () => (await api(h, "GET", "/v1/org/places?org=acme", OWNER)).json.store as { hub_region: string | null; pin: string | null };
+    const no = await set(OWNER, "us-east"); eq([no.status, /Pin it on the Hub in us-east/.test(no.json.error)], [400, true], "a Hub elsewhere does not pin");
+    eq(audits(h, "region.set").map((x) => [x.target, x.result, x.org_id]), [["acme", "refused", "acme"]], "the refusal has its row");
+    eq([(await store()).hub_region, (await store()).pin], ["eu-west", null], "and nothing is pinned");
+    eq((await set(OWNER, "eu-west")).status, 200, "the owner pins it where the Hub is (control)");
+    const adm = ten.createToken(h.db, { orgId: "acme", name: "adm", role: "admin" }).token as string;
+    eq([(await set(adm, null)).status, (await set(adm, "eu-west")).status], [403, 403], "an admin's token does not set or take away the pin");
+    eq([(await store()).pin, audits(h, "region.set").map((x) => x.result)], ["eu-west", ["refused", "ok"]], "the pin is as the owner left it");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: the models listed are this organisation's runs only, and a run that named no provider or model stays null", async () => {
+  const h = hub(); ORG(h); const at = new Date().toISOString(), old = new Date(Date.now() - 40 * 86_400_000).toISOString();
+  const run = h.db.$client.query("insert into runs (source_id, run_id, started_at, ended_at, org_id, provider, model, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', ?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 10, 10, 1, 0)");
+  for (const [id, when, org, provider, model] of [["a", at, "acme", "claude", "opus"], ["b", at, "acme", null, null], ["c", at, "beta", "claude", "opus"], ["d", at, "beta", "opencode", "other"], ["e", old, "acme", "claude", "old"]] as const) run.run(id, when, when, org, provider, model);
+  const got = (await api(h, "GET", "/v1/org/places?org=acme", OWNER)).json, rows = got.models as { provider: string | null; model: string | null; runs: number }[];
+  eq([got.org, rows.map((r) => JSON.stringify([r.provider, r.model, r.runs])).sort()], ["acme", ['["claude","opus",1]', '[null,null,1]']], "another organisation's runs never count, nor a run older than 30 days; null stays null"); h.stop();
 });
 idpServer.stop(true);
 for (const l of out) console.log(l);
