@@ -4903,7 +4903,8 @@ async function queuedRehearsal(w: QueueWorld & { kind: string; branch: string; f
   const state = host0();
   let during: null | (() => void | Promise<void>) = null;
   const checked: string[] = [];
-  const host = queueHost(w, state, { checked: async (revision) => { checked.push(revision); const f = during; during = null; await f?.(); } });
+  const posted: string[] = []; // every success ever posted beside the head's own: a status later turned to failure was still a success
+  const host = queueHost(w, state, { checked: async (revision) => { checked.push(revision); const f = during; during = null; await f?.(); }, onSuccess: (sha) => { if (sha !== tip) posted.push(sha); } });
   const deps = () => localDeps(dir, process.env, host);
   const ask = async (): Promise<any> => deps().githubQueue!(saved(), false);
   const sealed = (name: string, message: (at: string) => unknown[], body: object) => {
@@ -4932,7 +4933,7 @@ async function queuedRehearsal(w: QueueWorld & { kind: string; branch: string; f
       during = fault;
       // the whole delivery step, so that what is read is what the host is left showing, not only what the queue answered
       const before = checked.length, after = await step(saved(), { ...deps(), save: () => {}, emit: () => {} });
-      eq([during, checked.length > before, after.withdraw_status, state.statuses[tip]!.state, successes()], [null, true, true, "failure", []], what + ": " + after.waits);
+      eq([during, checked.length > before, after.withdraw_status, state.statuses[tip]!.state, successes(), posted], [null, true, true, "failure", [], []], what + ": " + after.waits);
       undo();
       state.statuses = statuses;
       kept.forEach((path, i) => copy(snapshot + i, path));
@@ -4940,7 +4941,7 @@ async function queuedRehearsal(w: QueueWorld & { kind: string; branch: string; f
     }
     during = () => { state.group = rebuilt; };
     const moved = await ask();
-    eq([moved.revoke, /rebuilt/.test(moved.wait), successes()], [false, true, []], "a rebuilt group: " + moved.wait);
+    eq([moved.revoke, /rebuilt/.test(moved.wait), successes(), posted], [false, true, [], []], "a rebuilt group: " + moved.wait);
     const seen = checked.length;
     await ask();
     yes(checked.slice(seen).includes(rebuilt) && !checked.slice(seen).includes(group), "the new revision is checked again: " + checked.slice(seen));
@@ -4984,11 +4985,12 @@ async function queuedRehearsal(w: QueueWorld & { kind: string; branch: string; f
     eq([resumed.waits, resumed.intent?.act, touched], [guarded, "deploy_preview", []], "the guard's answer is what the interrupted deployment waits on");
     row("final revision unconfirmed or misnamed", "0 deployments", "4 claimed steps, 1 interrupted deploy, 4 passes");
     final(landed);
-    for (let i = 0; i < 4 && at()[0] !== landed; i++) yes((await stepRepo(dir, process.env, host)).ok, "the confirmed merge");
+    let live = 0;
+    for (; live < 4 && at()[0] !== landed; live++) yes((await stepRepo(dir, process.env, host)).ok, "the confirmed merge");
     eq([saved().queue_request.final, saved().merge_commit, at()[0], state.enqueued.length], [landed, landed, landed, 1], "control: once confirmed, it deploys: " + saved().waits);
     // the same two records, now that the revision is confirmed, do reach the deploy call
     eq([await starts(named), await deps().queueGuard!(structuredClone(interrupted))], [["preview", "staging"], null], "control: the same record starts its deployments once confirmed");
-    row("control: the final revision confirmed", "deploys; guard clear; still 1 enqueue request", "2 claimed steps, 1 live pass");
+    row("control: the final revision confirmed", "deploys; guard clear; still 1 enqueue request", `2 claimed steps, ${live} live ${live === 1 ? "pass" : "passes"}`);
   } finally { delete process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"]; }
   lines.push(...rows);
 }

@@ -106,7 +106,7 @@ if [ "${1:-}" = --rehearsal ]; then
     part group env ROOT="$ROOT" TMPDIR="$T/group" LOKI_VPR_IMAGE="$image" GIT_CONFIG_NOSYSTEM=1 \
         bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-group.ts" "$T/group/event.json" --rehearsal
     part queue env HOME="$T/queue/home" TMPDIR="$T/queue" SHIP_LEGS=J22r GIT_CONFIG_NOSYSTEM=1 \
-        bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/queue"
+        bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/queue"
     [ "$pulled" = 0 ] || docker rmi "$image" >/dev/null || bad "the pulled image was not removed"
     printf '\n%-52s | %-52s | %s\n' "measured" "result" "sample"
     awk -F'\t' '{ printf "%-52s | %-52s | %s\n", $2, $3, $4 }' "$T/table"
