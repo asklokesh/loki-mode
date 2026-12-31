@@ -1144,7 +1144,9 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
     if (why === null) onward.push(i);
     else stay.set(i.number, why);
   }
-  const run = [...todo, ...onward];
+  // several issues named to `loki start`, or a dry run: what they say about each other (brief/related.ts). Certain order is followed, a contradiction is held.
+  const rel = a.fromStart || a.dryRun ? (await import("../brief/related.ts")).relateRun({ tickets: issues, run: [...todo, ...onward], continuing: new Set(onward.map((i) => i.number)), repoDir: d.repoDir, ...(d.managed ? { code: ((f) => ({ dir: d.managed!.base.git, ...(f.ok ? { ref: f.sha } : {}) }))(freshStart(d.managed.base)) } : {}) }) : null;
+  const run = rel ? rel.run : [...todo, ...onward];
   const par = Math.max(1, Math.min(a.parallel, run.length));
 
   if (a.numbers) d.out(`${slug}: ${todo.length} issue${todo.length === 1 ? "" : "s"} to run, ${par} at once, each in its own worktree with its own pull request\n`);
@@ -1153,6 +1155,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   for (const [n, why] of stay) d.out(`  #${n}: stays in #${covered.get(n)}, ${why}. Next: loki start ${slug}#${n}\n`);
   for (const [n, pr] of taken) d.out(`  #${n}: skipped, #${pr} is open and reviewed by somebody else.\n`);
   for (const i of todo) d.out(`  plan #${i.number}: ${clip(i.title, 70)}\n`);
+  if (rel && issues.length > 1) d.out(rel.report);
+  for (const s of rel?.skipped ?? []) d.out(`  #${s.ticket.number}: ${s.why}\n`);
   const est = d.estimate();
   const per = est.ok ? est.est.usd : null;
   const extra = a.triage ? (a.split ? ", plus one triage call each and one Opus split call per too-large issue" : ", plus one triage call each") : (a.split ? ", plus one Opus split call per issue whose whole run fails" : "");
@@ -1167,13 +1171,14 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       : stay.has(i.number) ? { number: i.number, decision: "skip", reason: `stays in #${covered.get(i.number)}: ${stay.get(i.number)}`, covered_by_pr: true, pr: covered.get(i.number) }
       : taken.has(i.number) ? { number: i.number, decision: "skip", reason: `#${taken.get(i.number)} is open and reviewed by somebody else`, covered_by_pr: true }
       : covered.has(i.number) ? { number: i.number, decision: "skip", reason: heldWhy(i.number), covered_by_pr: true, pr: covered.get(i.number) }
+      : rel?.skipped.some((s) => s.ticket === i) ? { number: i.number, decision: "skip", reason: rel.skipped.find((s) => s.ticket === i)!.why, covered_by_pr: false }
       : { number: i.number, decision: "pending", reason: "not triaged (dry run makes no model calls)", covered_by_pr: false }));
     realOut(JSON.stringify(plan) + "\n");
   };
   if (run.length === 0) {
     if (a.json) planJson();
     d.out("nothing to run\n");
-    return 0;
+    return a.fromStart && rel?.skipped.some((s) => s.held) ? 1 : 0;
   }
   if (a.dryRun) {
     if (a.json) planJson();
@@ -1204,8 +1209,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const actionable: GhIssue[] = [];
   const epics: { issue: GhIssue; reason: string; plan: Extract<Decomposition, { ok: true }> }[] = [];
   // LEAN-7: triage is opt-in; by default every issue is one whole-issue attempt and a failed or cap-hit run is split once afterwards
-  if (!a.triage) actionable.push(...todo);
-  actionable.push(...onward); // triaged when its pull request was opened
+  if (!a.triage) actionable.push(...(rel ? run.filter((i) => todo.includes(i)) : todo));
+  actionable.push(...(rel ? run.filter((i) => onward.includes(i)) : onward)); // triaged when its pull request was opened
   for (const i of a.triage ? todo : []) {
     let t: Triage;
     try {
@@ -1265,7 +1270,8 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   mkdirSync(runDir, { recursive: true });
   const byRef = new Map(actionable.map((i) => [`${slug}#${i.number}`, i]));
   const sink = (): void => {};
-  let notSafe = 0, opened = 0;
+  let notSafe = rel?.skipped.filter((s) => s.held).length ?? 0, opened = 0;
+  for (const s of rel?.skipped ?? []) rows.set(s.ticket.number, { issue: s.ticket.number, title: s.ticket.title, triage: "not triaged", outcome: s.why, pr: "none", cost: "-", time: "-" });
   if (actionable.length > 0) {
     queueAdd([...byRef.keys()], { lokiDir: runDir, runner: d.runner, governor: noGovernor, now: d.now, out: sink, err: d.err });
     const runOne = async (ref: string, opts: RunOpts): Promise<RunResult> => {
@@ -1282,7 +1288,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       let res: RunResult | null = null, wt: string | null = null;
       try {
         // `loki start` on several issues: every issue gets its own worktree, also when they run one at a time, so no run ever starts on another's branch
-        wt = inWt ? d.worktree.create(name, "HEAD") : null;
+        wt = inWt ? d.worktree.create(name, baseOf.get(n) ?? "HEAD") : null; // a ticket that needs another is built on that one's branch
         d.status?.start(n, clip(i.title, 60), wt ?? d.repoDir);
         tried.add(n);
         res = await runWithRetry(d, runDir, `#${n}`, ref, extra ? { ...opts, env: extra } : opts, wt, m ? 0 : RATE_LIMIT_RETRIES); // a managed run is never rerun under the same run id
@@ -1295,6 +1301,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
         if (m?.pool && cap !== null) m.pool.settle(cap, res?.costUsd);
       }
     };
+    const baseOf = new Map<number, string>();
     const tried = new Set<number>(); // a run that was never started (a live lease, a spent total) is no try
     const wholeFailed: GhIssue[] = [], met = new Map<number, { met: number; lines: number } | null>();
     const onResult = (r: ItemResult): void => {
@@ -1318,7 +1325,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
       d.out(`#${i.number} ${r.row.verdict}  pr ${pr ?? "none"}  cost ${r.row.cost}  ${secs(r.seconds)}\n`);
     };
     if (!a.fromStart) for (const i of actionable) d.out(`#${i.number} running\n`);
-    await queueRun(a.noPr ? ["--no-pr"] : [], { lokiDir: runDir, runner: runOne, governor: noGovernor, now: d.now, out: sink, err: d.err, parallel: par, draft: a.draft, onResult });
+    await queueRun(a.noPr ? ["--no-pr"] : [], { lokiDir: runDir, runner: rel ? rel.ordered((ref) => byRef.get(ref)!.number, runOne, baseOf, prUrlIn) : runOne, governor: noGovernor, now: d.now, out: sink, err: d.err, parallel: par, draft: a.draft, onResult });
     // One split per issue, only after its whole-issue run failed or hit a cap
     const late: typeof epics = [];
     for (const i of wholeFailed) {
@@ -1347,7 +1354,7 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   }
 
   // 5. digest
-  const ordered = run.map((i) => rows.get(i.number)).filter((r): r is Row => r !== undefined);
+  const ordered = [...run, ...(rel?.skipped.map((s) => s.ticket) ?? [])].map((i) => rows.get(i.number)).filter((r): r is Row => r !== undefined);
   const text = renderIssuesDigest(slug, started, d.now(), ordered) + (trees.length ? `\n## Epics\n\n${trees.join("\n")}` : "");
   try {
     writeFileSync(join(runDir, "digest.md"), text);

@@ -617,6 +617,7 @@ loki_route_dispatch() {
     if [ "$R_DRY" = "1" ]; then
         if [ "$R_E10" = "1" ]; then _route_role_preview || return 8; fi
         loki_route_print
+        if [ "$R_E10" = "1" ] && [ "$R_JSON" != "1" ] && declare -F _loki_related_preview >/dev/null 2>&1; then _loki_related_preview ${R_E10_ARGS[@]+"${R_E10_ARGS[@]}"}; fi
         printf 'max-cost: %s\nrun-cap: %s\ndry-run: nothing was started\n' "${R_MAXCOST:-none (engine10 resolves loki.yaml and LOKI_BUDGET_LIMIT)}" "$(if [ -n "$R_E10_CAP_S" ]; then printf '%ss' "$R_E10_CAP_S"; elif [ -n "$R_DEADLINE_S" ]; then printf '%ss (--max-time)' "$R_DEADLINE_S"; else printf 'none (the run stops when it is done or makes no progress)'; fi)"
         return 7
     fi
