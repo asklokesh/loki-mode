@@ -2,7 +2,7 @@ import "./home-guard.ts";
 // The counts verify reads from CTest, XCTest, Swift Testing and bazel test (util/check_result.ts toolSummary), and that the other runners read as before.
 // Usage: bun suite-counts.ts <repo root>   Prints PASS or FAIL lines.
 const root = process.argv[2]!;
-const { classifyCheck, testCount } = await import(`${root}/loki-ts/src/util/check_result.ts`);
+const { classifyCheck, testCount, isExitCodedScript, EXIT_CODED_COUNT } = await import(`${root}/loki-ts/src/util/check_result.ts`);
 const { failIds, failedCount } = await import(`${root}/loki-ts/src/engine10/failures.ts`);
 
 const eq = (name: string, got: unknown, want: unknown): void => console.log(JSON.stringify(got) === JSON.stringify(want) ? `PASS ${name}` : `FAIL ${name}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
@@ -117,3 +117,13 @@ eq("go as before", testCount("=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\nPASS
 eq("cargo as before", testCount("running 1 test\ntest add ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"), 1);
 eq("maven as before", testCount("[INFO] Results:\n[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n"), 2);
 eq("dotnet as before", testCount("Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5, Duration: 2 ms - Calc.dll (net8.0)\n"), 5);
+
+// A package suite that is a plain script is judged by its exit code (package_suite.ts hands classifyCheck isExitCodedScript of the line). It never
+// carries a count, so it is not proof that a test ran. A command that names a test framework, or has "test" in it, is never read that way.
+const suite = (cmd: string, ok: boolean, out: string): unknown[] => { const c = classifyCheck({ kind: "test", ok, out, exitCoded: isExitCodedScript(cmd) }); return [c.result, c.n ?? null, c.count ?? null]; };
+eq("bash check.sh exit 0 with no count passes as an exit-coded check, with no n", suite("bash check.sh", true, "all good\n"), ["pass", null, EXIT_CODED_COUNT]);
+eq("python verify.py exit non-zero fails", suite("python verify.py", false, "mismatch in ledger\n"), ["fail", null, EXIT_CODED_COUNT]);
+for (const cmd of ["pytest", "python -m pytest", "npx jest", "bash run-tests.sh", "python test_all.py", "bash scripts/test.sh", "node test/run.js", "make test", "bash check.sh && pytest"])
+  eq(`${cmd} exit 0 with no count stays not_run`, suite(cmd, true, "all good\n")[0], "not_run");
+eq("an exit-coded script that prints a runner summary keeps the count", suite("bash check.sh", true, "===== 3 passed in 0.12s =====\n"), ["pass", 3, null]);
+eq("an exit-coded script whose summary counts 0 tests stays not_run", suite("bash check.sh", true, "===== 0 passed in 0.01s =====\n").slice(0, 2), ["not_run", 0]);
