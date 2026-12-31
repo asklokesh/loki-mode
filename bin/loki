@@ -99,6 +99,31 @@ _loki_removed_suffix() {
         *) return 1 ;;
     esac
 }
+# Asking for help never runs the command. `loki help <command>` and `loki <command> [<sub>] help` mean `... --help`;
+# the names left alone are help topics, or have a help page of their own in autonomy/loki. `loki help <command> <more>`
+# keeps its words and takes a registry page below: a --help after an argument is not read by every command.
+_loki_help_path=
+case "${1:-}" in
+    help)
+        case "${2:-}" in
+            ''|-*|help|all|aliases|renamed|providers|exit-codes|skill|answer|verify|verify-pr) ;;
+            *) if [ "$#" -eq 2 ]; then set -- "$2" --help; else _loki_help_path=1; fi ;;
+        esac ;;
+    ''|-*|*[!a-z0-9_-]*) ;;
+    *)
+        # A word after a flag or "--" is that flag's value or literal text (`stop --reason help`, `steer -- help`), and answer
+        # and steer take free text: none of these asks for help.
+        _loki_ask=1
+        for _loki_word in "${@:1:$#-1}"; do case "$_loki_word" in -*) _loki_ask=0 ;; esac; done
+        case "$1" in answer|steer) [ "$#" -le 2 ] || _loki_ask=0 ;; esac
+        if [ "$_loki_ask" = 1 ] && [ "$#" -ge 2 ] && [ "$#" -le 4 ]; then
+            case "${!#}" in
+                -h) set -- "${@:1:$#-1}" --help ;;
+                help) case "$1 ${2:-}" in "memory search"|"knowledge find"|"knowledge fact"|"config set") ;; *) set -- "${@:1:$#-1}" --help ;; esac ;;
+            esac
+        fi ;;
+esac
+
 if _loki_rm_suffix="$(_loki_removed_suffix "${1:-}")"; then
     echo "loki: 'loki $1' was removed. ${_loki_rm_suffix}." >&2
     exit 2
@@ -348,6 +373,27 @@ elif [ -f "$REPO_ROOT/loki-ts/src/cli.ts" ]; then
 else
     # Neither dist nor src available; fall through to bash silently.
     _loki_bash_or_refuse "$@"
+fi
+
+if [ "${_loki_help_path:-}" = 1 ] && [ "${1:-}" = help ] && ! _loki_removed_suffix "$2" >/dev/null; then
+    _lb="$(_loki_bun)"
+    [ -z "$_lb" ] || exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@" # without bun, autonomy/loki puts --help first
+fi
+
+# Commands whose own code takes no --help (it answered "unknown flag", or did the work): the registry answers for them.
+_loki_registry_help() {
+    case "$*" in
+        "provider show"|"provider set"|"provider info"|"memory list"|"memory lessons"|"memory brief"|"memory dropped"|"memory learn"|"memory search"|"memory promote"|"memory forget"|"memory bring-back") return 0 ;;
+        lessons|"lessons "*|"knowledge add"|"knowledge remove"|"knowledge sync"|"knowledge sources"|"knowledge find"|"knowledge fact"|"knowledge confirm"|"knowledge drift"|"knowledge report"|"knowledge check"|"knowledge index"|"knowledge share"|"knowledge link"|"knowledge mcp") return 0 ;;
+        "receipt list"|"receipt show"|"receipt open"|"receipt md"|"receipt files"|"receipt bundle"|"intent show"|report|"report release-notes"|"crash list"|"crash show"|"crash submit"|slack|"slack serve"|queue|"queue add"|"queue list"|"queue remove"|"queue clear"|"queue run"|"queue unhold") return 0 ;;
+        "control notify"|"control jobs"|"control runners"|"control grants"|"control chat"|"control a2a"|"control env"|"control preview"|"control backup"|"control restore") return 0 ;;
+        "rollback "*|"outbox list"|"outbox drain"|"outbox clear"|issues|"issues run"|answer|engine10|"engine10 "*|completion|"keys export"|"dashboard status"|"dashboard url"|"dashboard stop"|"config init"|"config edit"|"config set"|"config get"|secrets) return 0 ;;
+    esac
+    return 1
+}
+if [ "$#" -ge 2 ] && [ "${!#}" = "--help" ] && _loki_registry_help "${@:1:$#-1}"; then
+    _lb="$(_loki_bun)"
+    [ -z "$_lb" ] || exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" help "${@:1:$#-1}"
 fi
 
 # FC-30: an install artifact must not outlive the install that made it. If a provider

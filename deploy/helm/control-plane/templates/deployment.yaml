@@ -9,12 +9,17 @@ metadata:
     {{- include "lcp.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicas }}
+  # The rolling settings are stated even where they equal the cluster's own defaults: a helm that applies on the server side can
+  # later move to Recreate only if it set them itself.
   strategy:
-    type: {{ if and .Values.database.existingSecret (not $claim) }}RollingUpdate{{ else }}Recreate{{ end }}
-    {{- if and .Values.database.existingSecret (gt (int .Values.replicas) 1) }}
+    {{- if and .Values.database.existingSecret (not $claim) }}
+    {{- $many := gt (int .Values.replicas) 1 }}
+    type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+      maxUnavailable: {{ if $many }}0{{ else }}25%{{ end }}
+      maxSurge: {{ if $many }}1{{ else }}25%{{ end }}
+    {{- else }}
+    type: Recreate
     {{- end }}
   selector:
     matchLabels:

@@ -515,6 +515,17 @@ export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.j
 /** TASK MEMORY: the read-only subdirectory of an implement scratch an older Loki wrote; the cleanup still removes one it finds. */
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
+/** Now, in the clock `ps -o lstart=` reads. On linux that is /proc/stat's btime (whole seconds) plus the time since boot, which can be a second behind
+ *  Date.now(): a process started right after a Date.now() reading then listed as older than it, and was left running. Elsewhere, Date.now(). */
+function startClockNow(): number {
+  try {
+    const boot = /^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8")), up = parseFloat(readFileSync("/proc/uptime", "utf8"));
+    // a container may show its own uptime beside the host's btime: a value far from the wall clock is not used
+    const t = boot && up > 0 ? Number(boot[1]) + Math.floor(up) : 0;
+    if (Math.abs(t - Math.floor(Date.now() / 1000)) <= 5) return t;
+  } catch { /* no /proc: macOS records each start in wall time */ }
+  return Math.floor(Date.now() / 1000) - (process.platform === "linux" ? 1 : 0);
+}
 export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {
   // Keep local review work under its private run marker. An ordinary session still needs a short path for Unix sockets.
   let base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
@@ -529,7 +540,7 @@ export function createSessionScratch(runDir?: string, record: string = SCRATCH_R
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
-  const s = { dir, since: Math.floor(Date.now() / 1000) - 1 /* Linux ps can date a start a second early (lstartEpoch) */, nonce: `o${randomBytes(9).toString("hex")}` };
+  const s = { dir, since: startClockNow(), nonce: `o${randomBytes(9).toString("hex")}` };
   if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, record), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
   return s;
 }
@@ -548,18 +559,32 @@ const psOut = (args: string[], timeout = 4000): string => (spawnSync("ps", args,
 export function processStartEpoch(pid: number): number | null { return lstartEpoch(psOut(["-o", "lstart=", "-p", String(pid)])); }
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; } };
 const inside = (p: string, dir: string): boolean => { let r = p; try { r = realpathSync(p); } catch { /* a path that no longer exists keeps its text */ } return r === dir || r.startsWith(`${dir}/`); };
-interface Cand { pid: number; ppid: number; start: number; command: string }
+interface Cand { pid: number; ppid: number; start: number; command: string; stamp?: string }
+/** The kernel's own start stamp of a process (the boot, and the clock ticks since it: /proc/PID/stat field 22), or undefined without /proc. `ps lstart` is worked out
+ *  from the wall clock, so a clock correction moves it by a second for a process that did not change: two readings of it cannot say whether this is the same one. */
+const bootId = ((): string => { try { return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(); } catch { return ""; } })();
+function startStamp(pid: number, before = Infinity): string | undefined {
+  try { const s = readFileSync(`/proc/${pid}/stat`, "latin1"), ticks = s.slice(s.lastIndexOf(")") + 2).split(" ")[19]; return ticks && Number(ticks) < before ? `${bootId}:${ticks}` : undefined; } catch { return undefined; }
+}
+/** The time since the boot in the ticks of a start stamp (100 a second on Linux), read before `ps` runs. A process older than this held its number while `ps` read it,
+ *  so its stamp is that row's. A newer one may have taken the number of a row that ended meanwhile: it gets no stamp and is compared by start time. */
+const ticksNow = (): number => { try { return Math.floor(Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 100); } catch { return 0; } };
+/** Whether two readings are of one process: by the kernel's stamp when both have it, else by the start time. */
+const sameStart = (a: { start: number; stamp?: string }, b: { start: number; stamp?: string }): boolean => (a.stamp && b.stamp ? a.stamp === b.stamp : a.start === b.start);
+/** Whether this number still belongs to the process that was read. */
+const stillIs = (x: { pid: number; start: number; stamp?: string }): boolean => (x.stamp ? startStamp(x.pid) === x.stamp : processStartEpoch(x.pid) === x.start);
 /** This user's processes that started at or after `since`, never this process or its parent. */
 function candidates(since: number): Cand[] {
-  return rowsOf(psOut(PS_ALL, 8000), since);
+  const before = ticksNow();
+  return rowsOf(psOut(PS_ALL, 8000), since, before);
 }
 const PS_ALL = ["-A", "-o", "pid=,ppid=,uid=,lstart=,command="];
-function rowsOf(text: string, since: number): Cand[] {
+function rowsOf(text: string, since: number, before = 0): Cand[] {
   const uid = process.getuid?.() ?? -1, out: Cand[] = [];
   for (const l of text.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/.exec(l); if (!m) continue;
     const pid = Number(m[1]), start = lstartEpoch(m[4]!);
-    if (pid > 1 && pid !== process.pid && pid !== process.ppid && Number(m[3]) === uid && start !== null && start >= since) out.push({ pid, ppid: Number(m[2]), start, command: m[5]!.slice(0, 400) });
+    if (pid > 1 && pid !== process.pid && pid !== process.ppid && Number(m[3]) === uid && start !== null && start >= since) { const stamp = startStamp(pid, before); out.push({ pid, ppid: Number(m[2]), start, command: m[5]!.slice(0, 400), ...(stamp ? { stamp } : {}) }); }
   }
   return out;
 }
@@ -644,34 +669,38 @@ function cwdsOf(pids: number[], literal = false): Map<number, string> {
   if (pids.length) for (const l of (spawnSync("lsof", ["-nPw", "-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 8000 }).stdout ?? "").split("\n")) { if (l.startsWith("p")) pid = Number(l.slice(1)); else if (l.startsWith("n")) out.set(pid, l.slice(1)); }
   return out;
 }
-export interface Started { pid: number; start: number; name: string }
+export interface Started { pid: number; start: number; name: string; stamp?: string }
 /** Keeps a list of what `root` starts, while it runs: every process whose parent is on the list, by number and start time. One whose parent ended before Loki read the
  *  processes is not seen. `found` gets the list when it grows. The returned function reads it a last time and ends the watch. */
 export function watchStarted(root: number, found: (seen: Started[]) => void, everyMs = 500): () => void {
   const since = Math.floor(Date.now() / 1000) - 2, seen = new Map<number, Started>(); let busy = false, over = false;
-  const take = (text: string): void => {
-    const rows = rowsOf(text, since), was = seen.size, live = new Set(rows.filter((x) => x.pid === root || seen.get(x.pid)?.start === x.start).map((x) => x.pid));
-    for (let grew = true; grew;) { grew = false; for (const x of rows) if (!live.has(x.pid) && live.has(x.ppid)) { live.add(x.pid); seen.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command) }); grew = true; } }
-    if (seen.size !== was) found([...seen.values()]);
+  const take = (text: string, before: number): void => {
+    const rows = rowsOf(text, since, before), was = seen.size, live = new Set(rows.filter((x) => x.pid === root || (seen.has(x.pid) && sameStart(seen.get(x.pid)!, x))).map((x) => x.pid));
+    for (let grew = true; grew;) { grew = false; for (const x of rows) if (!live.has(x.pid) && live.has(x.ppid)) { live.add(x.pid); seen.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command), ...(x.stamp ? { stamp: x.stamp } : {}) }); grew = true; } }
+    // one first read while it was younger than the reading has no stamp yet: it takes it from a later reading with the same start time
+    let stamped = false;
+    for (const x of rows) { const k = seen.get(x.pid); if (k && !k.stamp && x.stamp && k.start === x.start) { seen.set(x.pid, { ...k, stamp: x.stamp }); stamped = true; } }
+    if (seen.size !== was || stamped) found([...seen.values()]);
   };
   const timer = setInterval(() => {
     if (busy) return; busy = true;
-    execFile("ps", PS_ALL, { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, timeout: 8000, maxBuffer: 1 << 26 }, (_e, text) => { busy = false; if (!over) take(text); });
+    const before = ticksNow();
+    execFile("ps", PS_ALL, { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, timeout: 8000, maxBuffer: 1 << 26 }, (_e, text) => { busy = false; if (!over) take(text, before); });
   }, everyMs);
   timer.unref();
-  return () => { if (over) return; over = true; clearInterval(timer); take(psOut(PS_ALL, 8000)); };
+  return () => { if (over) return; over = true; clearInterval(timer); const before = ticksNow(); take(psOut(PS_ALL, 8000), before); };
 }
 /** Whether a process that started since then and is none of `known` has lost its parent and still runs: then what the app started was not followed to its end, because this one can
  *  be the app's as well as another program's. Without one, everything the app started has ended. The system's own programs, which macOS starts that way, do not count. */
 export const lostSight = (since: number, known: readonly Started[]): boolean => {
-  const rows = rowsOf(psOut(PS_ALL, 8000), 0);
-  return orphansOf(rows.filter((x) => x.start >= since), rows.filter((x) => /(?:^|\/)systemd\b.*--user\b/.test(x.command)).map((x) => x.pid)).some((x) => !known.some((k) => k.pid === x.pid && k.start === x.start));
+  const before = ticksNow(), rows = rowsOf(psOut(PS_ALL, 8000), 0, before);
+  return orphansOf(rows.filter((x) => x.start >= since), rows.filter((x) => /(?:^|\/)systemd\b.*--user\b/.test(x.command)).map((x) => x.pid)).some((x) => !known.some((k) => k.pid === x.pid && sameStart(k, x)));
 };
 export const orphansOf = <T extends { ppid: number; command: string }>(rows: readonly T[], reapers: readonly number[] = []): T[] => rows.filter((x) => (x.ppid === 1 || reapers.includes(x.ppid)) && !/^\(|^\/(?:System|usr\/libexec)\//.test(x.command));
 /** Those of `seen` that are still running, after up to a second for the ones that are on their way out. */
 export function stillRunning(seen: readonly Started[]): Started[] {
   let left = [...seen];
-  for (let i = 0; i < 20 && (left = left.filter((x) => alive(x.pid) && processStartEpoch(x.pid) === x.start && !psOut(["-o", "stat=", "-p", String(x.pid)]).trim().startsWith("Z"))).length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  for (let i = 0; i < 20 && (left = left.filter((x) => alive(x.pid) && stillIs(x) && !psOut(["-o", "stat=", "-p", String(x.pid)]).trim().startsWith("Z"))).length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   return left;
 }
 /** Ends every process that carries `mark` in its environment or stands in one of `dirs` (folders only the marked work uses), and what those started, wherever they went (a
@@ -687,10 +716,10 @@ export function stopMarked(mark: string, since: number, dirs: readonly string[] 
     const direct = new Set(own);
     for (let grew = true; grew;) { grew = false; for (const x of c) if (!own.has(x.pid) && own.has(x.ppid)) { own.add(x.pid); grew = true; } }
     const mine = c.filter((x) => own.has(x.pid) && alive(x.pid));
-    const still = (x: Cand): boolean => alive(x.pid) && (!direct.has(x.pid) || carriesNonce([x.pid], mark).has(x.pid) || (real.length > 0 && stands(cwdsOf([x.pid]).get(x.pid)))) && processStartEpoch(x.pid) === x.start;
+    const still = (x: Cand): boolean => alive(x.pid) && (!direct.has(x.pid) || carriesNonce([x.pid], mark).has(x.pid) || (real.length > 0 && stands(cwdsOf([x.pid]).get(x.pid)))) && stillIs(x);
     const send = (sig: NodeJS.Signals): void => { for (const x of mine) if (still(x)) { try { process.kill(x.pid, sig); } catch { /* gone */ } } };
     if (mine.length === 0) break;
-    for (const x of mine) found.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command) });
+    for (const x of mine) found.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command), ...(x.stamp ? { stamp: x.stamp } : {}) });
     send("SIGTERM");
     for (let i = 0; i < Math.ceil(termWaitMs / 50) && mine.some((x) => alive(x.pid)); i++) pause(50);
     send("SIGKILL"); pause(50);
@@ -727,12 +756,12 @@ export function cleanupSessionScratch(s: SessionScratch, o: { signal?: (pid: num
       if (own.length === 0) { still = []; break; }
       for (const x of own) if (x.outside) outside.add(x.outside);
       const info = own.map((x) => ({ ...x, port: portOf(x.pid) }));
-      for (const x of info) { if (processStartEpoch(x.pid) === x.start) { try { send(x.pid, "SIGTERM"); } catch { /* gone */ } } }
+      for (const x of info) { if (stillIs(x)) { try { send(x.pid, "SIGTERM"); } catch { /* gone */ } } }
       for (let i = 0; i < Math.ceil((o.termWaitMs ?? 2000) / 100) && info.some((x) => alive(x.pid)); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-      for (const x of info) if (alive(x.pid) && processStartEpoch(x.pid) === x.start) { try { send(x.pid, "SIGKILL"); } catch { /* gone */ } }
+      for (const x of info) if (alive(x.pid) && stillIs(x)) { try { send(x.pid, "SIGKILL"); } catch { /* gone */ } }
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
       for (const x of info) if (!stopped.some((y) => y.pid === x.pid)) stopped.push({ pid: x.pid, name: procName(x.command), port: x.port, why: x.why });
-      still = info.filter((x) => alive(x.pid) && processStartEpoch(x.pid) === x.start);
+      still = info.filter((x) => alive(x.pid) && stillIs(x));
     }
     try {
       const listed = [...new Set(readFileSync(join(s.dir, "pids"), "utf8").split(/\s+/).filter((x) => /^\d+$/.test(x)).map(Number))];
