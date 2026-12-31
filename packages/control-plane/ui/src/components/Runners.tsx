@@ -16,6 +16,7 @@ import { Button, ConfirmDialog, Dialog, MenuButton, PageHead, Select, SidePanel,
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar, type Column, type Group, type Summary } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, Note, NotAllowed, Time } from "./Status";
+import { StopEffects } from "./StopEffects";
 
 export interface FleetSummary { /** the projects */ total_runs: number; /** the runs of all of them */ every_run?: number; running_runs: number; stopped_runs: number; total_cost_usd: number | null; total_cost_partial: boolean; skipped_folders?: number }
 const getFleetSummary = (): Promise<FleetSummary> => hubGet<FleetSummary>("/v1/fleet/summary");
@@ -129,7 +130,7 @@ function StopNotes({ stops, busy, onLift, onRetry, canAct }: { stops: StopView[]
 
 const hubChanged = (): void => { window.dispatchEvent(new Event("loki-hub-changed")); };
 
-export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string }
+export interface StopScope { kind: "run" | "goal" | "org"; target: string; name: string; repo?: string }
 /** Stop everything, or one run, goal or organisation (scope): a reason and a typed word, then the stop is in force until a person lifts it.
  *  With one in force it shows the stops and Lift, and no form. */
 export function StopEverything({ onClose, onDone, scope }: { onClose: () => void; onDone?: () => void; scope?: StopScope }) {
@@ -182,6 +183,7 @@ export function StopEverything({ onClose, onDone, scope }: { onClose: () => void
     <Dialog title={scope?.kind === "goal" ? "Stop this goal on every runner?" : scope ? `Stop ${noun} ${scope.name}?` : "Stop everything?"} slim onClose={onClose} foot={<><Button onClick={onClose}>Cancel</Button><Button kind="harm" busy={busy} disabled={locked} reason={`Write why, and type ${word}`} onClick={() => void stop()}>{scope ? `Stop ${noun} now` : "Stop everything now"}</Button></>}>
       <p>The Hub asks runners to stop active work and blocks jobs in this scope from starting until a person lifts the stop. Commits, pull requests and records are kept.
         {scope?.kind === "goal" ? " Use Stop on the goal page for work started without a runner." : !scope || scope.kind === "org" ? " The Hub also requests cancellation of pending automatic merges. Check any unconfirmed requests on the code host." : ""}</p>
+      {scope?.kind === "goal" ? <><p className="lk-f2">Below is what the goal's own record shows. The block on runners applies either way.</p><StopEffects programId={scope.target} repo={scope.repo} /></> : null}
       <TextField autoFocus label={scope ? "Why are you stopping it?" : "Why are you stopping everything?"} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
       <TextField kind="code" label={`Type ${word} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
       {refused !== null ? <Note tone="bad">{refused}</Note> : null}
