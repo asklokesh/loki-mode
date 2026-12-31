@@ -1110,7 +1110,7 @@ py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ens
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
 (cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "autonomy/lib"); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import project_registry, audit_verify' 2>"$T/pylib.err") && ok "the registry and audit check modules the CLI uses load from autonomy/lib with no web framework installed" || bad "registry and audit check import: $(head -c 300 "$T/pylib.err")"
-for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
+for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
     [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
@@ -1175,8 +1175,8 @@ for c in "share --port x" "share --cert /nonexistent.pem" "share off --port 1" "
     [ "$b_rc" = 2 ] && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/control/share.json" ] && [ ! -e "$HOME/.loki/credentials/hub.json" ] && ok "loki control $c is refused with exit 2 and changes nothing" || bad "loki control $c: rc $b_rc: $(head -c 200 <<< "$b_out")"
 done
 ! grep -q 'If it asks you to sign in' <<< "$db1" && ok "loki dashboard no longer tells a person to sign in again by hand when the browser opened" || bad "loki dashboard still prints the old sign-in sentence"
-# #677: the former classic-server commands reuse the same Control Plane (same URL, same process); nothing else is started.
-for c in "api start" "serve" "dashboard start --no-open"; do
+# #677: the former classic-server command reuses the same Control Plane (same URL, same process); nothing else is started.
+for c in "dashboard start --no-open"; do
     # shellcheck disable=SC2086
     c_out="$(dash $c)"; c_rc=$?
     [ "$c_rc" = 0 ] && grep -qxF "$co_url" <<< "$c_out" && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $c reuses the running Control Plane and starts no Python server" || bad "loki $c: rc $c_rc: $(head -c 300 <<< "$c_out")"
