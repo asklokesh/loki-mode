@@ -143,7 +143,7 @@ export function mount(ctx: RouteCtx): void {
       .sort((p, q) => q.u.url.pathname.length - p.u.url.pathname.length || p.s.name.localeCompare(q.s.name))[0];
     if (!hit) return no(c, "no connected tool reads this link", "not_found", 404);
     const run = sql().query("select source_id, run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${item}`, org, org) as { source_id: string; run_id: string } | null;
-    const r = await callFor(ctx, org, hit.s.id, hit.u.read.tool, { [hit.u.read.arg]: link.href }, run);
+    const r = await callFor(ctx, org, hit.s.id, hit.u.read.tool, { [hit.u.read.arg]: link.href }, run, undefined, undefined, true);
     // with no run record yet the item waits under the work item itself (no source), until noteItems finds its run
     const at = run ?? { source_id: "", run_id: `queue:${item}` };
     if (r.outcome === "allowed" && !sql().query("select link from tool_items where org_id = ? and source_id = ? and run_id = ? and server_id = ? and link = ?").get(org, at.source_id, at.run_id, hit.s.id, link.href)) {

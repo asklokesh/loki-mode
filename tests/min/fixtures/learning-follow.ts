@@ -806,7 +806,7 @@ await leg("F13 a dropped note comes back held, never approved", async () => { //
   eq(restoreLesson(dir, id)?.approval?.state, "proposed", "a hand-written yes");
 });
 
-await leg("F9m a Merge press is taken back once its person's permission goes, retried until the host lets go, and recorded once", async () => {
+await leg("F9m a Merge press is taken back once its person's permission goes, retried until the host lets go, and recorded once, a lost reply too", async () => {
   const { deliveryPass } = await import(cp("server/follow.ts"));
   const { recordAction } = await import(cp("server/audit.ts"));
   const ten = await import(cp("db/tenancy.ts"));
@@ -819,12 +819,13 @@ await leg("F9m a Merge press is taken back once its person's permission goes, re
     ten.setMembership(h.db, { orgId: "acme", userId: "dana", role: "operator" });
     deliverLine(dir, "dana", { act: "arm", change: "7", head, about: "by_person" });
     recordAction(sql, { kind: "delivery.merge_asked", target: "acme/pressed#7", result: "ok", org: "acme", detail: JSON.stringify({ person: "dana", by: "dana", head }) });
-    let lets = false;
+    let lets = false, lost = false;
     const asked: string[] = [];
     const run = async (argv: string[]) => {
       if (argv[2] !== "disarm") return { exit: 0, stdout: `{"ok":true,"say":"done","steps":[]}\n`, stderr: "" };
       asked.push(argv.slice(1, 6).join(" "));
-      if (lets) deliverLine(dir, "loki-control", { act: "disarm", change: "7", about: "by_person" });
+      if (lets) deliverLine(dir, "loki-control", { act: "disarm", change: argv[3]!, about: "by_person" });
+      if (lost) throw new Error("no reply");
       return { exit: lets ? 0 : 1, stdout: `{"ok":${lets},"say":"answered"}\n`, stderr: "" };
     };
     const rows = () => (sql.query("select result from actions where kind = 'delivery.merge_withdrawn' order by id").all() as { result: string }[]).map(r => r.result);
@@ -839,6 +840,15 @@ await leg("F9m a Merge press is taken back once its person's permission goes, re
     await deliveryPass(h.db, { run });
     await deliveryPass(h.db, { run });
     eq([asked, rows()], [Array(3).fill("deliver disarm 7 --by loki-control"), ["intent", "ok"]], "confirmed and recorded once");
+    // The host let go and the answer never came back, as after a restart: the next pass records it without asking again.
+    deliverLine(dir, "dana", { act: "arm", change: "8", head, about: "by_person" });
+    recordAction(sql, { kind: "delivery.merge_asked", target: "acme/pressed#8", result: "ok", org: "acme", detail: JSON.stringify({ person: "dana", by: "dana", head }) });
+    ten.withdrawConsent(h.db, "acme", "dana", "held to less", new Date(Date.now() + 1000));
+    lost = true;
+    await deliveryPass(h.db, { run });
+    eq([asked.length, rows()], [4, ["intent", "ok", "intent"]], "a lost reply records no confirmation yet");
+    await deliveryPass(h.db, { run });
+    eq([asked.length, rows()], [4, ["intent", "ok", "intent", "ok"]], "the next pass records it");
   } finally { h.close(); }
 });
 

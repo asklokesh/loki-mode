@@ -1,4 +1,4 @@
-// The Loki MCP server: 42 tools over stdio (41 over loopback HTTP), 2 resources and 2 prompts.
+// The Loki MCP server: 46 tools over stdio (45 over loopback HTTP), 2 resources and 2 prompts.
 // Built on the official MCP SDK's low-level Server so each tool keeps its own JSON schema and the one result contract (contract.ts) wraps every call.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -7,6 +7,7 @@ import { agentSeated } from "../util/agent_identity.ts";
 import { type Args, ToolArgError, capResult, classifyException, errorPayload, inputSchemaOf, legacyErrorPayload, markUntrusted, maxResultBytes, parseArgs, type ResourceDef, type ToolDef } from "./contract.ts";
 import { pinnedPull, VERIFY_PR, verifyPullRequest } from "./tools_run.ts";
 import { allTools } from "./registry.ts";
+import { askPersonThrough } from "./tools_work.ts";
 import { PROJECT_RESOURCES } from "./tools_project.ts";
 import { setCodeReadOnly } from "./tools_code.ts";
 import { setTelemetryOff, toolFinished, toolStarted } from "./telemetry.ts";
@@ -49,7 +50,7 @@ const PROMPTS: Record<string, {
 };
 
 /** One call under the result contract: {isError, text}. */
-export async function callTool(def: ToolDef, rawArgs: unknown, contract = true): Promise<{
+export async function callTool(def: ToolDef, rawArgs: unknown, contract = true, ctx?: Parameters<ToolDef["run"]>[1]): Promise<{
   isError: boolean;
   text: string;
 }> {
@@ -62,7 +63,7 @@ export async function callTool(def: ToolDef, rawArgs: unknown, contract = true):
   }
   if (!contract) {
     try {
-      return { isError: false, text: JSON.stringify(await def.run(args)) };
+      return { isError: false, text: JSON.stringify(await def.run(args, ctx)) };
     }
     catch (e) {
       return { isError: true, text: classifyException(e) };
@@ -75,7 +76,7 @@ export async function callTool(def: ToolDef, rawArgs: unknown, contract = true):
   toolStarted(def.name, logged);
   let raw: unknown;
   try {
-    raw = await def.run(args);
+    raw = await def.run(args, ctx);
   }
   catch (e) {
     const text = classifyException(e);
@@ -184,7 +185,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
     if (!def)
       return reply({ isError: true, text: errorPayload("invalid_argument", `Unknown tool: ${req.params.name}`) });
     if (def.name !== VERIFY_PR || !store)
-      return reply(await tracked(callTool(def, req.params.arguments, contract)));
+      return reply(await tracked(callTool(def, req.params.arguments, contract, { askPerson: askPersonThrough(server, extra.requestId) })));
 
     const reject = (text: string) => {
       if (requested) throw new types.McpError(types.ErrorCode.InvalidParams, text);

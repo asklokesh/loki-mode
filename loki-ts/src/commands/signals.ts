@@ -17,9 +17,9 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
                                     Feedback rejection and withdrawal require --card DIGEST from list
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
-  source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL] [--rule "WORDS"]
+  source-add KIND NAME --secret ENV_NAME [--repo OWNER/NAME --label LABEL] [--rule "WORDS"] [--yes]
                                     KIND otlp reads OpenTelemetry logs as JSON; KIND rule reads plain log lines and needs --rule, the words a line must hold. Both take the secret as a bearer token.
-                                    Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo is the repository its signals are about (an error becomes an incident only with one); --label is for github
+                                    Add or change a sender (or paste its secret in the Hub: Settings, Connections, Signals); --repo is the repository its signals are about (an error becomes an incident only with one); --label is for github; --yes replaces a sender of that name
   source-test ID                    The Hub posts its own sample (a stand-in pass, no real delivery)
   source-remove ID                  Its address refuses every post
 `;
@@ -97,6 +97,14 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (act === "source-add" && (!arg || !rest[2] || !flag("--secret"))) return fail("source-add needs KIND NAME --secret ENV_NAME", 2);
     if ((act === "source-test" || act === "source-remove") && !arg) return fail(SIGNALS_USAGE, 2);
     const id = encodeURIComponent(arg ?? "");
+    // saving under a name in use replaces that source's sender, secret and settings, so only --yes does that (the screen asks the same)
+    if (act === "source-add" && !rest.includes("--yes")) {
+      const have = await hub.call("GET", "/v1/signals/sources"), list = have.body["sources"];
+      if (have.status !== 200 || !Array.isArray(list)) return fail(`Could not read the source list (${have.status === 200 ? "the Hub sent none" : said(have.body, have.status)}). Nothing was saved.`);
+      const name = rest[2]!.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, 80); // as the Hub stores it
+      if ((list as { name: string; removed: boolean }[]).some((s) => !s.removed && s.name === name))
+        return fail(`A source named ${safe(name)} exists. Saving replaces its sender, secret and settings. Its address stays the same. Nothing was saved; repeat with --yes to replace it.`);
+    }
     const r = act === "sources" ? await hub.call("GET", "/v1/signals/sources")
       : act === "source-add" ? await hub.call("PUT", "/v1/signals/sources", { kind: arg, name: rest[2], secret_ref: flag("--secret"), repo: flag("--repo"), label: flag("--label"), rule: flag("--rule") })
         : act === "source-test" ? await hub.call("POST", `/v1/signals/sources/${id}/test`, {})

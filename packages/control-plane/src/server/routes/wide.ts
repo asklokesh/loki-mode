@@ -30,7 +30,7 @@ import { mutationAllowed } from "./memory.ts";
  *  Hub starts the runs itself; why_not says why it does not. */
 export type WideView = WideSummary & { needs: Need[]; can: { act: boolean; whole: boolean; start: boolean; why_not: string | null };
   /** The one line every reader gets (counts.ts headline), and who has how many (counts.ts byOwner). */
-  headline: string; by_owner: { owner: string; repos: number; open: number }[];
+  headline: string; by_owner: ReturnType<typeof byOwner>;
   blockers?: { repo: string; needs: string[] }[] };
 export interface WideList { read_at: string; wide: WideView[] }
 export interface WideItems { items: WideItem[]; next: string | null }
@@ -118,6 +118,8 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   if (seen.held?.kind === "waits_merge" && !whole) return []; // nothing went wrong and it is not theirs to decide
   if (seen.held?.kind === "amount") return whole ? [{ ...base, kind: "hold", why: `${seen.held.why} Raise the amount or take it off to go on.`, actions: [look, ...stop] }] : [];
   const go = (id: NeedAction["id"], label: string, body: Record<string, unknown>): NeedAction => needAction(id, label, false, `/v1/wide/${rec.id}/go`, body, elsewhere);
+  // an owner said no before more of theirs started: nothing has run there, so nothing can stand
+  if (seen.held?.kind === "owner_no") return [{ ...base, kind: "hold", why: seen.held.why, actions: [go("start_again", "Send them anyway", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" })] }];
   if (seen.held?.kind === "waits_merge") {
     // the library is verified and not merged: its dependents wait, and the person may let them go before the merge
     const waits = seen.held.waits ?? [], mine = (r: string): number => seen.items.filter((i) => i.place === "in" && (i.state === "none" || i.state === "waiting") && i.needs.some((x) => x.toLowerCase() === r.toLowerCase())).length;
@@ -129,13 +131,11 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   const decide = theirs === 0 ? [go("go_on", "Go on", {})] : theirs === 1
     ? [go("start_again", "Send it again", { all: "again" }), go("leave_out", "Leave it out", { all: "leave_out" }), go("accept", "Let it stand", { all: "stand" })]
     : [go("start_again", "Send them again", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" }), go("accept", "Let them stand", { all: "stand" })];
-  // under an owner's no nothing has run, so there is nothing to let stand
-  const offered = seen.held?.kind === "owner_no" ? decide.filter((a) => a.id !== "accept") : decide;
   // ended wrong for the same reason: said once, with how many, so twelve of a kind read as one thing to decide
   const bad = seen.items.filter((i) => seen.held?.repos.some((r) => r.toLowerCase() === i.repo.toLowerCase()));
   const groups = reasonGroups(bad).filter((g) => g.repos.length > 1);
   const same = groups.slice(0, 3).map((g) => `${g.repos.length} of ${bad.length} did not make it for the same reason: ${g.why}`).join(". ");
-  return [{ ...base, kind: "hold", why: `${seen.held?.why ?? "Loki stopped and waits for you."}${same ? ` ${same}.` : ""}`, actions: [look, ...offered, ...stop] }];
+  return [{ ...base, kind: "hold", why: `${seen.held?.why ?? "Loki stopped and waits for you."}${same ? ` ${same}.` : ""}`, actions: [look, ...decide, ...stop] }];
 }
 
 const listFor = (seat: Seat): WideRecord[] => {

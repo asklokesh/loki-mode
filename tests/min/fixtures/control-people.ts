@@ -738,6 +738,89 @@ await leg("where data goes: a pin from a Hub elsewhere is refused and listed as 
     eq([(await store()).pin, audits(h, "region.set").map((x) => x.result)], ["eu-west", ["refused", "ok"]], "the pin is as the owner left it");
   } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
 });
+// Plants (each alone): ingest.ts without pinnedElsewhere; artifacts.ts refused() or queue.ts enqueue without storeRefusal; control.ts copy() without the pin check.
+await leg("where data goes: a Hub elsewhere than the pin takes no record, file, queued work or database copy of that organisation, and each says so in one sentence", async () => {
+  const h = hub({ queue: true }); ORG(h); const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  const { runControl } = await import(join(ROOT, "loki-ts/src/commands/control.ts")), err = process.stderr.write.bind(process.stderr);
+  try {
+    const run = (id: string) => api(h, "POST", "/v1/ingest", OWNER, { source: "s1", run_id: id, events: [{ v: 1, seq: 0, ts: new Date().toISOString(), run: id, type: "run.started", stage: null, data: { origin_repo: "acme/api" } }] });
+    eq([(await run("before")).status, (await api(h, "PUT", "/v1/org/region?org=acme", OWNER, { region: "eu-west" })).status], [200, 200], "stored, then pinned where the Hub is");
+    process.env.LOKI_HUB_REGION = "us-east";
+    const says = /^acme is pinned to region eu-west, and this Hub keeps its records in us-east, so it refuses new run records and queued work for acme/;
+    const got = [await run("after"), await api(h, "PUT", "/v1/runs/s1/before/seen", OWNER, { schema: "loki.seen/1", run_id: "before" }), await api(h, "POST", "/v1/queue/items", OWNER, { kind: "start", ref: "acme/api#1", repo: "acme/api", request: { by: "ana" } })];
+    eq(got.map((r) => [r.status, says.test(String(r.json?.error))]), [[403, true], [403, true], [403, true]], "ingest, files and queue");
+    if (!process.env.LOKI_TEST_PG) { // the copy reads a store file; the suite runs with the control plane off
+      let said = ""; process.stderr.write = ((x: string) => { said += x; return true; }) as typeof process.stderr.write;
+      const rc = await runControl(["copy", "--db", h.db.$client.filename, "--to", "postgres://nobody@127.0.0.1:1/none"], { ...process.env, LOKI_CONTROL: "1" });
+      process.stderr.write = err;
+      eq([rc, says.test(said.replace("loki control copy: ", "")), /Nothing was copied/.test(said)], [2, true, true], `the database copy: ${said.slice(0, 200)}`);
+    }
+  } finally { process.stderr.write = err; if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: the region command sets, shows and takes away the pin, and refuses a bad name, a Hub or workers elsewhere and worker settings it cannot read", async () => {
+  const h = hub(); ORG(h); const was = process.env.LOKI_HUB_REGION; delete process.env.LOKI_HUB_REGION;
+  try {
+    const { setQueueSettings } = await import(join(CP, "server/routes/queue.ts"));
+    const run = (...a: string[]) => { let said = ""; const code = ten.runTenancyCommand(h.db, ["org", "region", "acme", ...a], { out: (s: string) => { said += s; }, err: (s: string) => { said += s; } }); return { code: code as number, said }; };
+    const is = (a: string[], code: number, says: RegExp, pin: string | null) => { const got = run(...a); eq([got.code, says.test(got.said), ten.regionPin(h.db.$client, "acme")], [code, true, pin], `region ${a.join(" ")}: ${got.said}`); };
+    is([], 0, /acme: not pinned to a region/, null);
+    is(["eu-west"], 0, /pinned to eu-west\nacme is pinned.*does not say where it keeps its records/, "eu-west");
+    is(["EU_West"], 1, /a region is up to 40 characters/, "eu-west");
+    is(["none"], 0, /acme: not pinned to a region/, null);
+    process.env.LOKI_HUB_REGION = "eu-west";
+    is(["us-east"], 1, /Pin it on the Hub in us-east/, null);
+    is(["eu-west"], 0, /pinned to eu-west/, "eu-west");
+    process.env.LOKI_HUB_REGION = "us-east";
+    is([], 0, /this Hub keeps its records in us-east/, "eu-west");
+    is(["none"], 0, /not pinned/, null);
+    delete process.env.LOKI_HUB_REGION;
+    const worker = ten.createToken(h.db, { orgId: "acme", name: "w", role: "worker" }).id;
+    eq(setQueueSettings(h.db.$client, { org: "acme", regions: [{ region: "us-east", workers: [worker], repos: ["acme/api"] }] }).status, 200, "a worker is enrolled");
+    is(["eu-west"], 1, /acme has workers enrolled in us-east; move them to eu-west first/, null);
+    h.db.$client.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, 'x', 'hub.queue_settings', 'acme', 'ok', '{', 'acme')").run(new Date().toISOString());
+    is(["eu-west"], 1, /the worker regions of acme cannot be read/, null);
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+/** A queue Hub with one start queued for the named organisation's repository and one for another's, the doors work starts through, and what each answers. */
+const pinnedHub = async () => {
+  const h = hub({ queue: true }); ORG(h); ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/web", "acme/store"] });
+  const queue = await import(join(CP, "server/routes/queue.ts")), { checkCaps } = await import(join(CP, "db/caps.ts")), sql = h.db.$client;
+  const caps = (repo: string) => checkCaps(h.db, { person: null, repo }).stop as string | null;
+  const hold = (run: string) => checkCaps(h.db, { person: null, repo: "acme/api" }, new Date(), { run, usd: 1, group: run }).stop as string | null;
+  const start = (repo: string, brief: string) => queue.enqueueHubBrief(sql, { brief, repo, via: "start" }) as { status: number; body: { code?: string } };
+  const take = () => { const b = queue.lease(sql, { owner: "w1", kinds: ["start"] }).body as { item: { repo: string } | null; reason?: string }; return b.item?.repo ?? b.reason; };
+  return { h, sql, queue, caps, hold, start, take };
+};
+await leg("where data goes: a pinned organisation's caps check, caps hold, Hub start and queue lease are refused unless the Hub says it is in that region; others and unpinned ones are not", async () => {
+  const was = process.env.LOKI_HUB_REGION; delete process.env.LOKI_HUB_REGION;
+  const { h, sql, caps, hold, start, take } = await pinnedHub();
+  try {
+    eq([caps("acme/api"), hold("free"), start("acme/api", "first").status, start("beta/web", "second").status], [null, null, 201, 201], "with no pin nothing changes");
+    ten.setRegionPin(h.db, "acme", "eu-west", "t", new Date(), {});
+    for (const [region, says] of [[undefined, /^acme is pinned to region eu-west, and this Hub does not say where/], ["us-east", /^acme is pinned to region eu-west, and this Hub keeps its records in us-east/]] as const) {
+      if (region) process.env.LOKI_HUB_REGION = region;
+      const held = `held-${region}`, asked = start("acme/api", `while ${region}`);
+      eq([says.test(caps("acme/api") ?? ""), says.test(hold(held) ?? ""), asked.status, asked.body.code], [true, true, 403, "region_pinned"], `refused with ${region ?? "no region"}`);
+      eq([caps("beta/web"), start("beta/web", "second").status < 300], [null, true], "another organisation is not touched");
+    }
+    eq([take(), take()], ["beta/web", "region_pin"], "only the other organisation's work is leased, past the pinned one that was queued first");
+    process.env.LOKI_HUB_REGION = "eu-west";
+    eq([caps("acme/api"), hold("home"), start("acme/api", "at home").status, take()], [null, null, 201, "acme/api"], "a Hub in the region takes and starts it");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
+await leg("where data goes: a worker enrolled in a second region after the pin refuses the organisation's work, and only that organisation's", async () => {
+  const was = process.env.LOKI_HUB_REGION; process.env.LOKI_HUB_REGION = "eu-west";
+  const { h, sql, queue, caps, hold, start, take } = await pinnedHub();
+  try {
+    ten.setRegionPin(h.db, "acme", "eu-west", "t");
+    eq([start("acme/api", "first").status, start("beta/web", "second").status, caps("acme/api")], [201, 201, null], "queued in the region");
+    const [near, far] = ["near", "far"].map((name) => ten.createToken(h.db, { orgId: "acme", name, role: "worker" }).id);
+    eq(queue.setQueueSettings(sql, { org: "acme", regions: [{ region: "eu-west", workers: [near], repos: ["acme/web"] }, { region: "us-east", workers: [far], repos: ["acme/store"] }] }).status, 200, "a second region is enrolled");
+    const says = /^acme is pinned to region eu-west, and it has workers enrolled in us-east, so this Hub starts and leases none of its work$/;
+    eq([says.test(caps("acme/api") ?? ""), says.test(hold("after") ?? ""), caps("beta/web")], [true, true, null], "caps check and hold");
+    eq([take(), take()], ["beta/web", "region_pin"], "the organisation's item is not leased");
+  } finally { if (was === undefined) delete process.env.LOKI_HUB_REGION; else process.env.LOKI_HUB_REGION = was; h.stop(); }
+});
 await leg("where data goes: the models listed are this organisation's runs only, and a run that named no provider or model stays null", async () => {
   const h = hub(); ORG(h); const at = new Date().toISOString(), old = new Date(Date.now() - 40 * 86_400_000).toISOString();
   const run = h.db.$client.query("insert into runs (source_id, run_id, started_at, ended_at, org_id, provider, model, cost_usd, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values ('s', ?, ?, ?, ?, ?, ?, 0, 0, 1, 1, 10, 10, 1, 0)");

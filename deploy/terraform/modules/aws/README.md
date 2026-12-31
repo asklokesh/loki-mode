@@ -33,34 +33,41 @@ module "autonomi" {
 
 ## Bring Your Own Infrastructure
 
-Use an existing VPC:
-
-```hcl
-module "autonomi" {
-  source = "../../modules/aws"
-  vpc_id = "vpc-0123456789abcdef0"
-}
-```
-
-Use an existing EKS cluster:
+Use an existing EKS cluster, and its VPC:
 
 ```hcl
 module "autonomi" {
   source         = "../../modules/aws"
   create_cluster = false
   cluster_name   = "my-existing-cluster"
+  vpc_id         = "vpc-0123456789abcdef0"
 }
 ```
+
+`vpc_id` works only with `create_cluster = false`: the module looks up no subnets, so it cannot place a new cluster
+in an existing VPC. Leaving `vpc_id` empty with an existing cluster also creates a VPC and NAT gateway that nothing uses.
+
+## Manual steps for a new cluster
+
+The module grants neither of these; add them yourself.
+
+- **Volumes.** It installs no EBS CSI driver and marks no default StorageClass, so the chart's volume claims stay
+  `Pending` and the Helm release does not become ready. Install the `aws-ebs-csi-driver` EKS add-on with its own IAM
+  role (AWS managed policy `AmazonEBSCSIDriverPolicy`), make sure a default StorageClass uses it, then apply again.
+- **Load balancer (with `domain_name`).** The controller policy in `main.tf` (`aws_iam_policy.alb_controller`) holds
+  fewer actions than the one AWS Load Balancer Controller publishes (`ec2:CreateTags`, `ec2:DescribeAvailabilityZones`
+  and `ec2:DescribeTags` are among those missing). If the controller logs `AccessDenied`, compare it with the published
+  policy for your controller version and attach what you accept.
 
 ## Inputs
 
 | Name | Description | Type | Default |
 |------|-------------|------|---------|
 | region | AWS region | string | us-west-2 |
-| vpc_id | Existing VPC ID (empty = create new) | string | "" |
+| vpc_id | Existing VPC ID (empty = create new); only with create_cluster = false | string | "" |
 | create_cluster | Create new EKS cluster | bool | true |
 | cluster_name | EKS cluster name | string | autonomi |
-| cluster_version | Kubernetes version | string | 1.29 |
+| cluster_version | Kubernetes version (null = EKS default; an existing cluster keeps its own) | string | null |
 | node_instance_type | EC2 instance type | string | t3.large |
 | node_count | Desired node count | number | 3 |
 | s3_bucket_prefix | S3 bucket name prefix | string | autonomi |
@@ -75,7 +82,7 @@ module "autonomi" {
 |------|-------------|
 | cluster_endpoint | EKS API endpoint |
 | cluster_name | EKS cluster name |
-| dashboard_url | Dashboard URL |
+| dashboard_url | Dashboard URL, or without domain_name the `kubectl port-forward` command that reaches it |
 | kubeconfig_command | kubectl config command |
 | s3_bucket_name | S3 bucket name |
 | s3_bucket_arn | S3 bucket ARN |

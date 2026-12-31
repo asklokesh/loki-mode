@@ -132,7 +132,7 @@ The Control Plane (the Hub): a Bun service and browser UI for runs.
 
 **Public interface:**
 - `/v1/*` HTTP endpoints, `/health` and `/ready`.
-- Served by `loki control serve`, also started by `loki dashboard` and `loki api start`.
+- Served by `loki control serve`, also started by `loki dashboard`.
 
 **Dependencies:**
 - `.loki/` run records.
@@ -155,7 +155,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 tools are removed; their names remain and answer with one line naming `.loki-knowledge/`.
 
 **Key files:**
-- `server.ts` - the server (up to 41 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
+- `server.ts` - the server (up to 46 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
 - `contract.ts` - the result contract and path containment every tool runs under.
 - `registry.ts` - the one tool list; `server.json` carries the same names.
 - `tools_project.ts`, `tools_run.ts`, `tools_code.ts`, `tools_magic.ts` - project state, runs
