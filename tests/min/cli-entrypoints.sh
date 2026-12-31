@@ -130,6 +130,16 @@ p, s = os.environ["MG_PLACE"], os.environ["MG_SHOT"]
 g, r, k = (json.load(open(f + "-kwargs.json")) for f in ("gen", "reg", "spec"))
 print(g["placement"] == p and r["placement"] == p and k["from_screenshot"] == s)' 2>&1)"
 [ "$mg_seen" = "True" ] && ok "magic generate passes placement and the screenshot path byte-identical to the generator, registry and spec steps" || bad "magic generate kwargs differ: $mg_seen"
+# Plant: drop description= from the generate_spec call in autonomy/loki; this leg fails.
+(cd "$mp" && SKILL_DIR="$mg" run bash "$ROOT/autonomy/loki" magic generate Bar --description "a blue button" >"$T/magic.log")
+mg_seen="$(cd "$mp" && python3 -I -c 'import json; print(json.load(open("spec-kwargs.json")).get("description"))' 2>&1)"
+[ "$mg_seen" = "a blue button" ] && ok "magic generate --description reaches the spec" || bad "magic generate description reached the spec as: $mg_seen"
+# Plant: in _magic_remove, look the name up in registry.json's "components" as a dict again; this leg fails.
+mr="$T/magic-remove"; mkdir -p "$mr/.loki/magic"
+printf '{"version":1,"components":[{"name":"Card"},{"name":"Keep"}]}\n' > "$mr/.loki/magic/registry.json"
+(cd "$mr" && run bash "$ROOT/autonomy/loki" magic remove Card --force >"$T/magic.log")
+mg_seen="$(python3 -I -c 'import json, sys; print(",".join(c["name"] for c in json.load(open(sys.argv[1]))["components"]))' "$mr/.loki/magic/registry.json" 2>&1)"
+[ "$mg_seen" = Keep ] && ok "magic remove takes the component out of the registry" || bad "after magic remove the registry lists: $mg_seen"
 # MCP boundary: loki_magic_generate refuses a bad placement before any loki call: tests/min/mcp-server.sh (the magic leg), on the TypeScript tool.
 
 # ---- CLI surface: registry is the source ----
@@ -2359,6 +2369,7 @@ const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status
 # Statements the docs once made that the code does not support do not come back. Plant: put any one of these lines' text back in its page.
 stale=""
 while IFS='|' read -r f old; do grep -Fq -- "$old" "$ROOT/$f" && stale="$stale [$f: $old]"; done <<'STALE'
+autonomy/loki|LOKI_CONFIG_DUMP=1 loki start
 docs/cost-controls.md|LOKI_CONFIG_DUMP=1 loki start
 docs/TOOL-INTEGRATION.md|the MCP memory tools
 docs/DEPLOYMENT.md|--move ID \\
@@ -2506,11 +2517,37 @@ case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file 
 o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
 [ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
 
+# Stock macOS bash 3.2 stops on an empty array under set -u; a newer bash does not, so the guarded form itself is checked.
+# Plant: expand "${extra[@]}" bare in _wiki_ask; this leg fails.
+grep -qF -- '--question "$question" ${extra[@]+"${extra[@]}"}' "$ROOT/autonomy/loki" && ok "wiki ask with no flags expands no unset array" || bad "wiki ask expands an empty array bare"
+# Plant: print the LOKI_GITHUB_* block in the github help or status again.
+o="$(run bash "$ROOT/autonomy/loki" github help)"
+case "$o" in *"loki github setup"*) case "$o" in *LOKI_GITHUB_*|*"start --github"*) bad "github help offers settings nothing reads: $o" ;; *) ok "github help offers no setting that nothing reads" ;; esac ;; *) bad "github help: $o" ;; esac
+grep -q 'LOKI_GITHUB_[A-Z_]*:-' "$ROOT/autonomy/loki" && bad "autonomy/loki shows a LOKI_GITHUB_ value that nothing reads" || ok "github status shows no setting that nothing reads"
+
+# A failed provider call is reported, not a silent exit. Plant: drop either `|| rc=$?` in _plan_fast.
+PF="$T/plan-fast"; mkdir -p "$PF/bin" "$PF/home" "$PF/work"
+cat > "$PF/bin/claude" <<'EOS'
+#!/bin/sh
+case "$*" in
+    *PLAN-REFINE*) exit 1 ;;
+    *PLAN-FAST*) [ -z "${PF_FAIL:-}" ] || exit 1; echo "1. one step" ;;
+esac
+exit 0
+EOS
+chmod +x "$PF/bin/claude"
+pf() { (cd "$PF/work" && env -u LOKI_PROVIDER HOME="$PF/home" PATH="$PF/bin:$PATH" LOKI_CLAUDE_CLI="$PF/bin/claude" PF_FAIL="${1:-}" bash "$ROOT/autonomy/loki" plan "add a flag" --fast 2>&1 </dev/null); }
+o="$(pf 1)"; rc=$?
+[ "$rc" = 1 ] && case "$o" in *"returned no plan"*) true ;; *) false ;; esac && ok "plan --fast says the model returned no plan when the call fails" || bad "plan --fast, failed call: rc=$rc $o"
+o="$(pf)"; rc=$?
+[ "$rc" = 0 ] && case "$o" in *"1. one step"*"refine unavailable"*) true ;; *) false ;; esac && ok "plan --fast keeps the plan and says so when the refine call fails" || bad "plan --fast, failed refine: rc=$rc $o"
+
 echo "TEST: chat --attach answers from the run's record"
 CR="$T/chat-record"; CRUN="$CR/elsewhere/.loki/runs/e10-1"; mkdir -p "$CRUN" "$CR/here" "$CR/none" "$CR/fake/bin" "$CR/fake/autonomy"
 cat > "$CR/fake/bin/loki" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CHAT_CALLS"
+if [ "$1 $2" = "internal run-dirs" ] && [ -n "${CHAT_RUN_DIRS:-}" ]; then printf '%s\n' "$CHAT_RUN_DIRS"; fi
 if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RECEIPT:-}" ]; then printf '{"run_id":"e10-1","receipt_path":"%s"}\n' "$CHAT_RECEIPT"; fi
 if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RUN_DIR:-}" ]; then printf '{"run_id":"e10-1","run_dir":"%s","receipt_path":null}\n' "$CHAT_RUN_DIR"; fi
 EOS
@@ -2518,6 +2555,18 @@ chmod +x "$CR/fake/bin/loki"; : > "$CRUN/receipt.json"
 chat_fn() { (cd "$1" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RECEIPT="${2:-}" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$3" 2>&1); }
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run kept in another folder is found through loki status --json" || bad "chat run dir: $o"
+# Plant: in _chat_local_run_dir, look under this folder's .loki only; this leg fails.
+o="$(CHAT_RUN_DIRS="$CRUN" chat_fn "$CR/here" "" _chat_local_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found where it works" || bad "chat local run dir: $o"
+# Plant: drop the descent check from _chat_run_is_ours; another session's run then counts as this start's.
+o="$(bash -c '. "$1/autonomy/lib/chat.sh"; sleep 30 & a=$!; sleep 30 & b=$!; echo "$a" > "$2/run.pid"
+for s in "$a" "$$" "$b"; do _chat_run_is_ours "$2" "$s" && printf y || printf n; done; kill "$a" "$b"' _ "$ROOT" "$CRUN" 2>/dev/null)"
+[ "$o" = yyn ] && ok "chat: a run elsewhere is this start's only when it descends from it" || bad "chat run ownership: $o"
+# Plant: _chat_local_run_dir takes the newest run whatever the start; another session's later run then hides this start's.
+CRUN2="$CR/other/.loki/runs/e10-2"; mkdir -p "$CRUN2"; echo 1 > "$CRUN2/run.pid"; echo "$$" > "$CRUN/run.pid"
+o="$(cd "$CR/here" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RUN_DIRS="$CRUN"$'\n'"$CRUN2" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; _chat_local_run_dir "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$$" 2>&1)"
+[ "$o" = "$CRUN" ] && ok "chat: another session's later run does not hide the one just started" || bad "chat run pick: $o"
+rm -f "$CRUN/run.pid"; rm -rf "$CR/other"
 o="$(CHAT_RUN_DIR="$CRUN" chat_fn "$CR/here" "" _chat_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found through the run_dir of loki status --json" || bad "chat run dir from run_dir: $o"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
