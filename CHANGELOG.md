@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.135.0 - Everyone who may read a repository sees what changed for customers
+
+### In the Hub
+
+- What changed for customers and the links of a journey are open to everyone who may read the repository, not only to the owner of the Hub. Each person sees their own repositories only, and the page says which. Adding a link stays the owner's.
+- Starting a playbook with a request id shows and records the work item it started. Before, the item was left without its id.
+
+### Goals
+
+- The account of a goal that has just finished counts the days up to its end. Before, it had no end date at that moment.
+
 ## v13.134.0 - Long changes are read in parts, and pods ask only your cluster's DNS
 
 ### Security
