@@ -54,3 +54,28 @@ for (const incident of [null, undefined]) {
   const plain = await list(of(row({ incident })));
   check("a proposal that is no incident prints as before", plain.text === head, plain.text);
 }
+
+// source-add under a name in use replaces that sender's secret and settings, so it needs --yes.
+const calls: string[] = [];
+let listStatus = 200;
+globalThis.fetch = (async (_u: string, init?: RequestInit) => {
+  calls.push(init?.method ?? "GET");
+  return new Response(JSON.stringify({ say: "ok", sources: [{ id: "s1", kind: "otlp", name: "desk", address: "a", mark: "m", removed: false }, { id: "s2", kind: "otlp", name: "old", address: "a", mark: "m", removed: true }] }), { status: listStatus });
+}) as unknown as typeof fetch;
+async function add(name: string, ...more: string[]): Promise<{ rc: number; text: string; calls: string }> {
+  calls.length = 0;
+  let text = "";
+  const out = process.stdout.write, err = process.stderr.write;
+  process.stdout.write = process.stderr.write = ((s: string) => { text += s; return true; }) as typeof process.stdout.write;
+  try { return { rc: await signalsCmd(["source-add", "otlp", name, "--secret", "S", ...more], { LOKI_CONTROL_TOKEN: "t" }, { url: "http://hub.invalid" }), text, calls: calls.join(" ") }; }
+  finally { process.stdout.write = out; process.stderr.write = err; }
+}
+const taken = await add(" desk ");
+check("source-add does not replace a source of the same name", taken.rc === 1 && taken.calls === "GET" && taken.text.includes("A source named desk exists.") && taken.text.includes("--yes"), JSON.stringify(taken));
+const forced = await add("desk", "--yes");
+check("source-add --yes replaces it", forced.rc === 0 && forced.calls === "PUT", JSON.stringify(forced));
+const freed = await add("old");
+check("a removed source's name is free", freed.rc === 0 && freed.calls === "GET PUT", JSON.stringify(freed));
+listStatus = 503;
+const unread = await add("new");
+check("source-add saves nothing when the list cannot be read", unread.rc === 1 && unread.calls === "GET" && unread.text.includes("Nothing was saved"), JSON.stringify(unread));
