@@ -19,7 +19,7 @@ import { budgetsOn, deepCapS, DEFAULT_CAP_S, envCapS, type EventType, type RunCo
 import { safeGit } from "../util/safe_git.ts";
 import { closeRecords } from "../util/withheld.ts";
 import { watchParent } from "../util/run_control.ts";
-import { endPlainly } from "../runner/crash.ts";
+import { endPlainly, plainOf } from "../runner/crash.ts";
 import { cancelProve } from "./stages/prove.ts"; import { cancelReviews } from "./stages/xreview.ts";
 export type WorkerEmit = (type: EventType, stage: StageName | null, data: Record<string, unknown>) => void;
 /** The stage driver; `main` below passes machine.ts. */
@@ -127,6 +127,8 @@ export async function main(args: string[]): Promise<number> {
     const { stopped, usageLimit } = await withChildBudget(remaining, () => runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) }));
     if (stopped) emit("escalated", null, { stop: stopped, ...(usageLimit ? { usage_limit: { ...usageLimit } } : {}) }); // A-110: the supervisor maps the stop reason to an outcome; USAGE-LIMIT: the limit rides on the stop
   });
-  try { await work; } catch (e) { await cancelSessions().catch(() => {}); return endPlainly(e, "the run"); } // one plain sentence, never a stack; non-zero, so the supervisor never reads it as done
+  try { await work; } catch (e) {
+    await cancelSessions().catch(() => {}); process.stdout.write(JSON.stringify({ type: "engine.ended", stage: null, data: { why: plainOf(e).what } }) + "\n"); // the record's own words for the ending
+    return endPlainly(e, "the run"); } // one plain sentence, never a stack; non-zero, so the supervisor never reads it as done
   return 0;
 }

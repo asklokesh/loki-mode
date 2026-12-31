@@ -2,7 +2,7 @@
 // with the same key GET /v1/work uses (routes/work.ts groupOf), joins what became of each pull request once, and hands the result to the pure measures module
 // (loki-ts/src/measures), which counts it. Nothing here counts a measure: a figure and the rows behind it come from the same rowsOf call (routes/montrics.ts).
 import { changeMark, keeper } from "../db/reads.ts";
-import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, eq, getTableColumns, gte, inArray, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import { compareDelivery, type DeliveryOutcome, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import { approved, LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
@@ -37,6 +37,10 @@ const cellObject = (text: string): Record<string, unknown> | null => {
 export const FACTS_TTL_MS = 30_000;
 type Run = typeof runs.$inferSelect;
 const keyOf = (r: { sourceId: string; runId: string }): string => `${r.sourceId}/${r.runId}`;
+const RUN_COLUMNS = sql.join(Object.entries(getTableColumns(runs)).map(([key, column]) => sql`${column} as ${sql.identifier(key)}`), sql`, `);
+/** Every column of the runs a condition names, as db.select().from(runs) gives them (no column of this table is converted on the way out). The store names the
+ *  columns itself: mapping each row in JavaScript cost more than reading it, over every run of the view. */
+const runRows = (db: Db, where: SQL | undefined): Run[] => db.all<Run>(where ? sql`select ${RUN_COLUMNS} from ${runs} where ${where}` : sql`select ${RUN_COLUMNS} from ${runs}`);
 const chunk = <T,>(xs: T[], n = 400): T[][] => { const out: T[][] = []; for (let i = 0; i < xs.length; i += n) out.push(xs.slice(i, i + n)); return out; };
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -163,7 +167,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   // What is read from the store is kept until it changes (db/reads.ts). What depends on the clock, this machine's files or the person asking is worked out each time.
   const keep = keeper(db.$client), of = JSON.stringify(view ?? null);
   // oldest first, exactly the reverse of Work's order, so the newest try is the same one
-  const rows = keep(`runs ${of}`, () => db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all()
+  const rows = keep(`runs ${of}`, () => runRows(db, view ? within(view, runs.orgId, runs.originRepo) : undefined)
     .sort((a, b) => cmp(a.startedAt ?? "", b.startedAt ?? "") || cmp(b.sourceId, a.sourceId) || cmp(b.runId, a.runId)));
   const groups = new Map<string, Run[]>();
   const isRun = keep("retried", () => retriedRuns(db));
@@ -249,7 +253,11 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     return out;
   });
   const verified = ofShown("stage = 'verify'"), routed = ofShown("type || '' in ('run.started', 'route.escalated')"); // the joined empty text: looked up by run, not by type
-  for (const { piece, run } of speaks) Object.assign(piece, { kind: kindOfRun((verified.get(keyOf(run)) ?? []).map((x) => x.data)), ...routingOfRun(routed.get(keyOf(run)) ?? []) });
+  for (const { piece, run } of speaks) {
+    const k = keyOf(run), checked = verified.get(k), route = routed.get(k);
+    piece.kind = checked ? kindOfRun(checked.map((x) => x.data)) : null;
+    if (route) Object.assign(piece, routingOfRun(route));
+  }
   for (const g of goals) {
     const part = partOf.get(g.id), newestTry = part?.tries[part.tries.length - 1];
     for (const w of g.waits) {
@@ -267,7 +275,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const pieceOfChange = new Map<string, Set<string>>();
   const runAt = new Map<string, { piece: string | null; row: Run }[]>();
   const scopedRunKey = (org: string | null, repo: string | null, id: string): string => JSON.stringify([org, repo, id]);
-  for (const [id, list] of groups) {
+  for (const [id, list] of ships.length ? groups : []) {
     const scope = new Set(list.map(r => JSON.stringify([r.orgId, r.originRepo?.toLowerCase() ?? null])));
     for (const r of list) {
       const repo = r.originRepo?.toLowerCase() ?? null;

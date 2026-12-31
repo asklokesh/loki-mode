@@ -71,6 +71,8 @@ export function recordChangeEvent<T extends ChangeEventType>(log: { append(type:
  *  qualified with the origin repo; with no origin repo it names no issue anyone else can share, so the result is null (the caller uses the run id). */
 export function canonicalIssueRef(ref: string, originRepo: string | null = null): string | null {
   const s = ref.trim();
+  // the common spelling first: with no colon there is no address, jira or linear form to try, and this is asked of every run of a store
+  if (!s.includes(":")) { const plain = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s); if (plain) return `${plain[1]!.toLowerCase()}#${plain[2]}`; }
   const page = s.replace(/[?#].*$/, "").replace(/^http:/i, "https:").replace(/^https:\/\/www\./i, "https://"), host = /^https:\/\/([^/]+)\//i.exec(page)?.[1]?.toLowerCase();
   let m = (host !== undefined && (host === "github.com" || host === ghHost()) ? /^https:\/\/[^/]+\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:\/.*)?$/i.exec(page) : null) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(s);
   if (m) return `${m[1]!.toLowerCase()}#${m[2]}`;

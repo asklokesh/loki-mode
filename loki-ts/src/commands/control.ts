@@ -1308,7 +1308,7 @@ export function openProgramRecords(folder: string): { path: string; mtime: numbe
       out.push({ path, mtime: statSync(path).mtimeMs, rec: r });
     } catch { /* unreadable: not a program */ }
   }
-  return out.sort((a, b) => b.mtime - a.mtime);
+  return out.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1));
 }
 
 /** Sets only the given shared fields (wanted, stop_reason, resumes_without_progress) in a program record: re-read from disk, merged, written

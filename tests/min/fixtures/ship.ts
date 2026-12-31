@@ -3600,7 +3600,7 @@ await leg("Q1 loki deploy plan on the rehearsal says what would be put where, an
   const again = JSON.parse((await said(() => runDeployCli(["plan", "preview", "--target", "web", "--json", "--dir", dir]))).out) as { plans: { changes: string[] }[] };
   eq([again.plans[0]!.changes, snap()], [[], after1], "a build that is there already: nothing would change, and nothing was written");
   const bad = await said(() => runDeployCli(["plan", "--target", "nowhere", "--dir", dir]));
-  yes(bad.code === 1 && bad.out.includes("Loki has no deploy provider nosuchhost (it has local, gitops, kubernetes, command, pipeline, cli, rehearsal)"), `an unknown name is refused with the names Loki has: ${bad.out}${bad.err}`);
+  yes(bad.code === 1 && bad.out.includes("Loki has no deploy provider nosuchhost (it has local, gitops, kubernetes, command, pipeline, package, cli, rehearsal)"), `an unknown name is refused with the names Loki has: ${bad.out}${bad.err}`);
   has((await envs.moveTo(place(dir), { target: "nowhere", environment: "preview", commit: head(dir) })).refused, "Loki has no deploy provider nosuchhost", "a move to it is refused the same way");
   const few = mkRepo({ targets: [target({ name: "mine", environments: ["preview"], provider: "command", command: { deploy: ["true"], rollback: ["true"], plan: ["echo", "one row"] } })] });
   const none = await said(() => runDeployCli(["plan", "production", "--target", "mine", "--dir", few]));
@@ -8749,8 +8749,11 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
       const installed = now(w.dir, "production").deploy;
       const key = saved.intent.key;
       const resumed = await step(saved, { ...w.deps, tell: async () => {}, deploy: async () => { throw new Error("duplicate call"); } });
+      // An attempt that reached the record is answered by a later accepted deployment of the same commit; one that never did is not.
+      const answered = replacement === "redeployed";
       eq([resumed.intent?.act, resumed.done.includes(key), resumed.steps.some((s: any) => s.undo), now(w.dir, "production").deploy],
-        ["deploy_production", false, false, installed], "a separate " + replacement + " cannot resolve an interrupted deployment");
+        answered ? [undefined, true, true, installed] : ["deploy_production", false, false, installed],
+        answered ? "a later accepted deployment of the same build answers the cut-off attempt" : "a separate " + replacement + " cannot resolve an interrupted deployment");
     }
     // The worker died after the signed installation but before recording its result.
     // A newly failing customer check must start monitoring, even with another approval outstanding.
@@ -8766,7 +8769,7 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
       ledger.appendShip(w.record, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target: "web",
         environment: "production", commit: w.b, by: "Lee", data: envs.yesTo(p.policy.targets[0]) });
       const check = () => w.deps.installed("production", "web", w.b, saved.intent.attempt);
-      eq(await check(), { by: "Dana" }, "only the approval used at installation counts");
+      eq(await check(), { by: "Dana", deploy: installed }, "only the approval used at installation counts");
       const pointer = join(w.record, "rehearsal", "web.production.json");
       renameSync(pointer, pointer + ".saved");
       try { eq(await check(), null, "a missing rehearsal cannot be recovered from its ledger alone"); }

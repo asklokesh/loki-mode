@@ -7,7 +7,7 @@ import { rowsAhead } from "../../db/reads.ts";
 import { sameOrigin } from "./session_control.ts";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, hash, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -382,7 +382,8 @@ function cannotStartNow(ctx: RouteCtx, at: { source_id: string; run_id: string }
   if (runBaseOf(ctx.db, at.source_id, at.run_id)?.kind === "checkout" && !hubQueues(ctx, true)) return null;
   return runFolderOf(ctx.db, at.source_id, at.run_id) ? "This task ran in Loki's own copy of the repository, and this computer has no other folder of it. Start the task again from New work." : notLocalSentence("retry");
 }
-const workHash = (identity: unknown): string => createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+// the one-call form: two of these for every run of a store, and the object form costs twice as much
+const workHash = (identity: unknown): string => hash("sha256", JSON.stringify(identity), "hex");
 const originHostOf = (r: Row): string | null => r.originHost;
 const issueAlias = (ref: string): string => `issue:scope-${workHash(ref)}:`;
 function ackKeys(id: string, change: string, issue: string | null, repo: string | null): string[] {

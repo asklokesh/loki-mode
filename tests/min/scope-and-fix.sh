@@ -3385,6 +3385,18 @@ if command -v go >/dev/null 2>&1; then
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "unused install: go is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: unused install: go is not installed"; fi
 fi
+# The cause of the red round of 2026-12-31: a .venv below the root has an absolute interpreter link and, before Python 3.13, no .gitignore. The snapshot
+# after implement threw on it and the engine ended with the work done and no receipt. Holds on every Python: the venv here is built by hand.
+nv="$(cd "$ROOT/loki-ts" && bun -e 'const { snapshotDiff, resetToBase } = await import("./src/e10ext/treeswap.ts"); const { reasonOf } = await import("./src/engine10/output.ts"); const fs = await import("node:fs"); const { join } = await import("node:path");
+const d = fs.mkdtempSync(join(process.argv[1], "venv-")); const git = (...a) => Bun.spawnSync(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).stdout.toString().trim();
+git("init", "-q"); fs.writeFileSync(join(d, "a"), "1"); git("add", "a"); git("commit", "-qm", "b"); const base = git("rev-parse", "HEAD");
+fs.mkdirSync(join(d, "pkg/.venv/bin"), { recursive: true }); fs.writeFileSync(join(d, "pkg/.venv/pyvenv.cfg"), "home = /usr/bin"); fs.symlinkSync("/usr/bin/env", join(d, "pkg/.venv/bin/python3")); fs.writeFileSync(join(d, "new"), "2");
+const read = () => { try { return snapshotDiff(d, base).map((e) => e.path).join(); } catch (e) { return "threw"; } };
+const out = [read()]; resetToBase(d, base); out.push(String(fs.existsSync(join(d, "pkg/.venv/pyvenv.cfg"))));
+fs.symlinkSync("/usr/bin/env", join(d, "stray")); out.push(read());
+const ev = (type, data) => ({ v: 1, seq: 0, ts: "", run: "r", type, stage: null, data }); out.push(String(reasonOf([ev("run.started", {}), ev("engine.ended", { why: "the engine process was ended by SIGKILL" })], false, null, "FAILED")).replace(/^.*engine ended/, "engine ended"));
+console.log(out.join("|"))' "$T" 2>&1)"
+[ "$nv" = "new|true|threw|engine ended before sealing a receipt: the engine process was ended by SIGKILL" ] && ok "nested venv: a snapshot skips it and reset leaves it, a stray absolute link is still refused, and an engine that ends with no receipt names why" || bad "nested venv: got '$nv'"
 # Issue-reported exception as fail-then-pass proof (rule 22, real pytest through the real engine; the receipt shape of L-Haiku-v132 mit-1277: the base raises
 # "RuntimeError: input already opened", which the issue itself shows as what happens now, so the base failure is not an assertion and the run read "no test shown to fail on the base commit and pass on the change: test fails without the fix: yes").
 # A base failure that is exactly an error the issue shows as observed (type and message) counts like an assertion, but only when the failed test asserts a result against a non-trivial
