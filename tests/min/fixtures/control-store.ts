@@ -510,8 +510,8 @@ const older = (path: string, last = 60): string => {
 /** The stores a case runs on: the file, and Postgres when this machine has one. */
 const stores = (file: string, last = 60): string[] => [older(join(T, file), last), ...(PG ? [older(database(), last)] : [])];
 const opening = (store: string) => Bun.spawn(["bun", "-e", "const { openDb } = await import(process.argv[1]); openDb(process.argv[2]).sqlite.close();", join(CP, "db/migrate.ts"), store], { stdout: "ignore", stderr: "pipe" });
-await upgrade("a 13.121.1 store opens with this source on a file and on Postgres: every later migration applied once, the old queue item read as it was", () => {
-  for (const store of stores("up-13121.db")) {
+await upgrade("a 13.121.1 store and a 13.128.0 one (the previous release) open with this source on a file and on Postgres: every later migration applied once, the old queue item read as it was", () => {
+  for (const store of [...stores("up-13121.db"), ...stores("up-13128.db", 65)]) {
     for (const time of ["first", "second"]) {
       const { sqlite } = openDb(store);
       eq([applied(sqlite), sqlite.query("select id, state, held_reason from queue_items").all(), sqlite.query("select count(*) n from budget_reservations").get()], [all.length, [{ id: "q1", state: "queued", held_reason: null }], { n: 0 }], `${time} open of ${storeLabel(store).slice(0, 12)}`);
@@ -544,7 +544,8 @@ await upgrade("a migration that fails halfway leaves a file and a Postgres store
 });
 
 await upgrade("a restored copy, not yet in WAL, opens while another opener holds its write lock", async () => {
-  const store = join(T, "restored.db"); openDb(store).sqlite.close();
+  // made by another process: a close here can leave the connection open until its statements are collected, and the holder below is then refused
+  const store = join(T, "restored.db"); eq(await opening(store).exited, 0, "the store is made");
   const holder = new Database(store); holder.exec("PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE");
   const p = opening(store);
   await Bun.sleep(2000); holder.exec("COMMIT"); holder.close();
