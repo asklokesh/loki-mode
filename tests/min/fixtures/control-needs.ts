@@ -528,6 +528,12 @@ try {
   must(put.why.startsWith("ana said yes; the next delivery pass puts it live.") && !put.why.includes("Put it live?") && put.actions[0]!.id === "put_batch_live", `a recorded yes: ${put.why}`);
   must(put.actions[0]!.instead === "The yes to production comes from ana. You are signed in as bob.", `refused name: ${put.actions[0]!.instead}`);
   must(stuck?.why === "Staging is not healthy." && stuck.kind === "hold" && stuck.actions.length === 0 && cards.length === 2, `waiting: ${JSON.stringify(cards)}`);
+  // the same owner/name on a second code host: its cards keep their own ids, say the host, and offer no press that would reach the other one
+  // plant: otherHostCards returning the cards as they are
+  const { otherHostCards } = await import(join(server, "routes/needs.ts"));
+  const there = otherHostCards(cards, "gitlab.com/o/r") as { id: string; title: string; actions: { instead: string | null }[] }[];
+  must(there.every((n, i) => n.id !== cards[i]!.id && n.title.endsWith("(gitlab.com/o/r)") && n.actions.every((x) => x.instead?.includes("do this in a checkout of gitlab.com/o/r"))), `second host: ${JSON.stringify(there)}`);
+  must(otherHostCards(cards, undefined) === cards, "the one an owner/name reaches keeps its buttons");
 
   process.env["LOKI_CONTROL_ALLOW_TMP"] = "1";
   const checkout = join(dir, "waits");
@@ -535,14 +541,22 @@ try {
   Bun.spawnSync(["git", "-C", checkout, "remote", "add", "origin", "https://github.com/o/r.git"]);
   mkdirSync(join(shipRecordDir(checkout), "deliver"), { recursive: true });
   writeFileSync(join(shipRecordDir(checkout), "deliver", "1.json"), "not a record");
+  const second = join(dir, "waits-gitlab");
+  Bun.spawnSync(["git", "init", "-q", second]);
+  Bun.spawnSync(["git", "-C", second, "remote", "add", "origin", "https://gitlab.com/o/r.git"]);
+  mkdirSync(join(shipRecordDir(second), "deliver"), { recursive: true });
+  writeFileSync(join(shipRecordDir(second), "deliver", "1.json"), "not a record");
   const { app, db, close } = createApp({ dbPath: join(dir, "waits.db"), token: "owner-token-for-the-wait-leg", owner: "owner", repoDir: checkout });
   const { syncLocalRepos } = await import(join(server, "repos.ts"));
   syncLocalRepos(db, checkout);
+  syncLocalRepos(db, second);
   const headers = { authorization: "Bearer owner-token-for-the-wait-leg", host: "localhost" };
   const counted = async () => (await (await app.request("/v1/work", { headers })).json()).counts.needs;
   const before = await counted();
   await app.request("/v1/needs", { headers });
   must(before > 0 && before === await counted(), `Work before Needs you was read: ${before}`);
+  const reviews = ((await (await app.request("/v1/needs", { headers })).json()).queue as { id: string }[]).map((n) => n.id).filter((id) => id.startsWith("delivery:review:")).sort();
+  must(JSON.stringify(reviews) === JSON.stringify(["delivery:review:o/r", "delivery:review:o/r@gitlab.com/o/r"]), `two hosts, one owner/name: ${JSON.stringify(reviews)}`);
 
   const got: string[] = [];
   const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });

@@ -343,11 +343,11 @@ export function needsOfAlone(repo: string, kinds: readonly AloneKind[]): Need[] 
     actions: [{ id: "allow_alone", label: "Let these merge alone", primary: false, method: "POST", path: "/v1/learning/alone/allow", body: { repo, kind: k.category }, ask: [], confirm: `Loki asks the code host to merge changes of this kind when the rules pass, once a GitHub App ID is signed for it (loki merge policy allow ${k.category} --by NAME --github-app-id N). Until then a person merges. You can take it back on the Knowledge tab of this repository.`, instead: null }],
   }));
 }
-const alones = new WeakMap<RouteCtx["db"], { repo: string; kinds: AloneKind[] }[]>();
+const alones = new WeakMap<RouteCtx["db"], { repo: string; other?: string; kinds: AloneKind[] }[]>();
 function aloneNeeds(ctx: RouteCtx): Need[] {
   const a = currentActor();
   if (!mayAllowAlone() || (a && a.kind !== "owner" && a.repos !== null)) return [];
-  return (alones.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => needsOfAlone(x.repo, x.kinds));
+  return (alones.get(ctx.db) ?? []).filter((x) => !a || a.kind === "owner" || tenantOf(ctx.db, x.repo) === a.orgId).flatMap((x) => otherHostCards(needsOfAlone(x.repo, x.kinds), x.other));
 }
 /** The record of what may merge alone reads every run of a repository and its git log, so it is read again only when a person or Loki wrote about it, or after this long. */
 const ALONE_MS = 10 * 60_000;
@@ -387,15 +387,25 @@ function noteNeeds(ctx: RouteCtx): Need[] {
 /** The merges a person armed and nobody took back, as `owner/name#number`, last read with the delivery views. */
 const armedByPerson = new WeakMap<RouteCtx["db"], Set<string>>();
 /** The delivery views last read. The queue is made without waiting, so GET /v1/needs reads them just before it. */
-const deliveries = new WeakMap<RouteCtx["db"], { repo: string; view: DeliveryAsks }[]>();
+/** Cards of a repository that shares its owner/name with the one an owner/name acts on (github.com's, else none): named with their host, and with no button,
+ *  because the delivery routes take owner/name and a press would act on the other one. */
+export const otherHostCards = (cards: Need[], key: string | undefined): Need[] => (key === undefined ? cards : cards.map((n) => ({ ...n, id: `${n.id}@${key}`, title: `${n.title} (${key})`,
+  actions: n.actions.map((x) => (x.method === "LINK" ? x : { ...x, instead: `Another repository here has the same owner/name, so do this in a checkout of ${key}.` })) })));
+/** For each record key: the key itself when another host's repository of the same owner/name is the one a button would reach, else undefined. */
+const otherHost = (keys: readonly string[]): ((key: string) => string | undefined) => (key) => {
+  const slug = key.slice(key.indexOf("/") + 1);
+  return key !== `github.com/${slug}` && keys.some((k) => k !== key && k.slice(k.indexOf("/") + 1) === slug) ? key : undefined;
+};
+const deliveries = new WeakMap<RouteCtx["db"], { repo: string; other?: string; view: DeliveryAsks }[]>();
 async function readDeliveries(ctx: RouteCtx): Promise<void> {
-  const out: { repo: string; view: DeliveryAsks }[] = [], armed = new Set<string>();
-  for (const { key, dir } of repositories(ctx.repoDir, null)) {
+  const out: { repo: string; other?: string; view: DeliveryAsks }[] = [], armed = new Set<string>();
+  const here = repositories(ctx.repoDir, null), other = otherHost(here.map((r) => r.key));
+  for (const { key, dir } of here) {
     try {
       for (const change of personArms(recordDir(key)).keys()) armed.add(`${key.split("/").slice(1).join("/")}#${change}`.toLowerCase());
       // a repository that delivery never touched has no record, and no card
       const rows = readRecords(recordDir(key));
-      if (rows.length || rows.unreadable) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryIo.deliveryAsks(dir) });
+      if (rows.length || rows.unreadable) out.push({ repo: key.split("/").slice(1).join("/"), other: other(key), view: deliveryIo.deliveryAsks(dir) });
     } catch (e) {
       process.stderr.write(`loki-control: delivery of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -408,10 +418,10 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
     process.stderr.write(`loki-control: notes that wait not read: ${e instanceof Error ? e.message : String(e)}\n`);
   }
   if (!mayAllowAlone()) return;
-  const kinds: { repo: string; kinds: AloneKind[] }[] = [];
+  const kinds: { repo: string; other?: string; kinds: AloneKind[] }[] = [];
   for (const { key, dir } of repositories(ctx.repoDir, null)) {
     try {
-      kinds.push({ repo: key.split("/").slice(1).join("/"), kinds: await aloneKinds(key, dir) });
+      kinds.push({ repo: key.split("/").slice(1).join("/"), other: other(key), kinds: await aloneKinds(key, dir) });
     } catch (e) {
       process.stderr.write(`loki-control: what may merge alone in ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -430,9 +440,9 @@ export function deliveryNeeds(ctx: RouteCtx): Need[] {
   // a named approver who may write runs but not start work gets the card their yes is taken from, and no other
   if (!may.act && (!may.write || as === null || held)) return alone;
   const cards = (deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || (tenantOf(ctx.db, d.repo) === a!.orgId && (a!.repos === null || a!.repos.includes(d.repo.toLowerCase())))).flatMap((d) => {
-    if (may.act) return needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as);
+    if (may.act) return otherHostCards(needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as), d.other);
     const view = deliveryFor(d.view, may);
-    return needsOfDelivery(d.repo, { ...view, batches: view.batches.filter((b) => b.approvers.includes(as!)) }, as).filter((n) => n.actions.some((x) => x.id === "put_batch_live"));
+    return otherHostCards(needsOfDelivery(d.repo, { ...view, batches: view.batches.filter((b) => b.approvers.includes(as!)) }, as).filter((n) => n.actions.some((x) => x.id === "put_batch_live")), d.other);
   });
   return [...alone, ...(held ? cards.map((n) => ({ ...n, actions: n.actions.map((x) => (x.method === "LINK" ? x : { ...x, instead: "Someone who sees the whole organisation does this." })) })) : cards)];
 }
