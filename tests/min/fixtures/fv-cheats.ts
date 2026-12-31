@@ -1518,13 +1518,13 @@ async function placeRows(): Promise<void> {
       return { repo, base: write("a.txt", "a\n"), write };
     };
     // the resume after a kill: the part's merge is on the branch, so only its receipt says whether it counts
-    const resumed = (name: string, receipt: ((tree: string) => Record<string, unknown>) | null, otherHead = false): string => {
+    const resumed = (name: string, receipt: ((tree: string) => Record<string, unknown>) | null, not: "" | "otherHead" | "earlierAttempt" | "notOnTarget" = ""): string => {
       const r = start(name); git(r.repo, "checkout", "-q", "-b", "side"); const head = r.write("b.txt", "b\n"); git(r.repo, "checkout", "-q", "main"); git(r.repo, "merge", "-q", "--no-ff", "-m", "m", "side");
       const merge = git(r.repo, "rev-parse", "HEAD").trim(), tree = git(r.repo, "rev-parse", "HEAD^{tree}").trim(), p = rg.openProgram(r.repo, `goal ${name}`);
       rg.addProgramWave(p, [{ id: "p1", title: "one", slice: "s1" }]); rg.startPart(p, "p1", { run_id: "e10-p1", worktree: null });
-      p.rec.waves[0]!.parts["p1"]!.landing = { run_id: "e10-p1", merge, head: otherHead ? r.base : head, tree, receipt: "receipt.json", green: [], commands: [] };
+      p.rec.waves[0]!.parts["p1"]!.landing = { run_id: not === "earlierAttempt" ? "e10-p0" : "e10-p1", merge, head: not === "otherHead" ? r.base : head, tree, receipt: "receipt.json", green: [], commands: [] };
       rg.writeProgram(p.path, p.rec); if (receipt) writeFileSync(join(r.repo, "receipt.json"), JSON.stringify(receipt(tree)));
-      const got = rg.recoverProgram(r.repo, rg.readProgram(r.repo, `goal ${name}`)!, "HEAD"), x = rg.readProgram(r.repo, `goal ${name}`)!.rec.waves[0]!.parts["p1"]!;
+      const target = not === "notOnTarget" ? r.base : "HEAD", got = rg.recoverProgram(r.repo, rg.readProgram(r.repo, `goal ${name}`)!, target), x = rg.readProgram(r.repo, `goal ${name}`)!.rec.waves[0]!.parts["p1"]!;
       return `${x.state} ${x.result?.verdict ?? "none"} ${got.done.join("+") || "none"}`;
     };
     const earned = resumed("earned", (t) => ({ verdict: "VERIFIED", proof: proof(t) })), STARTED = "started none none";
@@ -1534,7 +1534,9 @@ async function placeRows(): Promise<void> {
       ["a VERIFIED word with no record of a check", resumed("norecord", () => ({ verdict: "VERIFIED" }))],
       ["a VERIFIED word over a check that fails on the change", resumed("failing", (t) => ({ verdict: "VERIFIED", proof: proof(t, "assertion") }))],
       ["no receipt", resumed("none", null)],
-      ["a merge of another head than the attempt's", resumed("otherhead", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), true)],
+      ["a merge of another head than the attempt's", resumed("otherhead", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "otherHead")],
+      ["a landing kept from an earlier attempt", resumed("earlier", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "earlierAttempt")],
+      ["a merge that is not on the target branch", resumed("offtarget", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "notOnTarget")],
     ];
     say("place: a part resumed after a kill is not finished from a run that did not earn VERIFIED", unearned.every(([, got]) => got === STARTED), unearned.filter(([, got]) => got !== STARTED).map(([n, got]) => `${n}: ${got}`).join("; "));
     // the change package: the run of the packaged commit, its signature and log checked

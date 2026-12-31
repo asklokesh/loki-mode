@@ -549,6 +549,8 @@ if (group === "defects") {
   const back = tree({ "calc.ts": "a\n", "job.py": "if x:\n    a()\nb()\n", "note.md": "m\n" }), kept2 = tree({ "calc.ts": "b\n" });
   say(gate.openDefects([taken], back, [], same).length === 1, `${group}: a finding whose fix was taken back to what the file was before the change is open again`);
   say(gate.openDefects([taken], kept2, [], same).length === 0, `${group}: a finding whose fix is still there stays closed (control)`);
+  const spacedIn = tree({ "calc.ts": "b \n" }), spacedText = tree({ "calc.ts": "b  b\n" }), joined = tree({ "calc.ts": "bb\n" }), fixedSpace = d1({ closed: { how: "fixed", tree: spacedText, by: "claude", edited: ["calc.ts"], check: null } });
+  say(gate.openDefects([taken], spacedIn, [], same).length === 0 && gate.openDefects([fixedSpace], joined, [], same).length === 1, `${group}: space at a line's end keeps a finding closed, space taken out inside the fixed line opens it`);
 }
 if (group === "deps") { // the packages the checks run on (project_model/install.ts depsFresh): npm is a stand-in that records what it was asked to install and fails while the file "down" is there
   const { depsFresh } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, dir = mkdtempSync(join(process.argv[4]!, "deps-")), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "npm.log"), down = join(dir, "down");
