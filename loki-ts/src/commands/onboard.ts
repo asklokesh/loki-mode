@@ -8,6 +8,7 @@ import { IMAGE_PROVIDERS, protocolKeyName, PROVIDERS } from "../runner/types.ts"
 import { execFile, spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
+import { readdirSync } from "node:fs";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 import { codeHostAccess, NARROW_HOW, repoAccessRequired } from "../runner/github_token.ts";
@@ -143,6 +144,44 @@ export function runOnboardAccess(argv: readonly string[], o: { repoDir?: string;
   return refused ? 2 : 0;
 }
 
+const PROJECT_FILE = /\.(?:sln|slnx|csproj|fsproj|vbproj)$/;
+/** Test commands for build tools manifestCommands does not read, fixed by which files exist. Shown only, never run; kept out of
+ *  manifestCommands so the engine's own baseline is unchanged. No text from a project file reaches the output. */
+function rootTestHints(files: ReadonlyMap<string, string>, root: readonly string[]): { kind: "test"; cmd: string; source: string }[] {
+  const has = new Set(root), out: { kind: "test"; cmd: string; source: string }[] = [];
+  const add = (cmd: string, source: string): void => { out.push({ kind: "test", cmd, source }); };
+  const first = (...names: string[]): string | undefined => names.find(n => files.has(n));
+  const pom = first("pom.xml");
+  if (pom) add(has.has("mvnw") ? "./mvnw -B test" : "mvn -B test", pom);
+  const gradle = first("build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle");
+  // A Kotlin Multiplatform build has no root `test` task; `allTests` is its aggregate.
+  if (gradle) add(`${has.has("gradlew") ? "./gradlew" : "gradle"} ${/multiplatform/i.test(files.get("build.gradle.kts") ?? files.get("build.gradle") ?? "") ? "allTests" : "test"}`, gradle);
+  // With two or more solution or project files, bare `dotnet test` refuses (MSB1011), so one is named: a solution first.
+  const projects = root.filter(n => PROJECT_FILE.test(n)), project = projects.find(n => /\.slnx?$/.test(n)) ?? projects[0];
+  const plain = project && /^[\w][\w.-]*$/.test(project) ? project : undefined;
+  if (project && (projects.length === 1 || plain)) add(projects.length === 1 ? "dotnet test" : `dotnet test ${plain}`, plain ?? "project file");
+  // `swift test` fails in a package that declares no test target; a Tests folder covers one declared in a versioned manifest.
+  if (files.has("Package.swift") && (has.has("Tests") || /\.testTarget\s*\(/.test(files.get("Package.swift")!))) add("swift test", "Package.swift");
+  if (files.has("mix.exs")) add("mix test", "mix.exs");
+  if (files.has("Gemfile")) {
+    if (has.has(".rspec")) add("bundle exec rspec", ".rspec");
+    else {
+      const rake = files.get("Rakefile") ?? "", task = /TestTask|^[ \t]*task[ \t]+["':]?test\b/m.test(rake) ? "test" : /RakeTask|^[ \t]*task[ \t]+["':]?spec\b/m.test(rake) ? "spec" : "";
+      if (task) add(`bundle exec rake ${task}`, "Rakefile");
+    }
+  }
+  if (files.has("composer.json")) {
+    let script = false;
+    try { script = !!(JSON.parse(files.get("composer.json")!) as { scripts?: Record<string, unknown> }).scripts?.["test"]; } catch { /* not JSON: no script to name */ }
+    const phpunit = ["phpunit.xml", "phpunit.xml.dist", "phpunit.dist.xml"].find(n => has.has(n));
+    if (script) add("composer test", "composer.json");
+    else if (phpunit) add("vendor/bin/phpunit", phpunit);
+  }
+  // ctest reads a build tree, so a fresh checkout needs the configure and build first.
+  if (/^[ \t]*(?:enable_testing[ \t]*\(|include[ \t]*\([ \t]*CTest)/im.test(files.get("CMakeLists.txt") ?? "")) add("cmake -B build && cmake --build build && ctest --test-dir build", "CMakeLists.txt");
+  return out;
+}
+
 /** Read fixed root manifests only. Never print script bodies, workflow arguments, paths or remote URLs. */
 export async function runOnboard(args: readonly string[]): Promise<number> {
   if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) { process.stdout.write(HELP); return 0; }
@@ -156,9 +195,11 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
   if (new Set(args).size !== args.length || args.some(a => a !== "--json" && a !== "--preflight")) { process.stderr.write(HELP); return 2; }
   const { MANIFESTS, manifestCommands } = await import("../runner/repo_profile.ts");
   const { snapshot, STACK_MARKERS } = await import("../util/funnel.ts");
-  const markers: Record<string, string> = { ...STACK_MARKERS, "tsconfig.json": "typescript", "pytest.ini": "python", "conftest.py": "python" };
+  const markers: Record<string, string> = { ...STACK_MARKERS, "tsconfig.json": "typescript", "pytest.ini": "python", "conftest.py": "python", "Package.swift": "swift", "mix.exs": "elixir", "CMakeLists.txt": "cmake" };
   const files = new Map<string, string>(), skipped: string[] = [];
-  for (const name of new Set([...MANIFESTS, ...Object.keys(markers), "Cargo.toml", "Gemfile"])) {
+  let root: string[] = [];
+  try { root = readdirSync(".").sort(); } catch { skipped.push("."); }
+  for (const name of new Set([...MANIFESTS, ...Object.keys(markers), "Cargo.toml", "Gemfile", "Rakefile", "mix.exs", "CMakeLists.txt"])) {
     // Cargo.toml and Gemfile use their canonical spelling on case-sensitive filesystems.
     if (name === "cargo.toml" || name === "gemfile") continue;
     try { files.set(name, await snapshot(name, 1024 * 1024)); }
@@ -168,8 +209,11 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
     try { const pkg = JSON.parse(files.get("package.json")!); if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw Error(); }
     catch { skipped.push("package.json"); files.delete("package.json"); }
   }
-  const stacks = [...new Set([...files.keys()].map(f => markers[f.toLowerCase()]).filter(Boolean))];
-  const commands = manifestCommands(".", ".", name => files.get(name) ?? "").filter(c => files.has(c.source));
+  let bats = false;
+  try { bats = readdirSync("test").some(n => n.endsWith(".bats")); } catch { /* no test folder */ }
+  const stacks = [...new Set([...[...files.keys()].map(f => markers[f] ?? markers[f.toLowerCase()]), ...(root.some(n => PROJECT_FILE.test(n)) ? ["dotnet"] : []), ...(bats ? ["shell"] : [])].filter(Boolean))];
+  const named = manifestCommands(".", ".", name => files.get(name) ?? "").filter(c => files.has(c.source));
+  const commands = [...named, ...rootTestHints(files, root), ...(bats ? [{ kind: "test" as const, cmd: "bats test", source: "test/*.bats" }] : [])];
   const checks = commands.map(({ kind, cmd, source }) => ({ kind, command: cmd, source, tool_found: !!Bun.which(cmd.split(" ")[0]!) }));
   const git = !!Bun.which("git");
   const test = checks.find(c => c.kind === "test" && c.tool_found);

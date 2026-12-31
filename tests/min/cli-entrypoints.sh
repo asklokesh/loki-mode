@@ -2153,6 +2153,20 @@ assert {"Makefile","pyproject.toml","package.json","Cargo.toml"} <= set(r["skipp
 assert set(r["stacks"])=={"go","typescript"}
 assert all(c["source"]=="go.mod" for c in r["checks"])
 ' <<<"$ob_json" && ok "onboard skips malformed manifests, links and pipes" || bad "onboard skipped files"
+# Build tools no manifest reader covers: a fixed command per file, one solution named when a folder holds two, and no slow reading of a huge file.
+obh="$T/onboard-hints"; mkdir -p "$obh/Tests" "$obh/spec"
+touch "$obh/A.csproj" "$obh/B.sln" "$obh/pom.xml" "$obh/mix.exs" "$obh/Gemfile" "$obh/gradlew"
+echo 'alias(libs.plugins.kotlin.multiplatform)' >"$obh/build.gradle.kts"
+echo 'let p = Package(name: "x")' >"$obh/Package.swift"
+echo 'task "spec" do end' >"$obh/Rakefile"
+python3 -c 'import sys;open(sys.argv[1],"w").write("\n"*900000+"enable_testing()\n")' "$obh/CMakeLists.txt"
+obh_start=$SECONDS
+obh_json="$(cd "$obh" && run "$ROOT/bin/loki" onboard --json </dev/null)" && [ $((SECONDS - obh_start)) -lt 30 ] && python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+assert [c["command"] for c in r["checks"] if c["kind"]=="test"]==["mvn -B test","./gradlew allTests","dotnet test B.sln","swift test","mix test","bundle exec rake spec","cmake -B build && cmake --build build && ctest --test-dir build"]
+assert {"dotnet","swift","elixir","cmake","ruby","jvm"} <= set(r["stacks"]) and r["executed"] is False
+' <<<"$obh_json" && ok "onboard names a test command for other build tools" || bad "onboard build tool hints"
 ob_empty="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)" && [[ "$ob_empty" == *"No root test command"* && "$ob_empty" == *"loki tour"* ]] \
     && ok "empty folder has an offline next step" || bad "empty folder onboarding"
 ob_first="$(cd "$obd/empty" && run "$ROOT/bin/loki" onboard)"; [[ "$ob_first" == *'first change: loki "<what to change>"'* ]] \

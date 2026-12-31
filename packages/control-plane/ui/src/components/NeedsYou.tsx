@@ -537,9 +537,9 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
   }
   const list = !!a && (rows.length > 0 || (a.count ?? a.total) > 0), filtered = !!(person || repo || kind);
   // a viewer who may not answer is given the count of other people's items: none of them is theirs
-  const theirs = a?.can.answer !== false;
+  const theirs = a?.can?.answer !== false;
   const recorded = done && done.scope === scope && !stale && !byKey.has(done.key) ? done : null;
-  const elsewhere = a && !a.can.answer && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";
+  const elsewhere = a && a.can?.answer === false && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";
   const gone = told && told.state !== "waiting" ? told.say : null;
   return (
     <>
