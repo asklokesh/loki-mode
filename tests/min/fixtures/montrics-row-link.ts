@@ -57,7 +57,7 @@ try {
       await open.getByRole("heading", { name: title }).waitFor({ timeout: 10_000 });
     };
     await show("with https");
-    const attrs = [await link.getAttribute("href"), await link.getAttribute("target"), await link.getAttribute("rel"), (await open.innerText()).includes("github.com")];
+    const attrs = [await link.getAttribute("href"), await link.getAttribute("target"), await link.getAttribute("rel"), (await open.getByText("github.com", { exact: true }).count()) === 1];
     say(`${screen}: an https address shows the link and its host, in a new tab with noopener noreferrer`, JSON.stringify(attrs) === JSON.stringify([PR, "_blank", "noopener noreferrer", true]), attrs);
     await open.getByRole("link", { name: "Open the run page" }).focus();
     await page.keyboard.press("Tab");
