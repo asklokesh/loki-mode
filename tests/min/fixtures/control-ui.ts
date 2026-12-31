@@ -5430,6 +5430,11 @@ await leg("delivers V2: the switch is drawn only when the server offers it, and 
   for (const control of [undefined, { ...choice, review: "" }, { ...choice, target_sha256: "f".repeat(64) }, { ...choice, target: "api" }])
     ok0(!view({ ...active, rehearsal_control: control }).includes("Automatic local rehearsal"), "no rehearsal permission on missing or inconsistent settings");
   ok0(!view({ ...active, available_targets: [{ ...names[0], rehearsal: false }], rehearsal_control: choice }).includes("Review automatic rehearsal"), "no automatic offer on a deployment");
+  const staged = (approvers: string[], say: string, rehearsal = false) => view({ ...active, batches: [{ target: "web", commit: "3".repeat(40), changes: ["7"], approvers, rehearsal, say }] });
+  const waits = "1 change is on staging of web and waits for a yes.", rehearsed = "The staging rehearsal of web passed. A named approval is required for the production rehearsal.";
+  ok0(staged(["ana", "bo"], waits).includes(`${waits} The yes to production comes from ana or bo.`), "a staged build names who says yes");
+  ok0(staged([], waits).includes(`${waits} Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json.`), "a staged build with nobody named says so, and where to name one");
+  ok0(staged(["ana"], rehearsed, true).includes(`${rehearsed} The yes to production comes from ana.`), "a rehearsal batch says both");
 });
 await leg("delivers V3: one line a step with who did it, and Undo only where can_undo is true", async () => {
   const W = await import(join(ui, "components/WorkDetail.tsx"));

@@ -5202,7 +5202,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     eq((await approve(tip)).code, 0, "a yes can name the old PR tip");
     await pass("waiting_for_yes");
     eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
-    eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal], [commit, true], "the Hub offers only the staged rehearsal build");
+    eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal, deliveryAsks(dir).batches[0]?.say], [commit, true, "The staging rehearsal of web passed. A named approval is required for the production rehearsal."], "the Hub offers only the staged rehearsal build");
     const { writeRecord } = await import(src("ship/deliver.ts"));
     const store = place(dir).recordDir, staged = latest();
     const review = () => {
