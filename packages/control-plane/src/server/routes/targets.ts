@@ -1,5 +1,7 @@
 // One time target per organisation and the plain verdict on it after 30 days, against a baseline measured once when it was set. Nothing is turned on, off or changed by a verdict.
 // New file: montrics.ts only reads what was recorded and no route owns a target a person sets.
+// The other value a person sets is a limit on the cost of one accepted change (none by default): it is compared and shown, and holds nothing back.
+// The accepted and held rates per model are served here too, over the same windows.
 import type { Context } from "hono";
 import { durText, figure } from "../../../../../loki-ts/src/measures/compute.ts";
 import { lastDays, type Period, type Scope } from "../../../../../loki-ts/src/measures/types.ts";
@@ -8,6 +10,8 @@ import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, tenancyOn, viewOf } from "../auth.ts";
 import { factsOf } from "../montrics_facts.ts";
+import { costWindow, hasTable, modelRates, windowsOf, WINDOW_DAYS } from "../drift_facts.ts";
+import { acceptedCost } from "./cost_ledger.ts";
 import type { RouteCtx } from "./index.ts";
 import { shipRecords } from "./ship.ts";
 import { goalsSeenBy } from "./work.ts";
@@ -100,6 +104,72 @@ export function mount(ctx: RouteCtx): void {
 
   const record = (kind: "target.set" | "target.removed", org: string, result: "intent" | "ok" | "failed", detail?: string): void => void audit(db, { kind, target: org, result, detail, org: org || undefined });
   const refused = (c: Context): Response => c.json({ error: "Only a person who administers the organisation sets its target.", code: "not_allowed" }, 403);
+
+  /** What the caller reads, held as measure() holds it. */
+  const readOf = (org: string): { view: View | undefined; scope: Scope; part: boolean } => {
+    const a = currentActor();
+    const held = !!a && a.kind !== "owner";
+    const view: View | undefined = held ? (viewOf(a) ?? { orgs: [], repos: null }) : undefined;
+    return { view, scope: held || tenancyOn(process.env) ? { org } : {}, part: !!view?.repos };
+  };
+  const limitOf = (org: string): { usd: number; by: string; at: string } | null =>
+    sqlite.query('select usd, "by", at from cost_limits where org_id = ?').get(org) as { usd: number; by: string; at: string } | null;
+  const costAnswer = (org: string) => {
+    const available = hasTable(sqlite, "cost_limits");
+    const row = available ? limitOf(org) : null;
+    const { view, scope, part } = readOf(org);
+    const limit = row?.usd ?? null;
+    const windows = windowsOf(Date.now()).map((p) => costWindow(p, acceptedCost(db, view, { ...(scope.org === undefined ? {} : { org: scope.org }), from: p.from, to: p.to }).summary, limit));
+    const say = !available ? "A limit is not available on this Hub yet." : limit === null ? "No limit is set." : "The limit is shown beside the cost. It stops nothing.";
+    return { available, limit_usd: limit, by: row?.by ?? null, at: row?.at ?? null, say, window_days: WINDOW_DAYS, only_your_repositories: part, windows, can: { set: available && maySet() } };
+  };
+  const unavailable = (c: Context): Response => c.json({ error: "A cost limit is not available on this Hub yet.", code: "not_available" }, 503);
+  const costRefused = (c: Context): Response => c.json({ error: "Only a person who administers the organisation sets its cost limit.", code: "not_allowed" }, 403);
+
+  app.get("/v1/montrics/cost-limit", (c) => c.json(costAnswer(orgOfCaller())));
+
+  app.put("/v1/montrics/cost-limit", async (c) => {
+    if (!maySet()) return costRefused(c);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "a JSON object is required", code: "bad_body" }, 400);
+    const b = (await c.req.json().catch(() => null)) as { usd?: unknown } | null;
+    const limit = b?.usd;
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return c.json({ error: "usd must be a positive number", code: "bad_limit" }, 400);
+    if (!hasTable(sqlite, "cost_limits")) return unavailable(c);
+    const org = orgOfCaller();
+    const detail = `cost per accepted change ${limit} usd`;
+    record("target.set", org, "intent", detail);
+    try {
+      sqlite.query('insert into cost_limits (org_id, usd, "by", at) values (?, ?, ?, ?) on conflict (org_id) do update set usd = excluded.usd, "by" = excluded."by", at = excluded.at')
+        .run(org, limit, actorLabel(), new Date().toISOString());
+    } catch (e) {
+      record("target.set", org, "failed", detail);
+      throw e;
+    }
+    record("target.set", org, "ok", detail);
+    return c.json(costAnswer(org));
+  });
+
+  app.delete("/v1/montrics/cost-limit", (c) => {
+    if (!maySet()) return costRefused(c);
+    if (!hasTable(sqlite, "cost_limits")) return unavailable(c);
+    const org = orgOfCaller();
+    record("target.removed", org, "intent", "cost limit");
+    try {
+      sqlite.query("delete from cost_limits where org_id = ?").run(org);
+    } catch (e) {
+      record("target.removed", org, "failed", "cost limit");
+      throw e;
+    }
+    record("target.removed", org, "ok", "cost limit");
+    return c.json(costAnswer(org));
+  });
+
+  app.get("/v1/montrics/model-rates", (c) => {
+    const { view, scope, part } = readOf(orgOfCaller());
+    const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c), shipRecords);
+    return c.json({ window_days: WINDOW_DAYS, only_your_repositories: part, models: modelRates(f, scope, windowsOf(Date.now())),
+      say: "Accepted: merged, of the changes merged or closed. Held: still standing, of those merged long enough ago to tell. A change two models worked on counts under each." });
+  });
 
   app.get("/v1/montrics/target", (c) => c.json(answer(c, orgOfCaller())));
 

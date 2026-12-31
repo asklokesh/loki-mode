@@ -1,0 +1,46 @@
+// The Home block "What changed for customers": one line per delivered change and per decision, with who is affected and how as somebody stated it.
+// New file: no component owns statements of effect.
+import { useEffect, useState } from "react";
+import { HttpError } from "../api";
+import { hubGet } from "../lib/pages";
+import { href } from "../lib/router";
+import { Button } from "./Controls";
+import { Quiet, Time } from "./Status";
+import { ListRow, ListRows } from "./Table";
+
+interface Said { text: string; source: string }
+interface Line { kind: "change" | "decision"; change_id: string; repo: string | null; at: string | null; title: string; what: string; who: Said | null; how: Said | null; run: { source_id: string; run_id: string } | null }
+interface Effects { lines: Line[]; read: number; total: number }
+
+const FIRST = 5;
+const said = (label: string, s: Said | null): string => `${label}: ${s ? `${s.text} (from the ${s.source})` : "not stated"}`;
+
+export function CustomerEffect({ tick }: { tick: string }) {
+  const [data, setData] = useState<Effects | null>(null), [failed, setFailed] = useState<"error" | "denied" | null>(null), [all, setAll] = useState(false);
+  useEffect(() => {
+    let live = true;
+    hubGet<Effects>("/v1/customer-effect").then((r) => { if (live) { setData(r); setFailed(null); } })
+      .catch((e: unknown) => { if (live) { const denied = e instanceof HttpError && e.status === 403; if (denied) setData(null); setFailed(denied ? "denied" : "error"); } });
+    return () => { live = false; };
+  }, [tick]);
+  // a person the Hub does not let read this is shown no block
+  if (failed === "denied" || (!data && !failed)) return null;
+  const lines = data?.lines ?? [];
+  return (
+    <section className="lk-block" aria-label="What changed for customers">
+      <h2>What changed for customers</h2>
+      {failed ? <Quiet>{data ? "This could not be read again; what is shown is from before." : "This could not be read."}</Quiet> : null}
+      {data && !lines.length ? <Quiet>No merged or deployed change and no decision is known to this Hub among the changes read.</Quiet> : null}
+      {lines.length ? <ListRows label="What changed for customers">
+        {(all ? lines : lines.slice(0, FIRST)).map((l, i) => (
+          <div key={`${l.kind} ${l.change_id} ${i}`}>
+            <ListRow href={l.run ? href.run(l.run.source_id, l.run.run_id) : undefined} title={l.title} facts={`${l.what}${l.repo ? `, ${l.repo}` : ""}`} right={<Time at={l.at} />} />
+            <p className="lk-quiet">{said("Who is affected", l.who)}. {said("How", l.how)}.</p>
+          </div>
+        ))}
+      </ListRows> : null}
+      {lines.length > FIRST ? <Button small kind="plain" onClick={() => setAll((v) => !v)}>{all ? "Show fewer" : `Show all ${lines.length}`}</Button> : null}
+      {data && data.total > data.read ? <p className="lk-quiet">Read from the newest {data.read} of {data.total} changes.</p> : null}
+    </section>
+  );
+}
