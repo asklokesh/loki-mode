@@ -6,8 +6,6 @@ import type { Deploy, Facts, Measure, MeasureId, Period, Piece, Pr, Row, Scope, 
 
 export { STAY_DAYS };
 export const LOST_AFTER_MS = 30 * 60_000;
-/** Under this many in the denominator no percent is written, only "8 of 9". */
-export const PCT_MIN = 10;
 /** A change against the period before gets a percent only when both periods have at least this many. */
 export const CHANGE_PCT_MIN = 20;
 export const DAY_MS = 86_400_000;

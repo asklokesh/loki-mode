@@ -101,6 +101,9 @@ await leg("U3 the file is there: its branch and version, a newer file only when 
 await leg("U4 each state has its own sentence: reading, not signed in, not on this machine, an older Hub, no checkout, not a GitHub name", () => {
   const bad = (e: unknown, host = "localhost"): string => card({}, { data: null, err: vs.setupError(e, host) });
   has(card({}, { data: null, loading: true }), "Reading GitHub");
+  // A second read keeps the preview form, and what was typed in it, on the page; nothing on the card is claimed until it answers.
+  const again = card({ installed: { version: "11.9.0", no_action: false, runs_on: null, require_verified: false } }, { loading: true });
+  has(again, "Reading GitHub"); has(again, "Open pull request number"); hasNot(again, "confirms the workflow file", "Workflow status is unknown");
   has(bad(new HttpError(502, "The GitHub CLI (gh) is not signed in.")), "The GitHub CLI (gh) is not signed in. Sign in with gh auth login on the machine that serves this page.");
   has(bad(new HttpError(502, "gh is not signed in. Run gh auth login, then refresh.")), "Run gh auth login, then refresh. Do that on the machine that serves this page."); for (const x of ["GitHub took too long to answer. Try again in a moment.", "GitHub gave no default branch for this repository. It may be empty."]) hasNot(bad(new HttpError(502, x)), "gh auth login"); 
   // U4c: the sign-in advice only where signing in helps.
@@ -456,8 +459,9 @@ if (b) try {
       });
       const number = page.getByLabel("Open pull request number");
       ok(await number.inputValue() === "27" && !seen.length, "opening the selected PR does not run a preview");
-      await page.getByRole("button", { name: "Preview pull request" }).press("Enter");
+      await number.press("Enter");
       await inFlight;
+      ok(await number.evaluate((el: Element) => el === document.activeElement), "Enter in the number field keeps the keyboard there while the preview is read");
       await page.evaluate(() => { location.hash = "#repo/acme%2Fapi/checks?pr=28"; });
       await page.waitForFunction(() => document.querySelector<HTMLInputElement>('[data-testid="verify-setup"] input')?.value === "28");
       release();

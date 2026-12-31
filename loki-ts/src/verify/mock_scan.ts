@@ -82,6 +82,7 @@ function stringEnd(source: string, i: number, limit: number): number {
   while (at < limit) {
     if (source[at] === "\\") at += 2;
     else if (source[at] === quote) return at + 1;
+    else if (source[at] === "\n" && quote !== "`") return i + 1; // an apostrophe in JSX text opens no string
     else at++;
   }
   return limit;

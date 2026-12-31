@@ -190,7 +190,7 @@ export function prBasePlan(repoDir: string, o: { baseCurrent: boolean; env?: Nod
   if (dirt === null) return refuse(`cannot read the working tree state, so the run cannot safely start from ${t.ref} instead of your branch ${branch}`, [stackCmd, wtCmd]);
   if (dirt.length > 0) { // intake refuses a dirty tracked tree itself (unchanged); only a modified lockfile passes it, and that cannot be carried to another commit
     const { blocking } = splitDirty(repoDir, dirt);
-    return blocking.length > 0 ? keep(t.ref) : refuse(`${where} and the working tree has uncommitted changes (${dirt.map((l) => l.slice(3)).slice(0, 3).join(", ")}), so the run cannot start from ${t.ref} without touching them`, [stackCmd, wtCmd]);
+    return blocking.length > 0 ? keep(t.ref) : refuse(`${where} and the working tree has uncommitted changes (${dirt.map((l) => l.replace(/^.{1,2} /, "")).slice(0, 3).join(", ")}), so the run cannot start from ${t.ref} without touching them`, [stackCmd, wtCmd]);
   }
   const hit = checkoutCollisions(repoDir, t.ref), sha = git(repoDir, ["rev-parse", "--verify", "-q", `${t.ref}^{commit}`]);
   if (hit === null || !sha || !/^[0-9a-f]{40}$/.test(sha)) return refuse(`${t.ref} cannot be read, so the run cannot start from it instead of your branch ${branch}`, [stackCmd, wtCmd]);
@@ -244,12 +244,6 @@ export function sealPrScope(repoDir: string, intake: Record<string, unknown> | u
 /** The one line the receipt and the pull request body carry: base and target. */
 export const prScopeLine = (s: PrScope): string => `Base and target: built from ${short(s.base_sha) || "an unrecorded base"}, pull request into ${s.target.replace(/^origin\//, "")}${s.target_sha ? ` at ${short(s.target_sha)}` : ""}; ${s.pr_files ?? "unknown"} file${s.pr_files === 1 ? "" : "s"} and ${s.pr_commits ?? "unknown"} commit${s.pr_commits === 1 ? "" : "s"} against that target, ${s.measured_files ?? "unknown"} file${s.measured_files === 1 ? "" : "s"} measured.`;
 // ---- PR-BASE end
-
-/** The recorded note from an intake stage.completed data object (null when absent). */
-export function noteOf(intake: Record<string, unknown> | undefined): string | null {
-  const m = (intake?.["unmerged_loki_work"] as { message?: unknown } | undefined)?.message ?? (intake?.["stacked_loki_skip"] as { message?: unknown } | undefined)?.message;
-  return typeof m === "string" && m !== "" ? m : null;
-}
 
 // FC-ZERO-ON-BASE. A zero-executed test is excused only if a base rerun cannot observe head code. Linking the head checkout's dependency
 // dirs into the base worktree is only safe when nothing in them resolves back into the repo, so the dirs are scanned first.
@@ -1211,10 +1205,19 @@ function resolutionLost(repoDir: string, f: string, ours: string, theirs: string
   const some = (ws: string[]): string => `${ws.slice(0, 5).join(", ")}${ws.length > 5 ? ` and ${ws.length - 5} more` : ""}`;
   return [...(["the branch", "the target"] as const).flatMap((s) => (gone[s].length ? [`${RESOLUTION_NOTE}${name} does not hold all that ${s} added there: ${some(gone[s])}`] : [])), ...(back.length ? [`${RESOLUTION_NOTE}${name} still holds what one side took out: ${some(back)}`] : [])];
 }
-const MARKER = /^(<{7}|>{7})( |$)|^={7}$/m;
-/** Paths among `files` whose working copy still holds a conflict marker line. */
+const MARKER = /^(<{7}|>{7})( |$)/m;
+/** The line above each "=======" line: a Markdown or RST heading underline is one too. */
+const underlined = (t: string): string[] => t.split(/\r?\n/).flatMap((l, i, all) => (l === "=======" ? [all[i - 1] ?? ""] : []));
+/** Paths among `files` whose working copy still holds a conflict marker line. "=======" lines are not markers only up to the number a side of the merge has under the same line. */
 export function markersLeft(repoDir: string, files: readonly string[]): string[] {
-  return files.filter((f) => { try { const p = join(repoDir, f); return !lstatSync(p).isSymbolicLink() && MARKER.test(readFileSync(p, "utf8")); } catch { return false; } });
+  return files.filter((f) => { try {
+    const p = join(repoDir, f); if (lstatSync(p).isSymbolicLink()) return false;
+    const t = readFileSync(p, "utf8"); if (MARKER.test(t)) return true;
+    const mine = underlined(t); if (mine.length === 0) return false;
+    const count = (lines: string[]): Map<string, number> => lines.reduce((m, l) => m.set(l, (m.get(l) ?? 0) + 1), new Map<string, number>());
+    const sides = ["HEAD", "MERGE_HEAD"].map((rev) => count(underlined(git(repoDir, ["show", `${rev}:${f}`]) ?? "")));
+    return [...count(mine)].some(([above, n]) => n > Math.max(...sides.map((m) => m.get(above) ?? 0)));
+  } catch { return false; } });
 }
 /** The brief's first task while a merge with the target is in progress (implement reads intake.base_sync). Names are fenced as data. */
 export function baseMergeBriefBlock(intake: Record<string, unknown> | undefined): string | null {

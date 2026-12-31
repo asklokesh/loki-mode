@@ -108,6 +108,7 @@ printf '[["normal order","%s"],["returned order","%s"]]\\n' "$normal" "$returned
   eq(run.calls, [], "go cannot approve checks");
   eq(plan.briefs, [], "review precedes planning");
   await start(R, goal, plan, run, {}, undefined, async (prompt) => {
+    if (prompt.includes("this agreement")) return "";
     const approval = /approve [a-f0-9]{64}/.exec(prompt);
     if (approval) return approval[0];
     const p = rg.readProgram(R, goal)!;

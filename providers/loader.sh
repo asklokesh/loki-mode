@@ -219,17 +219,6 @@ check_provider_installed() {
     fi
 }
 
-# Get list of installed providers
-get_installed_providers() {
-    local installed=()
-    for p in "${SUPPORTED_PROVIDERS[@]}"; do
-        if check_provider_installed "$p"; then
-            installed+=("$p")
-        fi
-    done
-    echo "${installed[@]}"
-}
-
 # Print provider info
 print_provider_info() {
     echo "Provider: $PROVIDER_DISPLAY_NAME ($PROVIDER_NAME)"

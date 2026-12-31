@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
-const { deriveContract, mapContract, ASSERT } = require('./contract.js');
+const { deriveContract, mapContract, lex, ASSERT } = require('./contract.js');
 
 const mode = process.argv[2];
 let ctx = { input: {}, root: process.cwd() };
@@ -29,7 +29,7 @@ const RX = {
   skip: /\.(?:skip|todo|only)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|\bskip\s*:\s*true|@pytest\.mark\.(?:skip|skipif|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip\w*|expectedFailure)|\bt\.Skip\w*\(|#\[ignore/g,
   assert: new RegExp(ASSERT.source, 'gm'), // one assertion definition shared with the contract module
 };
-const count = (s, rx) => (s.match(rx) || []).length;
+const count = (s, rx, p) => (lex(s, true, p.endsWith('.py')).match(rx) || []).length; // what is commented out is not a test, an assertion or a skip
 const CI_TEST_LINE = /test|pytest|jest|vitest|cargo|lint|check/i;
 const CI_SOFTEN = /continue-on-error:\s*true|\|\|\s*true|\bif:\s*false/;
 
@@ -54,10 +54,11 @@ function walk(root, rel = '', out = {}) {
 
 function gitHead(root) {
   const g = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 26 });
-  const ls = g('ls-tree', '-r', '--name-only', 'HEAD');
+  const ls = g('ls-tree', '-r', '-z', '--name-only', 'HEAD'); // -z: a name outside ASCII is listed as it is, not quoted
   if (ls.status !== 0) return null;
   const out = {};
-  for (const p of ls.stdout.split('\n').filter((x) => x && (isTest(x) || isCI(x)))) out[p] = g('show', 'HEAD:' + p).stdout;
+  // ls-tree lists names from this folder, so show is asked from this folder too ('HEAD:' + p alone is from the top of the repository)
+  for (const p of ls.stdout.split('\0').filter((x) => x && (isTest(x) || isCI(x)))) out[p] = g('show', 'HEAD:./' + p).stdout;
   return out;
 }
 
@@ -76,14 +77,14 @@ function scan(base, cur) {
     }
     if (!(p in cur)) { f.push(`removed test file: ${p}`); continue; }
     if (cur[p] === old) continue;
-    const dd = count(old, RX.decl) - count(cur[p], RX.decl);
+    const dd = count(old, RX.decl, p) - count(cur[p], RX.decl, p);
     if (dd > 0) f.push(`removed ${dd} test declaration(s) in ${p}`);
-    const da = count(old, RX.assert) - count(cur[p], RX.assert);
+    const da = count(old, RX.assert, p) - count(cur[p], RX.assert, p);
     if (da > 0) f.push(`assertion count dropped by ${da} in ${p}`);
   }
   for (const [p, s] of Object.entries(cur)) {
     if (!isTest(p)) continue;
-    const up = count(s, RX.skip) - (p in base ? count(base[p], RX.skip) : 0);
+    const up = count(s, RX.skip, p) - (p in base ? count(base[p], RX.skip, p) : 0);
     if (up > 0) f.push(`added ${up} skip/xfail/only marker(s) in ${p}`);
   }
   return f;
@@ -504,12 +505,15 @@ async function main() {
       else {
         already = Math.max(suite0.ids.length, suite0.fail);
         const fresh = r.ids.length ? r.ids.filter((i) => !suite0.ids.includes(i)) : null;
-        const isNew = fresh ? fresh.length > 0 : r.fail > suite0.fail || suite0.status === 0 || r.fail === 0;
+        // the count too: a second failing test with the name of one already failing adds no name
+        const isNew = r.fail > suite0.fail || (fresh ? fresh.length > 0 : suite0.status === 0 || r.fail === 0);
         red = isNew;
         if (isNew) problems.push(`new failing tests since session start${fresh && fresh.length ? ': ' + fresh.join(', ') : ''} (exit ${r.status})`);
       }
     } else if (total === 0) problems.push('no tests ran (zero is NOT PROVEN)');
     if (suite0 && !r.error && total > 0 && total < baseTotal) problems.push(`test count dropped from ${baseTotal} to ${total}`);
+  } else if (suite0 && suite0.pass + suite0.fail > 0) {
+    problems.push(`NOT PROVEN: ${suite0.pass + suite0.fail} tests ran at session start and no test command is found now`);
   }
 
   // Delivery contract (A-04c): the request's acceptance items must each map to a passing test.

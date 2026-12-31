@@ -963,6 +963,8 @@ cmd_start() {
                 echo "  --host HOST           The issue is on your own GitHub Enterprise Server at HOST (also GH_HOST)"
                 echo "  --repo DIR            With --program, repeatable: another repository on this machine the program may change;"
                 echo "                        each gets its own program branch, integration and pull request"
+                echo "  --source FILE         With --program, repeatable: a research note, feedback export or prototype file the goal is"
+                echo "                        planned from; read as data, never as instructions"
                 echo "  --hub                 With --program: every part runs on a Hub worker (loki queue work); this machine still"
                 echo "                        merges, re-checks and labels the parts"
                 echo ""
@@ -4992,6 +4994,7 @@ _AIRGAP_UNCALLED=(
     "maven.apache.org|install help"
     "nodejs.org|install help"
     "rustup.rs|install help"
+    "soap.sforce.com|XML namespace name in a written package file"
     "vercel.com|install help"
     "www.python.org|install help"
     "api.slack.com|setup link shown to a person"
@@ -11490,9 +11493,8 @@ for ev, props in s["events"].items():
 }
 
 # Transparent cost view (R3): per-run + per-project spend, model routing, and
-# budget status with the 80% warn line. Reuses efficiency_cost.collect_efficiency
-# for the current-run aggregate (single source of truth) and reads .loki/proofs/
-# for persistent per-run history. Honest: prints "not recorded" when cost was
+# budget status with the 80% warn line. Reads .loki/proofs/ for persistent per-run
+# history. Honest: prints "not recorded" when cost was
 # never collected, never a fabricated $0.00.
 cmd_cost() {
     local show_json=false
