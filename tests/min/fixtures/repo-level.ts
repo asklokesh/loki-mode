@@ -72,7 +72,7 @@ await leg("once the lease ended its Hub token is refused and nothing more is iss
   eq((await credential(w)).status, 409, "credential after the end");
 });
 
-await leg("a moved target holds the item as target_moved and unhold clears the recorded revision", async () => {
+await leg("a hold for a moved target is kept as target_moved and unhold clears the recorded revision", async () => {
   const w = await leased("acme/moved", { start_revision: HEAD });
   const before = (await call("GET", w.path)).body.start_revision;
   eq([before?.sha, before?.recorded_at], [HEAD.sha, "enqueue"], "recorded at enqueue");
@@ -92,7 +92,7 @@ await leg("an item with no start revision runs as before", async () => {
   eq((await call("GET", w.path)).body.start_revision, null, "nothing recorded");
 });
 
-await leg("one organisation never reads or lowers another's level, and only a person lowers", async () => {
+await leg("one organisation never reads another's level, and a service token cannot lower its own", async () => {
   for (const id of ["one", "two"]) createOrg(hub.db, { id });
   addProjectRepos(hub.db, { orgId: "one", repos: ["one/api"] });
   addProjectRepos(hub.db, { orgId: "two", repos: ["two/api"] });
