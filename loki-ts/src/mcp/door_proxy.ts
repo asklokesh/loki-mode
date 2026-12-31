@@ -1,7 +1,7 @@
 // The door a run's sessions reach a company's allowed tools through: a loopback MCP server the queue worker starts for one run. New file: a per
 // run server that holds a run token; mcp/server.ts and mcp/registry.ts own Loki's own published tools and this registers nothing there. The token
 // lives in this process only: a session gets the address (random path) and never the token or a server's key. It lists what
-// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again first) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
+// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again in the background) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
 //   https://modelcontextprotocol.io/specification/2025-11-25/basic/transports (streamable HTTP, Origin check)
 //   https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 import { randomBytes } from "node:crypto";
