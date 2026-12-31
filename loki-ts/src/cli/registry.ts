@@ -428,7 +428,7 @@ export const REGISTRY: readonly CmdSpec[] = [
     sub("payments", "Compare signed payment reports against the approved intake with --expected-outcomes-sha256", { reference: "DEPLOYMENT.md#reconcile-a-payment-batch", positionals: [{ name: "file", type: "path" }], flags: [str("--sender", "<target>", "Sender target"), str("--receiver", "<target>", "Receiver target"), str("--environment", "<environment>", "preview, staging or production (production is compared, not recorded)"), bool("--plan", "Inspect the report paths and boundary"), str("--sha256", "<digest>", "Check the reviewed boundary"), str("--expected-outcomes-sha256", "<digest>", "Pin outcomes from the approved intake"), str("--dir", "<path>", "Repository directory"), json] }),
     sub("expectations", "Calculate the operation and outcome digests for a private intake file", { positionals: [{ name: "file", type: "path" }], flags: [json] }),
     sub("to", "Move a build to preview, staging or production", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)")] }),
-    sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers")] }),
+    sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers"), bool("--withdraw", "Take back your own yes; without --commit, every one of yours for that target and environment")] }),
     sub("program", "Plan, deploy across repositories, monitor a local rehearsal or roll back in reverse", { positionals: [{ name: "program", type: "string" }], flags: [bool("--plan", "Review local evidence without contacting a provider or moving a build"), str("--monitor", "<move>", "Monitor the pinned local preview or staging rehearsal"), str("--samples", "<count>", "Take 1 to 120 samples (default 5)"), str("--interval", "<seconds>", "Wait 1 to 3600 seconds between samples (default 30)"), bool("--auto-rollback", "Allow reversal after two consecutive server errors on the same changed service during monitoring"), str("--sha256", "<digest>", "Pin the signed order and builds"), bool("--require-workspace-digest", "Require the digest on a workspace"), str("--target", "<name>", "A target listed in .loki/policies.json"), str("--environment", "<environment>", "preview, staging or production"), str("--by", "<name>", "Who deploys it"), bool("--rollback", "Take the program back in reverse order"), str("--reason", "<text>", "Why (with --rollback)"), json] }),
     sub("holds", "What a named person must answer for in a change", { flags: [json] }),
     sub("approve", "Answer a hold, as the approver named for it", { positionals: [{ name: "class", type: "enum", values: ["production-data", "sign-in", "payments", "personal-data", "infrastructure", "permissions"] }] }),
@@ -1243,6 +1243,27 @@ export function renderHelp(version: string, topic = ""): string | null {
     return [head, "", "Still work for now; use the command on the right:", ...REGISTRY.filter((c) => c.cls === "FOLD").map(line), "", "Removed (exit 2 with the reason):", ...REGISTRY.filter((c) => c.cls === "REMOVED").map(line)].join("\n") + "\n";
   }
   return TOPICS[topic] ? `${TOPICS[topic]}\n` : null;
+}
+
+/** `loki <path> --help` for a command whose own code takes no help flag (bin/loki _loki_registry_help). Null when the registry has no such path. */
+export function renderCommandHelp(path: readonly string[]): string | null {
+  let c = findCommand(path[0] ?? "");
+  if (!c) return null;
+  // Words past the last registered subcommand are arguments (`rollback to <id>`): the page is the command's.
+  let used = 1;
+  for (const word of path.slice(1)) {
+    const next: CmdSpec | undefined = c.subcommands?.find((x) => x.name === word);
+    if (!next) break;
+    c = next; used++;
+  }
+  path = path.slice(0, used);
+  const subs = c.subcommands ?? [];
+  const flags = [...(c.flags ?? []), ...GLOBAL_FLAGS];
+  const list = (title: string, items: [string, string][]): string[] => (items.length ? ["", title, ...items.map(([n, d]) => `  ${n.padEnd(22)} ${d}`)] : []);
+  return [`loki ${path.join(" ")} - ${c.desc}`, "", `Usage: loki ${path.join(" ")}${subs.length ? " <subcommand>" : ""} [options]`,
+    ...list("Subcommands:", subs.map((s) => [s.name, blurb(s.desc)])),
+    ...list("Options:", flags.map((f) => [f.placeholder ? `${f.name} ${f.placeholder}` : f.name, f.desc])),
+    ...(c.example ? ["", `Example: ${c.example}`] : [])].join("\n") + "\n";
 }
 
 export function allNames(c: CmdSpec): string[] {

@@ -92,13 +92,8 @@ loki start mvp.md --simple  # Use simple complexity
 
 **Setup:**
 ```bash
-# Import sprint issues from GitHub
-export LOKI_GITHUB_IMPORT=true
-export LOKI_GITHUB_LABELS="sprint-42"
-export LOKI_GITHUB_MILESTONE="v2.0"
-
-# Start with parallel mode
-loki start --github --parallel
+# Every open issue with the sprint label, three at a time, one pull request each
+loki start your-org/your-repo --label sprint-42 --parallel 3
 ```
 
 ### Nightly Builds
