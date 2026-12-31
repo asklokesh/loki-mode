@@ -278,7 +278,7 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   // Asked and Came back. All 19 pieces were asked for in the period; p15 is lost (no end, not running), so how it stands is not known.
   const asked = rows("asked"), stands = STANDS.map((stand: string) => [stand, asked.filter((r: any) => r.result === stand).length]);
   leg("M44 the stands add up to asked and each stand's rows total its count", fig("asked").n === 19 && asked.length === 19
-    && JSON.stringify(stands.map((x: any) => x[1])) === JSON.stringify([1, 5, 2, 1, 0, 1, 2, 0, 6, 1]) && stands.every(([stand, n]: any) => fig("asked", { stand }).n === n && rows("asked", { stand }).length === n), stands);
+    && JSON.stringify(stands.map((x: any) => x[1])) === JSON.stringify([1, 5, 2, 1, 0, 1, 2, 0, 0, 6, 1]) && stands.every(([stand, n]: any) => fig("asked", { stand }).n === n && rows("asked", { stand }).length === n), stands);
   const only = (...ps: any[]) => ({ ...facts, deploys: [], pieces: ps });
   const early = only({ ...pieces[0], asked_at: "2026-09-01T00:00:00Z" });
   leg("M45 asked before the period and merged inside it is delivered, not asked", fig("delivered", {}, P, early).n === 1 && fig("asked", {}, P, early).n === 0, [fig("delivered", {}, P, early).n, fig("asked", {}, P, early).n]);

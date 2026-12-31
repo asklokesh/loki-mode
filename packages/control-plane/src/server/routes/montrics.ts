@@ -123,6 +123,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
     const v = c.req.query(k);
     if (v === undefined || v === "") continue;
     if (v.length > 300) return err(c, 400, `${k} is at most 300 characters`, "bad_filter");
+    if (k === "stand" && !(STANDS as readonly string[]).includes(v)) return err(c, 400, `stand must be one of ${STANDS.join("; ")}`, "bad_filter");
     scope[k] = k === "repo" ? v.toLowerCase() : v;
   }
   if (scope.person !== undefined && !names) return err(c, 403, "People's names are off for this organisation. An admin turns them on in the Montrics settings.", "names_off");
@@ -696,7 +697,7 @@ export function mount(ctx: RouteCtx): void {
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
-    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person"]);
+    const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
     const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";

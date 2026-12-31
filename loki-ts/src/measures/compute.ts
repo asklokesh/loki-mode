@@ -154,7 +154,8 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       break;
     }
     case "asked":
-      if (sf.pieces.some((x) => whenAsked(x) === null)) unmeasured = m.unmeasured;
+      // what a goal asks and an older paused try are rows that wait with no try: not pieces asked for
+      if (sf.pieces.some((x) => whenAsked(x) === null && !(x.tries.length === 0 && x.waiting))) unmeasured = m.unmeasured;
       break;
     case "came_back": {
       // a merge not known to have come back, with its outcome or its later repair not read

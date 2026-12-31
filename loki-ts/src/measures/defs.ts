@@ -121,7 +121,7 @@ const prUnread = (x: Piece): boolean => x.pr !== null && x.pr.state === null;
 /** A merged change that was later taken back, or repaired on the same lines. */
 const cameBack = (x: Piece): boolean => { const s = settledPiece(x), r = s && resultOf(s); return r === "taken_back" || r === "repaired"; };
 /** How a piece asked for can stand, in the order they are tried and listed. */
-export const STANDS = ["delivered, then came back", "delivered", "waiting on people", "running", "Loki comes back to it", "pull request open", "finished, no pull request", "pull request not read", "not delivered", "not known"] as const;
+export const STANDS = ["delivered, then came back", "delivered", "waiting on people", "running", "Loki comes back to it", "pull request open", "finished, no pull request", "pull request not read", "answered, or part of a goal still going on", "not delivered", "not known"] as const;
 export type Stand = (typeof STANDS)[number];
 /** How a piece stands now: the first that matches, so one per piece. */
 export function standOf(x: Piece, now: string): Stand {
@@ -133,6 +133,7 @@ export function standOf(x: Piece, now: string): Stand {
   if (x.pr?.state === "open") return "pull request open";
   if (endsNoPr(x)) return "finished, no pull request";
   if (prUnread(x)) return "pull request not read";
+  if (x.goes_on && !x.elsewhere) return "answered, or part of a goal still going on";
   return undelivered(x) ? "not delivered" : "not known";
 }
 const stayedKnown = (r: Row, f: Facts): boolean => { const x = pieceOf(f, r); return x?.pr != null && (x.pr.stayed !== null || x.pr.reverted === true); };
@@ -213,7 +214,7 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rule: "A check that had passed before failed ahead of production in the period, the same build never passed it afterwards and never reached production. Each journey and build once; a link a person withdrew does not count.", unmeasured: "Changes held before they were built, checks run only on a checkout, and repositories with no copy on this machine.",
     rows: (f, _s, p) => journeyRows(f, "prevented_regression", p) }),
   asked: def({ id: "asked", name: "Asked", say: "Pieces of work asked for in the period, each with how it stands now.", event: "work asked for",
-    rule: "Pieces by the day they were asked for, else the start of their first try, oldest first. Each stands one way, the first that matches: delivered and then came back, delivered, waiting on people, running, Loki comes back to it, pull request open, finished with no pull request, pull request not read, not delivered, not known.",
+    rule: "Pieces by the day they were asked for, else the start of their first try, oldest first. Each stands one way, the first that matches: delivered and then came back, delivered, waiting on people, running, Loki comes back to it, pull request open, finished with no pull request, pull request not read, answered, or part of a goal still going on, not delivered, not known.",
     unmeasured: "Pieces with no recorded start, and work asked for outside Loki.",
     rows: (f, s, p) => f.pieces.filter((x) => inPeriod(whenAsked(x), p)).map((x) => workRow(x, standOf(x, f.now), whenAsked(x))).filter((r) => !s.stand || r.result === s.stand)
       .sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!) || a.id.localeCompare(b.id)) }),
