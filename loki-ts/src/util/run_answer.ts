@@ -34,7 +34,7 @@ function fromFolder(dir: string): RecordPart[] {
   const task = str(out["intake"]?.["task"]).trim() || [str(issue["title"]), str(issue["body"])].filter(Boolean).join("\n\n");
   const plan = plain(dir, "plan.json") ?? (str(out["plan"]?.["plan"]).trim() || plain(dir, "plan-output.txt"));
   const revs = obj(plain(dir, "receipt.json"))["intent_revisions"] ?? events.findLast((e) => e.type === "intent.revised")?.data["revisions"];
-  const rows = Array.isArray(revs) ? (revs as Record<string, unknown>[]).map((r) => `revision ${Number(r?.["rev"])}, from ${str(r?.["source"]) || "an unknown source"}, by ${str(r?.["actor"]) || "an unknown person"}`) : [];
+  const rows = Array.isArray(revs) ? (revs as Record<string, unknown>[]).filter((r) => r?.["unapplied"] !== true).map((r) => `revision ${Number(r?.["rev"])}, from ${str(r?.["source"]) || "an unknown source"}, by ${str(r?.["actor"]) || "an unknown person"}`) : [];
   const missing = "Not in the run's folder.";
   return [
     part("task", task || missing, 4000),

@@ -1939,6 +1939,7 @@ export async function respondToReview(repoDir: string, ref: string, deps: Respon
         let said: string | null = null, folder: string | null = null;
         try {
           if (prFiles === undefined) { try { prFiles = parsePages(await ghText(gh, ["api", "--paginate", `repos/${pr.repo}/pulls/${pr.num}/files`])); } catch { prFiles = null; } }
+          if (prFiles === null) throw new Error("the diff could not be read"); // the reply names what it rests on, so it waits
           folder = await runFolder(repoDir, runId);
           const receiptComment = issueComments.map((x) => ({ by: String(x?.user?.login ?? ""), body: String(x?.body ?? "") })).findLast((x) => x.by === prAuthor && x.body.includes(RECEIPT_MARK) && x.body.includes(`loki verify ${runId}\``))?.body ?? null;
           const { answerFrom, recordOf } = await import("./run_answer.ts");
