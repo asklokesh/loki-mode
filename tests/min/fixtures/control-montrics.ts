@@ -846,8 +846,8 @@ for (const [who, token] of askers) {
   say("with no account the first answer is Worked on, from the sessions", rows.length === 5 && rows[0].q === "Worked on" && text.startsWith("Worked on 7 sessions. Started on 6 pieces of work."), text);
   say("a null spend reads Not measured, never a zero", text.includes("What did it cost? Not measured.") && !text.includes("$0.00"), text);
   say("a week in progress prints no change", m.weekText(rows).includes("2 more") && !m.weekText(m.weekRows(page, { needs: null, filtered: false, soFar: true })).includes("2 more"));
-  const part = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, value: 4, text: "$4.00", note: "2 without a full price", unmeasured: "What these sessions cost beyond their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
-  say("a spend with sessions left out reads as at least that much, with how many", part.includes("What did it cost? at least $4.00. Counted: 2 without a full price."), part);
+  const part = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, value: 4, text: "$4.00", note: "failed work included; 2 without a full price", unmeasured: "What these sessions cost beyond their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with sessions left out reads as at least that much, with how many", part.includes("What did it cost? at least $4.00. Failed work included; 2 without a full price."), part);
   const failedRead = m.weekText(m.weekRows(page, { cost: null, needs: null, filtered: false, soFar: false }));
   say("an accepted cost that could not be read is not said as not measured", failedRead.includes("Cost per accepted change could not be read"), failedRead);
   const waits = m.weekText(m.weekRows({ ...page, waits: [{ on: "answer", n: 1, oldest: "2026-12-29T00:00:00Z", rows: "" }, { on: "decide", n: 1, oldest: null, rows: "" }] }, { needs: null, filtered: false, soFar: false, now: Date.parse("2026-12-30T00:00:00Z") }));

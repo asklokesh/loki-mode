@@ -573,9 +573,9 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
     shipped.push("Time to delivered: ", { text: say, rows: time.rows }, ` (${moved ? `${moved}; ` : ""}${sample}).`);
   }
 
-  // a total with sessions left out of it is a floor, and says which; with no total at all the fragment names what is missing
+  // a total with sessions left out of it is a floor: the note says how many, the definition's own sentence what money is not in it
   const floor = !!spent?.unmeasured && spent.value !== null;
-  const cost: Say[] = !spent?.unmeasured ? [] : [floor && spent.note ? end(`Counted: ${spent.note}`) : `Not counted: ${end(spent.unmeasured)}`];
+  const cost: Say[] = !spent?.unmeasured ? [] : [...(floor && spent.note ? [end(spent.note[0]!.toUpperCase() + spent.note.slice(1))] : []), end(spent.unmeasured)];
   if (spent && delivered) {
     const per = o.cost === undefined ? "reading" : o.cost === null ? "could not be read" : o.cost.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
     const sample = !o.cost ? "Counted by merge date" : o.cost.accepted ? `${o.cost.accepted} merged changes, all retained tries` : "No accepted changes";
@@ -599,7 +599,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   return [
     asked,
     { q: "What shipped?", lead: lead(delivered), more: shipped, changes: changes(delivered, kept) },
-    { q: "What did it cost?", lead: floor ? { text: `at least ${spent!.text}`, rows: spent!.rows } : lead(spent), more: cost, changes: changes(spent) },
+    { q: "What did it cost?", lead: floor ? { text: spent!.text.startsWith("under ") ? `not known in full, the known part is ${spent!.text}` : `at least ${spent!.text}`, rows: spent!.rows } : lead(spent), more: cost, changes: changes(spent) },
     { q: "What failed or came back?", lead: lead(notDelivered), more: failed, changes: changes(notDelivered, account?.came_back) },
     { q: "What needs a decision?", lead: lead(waiting), more: decide, changes: changes(waiting) },
   ];
