@@ -8,8 +8,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
+import { stripAnsi } from "../util/check_result.ts";
 import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
 import { lokiDir, REPO_ROOT } from "../util/paths.ts";
+import { cleanQuoted, maskOutbound } from "../util/redact.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
 import { onPath } from "./gate_run.ts";
@@ -344,7 +346,7 @@ function explain(e: Evidence): string[] {
 
 /** What keeps the change from VERIFIED, on the terminal: each finding, then each check that could not finish. The text comes from the repository. */
 function openLines(e: Evidence): string[] {
-  const plain = (s: string): string => (s.split("\n")[0] ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 200);
+  const plain = (s: string): string => cleanQuoted(maskOutbound(stripAnsi(s.split("\n")[0] ?? "")), 200);
   const found = e.findings.filter((f) => f.severity !== "Info").sort((a, b) => Number(b.blocking) - Number(a.blocking));
   return [
     ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(f.message)}`),
