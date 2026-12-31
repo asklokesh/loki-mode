@@ -100,7 +100,8 @@ function Grid<R>({ label, columns, rows, rowId }: { label: string; columns: Colu
   const phone = usePhone(); // on a phone a table of figures keeps its columns and scrolls in its own box
   return <div className="lk-scroll" tabIndex={0} aria-label={label}><DataTable<R> label={label} columns={columns} rows={rows} rowId={rowId} wrap figures={phone} /></div>;
 }
-const ChoiceOptions = (first: string): { value: string; label: string }[] => [{ value: "", label: first }, { value: "again", label: "Try again" }, { value: "leave_out", label: "Leave it out" }, { value: "stand", label: "Let it stand" }];
+/** stand: false where nothing has run, so nothing can be let stand (an owner's no). */
+const ChoiceOptions = (first: string, stand = true): { value: string; label: string }[] => [{ value: "", label: first }, { value: "again", label: "Try again" }, { value: "leave_out", label: "Leave it out" }, ...(stand ? [{ value: "stand", label: "Let it stand" }] : [])];
 
 function Progress({ v }: { v: WideView }): ReactElement {
   const p = progressParts(v.counts);
@@ -358,6 +359,7 @@ function Way({ id, v, done }: { id: string; v: WideView; done: () => void }): Re
 interface Pick { do: AfterEnd | ""; note: string }
 function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; done: () => void }): ReactElement {
   const repos = v.held?.repos ?? [];
+  const stand = v.held?.kind !== "owner_no";
   const [pick, setPick] = useState<Record<string, Pick>>({});
   const { busy, said, act } = useAct(done);
   const r = useItems(id, { place: "in", state: "ended" }, tick, Infinity);
@@ -372,7 +374,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const columns: Column<string>[] = [
     { key: "repo", label: "Repository", cell: (repo) => <span className="lk-long">{repo}</span> },
     { key: "label", label: "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{i ? <Label i={i} /> : <None />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
-    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose")} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
+    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose", stand)} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
     { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField kind="text" label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
   ];
   return (
@@ -380,13 +382,13 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
       {can && groups.length ? groups.map((g) => (
         <div key={g.why} className="lk-sect">
           <Note tone="warn" icon="alert">{g.repos.length} of {repos.length} did not make it for the same reason: {g.why.length > 160 ? `${g.why.slice(0, 160)}...` : g.why}</Note>
-          <Select label={`The same choice for the ${g.repos.length} that share this reason`} value="" options={ChoiceOptions(`Choose for all ${g.repos.length}`)} onChange={(d) => some(g.repos, d as AfterEnd | "")} />
+          <Select label={`The same choice for the ${g.repos.length} that share this reason`} value="" options={ChoiceOptions(`Choose for all ${g.repos.length}`, stand)} onChange={(d) => some(g.repos, d as AfterEnd | "")} />
         </div>
       )) : null}
       {repos.length ? <Grid label="Repositories that need a decision" columns={columns} rows={repos} rowId={(x) => x} /> : null}
       {can ? (
         <div className="lk-acts">
-          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all")} onChange={(d) => all(d as AfterEnd | "")} /> : null}
+          {repos.length > 1 ? <Select label="Same for all" value="" options={ChoiceOptions("Same for all", stand)} onChange={(d) => all(d as AfterEnd | "")} /> : null}
           <Button kind="main" disabled={busy || undecided.length > 0} onClick={() => void act(async () => { await letGo(id, { items: repos.map((x) => ({ repo: x, do: pick[x]!.do as AfterEnd, ...(pick[x]!.do === "again" && pick[x]!.note.trim() ? { note: pick[x]!.note.trim() } : {}) })) }); setPick({}); return "Let it go on."; })}>Go on</Button>
         </div>
       ) : <p className="lk-f2 lk-sm">{cannot}</p>}
@@ -401,6 +403,12 @@ function Actions({ id, v, done }: { id: string; v: WideView; done: () => void })
   const c = v.counts;
   const goes = v.stage === "scope_waiting";
   const blocked = goes ? (c.in === 0 ? "Nothing is in scope yet. Include a repository, or ask for something this finds." : c.unsure > 0 ? `Decide ${plural(c.unsure, "repository", "repositories")} Loki is not sure about: say each needs the change, or leave it out.` : null) : null;
+  if (v.stage === "stopped" && v.can.whole && v.can.start) return (
+    <div className="lk-sect">
+      <div className="lk-acts"><Button kind="main" disabled={busy} onClick={() => void act(async () => { await letGo(id, {}); return "Going on."; })}>Go on</Button><Hint>It goes on where it was. What the stop cut off is run again.</Hint></div>
+      <Said said={said} />
+    </div>
+  );
   if (isOver(v.stage)) return null;
   if (!v.can.act) return <Note tone="warn" icon="lock">You can read this change, but only the person who asked, or an admin, can decide about it.</Note>;
   if (!v.can.whole) return <Note tone="warn" icon="lock">You can decide about the repositories you are held to. The rest is for the person who asked, or an admin.</Note>;

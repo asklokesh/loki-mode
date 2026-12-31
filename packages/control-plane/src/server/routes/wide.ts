@@ -129,11 +129,13 @@ function cardOf(ctx: RouteCtx, seat: Seat, rec: WideRecord): Need[] {
   const decide = theirs === 0 ? [go("go_on", "Go on", {})] : theirs === 1
     ? [go("start_again", "Send it again", { all: "again" }), go("leave_out", "Leave it out", { all: "leave_out" }), go("accept", "Let it stand", { all: "stand" })]
     : [go("start_again", "Send them again", { all: "again" }), go("leave_out", "Leave them out", { all: "leave_out" }), go("accept", "Let them stand", { all: "stand" })];
+  // under an owner's no nothing has run, so there is nothing to let stand
+  const offered = seen.held?.kind === "owner_no" ? decide.filter((a) => a.id !== "accept") : decide;
   // ended wrong for the same reason: said once, with how many, so twelve of a kind read as one thing to decide
   const bad = seen.items.filter((i) => seen.held?.repos.some((r) => r.toLowerCase() === i.repo.toLowerCase()));
   const groups = reasonGroups(bad).filter((g) => g.repos.length > 1);
   const same = groups.slice(0, 3).map((g) => `${g.repos.length} of ${bad.length} did not make it for the same reason: ${g.why}`).join(". ");
-  return [{ ...base, kind: "hold", why: `${seen.held?.why ?? "Loki stopped and waits for you."}${same ? ` ${same}.` : ""}`, actions: [look, ...decide, ...stop] }];
+  return [{ ...base, kind: "hold", why: `${seen.held?.why ?? "Loki stopped and waits for you."}${same ? ` ${same}.` : ""}`, actions: [look, ...offered, ...stop] }];
 }
 
 const listFor = (seat: Seat): WideRecord[] => {
