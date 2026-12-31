@@ -518,10 +518,11 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
 }
 
 /** Why this pull request may not be asked to merge now because of its workspace goal; member false for any other pull request. */
-async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter) {
+async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter,
+    others = (dir: string): SourceControlAdapter => codeHost(originOf(dir), env)) {
   const { workspaceMergeHold } = await import("./program_deploy.ts");
   return workspaceMergeHold(repoDir, change, head, env, {
-    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : codeHost(originOf(dir), env) }),
+    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : others(dir) }),
     baseTip: currentBase,
   });
 }
@@ -889,7 +890,7 @@ export function acceptedQueueEntry(q: QueueRequest, key: string, entry: string, 
 }
 
 export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env),
-    directOrder = async (change: string, head: string): Promise<string | null> => (await workspaceMerge(repoDir, change, head, env, host)).hold): DeliverDeps {
+    others?: (dir: string) => SourceControlAdapter): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
   const ask = { repoDir, pinnedOrigin, env };
   const record = shipRecordDir(repoDir, env);
@@ -1564,7 +1565,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
-    mergeOrder: (r, head) => directOrder(r.change, head),
+    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host, others)).hold ?? null,
     mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
     signLook: (r, look) => {
       const signed = signDeployRecord(lookBody(record, r, look));
@@ -1770,8 +1771,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
-      const order = await directOrder(r.change, head);
-      if (order) return no(order);
+      const order = await workspaceMerge(repoDir, r.change, head, env, host, others);
+      if (order.hold) return no(order.hold);
       if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || directQueueBlocked(r))
         return suspend(r, "The direct merge permission changed before dispatch.");
       signArm(r, "arm_request");
@@ -2514,7 +2515,8 @@ export async function rehearseMergePass(home: string, ask: { program: string; co
       const deps = localDeps(dir, { ...env, GIT_ALLOW_PROTOCOL: "file" }, { ...host,
         setStatus: async a => { await check("post_answer", a.sha); return host.setStatus(a); },
         armMerge: async a => { await check("arm", a.head); return host.armMerge(a); },
-      });
+      // the order check reads every step's pull request: each from its own rehearsal worker's stand-in host
+      }, d => local.workers.get(view.pulls.find(p => p.origin === originOf(d))?.pin.name ?? "")?.host ?? codeHost(originOf(d), env));
       const after = await step(before, { ...deps, answer: async () => never("The reviewed change must be rebuilt.") });
       return after.waits || after.intent ? held(after.waits || SHARED_PASS) : turn;
     } finally { leave(); }
