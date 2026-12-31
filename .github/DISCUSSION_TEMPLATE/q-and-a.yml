@@ -28,7 +28,7 @@ body:
         - Dashboard
         - Multi-Provider
         - OpenSpec Integration
-        - Issue-Driven (loki run)
+        - Issue-Driven (loki start)
         - SDKs and APIs
         - Deployment
         - Other
