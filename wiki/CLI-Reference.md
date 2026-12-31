@@ -1386,7 +1386,7 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `loki improve` | Why runs fail and where each cause is fixed: `causes`, `why <run>`, `loop`, `mark`, `agreement`, `export --training`; `--detail`, `--since 30d` |
 | `loki metrics --by model --agents [--write]` | Print (or write under `.claude/agents/`) a Claude Code agent for each kind of change where the record chose a model |
 | `loki practice <repo>` | `--models a,b` compares models on the same changes; `--unreviewed` adds merged changes nobody else reviewed |
-| `loki review eval build\|run\|report\|propose\|confirm` | Measure a reviewer on changes with a known outcome |
+| `loki review eval build\|run\|report\|propose\|confirm\|permit` | Measure a reviewer on changes with a known outcome. `run` and `report` use a case only after a person allows it with `permit <id>` or `permit --all` |
 
 ### Hub: `loki control <name>`
 

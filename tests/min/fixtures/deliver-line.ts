@@ -194,6 +194,9 @@ if (process.argv[4] === "--queue-recovery") {
   const retry = await line.step(structuredClone(waiting), w.deps);
   row("cached withdrawals cannot skip fresh host confirmation after restart",
     [true, true, false, 2], [line.needsCancellation(retry), retry.withdraw_status, line.ended(retry), reads]);
+  const entered = await line.step({ ...structuredClone(retry), queue_request: { ...retry.queue_request, entry: "seen" } }, w.deps);
+  row("only a request with no recorded entry says closing the pull request ends it", [true, false],
+    [retry, entered].map((x: any) => x.waits.includes("closing it ends this")));
   for (const state of ["closed", "merged", "removed"]) {
     w.deps.queueTerminal = async () => state;
     const stopped = await line.step(retry, w.deps);
@@ -957,6 +960,32 @@ for (const gate of ["head", "look", "rules", "status", "disabled"]) {
   w.cut = "disarm";
   r = await line.step(r, w.deps);
   row("off after the host merged stops and keeps the revert", ["stopped", "ccc", true], [r.state, r.merge_commit, r.steps.some((s: any) => line.undoOf(r, s.n) === "revert")]);
+}
+{ // plant: afterKill hands every still armed cancellation to switchedOff
+  const w = world();
+  let r = await armed(w);
+  w.acts.length = 0;
+  w.may = false;
+  w.die = "disarm";
+  try { r = await line.step(r, w.deps); } catch { r = w.saved; }
+  w.die = false;
+  r = await line.step(r, w.deps);
+  row("a cancellation cut off while delivery is on is asked again and the change stays watched",
+    ["opened", null, false, 2], [r.state, r.armed_head, w.look.armed, w.acts.filter((a) => a === "disarm").length]);
+}
+{ // plant: a repeated cancellation trusted without a second look
+  const w = world();
+  let r = await armed(w);
+  w.may = false;
+  w.die = "disarm";
+  try { r = await line.step(r, w.deps); } catch { r = w.saved; }
+  w.die = false;
+  const disarm = w.deps.disarm, look = w.deps.look;
+  let merged = false;
+  w.deps.disarm = async (x: any) => { const done = await disarm(x); merged = true; return done; };
+  w.deps.look = async (x: any) => { const seen = await look(x); return merged && seen.ok ? { ok: true, value: { ...seen.value, state: "merged", armed: false, merge_commit: "ccc" } } : seen; };
+  r = await line.step(r, w.deps);
+  row("a host that merged while the cancellation was asked again stops the deploy", ["stopped", "ccc"], [r.state, r.merge_commit]);
 }
 {
   const w = world();
