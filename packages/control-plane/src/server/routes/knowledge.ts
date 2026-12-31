@@ -15,6 +15,7 @@ import { KnowledgeRefusal, signedIn, type Who } from "../../../../../loki-ts/src
 import { CodeIndex } from "../../../../../loki-ts/src/knowledge/code_index.ts";
 import { addListed, listPlace, placeKind, relist, type ManyDeps, type ManyRecord, type ManyRow } from "../../../../../loki-ts/src/knowledge/connect_many.ts";
 import { DATA_NOTICE, FIND, Knowledge, type Find } from "../../../../../loki-ts/src/knowledge/knowledge.ts";
+import { readIncidents } from "../../../../../loki-ts/src/integrations/incidents_read.ts";
 import { correctFolderFile, deleteFolderFile, listFolder, readFolderFile, relOk } from "../../../../../loki-ts/src/e10ext/knowledge_facts.ts";
 import { anyWaiting, dueForLook, isAddress, LOOK_EVERY_MS, readPush, recordPush } from "../../../../../loki-ts/src/knowledge/pushes.ts";
 import { INDEX_FILE, knowledgeDir, KnowledgeStore, lastMeasured, LOCAL, type ItemState } from "../../../../../loki-ts/src/knowledge/store.ts";
@@ -216,17 +217,24 @@ export function mount(ctx: RouteCtx): void {
     const store = new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel);
     return { k: layer(store), who: { asker: signedIn(a.userId), label: a.label, holds: holdsOf(ctx.db, a.orgId, a.userId), repos: a.repos, run: c.req.header(RUN_HEADER)?.slice(0, 200) || null } };
   };
-  const answered = (c: Context, answer: (k: Knowledge, w: Who) => unknown): Response => {
+  const answered = async (c: Context, answer: (k: Knowledge, w: Who) => unknown): Promise<Response> => {
     const from = asked(c);
     if (from instanceof Response) return from;
     try {
-      return c.json(answer(from.k, from.who) as object);
+      return c.json((await answer(from.k, from.who)) as object);
     } catch (e) {
       if (e instanceof KnowledgeRefusal) return c.json({ error: e.message, code: e.code }, e.code === "stale_snapshot" ? 409 : 404);
       throw e;
     }
   };
-  ctx.app.get("/v1/knowledge", (c) => answered(c, (k, w) => (c.req.query("view") === "system" ? systemMap(k, w) : k.map(w)))); // view=system: the system map, under the same sign-in and permission
+  // view=system: the system map, under the same sign-in and permission. view=people and view=incidents are read with this machine's own sign-ins, which
+  // belong to no organisation, so only this machine's own person gets them.
+  ctx.app.get("/v1/knowledge", (c) => {
+    const view = c.req.query("view");
+    if ((view === "people" || view === "incidents") && network) return c.json({ error: "This is read with this machine's own sign-in and is shown only on the machine itself.", code: "local_only" }, 403);
+    if (view === "incidents") return answered(c, () => readIncidents(Number(c.req.query("days"))));
+    return answered(c, (k, w) => (view === "system" ? systemMap(k, w) : view === "people" ? k.people(w) : k.map(w)));
+  });
   // #987: the facts themselves, retired ones too, a page at a time, and the two counts `loki knowledge check` measured last on this machine (null: never, or
   // the reader is not at this machine)
   const STATES: readonly string[] = ["current", "stale", "retired"];

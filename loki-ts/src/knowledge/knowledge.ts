@@ -19,7 +19,8 @@ import { readTracker } from "./connect_tracker.ts";
 import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import type { Promised, WorkflowCall } from "./workflows.ts";
-import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner } from "./edges.ts";
+import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner, type MapPart } from "./edges.ts";
+import { discoverPeople, type PeopleRepo } from "./discover_people.ts";
 import { termsWords } from "../e10ext/knowledge_facts.ts";
 import { CLOSE_TAG, expiredCommitted, factsBlock, headOf, importCommitted, importDecisions, lapsed, markStale, OPEN_TAG, reread, runCheck, sourceWords, termsOf, type CheckRunner, type Reread } from "./facts.ts";
 import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, keptFolder, keptName, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
@@ -550,6 +551,14 @@ export class Knowledge {
       const times = queryTimes(this.store, new Date(this.store.now().getTime() - 24 * 3600_000).toISOString());
       return { value: { sources, edges, unresolved, ...(events.length ? { events } : {}), query_time: times.n === 0 ? null : times }, rows: sources.length };
     });
+  }
+
+  /** The people and teams of the connected repositories. Member lists are fetched with this machine's sign-in, so only its own person gets them. */
+  people(who: Who = ME, only?: string): Promise<MapPart> {
+    return discoverPeople(this.recorded("people", who, only, (allowed) => {
+      const value = allowed.flatMap(({ source: s }): PeopleRepo[] => s.kind === "code" ? [{ name: s.name, dir: s.location }] : s.kind === "code_host" && who.asker === LOCAL ? [{ name: s.name, github: s.location.slice("github:".length) }] : []);
+      return { value, rows: value.length };
+    }), this.deps.gh ?? defaultGh);
   }
 
   drift(who: Who = ME, only?: string): Drift[] {
