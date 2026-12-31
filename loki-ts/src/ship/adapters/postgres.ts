@@ -283,7 +283,8 @@ export function postgresDatabase(connect: Connect = connectPostgres, named?: (p:
 // producer or worker that is in a transaction holds the retirement, and nothing waits or is ended.
 
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
-function loopbackOnly(p: DatabasePlace): void {
+/** Throws unless the stored admin address is a server of this machine. Contacts nothing. */
+export function loopbackOnly(p: DatabasePlace): void {
   const u = new URL(adminOf(p));
   if (!LOOPBACK.has(u.hostname) || [...u.searchParams.keys()].some((k) => k !== "sslmode"))
     throw new DatabaseRunFailure("aborted", `a Postgres rehearsal runs only on a server of this machine: ${POSTGRES_ADMIN_KEY} must name 127.0.0.1, ::1 or localhost, with no other connection setting`);
@@ -377,9 +378,10 @@ export function postgresRehearsalDatabase(connect: Connect = connectPostgres): D
   const inside = <T>(p: DatabasePlace, id: string, f: (sql: SQL) => Promise<T>): Promise<T> => using(connect, addressOf(adminOf(p), id), f);
   /** One transaction under the writer lock. False means nothing was committed; a commit with no answer throws as unknown. */
   const locked = async (p: DatabasePlace, id: string, write: (tx: Tx, identity: string) => Promise<boolean>): Promise<boolean> => {
-    loopbackOnly(p);
     let ready = false;
     try {
+      // inside: a missing or changed address is a write that never began (false), not one that was lost
+      loopbackOnly(p);
       // Read committed whatever the database's default is: an older snapshot would miss a job committed just before the lock.
       await inside(p, id, (sql) => sql.begin("isolation level read committed", async (tx) => {
         const tables = await rows<{ t: string }>(tx, `select format('%I.%I', n.nspname, c.relname) as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
