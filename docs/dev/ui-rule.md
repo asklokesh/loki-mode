@@ -43,6 +43,8 @@ New file: no other document owns what a Hub page must do before a release. One p
     keep the list and selected work together and let the reader hide the list without losing the filters.
 12. **Buttons come from the server's actions.** A button is drawn only when the server said the action exists for this viewer
     (`NeedAction`, `caps`, or `lines.can_rerun`); otherwise the sentence says what to do instead. No dead button.
+    A screen has one main button, chosen by the state of what it shows. Rare actions stand in one More menu, last in the head or the
+    bar. The same action has the same words everywhere: New work starts something, Try again repeats a read that failed.
 13. **Phone has a bottom bar of four.** Under 620 px the bar holds Home, Work, New and More (`PHONE` in `lib/nav.ts`). More
     opens a sheet of three groups: Places (Repositories, Montrics, Live, Settings, Search, Stop everything), Yours (the
     organisation switch) and This Hub (runners, Theme, Density, version, Keys, Sign out). The 56 px rail of a tablet or a phone

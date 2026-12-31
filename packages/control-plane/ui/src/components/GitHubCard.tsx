@@ -142,7 +142,7 @@ function AppRepository({ app, source, run, recordHref }: { app: { name: string }
     <div className="lk-sect">
       <p className="lk-f2">This is {app.name}, an app that lives in a folder on the machine that runs this Hub. <a className="lk-link" href={recordHref}>Its signed record is under History.</a></p>
       {!state ? <><p role="status">{err === null ? "Reading the code-host connection." : `The code-host connection could not be read: ${err}`}</p>
-        {err !== null ? <Button onClick={() => { setErr(null); void read(); }}>Try reading again</Button> : null}</> : null}
+        {err !== null ? <Button onClick={() => { setErr(null); void read(); }}>Try again</Button> : null}</> : null}
       {state && !state.has ? <p>This app has no repository on a code host, so it has no pull request and nothing to merge.</p> : null}
       {state && !state.has && state.can ? (
         <>

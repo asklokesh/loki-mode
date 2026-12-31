@@ -1,12 +1,12 @@
 // Repositories (#repos): one plain list of the repositories this Hub knows, most needing a person first, each with the server's own count of its work (GET /v1/work/counts),
 // and Add a repository (POST /v1/repos/add, or many at once). needLine is the count sentence of this list and of a repository's page.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { get, getRepos, getWorkCaps, sendJson, type RepoCountsAnswer, type WorkCaps, type WorkItem } from "../api";
 import { keep, useAct, useKept } from "../lib/data";
 import { sigUnchecked } from "../lib/model";
-import { href } from "../lib/router";
-import { useFrame } from "./Shell";
-import { Button, Dialog, TextField } from "./Controls";
+import { href, HUB_TITLES } from "../lib/router";
+import { NEW_WORK, useFrame } from "./Shell";
+import { Button, Dialog, MenuButton, TextField, type MenuItem } from "./Controls";
 import { Mark } from "./Mark";
 import { AsOf, Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
 import { FilterBar, ListRow, ListRows, type FilterDef } from "./Table";
@@ -43,10 +43,13 @@ export const needLine = (c: { needs: number; running: number; merged30?: number;
   return parts.length ? `${parts.join(", ")}.` : "Nothing needs you and nothing is running.";
 };
 
+/** The pages about every repository at once. */
+const ACROSS: MenuItem[] = [{ group: "All repositories" }, ...(["checks", "holes", "knowledge", "moves"] as const).map((page): MenuItem => ({ label: HUB_TITLES[page], href: href.hub(page) }))];
+
 /** Add a repository: it is copied onto the machine that runs this Hub. A viewer who cannot add one is told who can. */
 function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps | null | undefined; onClose: () => void; onAdded: (repo: string) => void; onMany: () => void; onStart: (repo: string) => void }) {
   const [v, setV] = useState("");
-  const [done, setDone] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null), form = useRef<HTMLFormElement>(null);
   const { busy, said, act } = useAct();
   const name = ownerName(v), can = !!caps?.act;
   const go = (): void => {
@@ -56,18 +59,24 @@ function AddDialog({ caps, onClose, onAdded, onMany, onStart }: { caps: WorkCaps
       setV("");
       setDone(r.repo);
       onAdded(r.repo);
+      form.current?.querySelector("input")?.focus(); // Add it, which may hold the focus, gives its place to the next step
       return `${r.repo} is on this machine now.`;
     });
   };
   const many = <Button kind="plain" onClick={onMany}>Add many at once</Button>;
+  // once one is added the next step is to work in it; a new name typed in the field makes Add it the main button again
+  const added = done && said && !said.bad && !v.trim() ? done : null, mayStart = caps?.start !== false;
+  const next = added ? <>
+    {mayStart ? <Button href={href.repo(added)}>Open {added}</Button> : <Button kind="main" href={href.repo(added)}>Open {added}</Button>}
+    {mayStart ? <Button kind="main" icon="plus" onClick={() => { onClose(); onStart(added); }}>{NEW_WORK}</Button> : null}
+  </> : <Button kind="main" busy={busy} disabled={!name} onClick={go}>Add it</Button>;
   return (
-    <Dialog title="Add a repository" slim onClose={onClose} foot={can ? <>{many}<Button onClick={onClose}>Close</Button><Button kind="main" busy={busy} disabled={!name} onClick={go}>Add it</Button></> : <>{many}<Button onClick={onClose}>Close</Button></>}>
+    <Dialog title="Add a repository" slim onClose={onClose} foot={can ? <>{many}<Button onClick={onClose}>Close</Button>{next}</> : <>{many}<Button onClick={onClose}>Close</Button></>}>
       {caps === undefined ? <Loading what="Reading what you may add" rows={1} /> : can ? (
-        <form onSubmit={(e) => { e.preventDefault(); go(); }}>
+        <form ref={form} onSubmit={(e) => { e.preventDefault(); go(); }}>
           <TextField autoFocus label="Repository on GitHub" help="Loki copies it onto this machine with the GitHub login this machine already has." value={v} onChange={(e) => setV(e.target.value)} placeholder="owner/name" kind="code" autoComplete="off"
             error={v.trim() && !name ? "Write it as owner/name, the way it reads in its GitHub address." : undefined} aria-invalid={v.trim() !== "" && !name} />
           {said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null}
-          {done && said && !said.bad ? <div className="lk-acts"><Button href={href.repo(done)}>Open {done}</Button>{caps?.start !== false ? <Button onClick={() => { onClose(); onStart(done); }}>Start work in it</Button> : null}</div> : null}
         </form>
       ) : <NotAllowed>Adding a repository copies it onto the machine that runs this Hub. Open the Hub on that machine, or ask its owner to add it.</NotAllowed>}
     </Dialog>
@@ -114,11 +123,14 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
   const failed = err ?? error;
   const add = <Button kind="main" icon="plus" onClick={() => { setCaps(undefined); setDlg(true); }}>Add a repository</Button>;
   const retry = useCallback(() => { setErr(null); setAgain((n) => n + 1); onRetry(); }, [onRetry]);
+  // an empty list holds the button itself
+  const none = !!available && !failed && !rows.length && !words && !loading;
   const refreshedAfterImport = useCallback(() => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const note = failed ? <ErrorNote title="The repositories could not be read" what={failed} who="The Hub may be down, or you may be signed out." action={<Button onClick={retry}>Try again</Button>} /> : null;
   return (
     <>
-      <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search repositories by name" }} right={add} />
+      <FilterBar filters={[]} search={{ value: q, onChange: setQ, placeholder: "Search repositories by name" }}
+        more={<>{none ? null : <><span className="lk-grow" />{add}</>}<MenuButton align="end" ariaLabel="More on Repositories" items={ACROSS} /></>} />
       <div className="lk-scroll" tabIndex={0} aria-label="List of repositories">
         {asOf !== null ? <div className="lk-list-head"><h2>Repositories</h2><AsOf at={asOf} /></div> : null}
         {note}

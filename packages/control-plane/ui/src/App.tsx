@@ -142,7 +142,7 @@ export function App() {
   const [newIntent, setNewIntent] = useState<string | null>(null);
   const newOpen = canStart && newIntent === viewerScope;
   const setNewOpen = (v: boolean): void => setNewIntent(v ? canStartRef.current : null);
-  const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
+  const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's New work names its repository for the dialog
   const [palOpen, setPalOpen] = useState(false), [keysOpen, setKeysOpen] = useState(false);
   const [last, setLast] = useState<ListView>(() => (route.run || route.work ? "all" : isListView(route.view) ? route.view : "needs")); // the list a run was opened from, for the back link
   useEffect(() => { if (!route.run && !route.work && (!route.hub || route.hub === "home") && isListView(route.view)) setLast(route.view); }, [route.view, route.run, route.work, route.hub]);

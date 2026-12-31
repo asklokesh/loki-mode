@@ -68,9 +68,9 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
             <Checkbox label={`Put the ${a.videos === 1 ? "video" : `${a.videos} videos`} on the page. Loki cannot check what is on screen in a video, so watch ${a.videos === 1 ? "it" : "them"} first.`} checked={videos} onChange={setVideos} />
           ) : null}
           <div className="lk-line">
-            {a.page ? <Button kind="main" href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null}
+            {open}
             {a.page ? <a className="lk-btn" href={`${origin}${a.page.path}?save=1`} download>Save it as a file</a> : null}
-            {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button kind={a.page ? "quiet" : "main"} busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
+            {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
             {down}
           </div>
         </>}

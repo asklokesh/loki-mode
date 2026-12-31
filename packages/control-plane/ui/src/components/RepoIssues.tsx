@@ -242,6 +242,8 @@ export function IssuesView(p: IssuesViewProps) {
       {form.selected.length > 0 && d && !st.err ? (
         <div className="lk-pad"><section className="lk-sect" aria-label="Start the selected issues">
           <h2>How to start them</h2>
+          <p className="lk-text">{form.where === "checkout" ? `From ${where.find((w) => w.value === form.checkout)?.label ?? "a folder on this machine"}` : "In Loki's own copy of the repository"}, {bar.count > 1 ? `${bar.parallel} at once, ` : ""}{(form.tries ?? 1) > 1 ? `up to ${form.tries} tries` : "one try"} for each issue. {costLine(bar, usd)}</p>
+          <details><summary className="lk-tap">Change how they start</summary>
           <Radio name="iss-where" label="In Loki's own copy of the repository on this machine" checked={form.where === "managed"} onChange={() => p.onForm({ where: "managed" })} />
           {checkouts.length === 0 ? <p className="lk-f3 lk-xs">No folder on this machine has run Loki on this repository yet.</p> : (
             <>
@@ -249,11 +251,11 @@ export function IssuesView(p: IssuesViewProps) {
               {form.where === "checkout" ? <><Field label="Folder to start from">{(f) => <Select id={f.id} label="Folder to start from" value={form.checkout} options={where} onChange={(v) => p.onForm({ checkout: v || null })} />}</Field><p className="lk-f3 lk-xs">Each run works in its own copy of it. Changes you have not committed are not included, and the folder is not changed.</p></> : null}
             </>
           )}
-          <TextField label="Cost cap per run in USD (optional)" help="Leave empty and each run continues until it is done." inputMode="decimal" placeholder="No cap" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} error={form.cap.trim() !== "" && bar.cap === null ? "Write a number, such as 5 or 2.50." : undefined} />
+          <TextField label="Cost cap per run in USD (optional)" help="Leave empty and each run continues until it is done." inputMode="decimal" placeholder="No cap" value={form.cap} onChange={(e) => p.onForm({ cap: e.target.value })} error={bar.capInvalid ? "Write a number, such as 5 or 2.50." : undefined} />
           {bar.count > 1 ? <Field label="How many at once">{(f) => <Select id={f.id} label="How many at once" value={String(bar.parallel)} options={Array.from({ length: Math.min(bar.count, PARALLEL_MAX) }, (_, k) => ({ value: String(k + 1), label: String(k + 1) }))} onChange={(v) => p.onForm({ parallel: Number(v) })} />}</Field> : null}
           <Field label="Tries" help="More than one: if the first try of an issue does not pass every check, Loki makes the others and keeps the one the checks favour.">{(f) => <Select id={f.id} label="Tries" value={String(form.tries ?? 1)} options={["1", "2", "3", "4", "5", "6"].map((n) => ({ value: n, label: n }))} onChange={(v) => p.onForm({ tries: Number(v) })} />}</Field>
+          </details>
           {(form.tries ?? 1) > 1 ? <p className="lk-text lk-f2">Up to {form.tries} tries for each issue, so up to {form.tries} times the cost of each. {bar.cap === null ? "No cost limit is set." : "The cost you set holds for all tries of one issue together."}</p> : null}
-          <p className="lk-text lk-f2">{costLine(bar, usd)}</p>
         </section></div>
       ) : null}
       {p.outcome ? (

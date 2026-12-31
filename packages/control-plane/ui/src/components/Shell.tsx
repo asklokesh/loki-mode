@@ -7,7 +7,7 @@ import { href, parse, useHash } from "../lib/router";
 import { crumbsOf, entryOf, MENU, MORE_LINKS, PHONE, type MenuId } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
-import { Button, Frame, IconButton, MenuButton, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
+import { Button, Frame, MenuButton, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { MEDIA, useTouch } from "../lib/touch";
 import { Icon, Logo, Sprite } from "./Icon";
 import type { MarkState } from "./Mark";
@@ -33,7 +33,7 @@ export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i)
 export function RepoUnknown({ onHandIn, limited = false, children = null }: { onHandIn: () => void; limited?: boolean; children?: ReactNode }) {
   return (
     <div className="lk-scroll"><div className="lk-pad">
-      <Empty title={limited ? "There is no repository with this name that you can see." : "This Hub has no work under this repository name."} action={<Button kind="main" onClick={onHandIn}>Hand in work</Button>} />
+      <Empty title={limited ? "There is no repository with this name that you can see." : "This Hub has no work under this repository name."} action={<Button kind="main" onClick={onHandIn}>{NEW_WORK}</Button>} />
       {children}
     </div></div>
   );
@@ -109,7 +109,6 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
     ? groups.flatMap((g): MenuItem[] => (g.items.length ? [{ group: g.heading! }, ...g.items] : []))
     : [...runnersLine, ...themes, ...density_, ...(keys.length || out.length ? ["line" as const] : []), ...keys, ...out];
   const onNew = canStart ? onStart : undefined;
-  const darkSystem = useMedia("(prefers-color-scheme: dark)"), dark = theme ? theme === "dark" : darkSystem;
   const crumbs = crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }];
   const titled = !!told.title || route.hub === "home";
   const active = route.hub === "deploys" ? "#live" : route.hub === "montrics" ? "#montrics" : "#settings";
@@ -134,7 +133,6 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       </nav>
       <span className="lk-grow" />
       {onSearch ? <button type="button" className="lk-find gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="/ Shift+K Control+K Meta+K" data-testid="search-field"><Icon id="search" /><span className="lk-mast-label">Search</span><kbd className="lk-kbd">/</kbd></button> : null}
-      {onTheme ? <IconButton label={dark ? "Use light theme" : "Use dark theme"} icon={dark ? "sun" : "moon"} onClick={() => onTheme(dark ? "light" : "dark")} /> : null}
       {onNew ? <button type="button" className="lk-btn lk-mast-new" aria-label={NEW_WORK} onClick={onNew}><Icon id="plus" /><span className="lk-mast-label">{NEW_WORK}</span></button> : null}
       <MenuButton align="end" items={more} ariaLabel="More" />
       {person.length ? <MenuButton align="end" bare="lk-face lk-big" items={[{ group: [name, role].filter(Boolean).join(" · ") }, ...person]} ariaLabel={`Your menu, ${name}`}>{name.slice(0, 1).toUpperCase()}</MenuButton> : null}
