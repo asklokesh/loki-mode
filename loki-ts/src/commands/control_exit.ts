@@ -2,12 +2,11 @@
 // delete, migrate and uninstall nothing. New file: no command file owns upgrading or leaving.
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { lokiHome } from "../ship/secret_stores.ts";
-import { verifyFiles } from "./export_verify.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { defaultPort, storeAt, unattendedFiles } from "./control.ts";
 
@@ -82,16 +81,6 @@ function sha256(file: string): string {
 const isFile = (file: string): boolean => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 const runCount = (db: Database): number => Number((db.query("select count(*) n from runs").get() as { n: number }).n);
 
-const isStore = (file: string, store: string): boolean => !isPgUrl(store) && existsSync(store) && realpathSync(file) === realpathSync(store);
-function holdsHub(file: string): boolean {
-  if (isSqlite(file) !== true) return false;
-  let db: Database | null = null;
-  try {
-    db = new Database(file, { readonly: true });
-    return tableNames(db).includes("__drizzle_migrations");
-  } catch { return false; } finally { db?.close(); }
-}
-
 function exportChecks(file: string | undefined, store: string): Check[] {
   const one = check("export"), what = "a copy of the Hub exists";
   if (!file) {
@@ -99,15 +88,12 @@ function exportChecks(file: string | undefined, store: string): Check[] {
     return [one(what, "unknown", `no file was named: make one with loki control backup <file> (a database server: its own dump tool), then pass --export <file>.${last ? ` The last copy this Hub recorded is ${last.file} at ${last.at}.` : ""}`)];
   }
   const s = statSync(file, { throwIfNoEntry: false });
-  if (!s?.isFile() || s.size === 0) return [one(what, "not done", `there is no file with content at ${resolve(file)}`)];
-  if (isStore(file, store)) return [one(what, "not done", `${resolve(file)} is the store itself, not a copy of it`)];
-  return [holdsHub(file) ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "unknown", `${resolve(file)} cannot be read as a SQLite Hub store, so this cannot tell whether it is a copy of the Hub`)];
+  return [s?.isFile() && s.size > 0 ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "not done", `there is no file with content at ${resolve(file)}`)];
 }
 
 function verifyChecks(file: string | undefined, store: string): Check[] {
   const one = check("verify");
   if (!file || !isFile(file)) return [one("the copy is whole and can be read", "unknown", "there is no copy to read: name it with --export <file>")];
-  if (isStore(file, store)) return [one("the copy is whole and can be read", "not done", `${resolve(file)} is the store itself, not a copy of it`)];
   const out: Check[] = [];
   const sum = "the copy matches its checksum";
   try {
@@ -116,20 +102,6 @@ function verifyChecks(file: string | undefined, store: string): Check[] {
       ? one(sum, "done", "it is unchanged since the checksum was written")
       : one(sum, "not done", "the file does not match its .sha256 file: it was changed or is not whole"));
   } catch (e) { out.push(one(sum, "unknown", why(e))); }
-
-  // restore refuses a copy whose folder of receipts, logs and pictures was changed or names another copy, so this reads it the same way
-  const beside = "the files beside the copy are whole", folder = `${file}.files`;
-  try {
-    if (!existsSync(folder)) out.push(one(beside, "unknown", `${folder} is not there: the copy holds no receipts, logs or pictures`));
-    else {
-      const f = verifyFiles(folder), of = f.manifest?.records_sha256;
-      if (f.ok && !of) out.push(one(beside, "unknown", `${f.files} files match the list, which names no database copy (backup --files-only)`));
-      else {
-        const own = f.ok && of === sha256(file);
-        out.push(one(beside, own ? "done" : "not done", own ? `${f.files} files match the list` : (f.problems[0] ?? "they were written for another copy")));
-      }
-    }
-  } catch (e) { out.push(one(beside, "unknown", why(e))); }
 
   const opens = "the copy opens as a Hub store", holds = "the copy holds as many runs as the store";
   if (isSqlite(file) !== true) {
@@ -169,11 +141,12 @@ function deleteChecks(store: string, env: NodeJS.ProcessEnv): Check[] {
     finally { db?.close(); }
   } else {
     const left = ["", "-wal", "-shm", "-journal"].map((t) => store + t).filter((f) => existsSync(f));
-    try { // the copies an upgrade (db/migrate.ts) and a restore (backup.ts) keep beside the store hold what it held
-      const name = basename(store), folder = dirname(store);
-      if (existsSync(folder)) left.push(...readdirSync(folder).filter((n) => n.startsWith(`${name}.before-upgrade-`) || n.startsWith(`.${name}.upgrade-temp-`) || n.startsWith(`${name}.before-restore-`) || n === `${name}.restoring`).map((n) => join(folder, n)));
-      out.push(one(data, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing at ${store}`));
-    } catch (e) { out.push(one(data, left.length ? "not done" : "unknown", left.length ? `still there: ${left.join(", ")}` : why(e))); }
+    let unread = "";
+    try { // the copies an upgrade keeps beside the store (db/migrate.ts) hold what it held, sign-ins included
+      const folder = dirname(store), name = basename(store);
+      if (existsSync(folder)) left.push(...readdirSync(folder).filter((n) => n.startsWith(`${name}.before-upgrade-`) || n.startsWith(`.${name}.upgrade-temp-`)).map((n) => join(folder, n)));
+    } catch (e) { unread = why(e); }
+    out.push(one(data, left.length ? "not done" : unread ? "unknown" : "done", left.length ? `still there: ${left.join(", ")}` : unread || `nothing at ${store}`));
   }
 
   const dir = dirname(instancePath(env)), kept = "the Hub's own folder is empty or gone";

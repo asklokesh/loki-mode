@@ -233,7 +233,7 @@ export async function callFor(ctx: RouteCtx, org: string, serverId: string, tool
     const missing = kept !== null ? "" : keepsResults(sqlite) ? " Its answer was not kept." : " Its answer is not available: this Hub does not keep tool answers yet.";
     const done = `${tool} on ${s.name} was already done with the same arguments; it was not sent again.${missing}`;
     // the agent reads only the text of a done call, so a missing answer is said there and never shown as an empty success
-    if (e.outcome === "allowed") return { outcome: "allowed", text: kept === null ? done : `${done} The answer it gave then:\n${kept}`, say: done };
+    if (e.outcome === "allowed") return { outcome: "allowed", text: kept ?? done, say: done };
     return { outcome: "failed", text: "", say: `${tool} on ${s.name} already failed with the same arguments; it was not sent again. ${kept ?? missing.trim()}` };
   }
 

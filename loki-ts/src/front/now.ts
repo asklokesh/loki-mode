@@ -1,6 +1,6 @@
 // `loki` alone at a terminal: what needs the person now and the one next step, from the records on this machine. No server is started and nothing is written.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { registeredProjects, summarize } from "../commands/run_status.ts";
 import { programStatus } from "../commands/status.ts";
@@ -79,7 +79,7 @@ export async function nowIn(dir: string, env: Env = process.env, look = LOOK): P
 }
 
 /** What a first run still needs on this machine. Shared with `loki doctor`. Local reads only: no model call, no network, no port. */
-export async function roadFacts(env: Env = process.env): Promise<RoadFacts> {
+export async function roadFacts(env: Env = process.env, dir: string = process.cwd()): Promise<RoadFacts> {
   const d = await import("../commands/doctor.ts"), provider = d.readEffectiveProvider() ?? "claude", auth = d.providerAuthPath(provider, env);
   let model: RoadFacts["model"] = "unknown";
   if (d.claudeSdkReady(env)) model = "ok";
@@ -87,9 +87,10 @@ export async function roadFacts(env: Env = process.env): Promise<RoadFacts> {
     const li = !auth.startsWith("cli_login") && auth !== "none" ? "yes" : d.claudeLoginProbeDetailed("claude").loggedIn; // a key or token is not probed, as in preflight
     model = li === "no" ? "no" : li === "" ? "unknown" : "ok";
   }
-  const remote = spawnSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" });
+  const git = (...a: string[]) => spawnSync("git", a, { cwd: dir, encoding: "utf8" });
+  const remote = git("config", "--get", "remote.origin.url"), tree = git("rev-parse", "--is-inside-work-tree");
   const host = slugOnHost(remote.stdout ?? "") === null ? "none" : Bun.which("gh") === null ? "no" : "ok";
-  return { git: Bun.which("git") !== null, model, host, inRepo: remote.status === 0, hub: null };
+  return { git: Bun.which("git") !== null, model, host, inRepo: (tree.stdout ?? "").trim() === "true", hub: null };
 }
 
 /** Other folders on this machine that hold a question, read from their newest runs. */
@@ -99,6 +100,11 @@ async function elsewhere(here: string, env: Env): Promise<string[]> {
     try { const n = await nowIn(p.path, env, 3); if (n.blocked || n.paused) out.push(p.path); } catch { /* an unreadable project asks for nothing */ }
   }
   return out;
+}
+
+/** True when a start would make this folder a repository itself: nothing in it but what a file browser left (util/first_run_repo.ts). */
+function emptyFolder(dir: string): boolean {
+  try { return readdirSync(dir).every((f) => [".DS_Store", ".localized", "Thumbs.db", "desktop.ini"].includes(f)); } catch { return false; }
 }
 
 /** The whole screen. `cd` is set when the person named another folder: the next step then starts there. */
@@ -111,8 +117,9 @@ export async function nowScreen(dir: string, cd: string | null, env: Env = proce
     lines.push("", `Next: ${go(first.next)}`);
   } else if (n.working) lines.push(`Working: ${n.working}`, "Nothing needs you.", "", `Next: ${go("loki status --follow")}`);
   else {
-    const road = n.last === null && firstRunOpen({ env }) ? roadNext(await roadFacts(env)) : null, fix = road?.run && road.run !== "loki dashboard" ? road : null;
-    lines.push(n.last ? `Nothing needs you. Last: ${n.last}` : fix ? fix.say : "Nothing needs you. No work was started here yet.", "", `Next: ${fix ? fix.run : go('loki "<what you want done>"')}`);
+    const facts = n.last === null && firstRunOpen({ env }) ? await roadFacts(env, dir) : null, road = facts ? roadNext(facts) : null, fix = road?.run && road.run !== "loki dashboard" ? road : null;
+    if (facts && !fix && !facts.inRepo && !emptyFolder(dir)) lines.push("This folder is not a git repository. Go to one, or run git init here, or open the Hub:", "", "Next: loki dashboard");
+    else lines.push(n.last ? `Nothing needs you. Last: ${n.last}` : fix ? fix.say : "Nothing needs you. No work was started here yet.", "", `Next: ${fix ? fix.run : go('loki "<what you want done>"')}`);
   }
   if (others.length) lines.push(`Also waiting for you in: ${others.join(", ")}`);
   return `${lines.join("\n")}\n`;

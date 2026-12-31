@@ -4,7 +4,7 @@
 import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import { compareDelivery, type DeliveryOutcome, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
-import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
+import { approved, LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf, kindOfRun, routingOfRun } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Delivered, Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try } from "../../../../loki-ts/src/measures/types.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
@@ -232,6 +232,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     const kind = kindOfRun((verified.all(shown.sourceId, shown.runId) as { data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [data] : []; }));
     const routing = routingOfRun((routed.all(shown.sourceId, shown.runId) as { type: string; data: string }[]).flatMap((x) => { const data = cellObject(x.data); return data ? [{ type: x.type, data }] : []; }));
     pieces.push({
+      ...(prRun && !approved(currentLabel(verdict(prRun))) ? { pr_unapproved: true } : {}),
       id, kind, ...routing, title: titles.get(keyOf(latest)) ?? latest.issueRef ?? latest.runId, org, teams: org && repo ? teamsOf.get(`${org}/${repo}`) ?? [] : [], repo, asked_at: list[0]!.startedAt,
       goal_id: list.findLast((r) => !!r.goalId)?.goalId ?? wideOfChange(latest.changeId) ?? null, tries, ...(shown !== latest ? { shown: { source_id: shown.sourceId, run_id: shown.runId } } : {}), pr, waiting, later, ...(goal?.open || s.answered ? { goes_on: true } : {}), ...(s.app ? { app: true } : {}), ...(s.distrusted && prRun === latest ? { distrusted: true } : {}),
     });
@@ -362,7 +363,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   return {
     now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
     read_at: { runs: lastRun || iso(now), now: iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
-    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
+    late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), history_cut: removedRuns(db, view) > 0 || agedOut(db, view), names,
   };
 }
 
@@ -483,6 +484,14 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
 export function removedRuns(db: Db, view: View | undefined, period?: { from: string; to: string }): number {
   const where = `action = 'run.remove'${view ? ` and org_id in (${view.orgs.map(() => "?").join(",") || "null"})` : ""}${period ? " and ts >= ? and ts < ?" : ""}`;
   return (db.$client.query(`select count(*) n from audit where ${where}`).get(...(view ? view.orgs : []), ...(period ? [period.from, period.to] : [])) as { n: number }).n;
+}
+
+/** True when work may be missing from the earliest history: retention removed runs or events (of an organisation or a team), or removed the audit rows that
+ *  say a run was removed, or `loki control prune` ran. A prune names no organisation, so it counts for every caller. */
+function agedOut(db: Db, view: View | undefined): boolean {
+  const orgs = view ? [...view.orgs] : [], where = view ? ` and org_id in (${orgs.map(() => "?").join(",") || "null"})` : "";
+  return !!db.$client.query(`select 1 from actions where (kind = 'retention.team_retired' or (kind = 'retention.prune' and target in ('runs', 'events', 'audit')))${where} limit 1`).get(...orgs)
+    || !!db.$client.query("select 1 from audit where action = 'prune' limit 1").get();
 }
 
 /** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */

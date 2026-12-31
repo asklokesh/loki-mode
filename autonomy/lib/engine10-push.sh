@@ -43,20 +43,6 @@ die() { printf 'engine10-push: %s\n' "$1" >&2; exit "${2:-2}"; } # the message o
 _e10_pinned="${_LOKI_ORIGIN_PINNED:-}"
 _e10_origin="${_LOKI_PINNED_ORIGIN:-}"
 
-# A queue run can outlive its code host token (an hour at most): the worker that started it hands out the one in force
-# (loki-ts/src/runner/github_token.ts). Only a variable that holds a token is replaced, never an unset or withheld one.
-_e10_leased=""
-if [ -n "${LOKI_LEASE_TOKEN_URL:-}" ] && [ -n "${LOKI_LEASE_TOKEN_KEY:-}" ]; then
-    _e10_leased=1
-    _e10_lease="$(printf 'authorization: Bearer %s\n' "$LOKI_LEASE_TOKEN_KEY" | curl -fsS --noproxy '*' --max-time 30 -H @- "$LOKI_LEASE_TOKEN_URL" 2>/dev/null)" || _e10_lease=""
-    for _v in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN; do
-        [ -n "$_e10_lease" ] || break
-        case "${!_v:-}" in "" | *LOKIWITHHELD*) ;; *) export "$_v=$_e10_lease" ;; esac
-    done
-    unset _e10_lease
-fi
-unset LOKI_LEASE_TOKEN_URL LOKI_LEASE_TOKEN_KEY # asked once: no git or gh this script starts can ask again
-
 # ---- trusted push and gh helpers (moved here from the removed legacy run loop, which sourced the same region) ----
 _LOKI_WITHHELD_TOKENS=""
 _LOKI_GIT_CONFIG_COUNT_UNSUPPORTED=""
@@ -147,8 +133,6 @@ _loki_gh_capture() {
     # ABSENT rather than as the real original.
     local _inherited_sentinel=""
     case "${GH_TOKEN:-}" in "ghp""_LOKIWITHHELDsentinel"*INVALID) _inherited_sentinel=1 ;; esac # split so a secret scanner never reads a token shape
-    # a company's own server with a queue lease: GH_TOKEN stays withheld and the server's own variable holds the token
-    if [ -n "${_e10_leased:-}" ]; then case "${GH_ENTERPRISE_TOKEN:-}" in "" | "ghp""_LOKIWITHHELDsentinel"*INVALID) ;; *) _inherited_sentinel="" ;; esac; fi
     # Nested-run rule (BACKLOG 149 round 4): an inherited sentinel means this
     # run was started from INSIDE an already-withheld session -- an agent
     # running `loki start` in its own session, or a build started from the

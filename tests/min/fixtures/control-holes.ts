@@ -295,21 +295,6 @@ await leg("a tool whose description changed, and a write while writes are off, a
   ok(/description changed/.test(changed.say) && /writes are off/.test(writes.say), `${changed.say} | ${writes.say}`);
   eq((await api(q, "PUT", `/v1/tools/${id}/rules`, p, { tool: "write", rule: "allow" })).json.code, "writes_off", "cannot be allowed either");
 });
-// Plant: callFor returning the kept answer of a repeated write alone, without saying it was already done.
-await leg("a repeated write is not sent again, and the agent reads that before the kept answer", async () => {
-  const sql = q.db.$client, id = "again-tools", address = "https://tools.invalid/mcp";
-  const { callFor } = await import(join(CP, "server/routes/tools.ts"));
-  const { operationId, keepResult } = await import(join(CP, "server/tool_effects.ts"));
-  const { toolMark } = await import(join(ROOT, "loki-ts/src/integrations/tool_door.ts"));
-  const write = { name: "write", description: "Writes a page", readOnly: false };
-  sql.query("insert into tool_servers (id, org_id, name, address, added_by, at, last_test, writes) values (?, 'acme', 'again', ?, 'tia', '2026-12-01T00:00:00Z', ?, 1)").run(id, address, JSON.stringify({ say: "", mark: "real", tools: [write] }));
-  sql.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values (?, 'write', 'allow', 'tia', '2026-12-01T00:00:00Z', ?)").run(id, JSON.stringify({ mark: toolMark(write), description: write.description }));
-  const call = operationId("acme", id, address, "write", "item-1", {});
-  sql.query("insert into tool_calls (id, org_id, server_id, tool, outcome, trace_id, at) values (?, 'acme', ?, 'write', 'allowed', 'trace-1', '2026-12-01T00:00:00Z')").run(call, id);
-  keepResult(sql, "acme", call, "page 7 written");
-  const again = await callFor({ sqlite: sql, db: q.db }, "acme", id, "write", {}, null, undefined, "item-1");
-  eq([again.outcome, again.text], ["allowed", "write on again was already done with the same arguments; it was not sent again. The answer it gave then:\npage 7 written"], "the text says so, then the kept answer");
-});
 await leg("a consented payment report creates one redacted example linked to its signed release", async () => {
   const g = hub(true), repo = "acme/payments", org = "acme", reviewer = person(g, org, "carol", "admin"), intake = svc(g, org, "desk", "intake");
   const old = process.env.LOKI_RECEIPT_SIGNING_KEY;

@@ -83,7 +83,6 @@ export function emptyGhConfigDir(env: NodeJS.ProcessEnv = process.env): string |
 export function hardenCredentialEnv(env: NodeJS.ProcessEnv, fresh = false): void {
   const s = withheldSentinel(fresh);
   for (const v of GITHUB_TOKEN_VARS) env[v] = s;
-  delete env["LOKI_LEASE_TOKEN_URL"]; delete env["LOKI_LEASE_TOKEN_KEY"]; // where a queue worker hands out its current token (runner/github_token.ts): not for a session either
   const dir = emptyGhConfigDir(env);
   if (dir) env["GH_CONFIG_DIR"] = dir;
   const existing = Number(env["GIT_CONFIG_COUNT"]);

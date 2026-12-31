@@ -33,7 +33,6 @@ function Levels({ repo }: { repo: string }) {
   const { busy, said, act } = useAct(look);
   const lower = (from: Level): void => void act(async () => {
     const r = await sendJson<Lowered>("POST", "/v1/repo-level/lower", { repo, from });
-    if (!r.ok) look(); // part of it was turned down: the card shows what the level is now
     if (!r.ok) throw new Error(`The level is now ${WORD[r.level]}. Not all of it was turned down: ${r.not_done.join(" ")}`);
     return `The level is now ${WORD[r.level]}.`;
   });

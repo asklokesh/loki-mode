@@ -165,20 +165,20 @@ function repositoryCounts(sqlite: Database, view: View | undefined, owner: strin
   if (view && view.orgs.length === 0) return UNKNOWN_COUNTS;
   try {
     if (!["runs", "pr_state", "pr_outcomes"].every(table => hasTable(sqlite, table))) return UNKNOWN_COUNTS;
-    const rows = sqlite.query(`select distinct r.org_id org, lower(r.origin_repo) repo, r.pr_url url, p.state seen, o.state outcome
+    const rows = sqlite.query(`select r.org_id org, lower(r.origin_repo) repo,
+        max(case when p.state = 'merged' or o.state = 'merged' then 1 else 0 end) merged,
+        max(case when r.pr_url is not null and p.state is null and o.state is null then 1 else 0 end) unread
       from runs r left join pr_state p on p.pr_url = r.pr_url left join pr_outcomes o on o.pr_url = r.pr_url
-      where r.origin_repo is not null and r.origin_repo <> ''`)
-      .all() as { org: string | null; repo: string; url: string | null; seen: string | null; outcome: string | null }[];
+      where r.origin_repo is not null and r.origin_repo <> '' group by r.org_id, lower(r.origin_repo)`)
+      .all() as { org: string | null; repo: string; merged: number; unread: number }[];
     const prefix = owner ? `${owner.toLowerCase()}/` : "";
     const ran = new Set<string>(), delivered = new Set<string>(), unread = new Set<string>();
     for (const r of rows) {
       if (only ? r.repo !== only.repo || (only.org !== undefined && r.org !== only.org) : !r.repo.startsWith(prefix)) continue;
       if (view && !covers(view, r.org, r.repo)) continue;
       ran.add(r.repo);
-      // as in audit_export.ts: the state of a pull request counts only when its address is in the run's own repository
-      if (!r.url?.toLowerCase().includes(`/${r.repo}/`)) continue;
-      if (r.seen === "merged" || r.outcome === "merged") delivered.add(r.repo);
-      else if (r.seen === null && r.outcome === null) unread.add(r.repo);
+      if (Number(r.merged)) delivered.add(r.repo);
+      else if (Number(r.unread)) unread.add(r.repo);
     }
     for (const repo of delivered) unread.delete(repo);
     const say = `Run records: ${ran.size} ${ran.size === 1 ? "repository" : "repositories"} ran, ${delivered.size} delivered a merged pull request${

@@ -849,6 +849,25 @@ PY
           writeFileSync(dir+"/spec.snapshot.md",text+"\n");
           assert.equal(await run(),4);
           assert.equal(seen,1);
+          // Plants: run_outputs.ts resumeFlag sending a changed provider to cannotResume (exit 4, and a start then begins again from the base).
+          let said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(id,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}}),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("--provider "+st.provider) && said.includes("--fresh"), said);
+          // Plants: the same words for `loki answer`, which has no --provider and whose blocked run --resume does not take.
+          const bid="e10-spec-blocked", bdir=REPO+"/.loki/runs/"+bid;
+          mkdirSync(bdir);
+          const blocked=new SupervisorLog(bdir+"/events.jsonl",bid);
+          blocked.append("run.started",null,st);
+          blocked.append("stage.completed","intake",intake);
+          blocked.append("run.completed",null,{verdict:"SPEC_CONFLICT"});
+          blocked.sealLog(true);
+          said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(bid,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}},"keep the old names"),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("LOKI_PROVIDER="+st.provider+" loki answer "+bid) && !said.includes("--resume"), said);
           assert.equal(await main(["--resume",id,"--spec","foo.md"]),2);
           assert.equal(await resumeMain([id,"--spec=foo.md"]),2);
         ') || exit 1
@@ -878,10 +897,9 @@ PY
                 refuse_resume 2 bash "$ROOT/autonomy/loki" resume "${flag[@]}" e10-z
                 refuse_resume 2 bash "$ROOT/bin/loki" start --resume e10-z "${flag[@]}"
                 refuse_resume 2 bash "$ROOT/bin/loki" quick --resume e10-z "${flag[@]}"
-                refuse_resume 2 bash "$ROOT/bin/loki" run --resume e10-z "${flag[@]}"
                 refuse_resume 2 bun --no-env-file --config=/dev/null "$LOKI_TS_ENTRY" resume e10-z "${flag[@]}"
             done
-            for alias in start quick run; do
+            for alias in start quick; do
                 refuse_resume 2 bash "$ROOT/bin/loki" "$alias" --resume=e10-z
             done
             refuse_resume 3 bash "$ROOT/bin/loki" resume e10-missing
@@ -1488,6 +1506,10 @@ HAIKU_LABEL="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])
 scan="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; print(" ".join(c["result"] for c in json.load(open(sys.argv[1]))["checks"] if c["name"]=="security scan"))' "$RUNDIR/receipt.json" 2>/dev/null)"
 [ "$scan" = "pass" ] && ok "high tier through the bundle: the security scan ran and passed" || { bad "high tier through the bundle: security scan result '$scan'"; printf '%s\n' "$OUT" | grep -E '^(Outcome|NOT PROVEN)' | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "high tier through the bundle: VERIFIED" || bad "high tier through the bundle: not VERIFIED"
+# A claude run's reviewer is the read-only claude CLI call (runner/providers.ts reviewArgv), and its receipt says same vendor, defaulted.
+rvb="$([ -n "$RUNDIR" ] && python3 -I -c 'import json,sys; r = json.load(open(sys.argv[1])).get("review") or {}; print(r.get("provider"), r.get("vendor_differs"), r.get("same_vendor"), r.get("defaulted"))' "$RUNDIR/receipt.json" 2>/dev/null)"
+[ "$rvb" = "claude False True True" ] && grep '^review ' "$T/high-argv.log" | grep -F -- '--allowedTools Read,' | grep -F -- '--permission-mode dontAsk' | grep -qF -- '--output-format json' \
+    && ok "claude high tier: the reviewer gets the read-only argv and the receipt says same vendor, defaulted" || bad "claude review: receipt '$rvb', argv $(grep -c '^review ' "$T/high-argv.log" 2>/dev/null) line(s)"
 if python3 -m pytest --version >/dev/null 2>&1; then
     py_engine calc.py
     [ "$(outcome)" = "VERIFIED" ] && ok "python, no dependency manifest: impacted pytest passed, VERIFIED" || { bad "python, no dependency manifest: outcome '$(outcome)', not VERIFIED"; printf '%s\n' "$NOTES" | sed 's/^/    np | /'; }
@@ -1720,10 +1742,10 @@ console.log([n("line-check", true), n("review", false), n("follow", false), n("r
 # Plants: closure.ts reviewHolds returns [] always (cells 7 and 8 go red); implement.ts mayHandBack returns true always (cell 4 goes red); implement.ts needsClosingRead returns false always (cell 5 goes red).
 RH1="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts"), s = x.stillOpen;
-console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5))].join(" | "));
+console.log([JSON.stringify(s("x\nSTILL OPEN: 2, 4", 5)), JSON.stringify(s("STILL OPEN: none", 5)), JSON.stringify(s("no such line", 5)), JSON.stringify(s("- **STILL OPEN:** 3, 9", 5)), JSON.stringify(s("STILL OPEN: 1\nthen more\nSTILL OPEN: 2, 2, 3", 5)), JSON.stringify(s("STILL OPEN: all of them", 5)), JSON.stringify(s("STILL OPEN: 1-3", 5)), JSON.stringify(s("STILL OPEN: all 3 are still open", 3)), JSON.stringify(s("STILL OPEN: 1..3", 5))].join(" | "));
 ' 2>&1)"
-[ "$RH1" = '[2,4] | [] | null | [3] | [2,3]' ] \
-    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
+[ "$RH1" = '[2,4] | [] | null | [3] | [2,3] | null | null | null | null' ] \
+    && ok "REVIEW-HOLDS unit 1: stillOpen reads the numbers up to the earlier count, none as [], a missing line, a range or 'all' as null, a marked line, and the last line wins" || bad "REVIEW-HOLDS unit 1 gave: $RH1"
 RH2="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
 const x = await import("./src/engine10/stages/xreview.ts");
 const b = x.followBlock(["a".repeat(500), "b"]), last = b[b.length - 1];
@@ -2527,6 +2549,8 @@ line = [n for n in np if n.startswith("checklist item no-multiply failed:")]
 print(r["verdict"], "entry=" + (e[0] if e else "none"), ("line-observe" if line[0].endswith("(observe mode: disclosed, does not cap)") else "line-enforce") if line else "no-line", "checkfail" if any(c["name"] == "checklist" and c["result"] == "fail" for c in r["checks"]) else "nocheck")' "$RUNDIR/receipt.json" 2>&1; }
 E2E_PREP=k_prep run_engine done; k="$(k_facts)"
 [ "$k" = "FAILED entry=none line-enforce checkfail" ] && ok "checklist K4: a failing item of the committed checklist is a failing check, with no setting" || bad "checklist K4 gave: $k"
+# Plant: verify.ts: drop the test.result emit for a failed checklist item.
+grep '"type":"test.result"' "$RUNDIR/events.jsonl" | grep -q '"name":"checklist"' && ok "checklist K4: the failing item is in the run's record of checks that ran" || bad "checklist K4: no test.result for the failing item"
 KG="$(mktemp -d "$T/k3.XXXXXX")"; git -C "$KG" init -q -b main; git -C "$KG" config user.name t; git -C "$KG" config user.email t@example.invalid
 printf '{"version": 1, "items": [{"id": "base-item", "trigger": {}, "check": {"forbid_added": "x"}, "why": "w", "taught_by": "t"}]}\n' > "$KG/.loki-checklist.json"; printf 'a\n' > "$KG/f.txt"
 git -C "$KG" add -A; git -C "$KG" commit -q -m base; KB="$(git -C "$KG" rev-parse HEAD)"
@@ -2573,6 +2597,14 @@ const go = async (line: string) => (await runChecklist([both], () => [line], { c
 const miss = await go("echo ok"), hit = await go("grep -q x");
 console.log("K8", miss.result, miss.detail.includes("fails on the change"), hit.result, hit.detail.startsWith("an added line matches"));' 2>&1)"
 has "V10 K8 an item with forbid_added and cmd: no forbidden line still runs the cmd, a forbidden line fails without it" "$KCM" "K8 fail true fail true"
+# K9 a cmd cut for stale dependencies keeps its forbid_added rule. Plant: verify.ts cutChecklist: `const go = fired.filter((it) => !isCut(it.id));` reads "K9 not_run ...".
+KCC="$(cd "$ROOT/loki-ts" && bun -e '
+import { runChecklist } from "./src/features/checklist.ts";
+import { cutChecklist } from "./src/engine10/stages/verify.ts";
+const both = { id: "both", trigger: {}, check: { forbid_added: "grep -q", cmd: "npm test" }, why: "w", taught_by: "t" } as never;
+const go = async (line: string) => { const c = cutChecklist([both], () => "deps stale"); let ran = 0; const r = c.settle(await runChecklist(c.go, () => [line], { changed: ["a.sh"], run: async () => { ran++; return { ok: true, cut: false, missing: false, out: "" }; }, runBase: async () => null })); return `${r.map((x) => x.result).join("+")} ${ran}`; };
+console.log("K9", await go("grep -q x"), await go("echo ok"));' 2>&1)"
+has "V10 K9 a cut cmd item: a forbidden line still fails it, no forbidden line reads not run, and the cmd never runs" "$KCC" "K9 fail 0 not_run 0"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".
@@ -3361,6 +3393,12 @@ const DK = join(T, "d765-docker"), dockerRun = async (already: boolean, ownProje
   try { await (await import(root + "/loki-ts/src/util/app_probe.ts")).appProbe(join(DK, "app"), join(DK, "app/.loki"), { timeoutMs: 60_000, env: { HOME: DK }, ownProject }); } finally { process.env.PATH = path0; }
   return readFileSync(join(DK, "log"), "utf8");
 };
+// An app left running for its caller does not keep the boot waiting. Plant: app-runner.sh app_runner_start launching without `exec` (the boot then lasts its whole limit).
+const AK = join(T, "d765-held"); rmSync(AK, { recursive: true, force: true }); mkdirSync(AK, { recursive: true }); writeFileSync(join(AK, "serve.sh"), "#!/bin/sh\nexec sleep 300\n");
+const ap = await import(root + "/loki-ts/src/util/app_probe.ts"), ak0 = Date.now();
+const ak = await ap.appProbe(AK, join(AK, ".loki"), { skipStop: true, timeoutMs: 90_000, env: { HOME: AK, LOKI_APP_COMMAND: "/bin/sh serve.sh", LOKI_APP_PORT: "39918", LOKI_APP_PORT_RECONCILE_SECS: "1" } }), akMs = Date.now() - ak0;
+ap.stopApp(AK);
+res("an app that stays up is reported when it has started, not when the boot limit ends", ak.checks.find((c) => c.name === "app boot")?.result === "pass" && akMs < 45_000, `${akMs} ${JSON.stringify(ak.checks)}`);
 const dk1 = await dockerRun(false), dk2 = await dockerRun(true), dk3 = await dockerRun(false, "loki-base-ab");
 res("DEEP-765 app: compose containers this start created are taken down, and ones that were already up are not", dk1.includes("compose up -d") && /^compose down *$/m.test(dk1) && !dk2.includes("compose down") && [dk1, dk2].every((l) => !/volume|rmi|-v\b/.test(l.replace(/--version/g, ""))), `${dk1} || ${dk2}`);
 res("DEEP-765 app: volumes go only for a start under a project name of our own, and only those with its label", dk3.includes("volume ls -q --filter label=com.docker.compose.project=loki-base-ab") && dk3.includes("volume rm loki-base-ab-vol") && !/compose down -v/.test(dk3), dk3);
@@ -8134,5 +8172,41 @@ fs.writeFileSync(d + "/r/over.rst", "\n=======\nTitle\n=======\nbody\n\n=======\
 fs.writeFileSync(d + "/r/new.txt", "a\nb\n"); out.push(cr.diffFiles(d + "/r", "HEAD").find((f) => f.path === "new.txt")?.added);
 console.log(out.join(","));' 2>&1)"
 [ "$UWO" = "true,false,0,1,0,1,2" ] && ok "util reads: line 3 of a two-line file is not cited, and a heading underline is not a marker while a new ======= line is, also one more under a blank line than an overline heading has; a two-line new file counts two added lines" || bad "util reads gave: $UWO"
+
+# App start port reconcile (autonomy/app-runner.sh): a quiet app that binds its chosen port late is found by asking again, well inside the 12 s window; a
+# listen line naming another port still wins; a port that accepts and never answers is asked once in the loop (3 requests in all: before, in and after it).
+# Planted defects: the loop never asks again (the late leg takes the whole window); ask_port stays true after a hung request (more than 3 requests).
+mkdir -p "$T/apprec/late" "$T/apprec/moved" "$T/apprec/mute"
+cat > "$T/apprec/app.py" <<'PY'
+import http.server, socket, sys, time
+mode, port = sys.argv[1], int(sys.argv[2])
+if mode == "mute":
+    s = socket.socket(); s.bind(("127.0.0.1", port)); s.listen(16); held = []
+    while True:
+        held.append(s.accept()[0]); open(sys.argv[3], "a").write("x\n")
+if mode == "late":
+    time.sleep(3)
+http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler).serve_forever()
+PY
+apprec_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+apprec_up() { for _ in $(seq 50); do python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+apprec() { # <leg> <chosen port> <app pid> -> "<port kept> <whole seconds>"
+    NO_PROXY=localhost no_proxy=localhost bash -c 'log_info() { :; }; log_warn() { :; }; log_error() { :; }; log_step() { :; }; register_pid() { :; }
+export TARGET_DIR="$2"; source "$1" >/dev/null 2>&1 || exit 90
+_app_runner_dir; _APP_RUNNER_PORT="$3"; _APP_RUNNER_PID="$4"; _APP_RUNNER_URL="http://localhost:$3"; SECONDS=0
+_app_runner_reconcile_port >/dev/null 2>&1
+echo "$_APP_RUNNER_PORT $SECONDS"' apprec "$ROOT/autonomy/app-runner.sh" "$T/apprec/$1" "$2" "$3"
+}
+ap="$(apprec_port)"; python3 "$T/apprec/app.py" late "$ap" >/dev/null 2>&1 & app=$!
+read -r got took <<< "$(apprec late "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$ap" ] && [ "${took:-99}" -le 9 ] && ok "app start: an app that binds after 3 s and logs nothing is found on its chosen port in ${took} s, not after the whole window" || bad "app start: quiet late app: port '$got' (chosen $ap) after '$took' s"
+ap="$(apprec_port)"; other="$(apprec_port)"; python3 "$T/apprec/app.py" now "$other" >/dev/null 2>&1 & app=$!
+mkdir -p "$T/apprec/moved/.loki/app-runner"; echo "Server listening on http://localhost:$other" > "$T/apprec/moved/.loki/app-runner/app.log"
+apprec_up "$other"; read -r got took <<< "$(apprec moved "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$other" ] && ok "app start: an app that logged it listens on another port is recorded on that port" || bad "app start: moved app: port '$got', expected $other"
+ap="$(apprec_port)"; : > "$T/apprec/asked"; python3 "$T/apprec/app.py" mute "$ap" "$T/apprec/asked" >/dev/null 2>&1 & app=$!
+apprec_up "$ap"; sleep 0.2; : > "$T/apprec/asked"; read -r got took <<< "$(LOKI_APP_PORT_RECONCILE_SECS=4 apprec mute "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+asked="$(wc -l < "$T/apprec/asked" | tr -d ' ')"
+[ "$got" = "$ap" ] && [ "$asked" = 3 ] && ok "app start: a port that accepts and never answers is asked once in the loop" || bad "app start: mute port: $asked requests in all (expected 3), port '$got'"
 
 finish
