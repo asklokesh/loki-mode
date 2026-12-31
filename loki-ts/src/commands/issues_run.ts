@@ -983,6 +983,7 @@ export async function runClaim(args: readonly string[], o: { waitMs?: number /* 
   if (!w) { out(`Nobody is working on issue #${n}. Next: ${next}\n`); return 0; }
   const changed = (): number => { out(`Issue #${n} changed or its owner could not be confirmed. Check again with loki claim list.\n`); return 1; };
   if (mine && (!localLeaseHost(mine.host_id) || (c && (c.handed || c.machine !== machineId() || c.run !== mine.run_id)))) return changed();
+  if (mine?.batch) { out(`Issue #${n} is held by a run over several issues on this machine (process ${mine.pid}, run ${mine.run_id}). One issue of it cannot be stopped from here, so it was not taken. It is free when that issue's run ends. Next: loki claim list\n`); return 1; }
   out(`${say(n, w)}\n`);
   const q = `Take issue #${n}? ${mine ? "That run is stopped now and its work is kept." : "That run opens no pull request and stops at its next step."} [y/N] `, yes = args.includes("--yes") || (o.ask ? await o.ask(q) : process.stdin.isTTY ? await askYesNo(q) : false);
   if (!yes) { out("loki claim: not taken (confirm with --yes when there is no terminal)\n"); return 1; }
@@ -2085,8 +2086,8 @@ export function recordSession(o: { repoDir: string; runId: string; runDir: strin
   };
   if (n !== null) {
     let t: ReturnType<typeof takeLease>;
-    try { t = takeLease(record, n, o.runId, o.runDir); } catch { t = { ok: true, lease: null as unknown as Lease }; } // an unwritable lease never stops a run: the claim on origin decides
-    if (!t.ok) return refuse({ run_id: t.holder.run_id, host_id: t.holder.host_id, where: t.holder.run_dir, heartbeat_at: t.holder.heartbeat_at, live: true });
+    try { t = takeLease(record, n, o.runId, o.runDir, new Date(), o.childRuns); } catch { t = { ok: true, lease: null as unknown as Lease }; } // an unwritable lease never stops a run: the claim on origin decides
+    if (!t.ok) return refuse(leaseClaim(record, n) ?? { run_id: t.holder.run_id, host_id: t.holder.host_id, where: t.holder.run_dir, heartbeat_at: t.holder.heartbeat_at, live: true });
     original = t.lease;
     const origin = o.claim ? readOriginUrl(o.repoDir) : null;
     if (origin && (githubSlug(origin) || (origin.startsWith("/") && !origin.includes(":")))) {
@@ -2244,7 +2245,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     only(() => false); s = decide(asked); say(`Run ${a.run_id} could not go on, so this start goes on without it`);
   }
   const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > 0 && !w.cost.unmeasured ? w.cost.usd : null };
-  if (s.kind === "refuse") return end(2, s, o.isIssue ? `wait for it, or take the issue over with loki claim --takeover ${m?.[2] ?? "<n>"}` : "wait for it, or stop it with loki stop in that folder");
+  if (s.kind === "refuse") return end(2, s, s.holder.batch ? "wait for that issue's run to end" : o.isIssue ? `wait for it, or take the issue over with loki claim --takeover ${m?.[2] ?? "<n>"}` : "wait for it, or stop it with loki stop in that folder");
   if (!o.isIssue && !w.pr) return { ...none, work: { ...work, step: "start" } };
   if (s.kind === "wait") return end(2, s, s.items.some((i) => i.kind === "unread") ? "start again when its checks have ended" : s.items.some((i) => i.kind === "review_comment") ? `answer in that comment's thread and start again, or ${again}` : s.items.length ? `decide on ${open?.pr.url ?? "the pull request"}, or ${again}` : `loki answer ${s.run_id}, or ${again}`, open?.pr.url ?? null);
   if (s.kind === "already_done") return end(0, s, s.pr && s.pr.state !== "merged" ? `review and merge ${s.pr.url}, or ${again}` : `nothing${unrunNext(w, s.items ?? [])}, or ${again}`, s.pr?.url ?? null);
