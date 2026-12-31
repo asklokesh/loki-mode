@@ -233,7 +233,7 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "when", label: "When", w: 110, cell: ({ r }) => <Time at={r.ts} /> },
     { key: "who", label: "Who", w: 170, cell: ({ r }) => r.actor ?? <span className="lk-f3">Not recorded</span> },
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
-    { key: "to", label: "To what", from: 1400, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
+    { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
     { key: "result", label: "Result", w: 140, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
   ];

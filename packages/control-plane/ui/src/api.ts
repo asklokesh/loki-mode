@@ -1635,7 +1635,7 @@ export interface Figure { id: MeasureId; name: string; value: number | null; n: 
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
 export interface Week { from: string; to: string; delivered: number; not_delivered: number; settled: number; kept: number; /** null: not measured */ spent_usd: number | null; so_far: boolean }
 export interface SplitRow { key: string; name?: string; delivered: Figure; kept: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
-export interface ReadAt { /** when the answer was read */ runs: string; /** the newest run event in it; absent on an older server */ data?: string | null; prs: string | null }
+export interface ReadAt { /** the newest run event in the answer */ runs: string; /** when the answer was read; absent on an older server */ now?: string; prs: string | null }
 export interface Late { what: string; last: string }
 export interface Difference { what: string; a: { where: string; value: string }; b: { where: string; value: string }; mend: "counted again from its events" | "send the missing lines" | "none"; mended: boolean; say: string }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
