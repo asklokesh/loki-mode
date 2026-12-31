@@ -2811,7 +2811,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const a = await status.read(f.dir);
     if (a === null) return c.json({ error: "Loki is still reading this goal's folder. It shows here when Loki answers.", code: "status_slow" }, 503);
     if ("why" in a) return c.json({ error: a.why, code: "status_failed" }, 502);
-    if (a.program?.program_id !== id && !f.complete && f.rec.wanted === "stopped") return c.json({ error: `This goal is stopped${typeof f.rec.stop_reason === "string" && f.rec.stop_reason ? ` (${f.rec.stop_reason})` : ""}. ${f.rec.hub_request === undefined ? "Start it again from New work with the same words, as a long goal, and it goes on from where it was." : "Reopen the current goal from its original checkout before continuing."}`, code: "goal_stopped" }, 409);
+    if (a.program?.program_id !== id && !f.complete && f.rec.wanted === "stopped") return c.json({ error: `This goal is stopped${typeof f.rec.stop_reason === "string" && f.rec.stop_reason ? ` (${f.rec.stop_reason})` : ""}. Reopen the current goal from its original checkout before continuing.`, code: "goal_stopped" }, 409);
     if (a.program?.program_id !== id) return c.json({ error: `Loki shows one goal for each folder, and in ${f.name} that is not this one any more. Its record is kept there in .loki/milestones/${id}.json.`, code: "goal_not_current" }, 404);
     c.header("Cache-Control", "no-store");
     let g = goalOf(f, a.program);
