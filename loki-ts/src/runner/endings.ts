@@ -1,12 +1,31 @@
 // loki-ts/src/runner/endings.ts -- the five endings of a run or a queue item, decided by rule from facts the caller already holds.
 // It reads failure text through retry_class.ts (classifyFailure, usageLimitOf, sdkAuthCause, providerCause) and adds no classifier of its own beyond
 // the HTTP status of the code host and the model endpoint, which retry_class.ts does not name.
+import { redactSecrets } from "../util/redact.ts";
 import { awayOf, classifyFailure, providerCause, sdkAuthCause, usageLimitOf } from "./retry_class.ts";
 
 export type Ending = "done" | "failed" | "not_now" | "held" | "unknown";
 export type HoldCause = "access_refused" | "login_expired" | "lost_three_times" | "not_now_24h" | "unknown_act";
 export interface EndFacts { rc: number; verdict: string | null; text: string; usageWait?: { resetsAt: string | null } | null; httpStatus?: number | null; openIntents?: number; boxLost?: boolean }
 export interface EndDecision { ending: Ending; reason: string; cause: HoldCause | null; not_before: string | null; counts: boolean }
+
+/** The word for a run that `loki start` refused before it began: it is not a run that failed. */
+export const NOT_STARTED = "NOT STARTED";
+/** The last line a run's output holds that says why: its own `loki:` line when there is one, else its last line. Secrets masked, at most 300 characters. */
+export function lastSaid(output: string): string {
+  const lines = output.replace(/\x1b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const line = lines.findLast((l) => /^(loki start|loki|engine10|start):\s/.test(l)) ?? lines.at(-1) ?? "";
+  return redactSecrets(line.replace(/^(?:loki start|loki|engine10|start):\s*/, "")).slice(0, 300);
+}
+/** `loki start` exits 2 when it refuses before any run begins (a model the project does not allow, no provider, a run already working there). Why it did,
+ *  or null when a run began. */
+export function neverStarted(r: { rc: number; output: string; verdict?: string | null; runId?: string | null }): string | null {
+  return r.rc !== 2 || r.verdict || r.runId ? null : lastSaid(r.output) || "It exited with code 2 and said nothing.";
+}
+/** The word for how one run of a list ended: its own verdict, else what its exit says. */
+export function verdictWord(r: { rc: number; output: string; verdict?: string | null; runId?: string | null }): string {
+  return r.verdict || (r.rc === 0 ? "COMPLETED (no proof verdict)" : neverStarted(r) !== null ? NOT_STARTED : `FAILED (exit ${r.rc})`);
+}
 
 /** A not-now item that has waited this long in all becomes held. */
 export const NOT_NOW_TOTAL_MS = 24 * 3600_000;

@@ -41,7 +41,9 @@ export function newestTransform(repoDir: string): string | null {
 
 export type TransformEvent =
   | "transform.started" | "inventory.recorded" | "slices.planned" | "slice.captured" | "slice.prepared" | "slice.built"
-  | "slice.proven" | "slice.held" | "slice.cutover" | "transform.published";
+  | "slice.proven" | "slice.held" | "slice.cutover" | "transform.published"
+  /** The --budget a person set, and what each model step cost (null: not measured), so a resume keeps both. */
+  | "budget.set" | "step.cost";
 
 export class TransformLog {
   private readonly log: EventLog;
