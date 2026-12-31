@@ -103,8 +103,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const failed = "Fix the first line of that list, then check again: loki doctor";
       let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
       try { // local reads only: no model call, no network, no port
-        const n = first.roadNext(await (await import("./front/now.ts")).roadFacts());
-        next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
+        const facts = await (await import("./front/now.ts")).roadFacts(), n = first.roadNext(facts);
+        if (rc === 0 && facts.inRepo) next = 'Say what you want: loki "<what you want done>"'; // a start offers the sign-ins itself
+        else next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
       } catch { /* the fallback sentence stands */ }
       const line = first.firstRunStep("doctor", next);
       if (line) process.stdout.write(`${line}\n`);
