@@ -943,6 +943,7 @@ def cluster_drill(tmp, resources, jobs, budget):
     final_items, final_audit = b.snapshot("pg-restored")
     finished_b = completions(final_audit)
     require({r["id"] for r in final_items} == {r["id"] for r in loaded_items}, "the restored installation lost or gained jobs")
+    require(all(r["state"] == "done" for r in final_items), "a restored job did not finish")  # held, failed or cancelled is not a drained queue
     require(all(finished_b[r["id"]] == 1 for r in final_items if r["state"] == "done"), "a restored job without exactly one completion record")
     ran_again = {e["item"] for e in b.events([n + "-restored" for n in names]) if e["e"] == "completed"} | {probed}
 
