@@ -15,7 +15,7 @@ const Command = ({ cmd }: { cmd: string }) => <div><pre className="lk-code">{cmd
 
 /** One fact about the branch: the sentence, and what is quiet beside it. */
 function Fact({ children, aside }: { children: React.ReactNode; aside?: React.ReactNode }) {
-  return <p className="lk-line" data-testid="branch-fact"><span>{children}{aside ? <span className="lk-f3 lk-xs"> {aside}</span> : null}</span></p>;
+  return <p className="lk-line" data-testid="branch-fact"><span className="lk-long">{children}{aside ? <span className="lk-f3 lk-xs"> {aside}</span> : null}</span></p>;
 }
 
 function MergeRow({ m }: { m: MergeState }) {
@@ -74,7 +74,7 @@ export function DeliveryCard({ prUrl, prDraft, prState, checking, delivery, say,
   return (
     <section className="lk-sect" aria-label="Pull request">
       <Fact><b>No pull request was opened.</b> {why ? plain : publish.whyNot ?? ""} {todo}</Fact>
-      <p className="lk-text lk-f2">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
+      <p className="lk-text lk-f2 lk-long">{delivery?.branch ? <>Branch <span className="lk-mono">{delivery.branch}</span>{head ? <> at commit <span className="lk-mono">{shortSha(head)}</span></> : null}, in this machine's checkout.</> : "The run did not record its branch."}</p>
       {why ? <details open={generic || open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="lk-tap">What the run recorded</summary><pre className="lk-code">{why}</pre></details> : null}
       {publish.can ? <div><Button kind={primary ? "main" : "quiet"} busy={publish.busy} onClick={publish.onPublish}>{publish.busy ? "Opening the pull request" : "Open the pull request"}</Button></div> : why && publish.whyNot ? <p className="lk-f2">{publish.whyNot}</p> : null}
       {said}

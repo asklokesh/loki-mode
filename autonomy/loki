@@ -6213,6 +6213,10 @@ cmd_modernize() {
             echo "  cutover <slice>         Switch a proven slice over on one deploy target (--target T)"
             echo "  rollback <slice>        The old code runs again on that target (--target T)"
             echo "  unit --repo <owner/name> --ref <ref> --unit <slice>   One slice of a GitHub repository"
+            echo "  <repo> --assess         What is there, what stands in the way and a rough order (read only)"
+            echo "  edge                    Record what an old service answers and compare the new one"
+            echo "  region                  Compare recorded cases on the old and new code of a test region"
+            echo "  retire                  Plan and record retiring an old system; nothing is torn down"
             echo ""
             echo "Run 'loki modernize <subcommand> --help' for each."
             return 0

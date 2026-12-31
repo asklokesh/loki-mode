@@ -3248,7 +3248,7 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
 }
 
 /** How a signed statement is checked, away from this machine or on it. */
-export const checkLine = (path: string): string => `Check it anywhere: loki verify --pubkey KEY ${path}. loki receipt key prints the key.`;
+export const checkLine = (path: string): string => `Check it anywhere: loki verify --pubkey KEY ${/^[A-Za-z0-9_./@:+=-]+$/.test(path) ? path : `'${path.replace(/'/g, `'\\''`)}'`}. loki receipt key prints the key.`;
 export const PR_STATEMENT = "verify-pr-statement.dsse.json";
 
 /** The check's statement, signed with this machine's receipt key, beside the result and from its bytes. Null, with one line saying why, when there is none; the verdict stands either way. */
@@ -3259,7 +3259,7 @@ function writeStatement(outDir: string, result: VerifyPrResult, record: string, 
     const key = loadSigningKey();
     if (!key) return none(signingKeyProblem() ?? "there is no signing key");
     const statement = keyCheckStatement(result, record);
-    if (!statement) return none(signingKeyProblem() ?? (result.blocked ? "the check could not run, so there is no label to sign" : "the head or base commit is not known"));
+    if (!statement) return none(result.blocked ? "the check could not run, so there is no label to sign" : signingKeyProblem() ?? "the head or base commit is not known");
     const kid = kidOf(createPublicKey(key));
     writeFileSync(`${path}.tmp`, `${JSON.stringify(signStatement(statement, key, kid))}\n`);
     renameSync(`${path}.tmp`, path);

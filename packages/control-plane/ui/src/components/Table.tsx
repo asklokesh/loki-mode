@@ -17,7 +17,7 @@
 // FilterBar {lead?, filters, search?, right?, more?, compact?}: in the one-button form (compact, or a phone) lead and right are drawn in its sheet, under the filters; more is the page's one More menu, last in the bar at every width; filters: {key, label, options: {value, label}[], value: string[], onChange(values), total?}[] (total above the options says "Showing 200 of 340"); search: {value, onChange, placeholder?}.
 // BulkBar {count, children, onClear, note?}: replaces the toolbar while rows are selected.
 // usePhone(): true under 620 px.
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, isValidElement, type ReactNode } from "react";
 import { Button, Dialog, Fold, MenuButton, Select, vars, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { Icon, type IconId, type Tone } from "./Icon";
@@ -60,7 +60,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   loading?: boolean; /** what a screen reader hears while it loads */ loadingSay?: string; error?: ReactNode; empty?: ReactNode; flush?: boolean; wrap?: boolean; summary?: (r: R) => Summary; onNeedMore?: () => void; panel?: boolean; /** a table of figures: it keeps its columns, scrolls in its own box and pins the first one */ figures?: boolean;
 }) {
   const width = useWidth();
-  const phone = usePhone(), wrapRef = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null);
+  const phone = usePhone(), uid = useId(), wrapRef = useRef<HTMLDivElement>(null), anchor = useRef<string | null>(null);
   const [win, setWin] = useState({ a: 0, b: 80 }), rowH = useRef(40);
   const [room, setRoom] = useState(0), narrow = columns.filter((c) => !c.from), cards = phone && !summary && !figures && !select && narrow.length > 3, drawn = !error && !cards && !(phone && summary);
   // Read before the first paint, so the widths never jump. The box is as wide as its page whatever the table does, so a new width cannot start a loop.
@@ -115,7 +115,7 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
       const k = e.key.toLowerCase();
       if (k === "j" || k === "k") { e.preventDefault(); trs[Math.max(0, Math.min(trs.length - 1, at + (k === "j" ? 1 : -1)))]?.focus(); }
       else if (!row || !cur) return;
-      else if (k === "enter" && t === cur) { e.preventDefault(); if (onOpen) onOpen(row); else cur.querySelector<HTMLAnchorElement>("a")?.click(); }
+      else if (k === "enter" && t === cur) { e.preventDefault(); const a = cur.querySelector<HTMLAnchorElement>("a"); if (onOpen) onOpen(row); else if (a) a.click(); else onPeek?.(row); }
       else if (k === "o") { e.preventDefault(); onPeek?.(row); }
       else if (k === "x" && select && can(row)) { e.preventDefault(); toggle(row, !chosen.has(rowId(row)), e.shiftKey); }
     };
@@ -168,14 +168,16 @@ export function DataTable<R>({ label, columns, rows, rowId, sort, onSort, hrefOf
   const allIds = all.filter(can).map(rowId), nSel = allIds.filter((i) => chosen.has(i)).length;
   const span = cols.length + (pick ? 1 : 0), tight = phone || figures ? null : squeeze(cols, room, pick);
   const aria = (c: Column<R>): "ascending" | "descending" | undefined => (sort?.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined);
+  // a box in a row is named alike in every row: the cell that names the row describes it
+  const nameAt = Math.max(0, cols.findIndex((c) => !c.w));
   const row = (r: R): ReactNode => {
-    const id = rowId(r), on = chosen.has(id), canPick = !!select && can(r);
-    const ctx: CellCtx = { selected: on, slot: (icon) => (canPick ? <span className="lk-slot">{icon}<label className="lk-tap" onClick={(e) => e.stopPropagation()}><input type="checkbox" className="lk-box" checked={on} aria-label={`Select: ${label} row`} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /></label></span> : icon) };
+    const id = rowId(r), on = chosen.has(id), canPick = !!select && can(r), named = select ? `${uid}${encodeURIComponent(id)}` : undefined;
+    const ctx: CellCtx = { selected: on, slot: (icon) => (canPick ? <span className="lk-slot">{icon}<label className="lk-tap" onClick={(e) => e.stopPropagation()}><input type="checkbox" className="lk-box" checked={on} aria-label={`Select: ${label} row`} aria-describedby={named} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /></label></span> : icon) };
     return (
-      <tr key={id} data-row={id} data-testid="row" tabIndex={-1} className={`${act || hrefOf ? "lk-go" : ""}${on ? " is-sel" : ""}${openId === id ? " is-open" : ""}`}
+      <tr key={id} data-row={id} data-testid="row" tabIndex={act && !hrefOf ? 0 : -1} className={`${act || hrefOf ? "lk-go" : ""}${on ? " is-sel" : ""}${openId === id ? " is-open" : ""}`}
         onClick={(e) => { if ((e.target as HTMLElement).closest("a,button,input,label,summary")) return; if (act) act(r); else if (hrefOf) e.currentTarget.querySelector("a")?.click(); }}>
-        {pick ? <td>{can(r) ? <label className="lk-tap" onClick={(e) => e.stopPropagation()}><input type="checkbox" className="lk-box" checked={on} aria-label={`Select a row of ${label}`} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /></label> : null}</td> : null}
-        {cols.map((c) => { const v = c.cell(r, ctx); return <td key={c.key} className={c.num ? "lk-num" : undefined} title={typeof v === "string" ? v : undefined}>{v}</td>; })}
+        {pick ? <td>{can(r) ? <label className="lk-tap" onClick={(e) => e.stopPropagation()}><input type="checkbox" className="lk-box" checked={on} aria-label={`Select a row of ${label}`} aria-describedby={named} onChange={(e) => toggle(r, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} /></label> : null}</td> : null}
+        {cols.map((c, i) => { const v = c.cell(r, ctx); return <td key={c.key} id={i === nameAt ? named : undefined} className={c.num ? "lk-num" : undefined} title={typeof v === "string" ? v : undefined}>{v}</td>; })}
       </tr>
     );
   };

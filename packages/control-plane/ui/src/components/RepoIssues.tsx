@@ -233,7 +233,7 @@ export function IssuesView(p: IssuesViewProps) {
           <Button kind="main" disabled={!bar.canStart || p.readingReferences} busy={p.busy} onClick={p.onStart}>{p.busy ? "Starting" : `Start ${bar.count} ${bar.count === 1 ? "issue" : "issues"}`}</Button>
         </BulkBar>
       ) : null}
-      <div className="lk-scroll" tabIndex={0} aria-label="Open issues of the repository">
+      <div className="lk-scroll" tabIndex={0} role="region" aria-label="Open issues of the repository">
         <BacklogGroups repo={p.repo} />
         <DataTable label="Open issues" columns={phone ? cols.filter((c) => c.key === "issue") : cols} rows={d?.issues ?? []} rowId={(i) => String(i.number)} flush wrap={phone}
           loading={!d && !st.err}
