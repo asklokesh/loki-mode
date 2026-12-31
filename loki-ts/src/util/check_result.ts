@@ -3080,10 +3080,12 @@ export function diffTestConfig(root: string, baseSha: string, changed: string[],
     return { vitestConfig: file, globals };
   } catch { return unavailable(); }
 }
+const ROOT_BUILD_FILES: Partial<Record<RunnerName, readonly string[]>> = { maven: ["pom.xml"], gradle: ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], dotnet: [] };
 export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null, vitestConfig?: string): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
-  const found = siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
+  const rootBuild = !!ROOT_BUILD_FILES[t.runner] && (t.runner === "dotnet" || ROOT_BUILD_FILES[t.runner]!.some((f) => existsSync(join(repoDir, f)))); // a build tool runs from the root when the root holds the build: it resolves sibling modules and the committed wrapper there. `dotnet test` takes the project's path
+  const found = rootBuild ? null : siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
-  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, mod === base ? repoDir : mod);
+  const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, t.runner === "pytest" || t.runner === "unittest" ? repoDir : mod); // the path is relative to the run's folder, so the files are read there; Python keeps the root's virtualenv
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;

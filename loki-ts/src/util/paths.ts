@@ -66,3 +66,7 @@ export function lokiDir(): string {
 export function homeLokiDir(): string {
   return resolve(homedir(), ".loki");
 }
+
+/** The repository's journeys file and folder. Here, not in ship/journeys.ts, because util/test_guard.ts reads them and must not import the delivery code. */
+export const JOURNEYS_FILE = ".loki/journeys.json";
+export const JOURNEYS_DIR = ".loki/journeys";

@@ -275,6 +275,13 @@ export async function suiteMeasured(cls: { result: string; reason?: string }, ex
   const r = await (await import("../engine10/proof_rerun.ts")).suiteNotices({ ...o, baseSha: o.baseSha }); // lazy: that module reads this one
   return "noticed" in r ? { cls: { result: "pass", count: r.noticed } } : r;
 }
+/** A library with no tests of its own that a Maven, Gradle, .NET or Swift package with tests depends on: that package's tests compile the library's source,
+ *  so they are its tests (one solution or reactor run covered it before the packages were listed apart). Declared references only, followed through other
+ *  libraries; unknown edges and every other stack give none. */
+export function testsThroughDependents(api: ProjectApi, lib: string): { name: string; root: string }[] {
+  const reaches = (from: string, seen: Set<string>): boolean => (api.dependsOn(from) ?? []).some((d) => d === lib || (!seen.has(d) && reaches(d, seen.add(d))));
+  return api.packages().filter((p) => p.root !== lib && /(?:^|[\s/])(?:dotnet|mvn|mvnw|gradle|gradlew|swift)\s/.test(p.commands.test?.cmd ?? "") && reaches(p.root, new Set()));
+}
 export async function runPackageSuites(
   repoDir: string,
   signal: AbortSignal,
@@ -306,8 +313,9 @@ export async function runPackageSuites(
   const depSkipped: { name: string; cmd: string; why: string }[] = [];
   if (sc && opts.changed && opts.dependentPlan && loose === undefined) {
     const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, edges);
-    const plan = sp.dependents.length ? await opts.dependentPlan(sp.dependents, sp.owned).catch(() => null) : null;
-    const ap = applyDependentPlan(sc.run, sp.dependents, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
+    const asTests = new Set(api.packages().filter((p) => !p.commands.test && sp.owned.includes(p.root)).flatMap((p) => testsThroughDependents(api, p.root).map((q) => q.root))), skippable = sp.dependents.filter((d) => !asTests.has(d.cwd)); // a changed library's only tests are never left out
+    const plan = skippable.length ? await opts.dependentPlan(skippable, sp.owned).catch(() => null) : null;
+    const ap = applyDependentPlan(sc.run, skippable, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };
   }
   const specs = sc ? sc.run : opts.ownedOnly ? ownedSuites(all, opts.changed ?? []) : all; // NTF: the suites of the packages that own the changed files, never the whole workspace
   if (!specs.length && !sc) return false;
@@ -349,8 +357,9 @@ export async function runPackageSuites(
   if (testless.length) for (const f of unprovenFiles) notProven.add(`changed file ${f} belongs to no package and no passing check exercised it`);
   for (const pkg of testless) {
     const note = `full suite: package ${pkg.name} defines no test command`, owns = !product || product.length === 0 || product.some((f) => { const o = api.packageOf(f); return f.startsWith('"') || (o ? o.root === pkg.root : isRoot(pkg)); });
-    const proven = (opts.proofFiles ?? []).some((f) => api.packageOf(f)?.root === pkg.root) || execProves(repoDir, opts, (c) => api.packageOf(c)?.root === pkg.root);
-    notProven.add(ran && !(owns && !proven) ? NA_PREFIX + note : note);
+    const via = testsThroughDependents(api, pkg.root).map((q) => suiteName(api.packages(), q)), tested = via.length > 0 && via.every((n) => checks.some((c) => c.name === n && c.result === "pass"));
+    const proven = tested || (opts.proofFiles ?? []).some((f) => api.packageOf(f)?.root === pkg.root) || execProves(repoDir, opts, (c) => api.packageOf(c)?.root === pkg.root);
+    notProven.add(ran && !(owns && !proven) ? NA_PREFIX + note + (tested ? `; the tests of the packages that depend on it passed (${via.join(", ")})` : "") : note);
   }
   return true;
 }
