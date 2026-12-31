@@ -35,7 +35,8 @@ export function scoped(f: Facts, s: Scope): Facts {
   };
   const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
   // a link belongs to a repository, not to a model, a person or a goal: under those scopes its counts are not known
-  const journey = s.model || s.person || s.goal ? undefined : f.journey?.map((x) => ({ ...x, repo: x.repo.toLowerCase() })).filter((x) => same(x.org, s.org) && same(x.repo, s.repo) && (!s.team || repos.has(x.repo)));
+  const linked = (x: { org: string | null; repo: string }): boolean => same(x.org, s.org) && same(x.repo.toLowerCase(), s.repo) && (!s.team || repos.has(x.repo.toLowerCase()));
+  const journey = s.model || s.person || s.goal || !f.journey_repos?.some(linked) ? undefined : f.journey?.filter(linked).map((x) => ({ ...x, repo: x.repo.toLowerCase() }));
   const facts = { ...f, journey, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
