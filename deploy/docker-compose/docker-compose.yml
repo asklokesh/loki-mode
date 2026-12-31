@@ -12,6 +12,12 @@
 #   docker compose up -d
 #   docker compose exec -T autonomi tar -C /home/loki/.loki -xf - < hub-keys.tar
 #
+# Upgrading a stack whose `projects` volume already exists: its .loki folder can be owned by root, and a new image does not change that. Run once
+# (ownership only, the data stays):
+#   docker compose run --rm --no-deps --user root --entrypoint chown autonomi -R loki:loki /workspace/.loki
+# With the enterprise override, which drops every capability:
+#   docker compose -f docker-compose.yml -f docker-compose.enterprise.yml run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown autonomi -R loki:loki /workspace/.loki
+#
 # See .env.example for all configurable variables.
 
 services:
