@@ -53,11 +53,19 @@ export function runChecks(repoDir: string, runId: string): string[] | null {
 
 /** The stored proof judged again with the matching checks taken out, each child block alone. An open reviewer finding, one a removed check had disproved
  *  included, keeps it from standing. */
-function without(p: ProofBlock, match: (id: string) => boolean): { stands: boolean; by: string[]; why: string } {
+function without(p: ProofBlock, match: (id: string) => boolean): { stands: boolean; by: string[]; why: string; uncovered: string[] } {
   const strip = (b: ProofBlock): ProofBlock => (b.children ? { ...b, children: b.children.map((c) => (c === null ? null : strip(c))) } : { ...b, candidates: b.candidates.filter((c) => !match(c.id)) });
   const left = strip(p), again = proofBlock(left.children ? { children: left.children } : left.candidates, left.defects ? { defects: left.defects, tree: left.tree ?? "" } : undefined);
   const bys = (b: ProofBlock | null): string[] => (b === null ? [] : b.children ? b.children.flatMap(bys) : b.by ? [b.by] : []);
-  return { stands: again.stands, by: bys(again), why: again.why.replace("no check was run both without the change and with it", "no other check is recorded") };
+  // What a removed check observed, a standing one left in the same block has to observe too.
+  const lost = (b: ProofBlock | null): string[] => {
+    if (b === null) return [];
+    if (b.children) return b.children.flatMap(lost);
+    const seen = (removed: boolean) => b.candidates.filter((c) => match(c.id) === removed && whyNot(c) === "").flatMap((c) => c.obligations ?? []).filter((o) => !o.unresolved && !!o.observation);
+    const kept = seen(false);
+    return seen(true).filter((o) => !kept.some((k) => k.source === o.source && k.counterexample === o.counterexample)).map((o) => `"${o.source}" (${o.counterexample})`);
+  };
+  return { stands: again.stands, by: bys(again), why: again.why.replace("no check was run both without the change and with it", "no other check is recorded"), uncovered: [...new Set(lost(p))] };
 }
 
 export async function recallCheck(repoDir: string, check: string): Promise<RecallAnswer | { error: string }> {
@@ -67,7 +75,7 @@ export async function recallCheck(repoDir: string, check: string): Promise<Recal
   const keys = { trusted: trustedKeys(repoDir).keys };
   const out: RecallAnswer = { held: [], nothing: [], unknown: [], complete: rec.complete };
   for (const row of rec.rows) {
-    if (row.outcome && row.outcome.state !== "merged") continue;
+    if (row.outcome?.state === "closed") continue;
     const run = rec.runs.find((r) => r.start.run_id === row.run_id)!;
     const got = receiptFor(rec.dir, run);
     const base = { run_id: row.run_id, pr_url: row.outcome?.pr_url ?? run.end?.pr_url ?? null, verdict: row.outcome?.verdict ?? run.end?.verdict ?? null };
@@ -76,25 +84,32 @@ export async function recallCheck(repoDir: string, check: string): Promise<Recal
     try {
       const signature = signatureOf(got.text, keys).state;
       const { proof, match, candidates, checks, matched } = matching(got.receipt, check);
-      // An edited receipt may have had the match taken out of it, so it is unknown whether it matches or not.
-      if (signature === "does not hold") unknown(matched, signature, "the signature of its receipt does not hold");
+      // A receipt whose signature was not checked here may have been edited, so it is unknown whether it matches or not.
+      if (signature !== "checked") unknown(matched, signature, signature === "unsigned" ? "its receipt is unsigned" : `the signature of its receipt ${signature === "does not hold" ? "does not hold" : "is not checked"}`);
       else if (matched.length === 0) {
         // The rows carry the latest run of a pull request; whether an earlier run's matching check still bears on what merged is not known.
         const pr = pullIdentity(base.pr_url ?? "");
         for (const other of rec.runs) {
           if (other === run || pullIdentity(other.end?.pr_url ?? "") !== pr) continue;
-          const was = receiptFor(rec.dir, other), theirs = was ? matching(was.receipt, check).matched : [];
-          if (theirs.length === 0) continue;
-          unknown(theirs, signatureOf(was!.text, keys).state, `an earlier run of this pull request (${other.start.run_id}) had a matching check`);
+          const was = receiptFor(rec.dir, other), of = `an earlier run of this pull request (${other.start.run_id})`;
+          if (!was) { unknown([], "no receipt", `${of} has a receipt that cannot be read`); break; }
+          const theirs = matching(was.receipt, check).matched, signed = signatureOf(was.text, keys).state;
+          if (signed === "checked" && theirs.length === 0) continue;
+          unknown(theirs, signed, signed === "checked" ? `${of} had a matching check` : `${of} has a receipt that does not verify (signature: ${signed})`);
           break;
         }
       }
       else if (!row.outcome) unknown(matched, signature, "what became of its pull request has not been read");
+      else if (row.outcome.state !== "merged") unknown(matched, signature, "it was not merged when last read");
       else if (proof === null) { if (checks.some((c) => c.result === "pass")) unknown(matched, signature, "the check passed and its receipt holds no proof block"); }
-      else if (candidates.some((c) => whyNot(c) === "")) {
-        const again = without(proof, match);
-        if (again.stands) out.held.push({ ...base, matched, signature, held_by: again.by.join(", ") });
-        else out.nothing.push({ ...base, matched, signature, why: again.why });
+      else if (candidates.some((c) => c.after === "pass") || checks.some((c) => c.result === "pass")) {
+        // Only a proof that stood, and counted a matching check, gave a label that rested on it.
+        if (got.receipt["verdict"] !== "VERIFIED" || !proof.stands || !candidates.some((c) => whyNot(c) === "")) unknown(matched, signature, `the check passed and did not count toward VERIFIED (stored verdict: ${base.verdict ?? "none"})`);
+        else {
+          const again = without(proof, match);
+          if (again.stands && again.uncovered.length === 0) out.held.push({ ...base, matched, signature, held_by: again.by.join(", ") });
+          else out.nothing.push({ ...base, matched, signature, why: again.stands ? `no remaining check observes ${again.uncovered.join(", ")}` : again.why });
+        }
       }
     } catch { unknown([], "not checked", "its receipt cannot be judged"); }
   }
