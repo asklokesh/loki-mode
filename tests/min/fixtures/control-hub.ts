@@ -2440,6 +2440,7 @@ await leg("LANE 7 pull request truth: draft and merged come from GitHub when rea
   ok(calls.some((a) => a.includes("number,state,mergedAt,isDraft")), "isDraft is asked for");
   const w = (await call(t, "/v1/work")).json.work[0];
   eq([w.pr.state, w.pr.draft], ["open", false], "the work row shows GitHub's draft, not the run's copy");
+  eq(w.pr.merged_at, null, "the work row sends when it was merged, and null for one that was not"); // Plant: merged_at left off the row in routes/work.ts
   eq((await call(t, "/v1/runs?limit=5")).json.runs[0].pr_draft, false, "the run list and page agree");
   t.close();
 });

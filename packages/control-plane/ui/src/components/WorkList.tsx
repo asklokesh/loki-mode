@@ -19,7 +19,7 @@ import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
 import { WideRows } from "./Wide";
 import { Waiting } from "./Waiting";
-import { goalLine, goalTitle, untitled, workHref, sigUnchecked, type GoalRow } from "../lib/model";
+import { goalLine, goalTitle, prWords, safePrHref, untitled, workHref, sigUnchecked, type GoalRow } from "../lib/model";
 import { inFolder, readGoals, useKept, useNeeds, useWorkIndex, actionFailure, type GoalsState } from "../lib/data";
 import { viewLink, withWorkReturn } from "../lib/nav";
 import { pulse } from "../lib/pulse";
@@ -50,8 +50,8 @@ const COL_OF: Record<WorkSort, string> = { age: "state", updated: "updated", sta
 const LOOK_KEYS = ["person", "repo", "proof", "age", "q", "hidden"] as const;
 const SAVED_KEYS: readonly string[] = [...LOOK_KEYS, "sort", "dir", "cols", "table"];
 const SORTS: readonly [string, WorkSort, "asc" | "desc"][] = [["Recently updated", "updated", "desc"], ["Oldest update", "updated", "asc"], ["Newest start", "started", "desc"]];
-const OPTIONAL = [["repo", "Repository"], ["proof", "Proof"], ["by", "Asked by"], ["cost", "Cost"], ["attempts", "Attempts"], ["started", "Started"], ["took", "Took"], ["model", "Model"]] as const;
-const DEFAULT_ON = ["repo", "proof", "by", "cost"];
+const OPTIONAL = [["repo", "Repository"], ["proof", "Proof"], ["pr", "Pull request"], ["by", "Asked by"], ["cost", "Cost"], ["attempts", "Attempts"], ["started", "Started"], ["took", "Took"], ["model", "Model"]] as const;
+const DEFAULT_ON = ["repo", "proof", "pr", "by", "cost"];
 
 const workState = (i: WorkItem): PieceState => i.state ?? (i.bucket === "needs" ? "waiting" : i.bucket === "running" ? "running" : i.bucket === "delivered" ? "merged" : "closed");
 const shortRepo = (r: string | null | undefined): string => (r ?? "").replace(/^github\.com\//, "");
@@ -69,6 +69,11 @@ export const goalsOn = (programs: readonly GoalRow[], state: PieceState | "all",
 /** A goal as a phone's row says it. */
 const goalAddress = (g: Pick<GoalRow, "program_id" | "repo">): string => withQuery(href.goal(g.program_id), { repo: g.repo });
 export const goalSummary = (g: GoalRow) => ({ state: GOAL_STATE[g.bucket], mark: <Mark state={g.bucket === "delivered" ? "ready" : GOAL_STATE[g.bucket]} say={goalLine(g)} />, title: goalTitle(g.goal), facts: `Long goal · ${shortRepo(g.origin ?? g.repo)} · ${goalLine(g)}`, href: goalAddress(g) });
+/** The pull request's state as last read, its link, and when GitHub was asked. */
+export function PrCell({ pr }: { pr: NonNullable<WorkItem["pr"]> }) {
+  const url = safePrHref(pr.url), words = prWords(pr);
+  return <span className="lk-line">{url ? <a className="lk-link" href={url} target="_blank" rel="noopener noreferrer">{words}</a> : words}<span className="lk-f3 lk-sm">{pr.checked_at ? <>checked <Time at={pr.checked_at} /></> : "check time unknown"}</span></span>;
+}
 const sealOf = (i: WorkItem) => <Mark state={workState(i)} label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 const labelOf = (i: WorkItem) => <LabelWord label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 
@@ -367,6 +372,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
     } },
     ...(show("repo") ? [{ key: "repo", label: "Repository", w: 148, from: from(1280), cell: (r: Row) => <RepoName repo={r.goal ? r.goal.origin ?? r.goal.repo : r.item!.origin_repo ?? r.item!.folder ?? null} /> }] : []),
     ...(show("proof") ? [{ key: "proof", label: "Proof", w: 160, from: from(1280), cell: (r: Row) => (r.item ? <span title={proofSay(r.item.proof) || undefined}>{labelOf(r.item)}</span> : null) }] : []),
+    ...(show("pr") ? [{ key: "pr", label: "Pull request", w: 180, from: from(1400), cell: (r: Row) => (r.item?.pr ? <PrCell pr={r.item.pr} /> : null) }] : []),
     ...(show("by") ? [{ key: "by", label: "Asked by", w: 100, from: from(1400), cell: (r: Row) => (r.item?.asked_by ? <Person name={r.item.asked_by} /> : null) }] : []),
     { key: "updated", label: "Updated", w: 104, num: true, sortable: true, cell: (r) => (r.item ? <Time at={r.item.updated_at ?? r.item.latest.started_at} /> : null) },
     ...(show("cost") ? [{ key: "cost", label: "Cost", w: 96, num: true, sortable: true, from: from(1400), cell: (r: Row) => (r.item ? <Money usd={r.item.cost_usd_total} /> : null) }] : []),
@@ -446,7 +452,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
       facts: [shortRepo(i.origin_repo ?? i.folder), STATE_WORD[s], !unread && more, i.latest.job && "Recurring"].filter(Boolean).join(" · "),
       right: <Time at={i.updated_at ?? i.latest.started_at} ago={false} /> as ReactNode,
     };
-    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: detailHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
+    return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more, prWords(i.pr)].filter(Boolean).join(" \u00b7 "), href: detailHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
   const openedGoalRepo = route.query?.["repo"];
   const roster = goalsState?.data;

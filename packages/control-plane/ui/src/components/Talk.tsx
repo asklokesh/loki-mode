@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getTalk, getThreads, sayLine, sayYes, type TalkAnswer } from "../lib/talk";
 import { href } from "../lib/router";
+import { useDraft } from "../lib/started";
 import { useLive } from "../lib/touch";
 import { Button, TextField } from "./Controls";
 import { Loading, Note, Time } from "./Status";
@@ -14,7 +15,8 @@ const ASKING_MS = 3000, WORKING_MS = 15_000;
 export function useTalk(active: boolean, onFollow: () => void, onWork: (text: string) => void): { body: ReactNode; foot: ReactNode } {
   const [a, setA] = useState<TalkAnswer | null>(null);
   const [read, setRead] = useState(false);
-  const [text, setText] = useState("");
+  // one line per signed-in person: it is kept whichever thread is open, as the field itself is
+  const [text, setText] = useDraft("talk");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);

@@ -126,6 +126,14 @@ export function useDraft(name: string): [string, (text: string) => void, () => v
   return [state.name === name ? state.text : "", set, forget];
 }
 
+/** A form kept as one draft: the fields that useDraft held as JSON, or none. */
+export function draftFields(text: string): Record<string, unknown> {
+  try {
+    const v: unknown = JSON.parse(text || "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch { return {}; }
+}
+
 const REQUEST_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 type OperationKind = "playbook" | "change_update";
 type OperationScope = { key: string; current(): boolean };
