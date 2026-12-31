@@ -1,7 +1,7 @@
 import "./home-guard.ts";
 // Driver for tests/min/stacks.sh: the start line for a repository with no test runner names the checks Loki will run (engine10/testmap.ts untestableReason
 // with engine10/kind_checks.ts kindsIn). New file: stacks.sh owns untestableReason and has no TypeScript driver for it. No tool is run: PATH holds empty stand-ins.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kindsIn } from "../../../loki-ts/src/engine10/kind_checks.ts";
@@ -43,6 +43,12 @@ writeFileSync(join(R, "l/kustomization.yaml"), "resources: []\n");
 const tools = path("python3", "kubectl");
 is("a notebook that is not Python and a remote kustomization are not promised", kindsIn(["nb/r.ipynb", "k/kustomization.yaml"], tools, R).checked, []);
 is("a Python notebook and a local kustomization are", kindsIn(["nb/r.ipynb", "nb/py.ipynb", "l/kustomization.yaml"], tools, R).checked, ["Kustomize", "notebooks"]);
+mkdirSync(join(R, "m")); mkdirSync(join(R, "g")); mkdirSync(join(R, "o"));
+writeFileSync(join(R, "m/kustomization.yaml"), "resources: []\n---\nresources:\n  - https://example.invalid/base\n");
+writeFileSync(join(R, "g/kustomization.yaml"), "generators:\n  - ../../../../../../../../dev/zero\n");
+writeFileSync(join(R, "o/kustomization.yaml"), "resources:\n  - a\n  - b\n"); symlinkSync(".", join(R, "o/a")); symlinkSync(".", join(R, "o/b"));
+is("a remote resource in a later document and a path out of the repository are not promised", kindsIn(["m/kustomization.yaml", "g/kustomization.yaml"], tools, R).checked, []);
+is("links that loop back are read once", kindsIn(["o/kustomization.yaml"], tools, R).checked, ["Kustomize"]);
 is("a Python repository with pytest prints nothing", said(["app.py", "tests/test_app.py"], path("python3"), ["pytest"]), null);
 const java = ["pom.xml", "src/A.java", "main.tf"], env = path("terraform");
 is("a missing stack tool keeps its sentence", [said(java, env), said(java, env)!.startsWith("mvn is not installed (")], [untestableReason([], java, env), true]);

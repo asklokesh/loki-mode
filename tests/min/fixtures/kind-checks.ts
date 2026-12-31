@@ -53,6 +53,9 @@ try {
   is("tf with .terraform: still no plan", r.na, [PLAN]);
   is("terraform runs with the release check off", r.env, ["terraform 1", "terraform 1"]);
 
+  r = await verify({}, { "infra/prod.tfvars": "password = 1\n" }, ["terraform"]);
+  is("a tfvars file is checked without printing its lines", r.ran, ["terraform fmt -check infra/prod.tfvars"]);
+
   r = await verify({}, { "main.tf": "locals {}\n" }, ["tofu"]);
   is("tofu only: tofu runs", r.ran, ["tofu fmt -check -diff main.tf"]);
 
@@ -69,7 +72,7 @@ try {
   is("kustomize: the build command", r.ran, ["kubectl kustomize k"]);
   r = await verify({ "k/kustomization.yaml": "resources:\n- https://example.invalid/d.yaml\n" }, { "k/x.yaml": "a: 1\n" }, ["kubectl"]);
   is("kustomize with a remote resource: nothing runs", [r.ran, r.names], [[], []]);
-  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource, and Loki reaches no network"]);
+  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource or one outside the repository, and Loki reaches no network"]);
 
   const nb = (...cells: string[]): string => JSON.stringify({ metadata: { language_info: { name: "python" } }, nbformat: 4, cells: cells.map((source) => ({ cell_type: "code", source })) });
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nif True:\n    !ls\nfiles = !ls", "def broken(:\n    pass") });

@@ -1,8 +1,8 @@
 // Checks by kind of file, for changed files no test runner covers. runLintChecks (stages/verify.ts) owns Python, shell and TypeScript; this table owns the rest.
 // New file: no existing module owns checks for infrastructure, notebook and migration files.
 // Nothing here runs init, plan, apply or install, logs in, or is meant to reach a network or a cluster. A static pass is never executed proof (it has no test count).
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { MIGRATION_FILE } from "../ship/change.ts";
 import { migrationFindings, neverJudged } from "./migration_rules.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
@@ -21,7 +21,12 @@ const owners = (e: Env, markers: readonly string[]): string[] => [...new Set(e.c
 const present = (e: Env, f: string): boolean => existsSync(join(e.ctx.repoDir, f));
 /** A path that can never be read as an option. */
 const arg = (p: string): string => (p.startsWith("-") ? `./${p}` : p);
-const read = (p: string): string => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
+// a regular file only: a device or a pipe never ends
+const read = (p: string): string => { try { return statSync(p).isFile() ? readFileSync(p, "utf8") : ""; } catch { return ""; } };
+/** The real path of p when it lies inside root, else null: a link or ".." must not lead the reader out of the repository. */
+function inside(root: string, p: string): string | null {
+  try { const real = realpathSync(p), r = relative(realpathSync(root), real); return r === ".." || r.startsWith(`..${sep}`) ? null : real; } catch { return null; }
+}
 
 async function run(e: Env, name: string, cmd: string, args: string[], extra: RunOpts = {}): Promise<void> {
   await runCheck(e.ctx, name, cmd, args, e.signal, e.checks, { ...e.opts, ...extra, kind: "static" });
@@ -39,7 +44,7 @@ async function terraform(all: Env, files: string[]): Promise<void> {
   const PATH = e.opts.path ?? process.env["PATH"] ?? "";
   const tool = !Bun.which("terraform", { PATH }) && Bun.which("tofu", { PATH }) ? "tofu" : "terraform";
   const fmt = files.filter((f) => !f.endsWith(".json") && present(e, f));
-  if (fmt.length) await run(e, "lint:terraform-fmt", tool, ["fmt", "-check", "-diff", ...fmt.map(arg)], { notStarted: hook(e, tool, e.ctx.repoDir, ["-help"]) });
+  if (fmt.length) await run(e, "lint:terraform-fmt", tool, ["fmt", "-check", ...(fmt.some((f) => f.endsWith(".tfvars")) ? [] : ["-diff"]), ...fmt.map(arg)], { notStarted: hook(e, tool, e.ctx.repoDir, ["-help"]) });
   const json = files.filter((f) => f.endsWith(".json") && present(e, f));
   if (json.length) e.na.push(`${tool} fmt does not read JSON files: ${json.join(", ")}`);
   for (const dir of [...new Set(files.map((f) => dirname(f)))].sort()) {
@@ -68,32 +73,38 @@ async function helm(e: Env): Promise<void> {
 
 const KUSTOMIZATION = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
 const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
-/** True when building `dir` would fetch something: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
-function fetches(dir: string, seen = new Set<string>()): boolean {
-  if (seen.has(dir)) return false;
-  seen.add(dir);
-  const raw = read(KUSTOMIZATION.map((n) => join(dir, n)).find((p) => existsSync(p)) ?? "");
-  let doc: Record<string, unknown>;
-  try { doc = (Bun.YAML.parse(raw) ?? {}) as Record<string, unknown>; } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
+/** True when building `dir` would fetch something or leave the repository: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
+function fetches(dir: string, root: string, seen = new Set<string>()): boolean {
+  const at = inside(root, dir); // by real path, so links that loop back are read once
+  if (at === null) return true;
+  if (seen.has(at)) return false;
+  seen.add(at);
+  const file = KUSTOMIZATION.map((n) => join(dir, n)).find((p) => existsSync(p));
+  if (file !== undefined && inside(root, file) === null) return true;
+  const raw = read(file ?? "");
+  let docs: Record<string, unknown>[];
+  // several documents in one file parse to a list: every one of them is read
+  try { docs = [Bun.YAML.parse(raw) ?? {}].flat() as Record<string, unknown>[]; } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
   const field = (v: unknown, k: string): unknown => (v !== null && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined);
   const refs: { ref: unknown; plugin?: boolean }[] = [];
-  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...list(doc[k]).map((ref) => ({ ref })));
-  for (const k of ["generators", "transformers", "validators"]) refs.push(...list(doc[k]).map((ref) => ({ ref, plugin: true })));
-  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...list(doc[k]).map((v) => ({ ref: field(v, "path") })));
-  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of list(doc[k])) refs.push(...["files", "envs", "env"].flatMap((f) => list(field(g, f))).map((ref) => ({ ref })));
+  for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((ref) => ({ ref })));
+  for (const k of ["generators", "transformers", "validators"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((ref) => ({ ref, plugin: true })));
+  for (const k of ["patches", "patchesJson6902", "replacements", "openapi"]) refs.push(...docs.flatMap((doc) => list(field(doc, k))).map((v) => ({ ref: field(v, "path") })));
+  for (const k of ["configMapGenerator", "secretGenerator"]) for (const g of docs.flatMap((doc) => list(field(doc, k)))) refs.push(...["files", "envs", "env"].flatMap((f) => list(field(g, f))).map((ref) => ({ ref })));
   return refs.some(({ ref, plugin }) => {
     if (typeof ref !== "string") return false;
     if (ref.includes("\n")) return ref.includes("://"); // inline configuration
     const v = ref.replace(/^[\w.-]+=/, ""), local = join(dir, v);
     if (!existsSync(local)) return REMOTE.test(v);
-    if (statSync(local).isDirectory()) return fetches(local, seen);
+    if (inside(root, local) === null) return true;
+    if (statSync(local).isDirectory()) return fetches(local, root, seen);
     return plugin === true && read(local).includes("://");
   });
 }
 async function kustomize(e: Env): Promise<void> {
   for (const dir of owners(e, KUSTOMIZATION)) {
-    if (fetches(join(e.ctx.repoDir, dir))) { e.na.push(`kustomize not run in ${dir}: it names a remote resource, and Loki reaches no network`); continue; }
+    if (fetches(join(e.ctx.repoDir, dir), e.ctx.repoDir)) { e.na.push(`kustomize not run in ${dir}: it names a remote resource or one outside the repository, and Loki reaches no network`); continue; }
     await run(e, `lint:kustomize:${dir}`, "kubectl", ["kustomize", arg(dir)], { notStarted: hook(e, "kubectl", e.ctx.repoDir, ["version", "--client"]) });
   }
 }
@@ -219,11 +230,11 @@ function unchecked(e: Env): void {
 const NOTEBOOK = /\.ipynb$/;
 /** One row per kind of file: how a path shows it, the tools one of which runs its check (none: Loki's own rules), and the check.
  *  runs: false when the file's own content shows the check would not run, so nothing is promised for it. */
-const KINDS: readonly { kind: string; has: (f: string) => boolean; runs?: (path: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
+const KINDS: readonly { kind: string; has: (f: string) => boolean; runs?: (path: string, root: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
   { kind: "Terraform", has: (f) => TF.test(f) && !f.endsWith(".json"), tools: ["terraform", "tofu"], run: async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); } },
   { kind: "Helm charts", has: (f) => CHART.includes(basename(f)), tools: ["helm"], run: helm },
-  { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), runs: (p) => !fetches(dirname(p)), tools: ["kubectl"], run: kustomize },
-  { kind: "notebooks", has: (f) => NOTEBOOK.test(f), runs: (p) => { const nb = notebookOf(p); return isPython(nb) && compiles(nb); }, tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
+  { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), runs: (p, root) => !fetches(dirname(p), root), tools: ["kubectl"], run: kustomize },
+  { kind: "notebooks", has: (f) => NOTEBOOK.test(f), runs: (p, root) => { if (inside(root, p) === null) return false; const nb = notebookOf(p); return nb !== null && isPython(nb) && compiles(nb); }, tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
   { kind: "database migrations", has: (f) => MIGRATION_FILE.test(f) && !neverJudged(f), tools: [], run: migrations },
   { kind: "", has: () => false, tools: [], run: unchecked }, // names the kinds with no check
 ];
@@ -232,7 +243,7 @@ const KINDS: readonly { kind: string; has: (f: string) => boolean; runs?: (path:
 export function kindsIn(files: readonly string[], env: NodeJS.ProcessEnv = process.env, root?: string): { checked: string[]; tool_missing: { kind: string; tool: string }[]; no_check: string[] } {
   const PATH = env["PATH"] ?? "", checked: string[] = [], tool_missing: { kind: string; tool: string }[] = [];
   for (const k of KINDS) {
-    const runs = (f: string): boolean => { try { return !k.runs || root === undefined || k.runs(join(root, f)); } catch { return false; } };
+    const runs = (f: string): boolean => { try { return !k.runs || root === undefined || k.runs(join(root, f), root); } catch { return false; } };
     if (!files.some((f) => k.has(f) && runs(f))) continue;
     if (!k.tools.length || k.tools.some((t) => Bun.which(t, { PATH }))) checked.push(k.kind);
     else tool_missing.push({ kind: k.kind, tool: k.tools[0]! });
