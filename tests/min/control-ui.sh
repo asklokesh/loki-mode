@@ -663,6 +663,12 @@ else
     for p in "${pgpids[@]}"; do
         if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
     done
+    mkdir -p "$T/pg/results-screens/home"
+    res="$("${pg_fixture_env[@]}" HOME="$T/pg/results-screens/home" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/pg/results-screens" 2>&1)" || bad "postgres, results screens: driver exited $?"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "postgres, results screens: ${l#PASS }" ;; FAIL\ *) bad "postgres, results screens: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "postgres, results screens driver printed no legs" ;; esac
     FT_PRELOAD="$ROOT/tests/min/fixtures/on-postgres.ts" _fact_terms "postgres, fact terms" "$T/pg/fact-terms" "${pg_fixture_env[@]}"
     pg_index=0 pg_ok=true pg_omissions=() pg_fail_count=0 pg_interrupted=false pg_children=0 pg_ingest=false pg_refusal=false pg_owner_ingest=false
     for fx in store tenancy people audit decisions runners queue; do
@@ -1200,7 +1206,7 @@ const a = draw(seal(full)), none = draw(seal(undefined)), older = draw([]);
 const nored = draw(seal({ asked: { read: false, why: "the change was read in parts", say: "x" } }));
 console.log([
   storyOf(seal(undefined) as never) === null && storyOf(seal({ rounds: 5, findings: "x", asked: [] }) as never) === null,
-  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
+  a.includes("work went back to the builder 2 times (1 after review") && !a.includes("It was built in one round") && !a.includes("build round was recorded") && !a.includes("The list below") && both.includes("work went back to the builder 2 times (1 after review") && both.includes("The list below shows the one time it went back to repair a failed check"),
   /Each round[\s\S]*After review[\s\S]*closed not measured[\s\S]*Undone/.test(a),
   /Findings that hold this change[\s\S]*The total ignores tax\.[\s\S]*href="https:\/\/github\.com\/o\/r\/pull\/7\/files"[\s\S]*src\/cart\.ts:12[\s\S]*names no place/.test(a),
   /Is this what was asked[\s\S]*A reader holds 1 thing/.test(a) && a.includes("could not tell about line 2"),
