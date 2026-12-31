@@ -91,6 +91,16 @@ One way in (`transform/cli.ts`), one state (the event log under `.loki/transform
 | `loki-ts/src/transform/record.ts`, `tree.ts` | Paths, the log and the status read from it; the worktree and throwaway checkouts |
 | `autonomy/lib/transform/py_calls.py` | Calls Python functions with recorded inputs, on Python 2.7 and 3; copied into a repository beside a slice's tests |
 
+### Estate readers (what a large old system is made of)
+
+Each reader gives the units, links, record fields and unread parts of one kind of source, in the shape of `loki-ts/src/estate/types.ts`. No command uses them yet.
+
+| File | Role |
+|---|---|
+| `loki-ts/src/estate/cobol.ts` | COBOL programs, copybooks, JCL and procs: finds the files and joins what the parts below read |
+| `loki-ts/src/estate/cobol/source.ts`, `layout.ts` | COBOL text to words with COPY and REPLACE; the byte layout of records |
+| `loki-ts/src/estate/cobol/program.ts`, `exec.ts`, `jcl.ts` | COBOL statements; embedded Db2 SQL and CICS; jobs, procs and their datasets |
+
 ### `loki improve` modules (why runs fail)
 
 Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" for the rules.
