@@ -55,11 +55,21 @@ function savedRecipe(tree: string): App | null {
   }
 }
 
+/** Whether package.json has scripts.<name>; the same key elsewhere is not a script. A file that does not parse is read by the key alone. */
+export function hasScript(pkg: string, name: string): boolean {
+  try {
+    return typeof (JSON.parse(pkg) as { scripts?: Record<string, unknown> } | null)?.scripts?.[name] === "string";
+  }
+  catch {
+    return new RegExp(`"${name}"\\s*:`).test(pkg);
+  }
+}
+
 function startCommand(tree: string): string {
   const pkg = text(join(tree, "package.json"));
   if (pkg && (HTTP_DEPENDENCY.test(pkg) || makesServer(tree))) {
-    if (/"dev"\s*:/.test(pkg)) return "npm run dev";
-    if (/"start"\s*:/.test(pkg)) return "npm start";
+    if (hasScript(pkg, "dev")) return "npm run dev";
+    if (hasScript(pkg, "start")) return "npm start";
   }
   const web = /^web:\s*(.+)$/m.exec(text(join(tree, "Procfile")))?.[1];
   if (web) return web;
@@ -191,7 +201,7 @@ function writeRecipe(tree: string, app: App, port: string, healthPath: string): 
   const names = text(join(tree, settings)).split("\n").map((l) => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(l)?.[1]).filter((n) => n !== undefined);
   const recipe = {
     install: installs.find(([f]) => has(f))?.[1] ?? "",
-    seed: /"seed"\s*:/.test(text(join(tree, "package.json"))) ? "npm run seed" : "",
+    seed: hasScript(text(join(tree, "package.json")), "seed") ? "npm run seed" : "",
     env_keys: [...new Set(names)],
     start: app.command,
     health_path: healthPath || "/",

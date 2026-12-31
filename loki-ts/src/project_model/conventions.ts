@@ -90,9 +90,11 @@ export function releaseNoteConvention(repoDir: string, env: NodeJS.ProcessEnv = 
   for (const cfg of ["towncrier.toml", ".towncrier.toml", "pyproject.toml"]) {
     let t = "";
     try { t = readFileSync(join(repoDir, cfg), "utf8"); } catch { continue; }
-    const sec = cfg === "pyproject.toml" ? /\[tool\.towncrier\]([\s\S]*?)(?=\n\[|$)/.exec(t)?.[1] : t.replace(/\n\[[\s\S]*$/, "");
+    const sec = /(?:^|\n)\[tool\.towncrier\]([\s\S]*?)(?=\n\[|$)/.exec(t)?.[1] ?? (cfg === "pyproject.toml" ? undefined : t.replace(/\n\[[\s\S]*$/, ""));
     if (sec === undefined) continue;
-    const dir = (/^\s*directory\s*=\s*["']([^"']+)["']/m.exec(sec)?.[1] ?? "newsfragments").replace(/^\.?\/|\/$/g, "");
+    const opt = (k: string): string | undefined => new RegExp(`^\\s*${k}\\s*=\\s*["']([^"']+)["']`, "m").exec(sec)?.[1];
+    // With no `directory`, towncrier reads <package_dir>/<package>/newsfragments.
+    const dir = (opt("directory") ?? join(opt("package_dir") ?? ".", opt("package") ?? "", "newsfragments")).replace(/^\.?\/|\/$/g, "");
     return { kind: "towncrier", dir, example: newestIn(join(repoDir, dir), dir, /^[^.].*\.[A-Za-z]+(\.md|\.rst)?$/) };
   }
   for (const [dir, kind] of [[".changes/unreleased", "changie"], ["changelog.d", "changelog.d"], ["newsfragments", "towncrier"]] as const)
@@ -311,8 +313,8 @@ function workspaceGlobs(repoDir: string): string[] | null {
   const w = readJson(join(repoDir, "package.json"))?.workspaces, g: string[] = [];
   if (Array.isArray(w)) g.push(...w.map(String)); else if (w && typeof w === "object" && Array.isArray((w as { packages?: unknown }).packages)) g.push(...((w as { packages: unknown[] }).packages).map(String));
   try {
-    const blk = /^packages:[ \t]*\n((?:[ \t]+-.*\n?|[ \t]*#.*\n?)*)/m.exec(readFileSync(join(repoDir, "pnpm-workspace.yaml"), "utf8"))?.[1] ?? "";
-    for (const m of blk.matchAll(/^[ \t]+-[ \t]*["']?([^"'\n#]+?)["']?[ \t]*(?:#.*)?$/gm)) g.push(m[1]!);
+    const blk = /^packages:[ \t]*\n((?:[ \t]*-[ \t]+.*\n?|[ \t]*#.*\n?)*)/m.exec(readFileSync(join(repoDir, "pnpm-workspace.yaml"), "utf8").replace(/\r\n/g, "\n"))?.[1] ?? ""; // list items may be unindented
+    for (const m of blk.matchAll(/^[ \t]*-[ \t]+["']?([^"'\n#]+?)["']?[ \t]*(?:#.*)?$/gm)) g.push(m[1]!);
   } catch { /* no pnpm workspace */ }
   return g.length ? g : null;
 }
@@ -460,7 +462,7 @@ export function writeReleaseNoteFragment(repoDir: string, files: string[], task:
   } else {
     if (!example) return { skipped: "towncrier: no existing fragment to take the naming from" };
     const parts = basename(example).split("."), op = towncrierNoNumberPrefix(repoDir, conv.dir), orphan = parts[0]!.startsWith("+") || op !== null; // TO, then TN
-    const issue = /(?:^|[\s(])#(\d+)\b/.exec(task)?.[1];
+    const issue = taskOwnNumbers(task)[0]; // a number the body only mentions never names the fragment
     if (!issue && !orphan) return { skipped: "towncrier: the task names no issue number and the repo does not use orphan fragments" };
     const prefix = op ?? "+";
     const known = towncrierTypes(repoDir);
@@ -650,7 +652,8 @@ export function vacuousCheck(fileName: string, content: string, goPkgPath?: stri
 }
 
 // Rust source with comments, string and char literals blanked (same length is not kept; only call shapes are read afterwards).
-const rustCode = (src: string): string => src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, "").replace(/r(#*)"[\s\S]*?"\1/g, '""').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/'(?:\\.|[^'\\\n])'/g, "' '");
+// One pass, leftmost first: a "//" inside a string is not a comment, and a quote inside a comment opens no string.
+const rustCode = (src: string): string => src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g, (m) => (m.startsWith("//") ? "" : m.startsWith("/*") ? " " : m.startsWith("'") ? "' '" : '""'));
 /** Top-level comma-separated items between the "(" ending at `open` and its matching ")"; null when unbalanced or holding a closure or turbofish (commas there are not argument separators). */
 function rustItems(code: string, open: number): string[] | null {
   let depth = 0, cur = ""; const items: string[] = [];
@@ -932,16 +935,6 @@ export function profileProblems(p: ReviewProfile, change: { title: string; commi
   return out.map((rule) => ({ rule, say: PROFILE_LINE(rule) }));
 }
 export const PROFILE_LINE = (rule: string): string => `This repository's reviewers ask for ${rule}. Your change does not meet it: fix it, or say why not.`;
-
-/** The profile as sentences for a person. */
-export function profileText(p: ReviewProfile): string[] {
-  const unread = p.reviewed_merges === 0 ? "No reviewed merge was found or read" : null; // a failed read is never shown as a counted 0
-  const head = p.from === "history" ? `learned from ${p.reviewed_merges} reviewed merges, read ${p.read_at.slice(0, 10)}.`
-    : p.from === "rules" ? `from its written rules. ${unread ?? `${p.reviewed_merges} reviewed merges were found, fewer than ${PROFILE_MIN}`}, so its history is not used.`
-      : `no written rules and fewer than ${PROFILE_MIN} reviewed merges, so the general rules hold.`;
-  const rules = [p.title_form ? `a title like ${p.title_form}` : "", p.sign_off ? "a sign-off line on every commit" : "", p.release_note ? "a release note" : "", p.docs ? "a docs entry" : "", p.branch === "rebase" ? "a rebased branch" : "", p.test_helpers.length ? "its own test helpers" : ""].filter(Boolean);
-  return [`How this repository reviews: ${head}`, ...(rules.length ? rules.map((r) => `It asks for ${r}.`) : ["It asks for nothing a change must carry."])];
-}
 
 /** A run's title in the repository's title form. A title that already carries a form, or that the form cannot be made from, stays as it is. */
 export function titleInForm(form: string | null, title: string, files: readonly string[]): string {

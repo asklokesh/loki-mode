@@ -46,8 +46,15 @@ spec:
   securityContext:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+  volumes:
+    # curl writes the body here, also with a read-only root filesystem.
+    - name: tmp
+      emptyDir: {}
   containers:
     - name: probe
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
       image: {{ include "autonomi.testImage" . }}
       {{- with .Values.security.containerSecurityContext }}
       securityContext:

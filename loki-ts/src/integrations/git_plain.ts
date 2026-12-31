@@ -141,7 +141,8 @@ export interface RestDialect {
   comments(w: Wire, id: string): Promise<AdapterResult<string[]>>;
   post(w: Wire, id: string, body: string): Promise<AdapterResult>;
   status(w: Wire, sha: string, state: "success" | "failure", description: string): Promise<AdapterResult>;
-  checks(w: Wire, id: string): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
+  /** ignore: as SourceControlAdapter.checks. Those statuses are Loki's own answers and never count as the change's checks. */
+  checks(w: Wire, id: string, ignore?: readonly string[]): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none" }>>;
   reviews(w: Wire, id: string): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
   merge(w: Wire, id: string): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; base?: string | null }>>;
   list(w: Wire, prefix: string | undefined): Promise<AdapterResult<{ change: string; title: string; head: string; draft: boolean; fork?: boolean }[]>>;
@@ -311,7 +312,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
       const t = await keyed(a); if (!("w" in t)) return t;
       return d.status(t.w, a.sha, a.state, hostText(a.description, 140));
     },
-    async checks(a) { const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); return id ? d.checks(t.w, id) : bad("the change number"); },
+    async checks(a) { const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); return id ? d.checks(t.w, id, a.ignore) : bad("the change number"); },
     async reviews(a) {
       const t = await keyed(a); if (!("w" in t)) return t; const id = changeId(a.change); if (!id) return bad("the change number");
       const r = await d.reviews(t.w, id);

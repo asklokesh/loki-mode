@@ -228,9 +228,18 @@ function resetTo(wt: string, sha: string): void {
   git(wt, ["clean", "-fdq", ...[...DEP_DIRS, ".loki"].flatMap((d) => ["-e", d])]);
 }
 
+/** `-B` moves a branch: take a name whose local branch is missing or wholly on origin, so an earlier run's unpushed commits are never reset. */
+function freeBranch(repoDir: string, name: string, tagged: string): string {
+  const free = (b: string): boolean => { const tip = out(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`]); return !tip || out(repoDir, ["for-each-ref", "--count=1", "--contains", tip, "refs/remotes/origin"]) !== ""; };
+  if (free(name)) return name;
+  let b = tagged;
+  for (let k = 2; !free(b); k++) b = `${tagged}-${k}`;
+  return b;
+}
+
 /** Build, verify, seal and open the one PR for a split issue. Never throws: a failure falls back to per-slice PRs with the reason. */
 export async function combineSlices(o: CombineInput): Promise<CombineResult> {
-  const { io } = o, n = o.issue.number, branch = combinedBranch(n, n > 0 ? "" : rerunTag(o.runDir)), dir = join(o.runDir, "combined"), tag = n > 0 ? `#${n}` : "task"; // #815: a split text task (n 0) names its branch after its run, never loki/0-combined
+  const { io } = o, n = o.issue.number, own = combinedBranch(n, n > 0 ? "" : rerunTag(o.runDir)), branch = freeBranch(o.repoDir, own, combinedBranch(n, rerunTag(o.runDir))), dir = join(o.runDir, "combined"), tag = n > 0 ? `#${n}` : "task"; // #815: a split text task (n 0) names its branch after its run, never loki/0-combined
   mkdirSync(dir, { recursive: true });
   const res: CombineResult = { branch, pr: null, verdict: "NOT_PROVEN", commits: [], fallback: [], notProven: [], receiptPath: null, resolveUsd: [] };
   const byId = new Map(o.slices.map((s) => [s.id, s]));
@@ -302,10 +311,17 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     for (const id of ids) if (wallRes[id]?.status === "fail") res.notProven.push(`combined: slice ${id} sealed Wall failed on the combined tree (${wallRes[id]!.reason ?? "unknown"})`);
     const changed = lines(out(wt, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", o.baseSha, "HEAD"]));
     let refs: TestRef[] = [];
-    try { refs = io.impacted(wt, changed).slice(0, 200); } catch { refs = []; }
+    let listed: TestRef[] = [];
+    try { listed = io.impacted(wt, changed); } catch (e) { res.notProven.push(`combined: the impacted tests could not be listed (${clip(one((e as Error).message), 200)})`); }
+    refs = listed.slice(0, 200);
     const wallPaths = new Set(Object.values(walls).flatMap((w) => w.files.map((f) => f.rel)));
     refs = refs.filter((r) => !wallPaths.has(r.path));
-    const red = refs.length ? await io.runTests(wt, refs).then((rs) => refs.filter((_, k) => (rs[k]?.fail ?? 0) > 0), () => refs) : [];
+    const past = listed.slice(200).filter((r) => !wallPaths.has(r.path)).length;
+    if (past > 0) res.notProven.push(`combined: ${past} impacted test file${past === 1 ? "" : "s"} past the first 200 not run`);
+    const red = refs.length ? await io.runTests(wt, refs).then((rs) => {
+      refs.forEach((r, k) => { const x = rs[k]; if (!x || (x.fail === 0 && x.not_run > 0)) res.notProven.push(`combined: ${r.path} did not run to a result on the combined tree`); });
+      return refs.filter((_, k) => (rs[k]?.fail ?? 0) > 0);
+    }, () => refs) : [];
     if (red.length > 0) {
       const base = join(root, "base"), stillRed = new Set<string>();
       if (git(o.repoDir, ["worktree", "add", "-q", "--detach", base, o.baseSha]).status === 0) {
@@ -353,7 +369,8 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
     ].join("\n") + "\n";
     if (!o.pinnedOrigin) { res.reason = "no pinned origin: the combined branch was built but not pushed"; await publishFallback(o, dropped, res); return res; }
     const bodyFile = join(dir, "pr-body.md");
-    writeFileSync(bodyFile, body);
+    const prior = n > 0 && branch !== own ? earlierCombinedPrs(io.gh, o.slug, n, branch) : []; // a tagged name from the start still names the earlier open PRs
+    writeFileSync(bodyFile, prior.length ? body + supersedesText(prior) : body);
     const pushArgs = { repoDir: o.repoDir, title: io.title(res.verdict, ""), bodyFile, draft: o.draft || res.verdict !== "VERIFIED", pinnedOrigin: o.pinnedOrigin, scanBase: o.baseSha };
     let pushed = await io.push({ ...pushArgs, branch });
     // RERUN (FireLater#24 on 11.141.6): an earlier run of this issue left loki/<n>-combined on the origin, and this run's branch starts again at the base,

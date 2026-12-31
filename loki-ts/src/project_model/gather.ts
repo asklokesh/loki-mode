@@ -32,7 +32,7 @@ const depthOf = (p: string): number => p.split("/").length;
 function listShallow(repoDir: string): string[] {
   try {
     const out = safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }); // FC-25: the supervisor (cost preview) holds the token
-    return out.split("\0").filter((p) => p !== "").slice(0, GATHER_CAPS.maxListFiles).filter((p) => depthOf(p) <= GATHER_CAPS.maxDepth);
+    return out.split("\0").filter((p) => p !== "").filter((p) => depthOf(p) <= GATHER_CAPS.maxDepth).slice(0, GATHER_CAPS.maxListFiles); // deep files never crowd out a later package
   } catch {
     return [];
   }

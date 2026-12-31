@@ -187,9 +187,11 @@ export function unknownModel(key: string, reason: string, expiresAt?: number): P
 /** Cached-file check: an "ok" file is re-validated like a fresh answer (user edits are allowed,
  *  unchecked claims are not); an "unknown" file is only a typed no-knowledge marker with a TTL. */
 export function parseCached(repoDir: string, raw: unknown, now: number): ProjectModel | null {
-  if (!isRec(raw) || raw.schema !== PROJECT_MODEL_SCHEMA || typeof raw.key !== "string") return null;
-  if (raw.status === "unknown") return typeof raw.expiresAt === "number" && raw.expiresAt > now ? unknownModel(raw.key, typeof raw.reason === "string" ? raw.reason : "cached unknown", raw.expiresAt) : null;
+  if (!isRec(raw) || raw.schema !== PROJECT_MODEL_SCHEMA) return null;
+  const key = raw.status === "ok" && raw.key === undefined ? "" : raw.key; // a hand-written committed model has no cache key
+  if (typeof key !== "string") return null;
+  if (raw.status === "unknown") return typeof raw.expiresAt === "number" && raw.expiresAt > now ? unknownModel(key, typeof raw.reason === "string" ? raw.reason : "cached unknown", raw.expiresAt) : null;
   if (raw.status !== "ok") return null;
   const v = validateAnswer(repoDir, raw);
-  return v.ok ? { ...v.model, key: raw.key } : null;
+  return v.ok ? { ...v.model, key } : null;
 }

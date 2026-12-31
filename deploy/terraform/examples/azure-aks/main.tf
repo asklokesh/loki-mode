@@ -67,6 +67,7 @@ module "autonomi" {
   cluster_name        = var.cluster_name
   node_vm_size        = var.node_vm_size
   node_count          = var.node_count
+  node_max_count      = max(6, var.node_count)
   domain_name         = var.domain_name
 
   tags = {

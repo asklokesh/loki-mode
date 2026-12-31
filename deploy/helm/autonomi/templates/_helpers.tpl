@@ -587,33 +587,49 @@ tokenSecretKey is set the clone is unauthenticated (public repos only).
     - /bin/sh
     - -ec
     - |
-      # Idempotent seed: skip when /workspace already holds a checkout, so a Job
-      # retry that re-mounts a populated durable volume resumes instead of failing
-      # on a non-empty clone target.
-      if [ -e /workspace/.git ]; then
+      # Idempotent seed: skip a finished checkout, so a Job retry that re-mounts a
+      # populated durable volume resumes. The clone is made aside and its .git moved
+      # in with a pending mark, so a seed that stopped half way is finished, not skipped.
+      if [ -e /workspace/.git ] && [ ! -e /workspace/.git/loki-seeding ]; then
         echo "workspace-clone: /workspace already seeded, skipping"
       else
-        if [ -z "$LOKI_CLONE_REPO" ]; then
-          echo "workspace-clone: workspace.initClone.repo is required" >&2
-          exit 1
+        if [ ! -e /workspace/.git ]; then
+          if [ -z "$LOKI_CLONE_REPO" ]; then
+            echo "workspace-clone: workspace.initClone.repo is required" >&2
+            exit 1
+          fi
+          if [ -n "$(find /workspace -mindepth 1 -maxdepth 1 ! -name .loki-seed)" ]; then
+            echo "workspace-clone: /workspace is not empty and holds no checkout" >&2
+            exit 1
+          fi
+          url="$LOKI_CLONE_REPO"
+          # Inject the token into the https URL at runtime (env, not a values arg)
+          # so it never appears in the rendered manifest or process args list.
+          if [ -n "$LOKI_CLONE_TOKEN" ]; then
+            case "$url" in
+              https://*) url="https://x-access-token:${LOKI_CLONE_TOKEN}@${url#https://}" ;;
+              *) echo "workspace-clone: token set but repo is not https, ignoring token" >&2 ;;
+            esac
+          fi
+          rm -rf /workspace/.loki-seed
+          git clone --no-checkout "$url" /workspace/.loki-seed
+          : > /workspace/.loki-seed/.git/loki-seeding
+          mv /workspace/.loki-seed/.git /workspace/.git
         fi
-        url="$LOKI_CLONE_REPO"
-        # Inject the token into the https URL at runtime (env, not a values arg)
-        # so it never appears in the rendered manifest or process args list.
-        if [ -n "$LOKI_CLONE_TOKEN" ]; then
-          case "$url" in
-            https://*) url="https://x-access-token:${LOKI_CLONE_TOKEN}@${url#https://}" ;;
-            *) echo "workspace-clone: token set but repo is not https, ignoring token" >&2 ;;
-          esac
-        fi
-        git clone "$url" /workspace
+        rm -rf /workspace/.loki-seed
+        rm -f /workspace/.git/index.lock
+        # Named outright: git refuses to discover a repository on a volume root another user owns.
         if [ -n "$LOKI_CLONE_REF" ]; then
-          git -C /workspace checkout "$LOKI_CLONE_REF"
+          git --git-dir=/workspace/.git --work-tree=/workspace checkout -f "$LOKI_CLONE_REF"
+        fi
+        if git --git-dir=/workspace/.git --work-tree=/workspace rev-parse -q --verify HEAD >/dev/null; then
+          git --git-dir=/workspace/.git --work-tree=/workspace reset -q --hard
         fi
         if [ -n "$LOKI_CLONE_SPEC_PATH" ]; then
           cp "/workspace/${LOKI_CLONE_SPEC_PATH}" /workspace/loki-spec || \
             echo "workspace-clone: specPath ${LOKI_CLONE_SPEC_PATH} not found, continuing" >&2
         fi
+        rm -f /workspace/.git/loki-seeding
       fi
   volumeMounts:
     - name: workspace

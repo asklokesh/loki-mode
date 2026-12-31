@@ -7,7 +7,7 @@
 // for the model's key and can reach that model and the package registries. It starts no child sessions.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { APICallError, type LanguageModelV4, type LanguageModelV4FunctionTool, type LanguageModelV4Message, type LanguageModelV4StreamPart, type LanguageModelV4ToolCallPart, type LanguageModelV4ToolResultPart, type LanguageModelV4Usage } from "@ai-sdk/provider";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
@@ -352,7 +352,10 @@ function onlyAlike(body: string, old: string): [number, number] | null {
 }
 function editFileTool(input: Input, cwd: string): string {
   const path = resolve(cwd, text(input, "filePath"));
-  const body = readFileSync(path, "utf8");
+  const bytes = readFileSync(path);
+  const body = bytes.toString("utf8");
+  // A file that is not clean UTF-8: writing it back would change bytes outside the match.
+  const clean = bytes.equals(Buffer.from(body));
   let from = text(input, "oldString");
   let to = text(input, "newString");
   if (from === "") throw new Error("oldString is empty; write a new file with the write tool");
@@ -362,13 +365,13 @@ function editFileTool(input: Input, cwd: string): string {
   }
   const found = body.split(from).length - 1;
   if (found === 0) {
-    // Not for a file that is not clean UTF-8: writing it back would change bytes outside the match.
-    const at = input["replaceAll"] !== true && readFileSync(path).equals(Buffer.from(body)) ? onlyAlike(body, from) : null;
+    const at = input["replaceAll"] !== true && clean ? onlyAlike(body, from) : null;
     if (!at) throw new Error("oldString is not in the file; read the file and copy the text exactly");
     writeFileSync(path, `${body.slice(0, at[0])}${to}${body.slice(at[1])}`);
     return `Changed ${path} in 1 place. oldString was not there exactly; it matched once after spaces, quotes and Unicode forms were made alike. The rest of the file is untouched.`;
   }
   if (found > 1 && input["replaceAll"] !== true) throw new Error(`oldString is in the file ${found} times; give more of the text around it, or set replaceAll`);
+  if (!clean) throw new Error("the file is not UTF-8 text, so writing it back would change bytes outside the match; change it with a command that edits bytes");
   writeFileSync(path, body.split(from).join(to));
   return `Changed ${path} in ${found} place${found === 1 ? "" : "s"}.`;
 }
@@ -480,11 +483,20 @@ class Conversation {
     this.file = join(cwd, ".loki", "loop", `${id}.jsonl`);
   }
   load(): void {
+    let torn = false;
     try {
-      this.messages = readFileSync(this.file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as LanguageModelV4Message);
+      const lines = readFileSync(this.file, "utf8").split("\n");
+      const last = lines.pop()!; // "" when the file ends as it should
+      this.messages = lines.filter(Boolean).map((l) => JSON.parse(l) as LanguageModelV4Message);
+      if (last !== "") {
+        torn = true;
+        try { this.messages.push(JSON.parse(last) as LanguageModelV4Message); } catch { /* cut off while it was written: dropped */ }
+        if (this.messages.length === 0) throw new Error("nothing whole is left");
+      }
     } catch {
       throw new Error(`session ${this.id} is not here to go on with`);
     }
+    if (torn) this.replace(this.messages); // before anything is appended behind it
     this.answerOpenCalls();
   }
   add(...more: LanguageModelV4Message[]): void {
@@ -493,7 +505,9 @@ class Conversation {
     this.messages.push(...more);
   }
   replace(all: LanguageModelV4Message[]): void {
-    writeFileSync(this.file, all.map((m) => `${JSON.stringify(m)}\n`).join(""), { mode: 0o600 });
+    const next = `${this.file}.${process.pid}.tmp`;
+    writeFileSync(next, all.map((m) => `${JSON.stringify(m)}\n`).join(""), { mode: 0o600 });
+    renameSync(next, this.file);
     this.messages = all;
   }
   /** A turn that was stopped can leave tool calls with no result, which every endpoint refuses. */
