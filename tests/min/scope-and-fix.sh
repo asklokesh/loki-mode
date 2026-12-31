@@ -3532,6 +3532,22 @@ console.log(out.join(" ; "));
 TS
 )" 2>&1 | tail -1)"
 [ "$J2" = 'same ; same ; same ; yes|a.test.ts ; yes|a.test.ts ; a.test.ts|serial' ] && ok "mutation-proof jobs J2 (#737): JOBS=2 lists every base-red file as the serial run does, a file that passes alone is not listed, a deadline after the first confirmation keeps it, one Wall file stays serial ($J2)" || bad "mutation-proof jobs J2 (#737): got '$J2'"
+# A Wall author that left no file is said in the result, and a last check after a resume that moved the base measures from the new base.
+WN="$T/wall-none"; mkdir -p "$WN/repo"
+WNO="$(cd "$ROOT/loki-ts" && WN="$WN/repo" bun --no-env-file --config=/dev/null -e '
+const w = await import("./src/engine10/stages/wall.ts"), d = process.env.WN;
+const r = w.installWall({ runId: "r", repoDir: d, runDir: d + "/.loki/runs/r", emit: () => {} }, { kind: "authored", generated: [], contents: new Map(), discarded: [], runners: [], targetDir: d, task: "t", sizeName: "normal", model: "m", iterationId: "i" }, d);
+console.log((r.data.not_proven ?? []).join(";"));' 2>&1 | tail -1)"
+[ "$WNO" = "the Wall author left no test file, so no independent test was written" ] && ok "wall: an author that left no test file is said in not_proven" || bad "empty wall gave: $WNO"
+DB="$T/deep-base"; mkdir -p "$DB"
+(cd "$DB" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid && printf 'x\n' > README && git add README && git commit -q -m base && printf 'key = "%s%s"\n' AKIA Q7ZP4XNMW2KD9RTB > from-target.txt && git add from-target.txt && git commit -q -m target) >/dev/null 2>&1
+DBO="$(cd "$ROOT/loki-ts" && DB="$DB" bun --no-env-file --config=/dev/null -e '
+const dp = await import("./src/engine10/stages/deep.ts"), { execFileSync } = await import("node:child_process"), fs = await import("node:fs"), d = process.env.DB;
+const sha = (r) => execFileSync("git", ["-C", d, "rev-parse", r], { encoding: "utf8" }).trim(), run = d + "/.loki/runs/r1", ev = (seq, type, stage, data) => JSON.stringify({ v: 1, seq, ts: "2026-12-01T00:00:00.000Z", run: "r1", type, stage, data });
+fs.mkdirSync(run, { recursive: true }); fs.writeFileSync(run + "/events.jsonl", [ev(0, "stage.completed", "intake", { base_sha: sha("HEAD~1") }), ev(1, "run.resumed", null, { base_sha: sha("HEAD") })].join("\n") + "\n");
+process.chdir(d); await dp.deepWorker(["r1"], { opts: { env: {}, appProbe: async () => ({ checks: [], pid: null, url: null }) } });
+console.log(JSON.parse(fs.readFileSync(run + "/receipt-addendum-1.json", "utf8")).checks.find((c) => c.name === "security scan")?.result);' 2>&1 | tail -1)"
+[ "$DBO" = "pass" ] && ok "last check: after a resume that merged a moved target, only lines past the new base are scanned" || bad "deep base after resume gave: $DBO"
 # REPORTED-KIND wiring (acc-150; pyjwt: reportedErrors gave only an observed type, IncompleteRead, and RealBaseTestRunner read the test source only when an exact
 # observed error existed, so assertsResult saw "" and the base run read assertFail 0). Through the real RealBaseTestRunner and real pytest: a base failure
 # raising the issue-reported type in a test that expects the wanted type is red by assertion; the same file under an issue that reports nothing is not.
@@ -3545,6 +3561,12 @@ const task = "fetch() raises a raw `http.client.IncompleteRead`:\n\n    http.cli
 const run = (t) => new w.RealBaseTestRunner(undefined, 60000, { PYTHONPATH: process.env.RW }, true, c.reportedErrors(t)).run(process.env.RW, [{ runner: "pytest", path: "tests/test_client.py" }]).assertFail;
 console.log(`${c.reportedNeedsSource(c.reportedErrors(task))},${run(task)},${run("fetch is slow")}`);' 2>&1 | tail -1)"
 [ "$RWO" = "true,1,0" ] && ok "reported-kind wiring: an issue-reported type alone makes the base runner read the test source, so a real pytest failure raising it in a test expecting the wanted type is red by assertion; with nothing reported it is not" || bad "reported-kind wiring gave: $RWO"
+mkdir -p "$RW/only"; printf 'X = 1\n' > "$RW/only/onlyhere.py"
+printf 'import onlyhere\n\ndef test_seen():\n    assert onlyhere.X == 1\n' > "$RW/tests/test_env.py"
+RWE="$(cd "$ROOT/loki-ts" && RW="$RW" bun -e '
+const w = await import("./src/engine10/stages/wall.ts"), run = new w.RealBaseTestRunner(undefined, 60000, { PYTHONPATH: process.env.RW + "/only" }, true);
+const [r] = await run.runEach(process.env.RW, [{ runner: "pytest", path: "tests/test_env.py" }], 2); console.log(`${r.pass},${r.fail},${r.not_run}`);' 2>&1 | tail -1)"
+[ "$RWE" = "1,0,0" ] && ok "base runner: a concurrent run is given the same extra environment as a serial one" || bad "concurrent base run env gave: $RWE"
 else
     if [ "${LOKI_STACKS_REQUIRE:-0}" = 1 ]; then bad "reported-kind wiring: pytest is not installed (LOKI_STACKS_REQUIRE=1: this leg must run here)"; else echo "  SKIP: reported-kind wiring: pytest is not installed"; fi
 fi
@@ -6589,6 +6611,8 @@ const rv = (level: string, notes: string[], extra: Record<string, unknown> = {})
 res("L5 review merge: a part that did not run is never a pass; a block in any part blocks; every note is kept with its kind", xr.mergeReviews("claude", [rv("pass", []), rv("not_run", ["cross-review not run: claude exited 1 (part 2 of 2)"])], null).level === "not_run" && (() => { const m = xr.mergeReviews("claude", [rv("flag", ["cross-review flag (claude): DEFECT: a"], { kinds: ["DEFECT"] }), rv("block", ["cross-review block (claude): b"])], null); return m.level === "block" && m.notes.length === 2 && m.kinds?.[0] === "DEFECT" && m.kinds?.[1] === null && m.parts === 2; })());
 res("L5 review merge: STILL OPEN is the union of the parts, and unknown when one part gave none", JSON.stringify(xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [], { still_open: [3] })], 3).still_open) === "[1,3]" && xr.mergeReviews("claude", [rv("flag", [], { still_open: [1] }), rv("flag", [])], 3).still_open === null);
 res("L5 review: the parts' cost is summed into the one cost file seal reads", JSON.parse(xr.summedCostJson([JSON.stringify({ total_cost_usd: 0.5, usage: { input_tokens: 10 } }), JSON.stringify({ total_cost_usd: 0.25, usage: { input_tokens: 5 } })])).total_cost_usd === 0.75);
+res("L5 review: a part with no price leaves the review cost unknown", !("total_cost_usd" in JSON.parse(xr.summedCostJson([JSON.stringify({ total_cost_usd: 0.5 }), ""]))));
+res("L5 review: a file whose name git quotes is named in its part", xr.diffParts('diff --git "a/d\\303\\251.ts" "b/d\\303\\251.ts"\n@@ -0,0 +1 @@\n+x\n', 100_000)[0].files[0] === "d\u00e9.ts");
 res("L5 review: the receipt says the diff was reviewed in parts", (xr.reviewReceipt("claude", { provider: "claude", level: "pass", notes: [], parts: 3, reviewed_by: "model" } as never, {}).review?.observations ?? []).some((o: string) => o.includes("reviewed in 3 parts")));
 // 6. the config fence reads the whole task, a spec handed over as its file included.
 res("L5 fence: the task is not cut at 8000 characters; a name past it allows the edit", fe.fenceTask({ LOKI_E10_TASK_TEXT: "y".repeat(9000) + " now enable tsconfig strict" }).length === 9027 && fe.allowFor("y".repeat(9000) + " now enable tsconfig strict")("tsconfig.json") === true);
