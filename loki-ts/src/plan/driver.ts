@@ -37,9 +37,10 @@ import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
 import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, recordedPartSpend, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
-import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
+import { inScope, scopesOverlap, untracedOrders, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
 import { applyEdgeAnswers, edgeText } from "./edge_rules.ts";
+import { pastRecord } from "./past_lessons.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { alternativesText } from "./alternatives.ts";
@@ -1568,8 +1569,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const planned = calls.filter((e) => e.kind !== "workflow_break");
         if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], planned) : planned;
         if (!assignmentCurrent()) return hold(assignmentHold);
+        const past = pastRecord([{ name: ".", path: o.repoDir }, ...writable], goal, userEnv);
+        if (past.block) say(`the planner is given ${past.lessons} lesson(s) and ${past.incidents} recorded incident(s)${past.unavailable.length ? `. ${past.unavailable.join(" ")}` : ""}`);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
+          program: { wave: n, ...(past.block ? { past: past.block } : {}), ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
               lines: goalLines(p.rec).map(({ id, text, state, drop }) => ({ id, text, state, proposed_drop: drop?.reason })),
               product: p.rec.plan?.product, technical: p.rec.plan?.technical,
               orders: p.rec.waves.flatMap(w => Object.values(w.parts).filter(x => !x.closing && !x.withdrawn)
@@ -1615,6 +1618,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (orders.some(order => !aliases.has(order.repo ?? ".") ||
               order.needs?.some(repo => !aliases.has(repo)) || order.phase === "contract")) return hold(writerHold);
         }
+        if (plan.kind === "wave") for (const f of untracedOrders(plan.orders, goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id))) say(f.say);
         if (n === 1 && plan.inventory?.length && !p.rec.inventory) {
           try { const inv = rg.measureInventory(o.repoDir, p, plan.inventory); rg.addAcceptance(p, 0, p.rec.acceptance.map((l) => ({ text: l.text, covers: coversOf(inv.files, l.text) }))); }
           catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
@@ -1919,7 +1923,7 @@ export function planText(rec: R.ProgramRecord): string {
       "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",
     ] : []),
     ...alternativesText(rec),
-    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
+    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line, flagged"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
   ].join("\n");
 }
 /** True when `git <args>` exits 0 in `dir` (an ancestry test); false otherwise. */

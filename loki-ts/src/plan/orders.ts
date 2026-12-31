@@ -275,6 +275,19 @@ export function parseRound(text: string, ctx: RoundContext = {}): Round {
   return { ok: true, orders: g.ok ? g.order.map((x) => x.order) : linked, dropped, ...extras };
 }
 
+// ---------- work no goal line asks for ----------
+export interface UntracedOrder { id: string; files: string[]; say: string }
+/** The orders whose files trace to no goal line: none of the lines they name is one of the goal's. A flag for the person reading the plan; the
+ *  order stays in the graph and runs as planned. What other orders take from it, and the old-behaviour tests it seals, are said with it. Pure. */
+export function untracedOrders(orders: readonly (Pick<WorkOrder, "id" | "lines" | "files" | "depends_on" | "seals" | "inputs">)[], known: readonly string[]): UntracedOrder[] {
+  const goal = new Set(known.map((l) => l.toUpperCase()));
+  return orders.filter((o) => !(o.lines ?? []).some((l) => goal.has(l.toUpperCase()))).map((o) => {
+    const users = orders.filter((x) => x.id !== o.id && (x.depends_on.includes(o.id) || (x.inputs ?? []).some((i) => i.from === o.id))).map((x) => x.id);
+    const why = [users.length ? `${users.join(", ")} build${users.length === 1 ? "s" : ""} on it` : "", o.seals?.length ? "it writes old-behaviour tests" : ""].filter(Boolean).join("; ");
+    return { id: o.id, files: [...o.files], say: `flagged: order ${o.id} traces to no goal line (files: ${o.files.join(", ") || "none listed"}${why ? `; ${why}` : ""}). It stays in the plan.` };
+  });
+}
+
 // ---------- where orders may be built at the same time ----------
 /** A write scope entry as a path prefix: "./src/a.ts" is "src/a.ts"; "src/" and "src" both cover everything under src. */
 const scopeKey = (s: string): string => s.trim().replace(/^\.\//, "").replace(/\/+$/, "");
