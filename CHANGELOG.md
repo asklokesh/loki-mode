@@ -5,6 +5,46 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.137.0 - The delivery tour runs to its end, and onboarding names your test command
+
+### First use
+
+- `loki tour --delivery` goes through the merges, the release and the rollback of its local shop again. Before, it stopped before its first merge. It no longer needs Python 3.
+- `loki onboard` names a test command for Maven, Gradle, .NET, Swift, Elixir, Ruby, PHP, CMake and bats projects too. It reads files only and runs nothing.
+
+### Delivery
+
+- A rollback in phases goes on past its first service.
+
+## v13.136.0 - Every command starts, and says what is wrong when it cannot
+
+### Commands
+
+- An option given without its value now says so. Before, many commands ended with nothing said.
+- Loki finds the bun that npm installs beside it, so npx and an install in a project folder start without a bun of your own.
+- `loki edit` shows its message and summary when a change fails, `loki config init` says when no choice was read, and `loki diff` names arguments git refused.
+- `loki start --deploy` and the options like it, given without a goal, say that they go with one.
+
+### Repaired
+
+- Reading the config as root could remove `/dev/null` from the machine. It no longer touches it.
+- A React file is no longer called untyped only because the JSX types of its project are not loaded.
+
+### In the Hub
+
+- The Hub's style sheets are smaller, and buttons, tables and cards share one look. The buttons of a goal's evidence are the standard ones now, and keep two columns on a phone.
+
+## v13.135.0 - Everyone who may read a repository sees what changed for customers
+
+### In the Hub
+
+- What changed for customers and the links of a journey are open to everyone who may read the repository, not only to the owner of the Hub. Each person sees their own repositories only, and the page says which. Adding a link stays the owner's.
+- Starting a playbook with a request id shows and records the work item it started. Before, the item was left without its id.
+
+### Goals
+
+- The account of a goal that has just finished counts the days up to its end. Before, it had no end date at that moment.
+
 ## v13.134.0 - Long changes are read in parts, and pods ask only your cluster's DNS
 
 ### Security

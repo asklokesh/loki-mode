@@ -45,7 +45,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
   const root = realpathSync(path), bin = join(root, "bin"), home = join(root, "home"), tmp = join(root, "tmp");
   for (const dir of [bin, home, tmp]) mkdirSync(dir, { mode: 0o700 });
   symlinkSync(process.execPath, join(bin, "bun"));
-  for (const tool of ["git", "node", "python3"]) {
+  for (const tool of ["git", "node"]) {
     const exe = Bun.which(tool);
     if (exe) symlinkSync(realpathSync(exe), join(bin, tool));
   }
@@ -99,7 +99,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
     const rc = await child.exited, last = events.at(-1)?.step;
     const ok = !interrupted && rc === 0 && last === "complete";
     const error = interrupted ? "The local example stopped at your request." :
-      !last || last === "start" ? "The example could not start. Check local Git, Node, Python 3 and temporary folder access." :
+      !last || last === "start" ? "The example could not start. Check local Git, Node and temporary folder access." :
       `The example stopped after '${last}'. Check local Git and loopback access. No live service was used.`;
     if (interrupted === 129) return interrupted;
     if (json) console.log(JSON.stringify({ ok, events, simulated, ...(!ok ? { error } : {}) }));
@@ -367,6 +367,8 @@ async function mergeShop(root: string, services: Service[], built: Shop, tell: T
   const entries: LocalRehearsalEntry[] = [];
   for (const [i, s] of services.entries()) entries.push(await worker(root, s, built.steps[i]!));
   const local = localRehearsalHost(entries, process.env);
+  // A member asks for the signed merge order through the checkouts on this machine; a real run lists the program's home there.
+  repoRecord(built.home);
   const pass = async (mode: "plan" | "admit" | "advance") => {
     signal.throwIfAborted();
     const step = await rehearseMergePass(built.home, built.ask, local, mode, process.env);

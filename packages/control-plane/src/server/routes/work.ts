@@ -7,7 +7,7 @@ import { sameOrigin } from "./session_control.ts";
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hubApproval, hubGoalRequest, outcomeId, programKey, readJson, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
@@ -47,7 +47,7 @@ import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
 import { workDeploymentHistory } from "./ship.ts";
-import { collectProgramOutcome } from "../../../../../loki-ts/src/ship/program_deploy.ts";
+import { collectProgramOutcome, outcomeInbox } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { damagedRuns } from "../../db/unreadable.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -990,13 +990,15 @@ function mountOutcomeCollection(ctx: RouteCtx): void {
         if (!program) continue;
         const got = await collectProgramOutcome(dir, program, childEnv(), (digest) => taken.has(`${dir}/${program}/${digest}`));
         if (ctx.sqlite) closeRepairOf(ctx.sqlite, ctx.db, dir, program);
+        // Nothing to take and no file there: the reason said of the last file is over, whoever recorded the reading since.
+        if (!got && !existsSync(outcomeInbox(dir, program, childEnv()).path)) refusedReadings.delete(`${repo}/${program}`);
         if (!got) continue;
         if (got.state === "admitted") {
           taken.add(`${dir}/${program}/${got.digest}`); refusedReadings.delete(`${repo}/${program}`);
           if (ctx.sqlite) proposeRepairOf(ctx.sqlite, ctx.db, dir, program);
         }
         else refusedReadings.set(`${repo}/${program}`, got.say);
-        const line = `loki-control: outcome of goal ${program}: ${got.say}`;
+        const line = `loki-control: outcome of goal ${program}: ${got.say} (repository ${repo})`;
         if (!said.has(line)) { said.add(line); process.stdout.write(`${new Date().toISOString()} ${line}\n`); }
       }
     }

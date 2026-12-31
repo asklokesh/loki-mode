@@ -1170,7 +1170,7 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
 });
 
 await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
-  const { appendShip, decisionStatement, gitopsSource, heldMigrationDecision, readShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { appendShip, decisionStatement, gitopsSource, heldMigrationDecision, newShipId, readShip, readShipJournal, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
   const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
   const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
@@ -1316,6 +1316,16 @@ if (held) process.exitCode = 1;
         writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: result }), { mode: 0o600 });
         const { state } = await history();
         if (variant === "before-write") {
+          // a traffic line in the record, on either store, leaves what the Hub shows as it was
+          const whole = async () => {
+            const app = (await call(t, "/v1/ship/history?repo=" + encodeURIComponent(repo))).json.repos.find((r: { repo: string }) => r.repo === repo);
+            return [app.environments, app.matrix, app.history];
+          };
+          const shown = await whole(), kept = readFileSync(journalPath);
+          appendShip(journal, { id: newShipId(new Date()), kind: "journey", at: new Date().toISOString(), target: "web", environment: "staging",
+            commit, by: "Dana", data: { act: "traffic_contain", step: "isolate", state: "done", reason: "cut", pid: process.pid } });
+          eq([readShipJournal(journal).complete, await whole()], [true, shown], "a traffic line moves nothing on the Hub");
+          writeFileSync(journalPath, kept);
           eq([state.reversal_blocked_before_write, state.reversal_unconfirmed, state.pending_reversal],
             [true, undefined, undefined], "an exact pre-write refusal stays separate");
           // The original refusal predates a later acceptance whose reversal
@@ -2978,7 +2988,9 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
       // the body is sent as bytes when no type is named, so none is filled in
       const r = await t.app.fetch(new Request(`http://127.0.0.1${path.replace(/:[a-z]+/g, "x")}`, { method, headers: { host: "127.0.0.1", ...(type ? { "content-type": type } : {}) }, body: type ? body : new TextEncoder().encode(body) }), LOOP);
       // with no type named a route may take a body it never reads; what it may not do is fail on it
-      if (r.status >= 500 || (type && r.status < 400)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
+      // A2A is JSON-RPC: its caller reads a refusal from a 200 (f74e86aabd, server/app.ts), so there the refusal itself is required, not a status
+      const refused = type && path === "/v1/a2a" && r.status === 200 ? ((await r.json()) as { error?: { code?: number } }).error?.code === -32600 : false;
+      if (r.status >= 500 || (type && r.status < 400 && !refused)) bad.push(`${w} ${body} ${type ?? "no type"} ${r.status}`);
     }
   }
   ok(writes.length > 40, `write routes found: ${writes.length}`);
