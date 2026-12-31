@@ -1438,7 +1438,7 @@ prints the full path. Without such a Hub, submit each window with `--report`.
 
 **Isolate or restore traffic.** `--isolate --by NAME` and `--restore --by NAME` run the `isolate` or `restore` command that a
 `command` target names in `.loki/policies.json`. Without that command, Loki cannot cut traffic there and says so. When the
-target names `approvers`, NAME must be one of them; for production without any, one of `production.approvers`. Loki does not read the traffic back: check it on the platform.
+target names `approvers`, NAME must be one of them; for production without any, one of `production.approvers`. `{commit}` is the build running there now, also after a take-back. Loki does not read the traffic back: check it on the platform.
 
 **Read an archived move.** After `loki start --fresh` sets aside a completed goal, use its original
 move and composite digest to review the signed windows and repair references.

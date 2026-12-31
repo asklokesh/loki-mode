@@ -2471,9 +2471,11 @@ export async function containProgram(home: string, ask: MeasurementAsk & { act: 
   const allowed = target.approvers ?? (ask.environment === "production" ? p.policy.approvers.map(x => x.name) : null);
   if (allowed && !allowed.includes(ask.by))
     return no(allowed.length ? `${ask.by} may not do this. ${allowed.join(" or ")} may.` : "Production traffic needs a named approver for this target in .loki/policies.json.");
-  const commit = journal.lines.findLast(l => l.kind === "deploy" && l.target === ask.target && l.environment === ask.environment &&
+  const moved = journal.lines.findLast(l => l.kind === "deploy" && l.target === ask.target && l.environment === ask.environment &&
     l.data["program_move"] === ask.move)?.commit;
-  if (!commit) return no("This repository has no deployment in that move, so there is nothing here to " + ask.act + ".");
+  if (!moved) return no("This repository has no deployment in that move, so there is nothing here to " + ask.act + ".");
+  // The command acts on the build running now. A take-back or a later deploy leaves another one there than the move put in.
+  const commit = standings(linesFor(journal.lines, target)).find(s => s.target === ask.target && s.environment === ask.environment)?.commit ?? moved;
   const secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment: ask.environment }, target, "deploy", env, p.now());
   const record = (state: "started" | "done" | "unknown", reason: string): string => {
     const at = p.now(), id = newShipId(at);

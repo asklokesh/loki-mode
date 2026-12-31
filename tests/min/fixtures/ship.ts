@@ -9473,6 +9473,10 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, allowed_by: "Kim" }, current), /different repair/i, "a different allower cannot replace the record");
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "another-repair" }, current), /reference|repair/i, "conflicting repair claim");
   refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "recording a repair cannot qualify a prior good window");
+  // the outcome readers pass over a traffic line, even one that names this move and has no boundary
+  ledger.appendShip(root, { id: ledger.newShipId(new Date()), at: new Date().toISOString(), kind: "journey", target: boundary.target,
+    environment: boundary.environment, commit: "b".repeat(40), by: "Dana",
+    data: { act: "traffic_contain", step: "isolate", state: "done", move: boundary.move, program: "0123456789abcdef", reason: "cut", pid: process.pid } });
   const second = await liveWindow();
   let reads = 0;
   refused(() => admitOutcome(root, boundary, second, () => ++reads === 1),
@@ -9484,9 +9488,10 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   eq([incident?.state, incident?.miss, incident?.miss_sha256, incident?.repair?.reference, incident?.restored_by],
     ["target_restored", miss.record, miss.sha256, claim.reference, met.record], "recovery keeps the exact miss and repair reference");
   refused(() => admitOutcome(root, boundary, first, current), /consecutive generations/, "a prior miss cannot be replayed after recovery");
-  const unrelated = admitOutcome(root, other, window(other, 1, -5_000, 0), current);
+  refused(() => admitOutcome(root, other, window(other, 1, -5_000, 0), current), /belongs to another outcome boundary/,
+    "a second tenant cannot start at generation one on this move");
   eq(outcomeHistory(root, boundary), [miss, met], "a different tenant does not replace either observation");
-  eq(outcomeHistory(root, other), [unrelated], "the other tenant sees only its own boundary");
+  refused(() => outcomeHistory(root, other), /belongs to another outcome boundary/, "nor read this record as its own");
   const later = admitOutcome(root, boundary, await liveWindow(3), current);
   const renewed = measurementView(root, boundary, time(-12_000)).measurement!;
   eq([renewed.record, renewed.timing.goal_opened_at, renewed.timing.first_met_at,
