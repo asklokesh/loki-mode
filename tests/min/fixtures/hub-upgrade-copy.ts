@@ -90,11 +90,14 @@ try {
   // `loki control leave delete`: a store whose upgrade copies are still beside it is not gone
   const g = older("leaving");
   writeFileSync(g.copy, "a copy");
+  const replaced = `${g.file}.before-restore-20270101`;
+  writeFileSync(replaced, "the store a restore put aside");
   rmSync(g.file);
   let gone = "";
   await controlExitCmd("leave", ["delete", "--db", g.file, "--json"], { HOME: join(root, "leaving-home") }, { out: (t: string) => void (gone += t) });
   const step = (JSON.parse(gone) as { checks: { state: string; what: string; say: string }[] }).checks.find((c) => c.what === "the Hub's store is gone");
   check("leaving: a copy left beside a removed store is not done, and is named", step?.state === "not done" && step.say.includes(g.copy));
+  check("leaving: a store a restore put aside is named too", !!step?.say.includes(replaced));
 
   // `loki control leave export|verify --export FILE`: only a store is a copy, and the folder of files beside it is read too
   const leaving = async (step: string, file: string): Promise<{ state: string; what: string }[]> => {
