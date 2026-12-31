@@ -299,7 +299,7 @@ export async function tellOwners(item: { repo: string; folder: string | null }, 
 
 /** The statuses Loki posts itself (ship/deliver_local.ts OWN_STATUSES): they are its answers, not checks of the change. */
 const OWN_STATUSES = [STATUS_NAME, "loki/receipt"];
-/** What stands on an open pull request at its head: the reviews by writers that ask for changes, in order, then the red checks. mark: how a try note names the part. */
+/** What stands on an open pull request at its head: the reviews by writers that ask for changes, in order, then that it must take in its base, then the red checks. mark: how a try note names the part. */
 type Asked = { head: string; parts: { mark: string; text: string }[] } | null;
 const askedCache = new Map<string, { read: Asked; at: number }>();
 async function readAsked(at: { folder: string; origin: string; n: string }, env: NodeJS.ProcessEnv): Promise<Asked> {
@@ -315,12 +315,20 @@ async function readAsked(at: { folder: string; origin: string; n: string }, env:
     const mark = `[review ${(r.id || `${r.by}#${i}`).replace(/[\]\n]/g, "")}]\n`;
     return [{ mark, text: `${mark}${redactSecrets(r.body.trim())}${r.body.length >= 20_000 ? "\n(cut at 20,000 characters)" : ""}` }];
   });
+  const { base, conflicts, behind, head } = m.value;
+  if (base && (conflicts === true || behind === true)) {
+    // named by the base and the head: asked once for one head, and again when a new head still needs it
+    const mark = `${redactSecrets(`[base ${base.replace(/[\]\n]/g, "")} at ${head}]`)}\n`;
+    const said = conflicts === true ? `This pull request conflicts with ${base}. Merge ${base} into this branch and resolve the conflicts so that the change still does what it did. Do not rebase or force-push.`
+      : `This pull request is behind ${base}, which must be merged in before it can merge. Merge ${base} into this branch.`;
+    parts.push({ mark, text: `${mark}${redactSecrets(said)}` });
+  }
   const c = await host.checks({ ...ask, ignore: OWN_STATUSES });
   if (c.ok && c.value.state === "red") {
     const text = redactSecrets(`These checks are red: ${[...(c.value.red ?? [])].sort().join(", ") || "the host gives no names"}`);
     parts.push({ mark: `${text}\n\n`, text });
   }
-  return { head: m.value.head, parts };
+  return { head, parts };
 }
 /** What an owner asks on the open pull request of a repository and has not been asked of a run yet, at which head; null when nothing new can be told of.
  *  The words are data: they reach a run only inside asData (way.ts). The host is read once a minute for each pull request. */
