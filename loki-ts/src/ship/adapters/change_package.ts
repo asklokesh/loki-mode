@@ -21,7 +21,7 @@ interface Manifest {
 type Released = "unknown" | { by: string; at: string };
 interface Proof {
   commit: string; region: string; stand_in: boolean; comparison: { equal: boolean; compared: number; differ: string[]; not_run: string[] };
-  planted: { name: string; caught: boolean }[]; unchanged: boolean; reasons: string[];
+  planted: { name: string; caught: boolean | null }[]; unchanged: boolean; reasons: string[];
 }
 interface Unit { id: string; kind: string; name: string; file: string }
 interface Logged { environment: string; commit: string; paths: string[] }
@@ -249,12 +249,12 @@ function proofOf(recordDir: string, commit: string): { proof: Proof; body: Buffe
   if (j?.schema !== "loki.region_proof/1") return none("the proof has another schema");
   if (j.commit !== commit) return none("the proof is of another commit");
   const { region, stand_in, comparison: c, planted, unchanged, reasons } = j;
-  if (typeof region !== "string" || !/^[^\r\n"]{1,200}$/.test(region) || typeof stand_in !== "boolean" || typeof unchanged !== "boolean" || !texts(reasons) ||
+  if (typeof region !== "string" || !/^[^\r\n]+$/.test(region) || typeof stand_in !== "boolean" || typeof unchanged !== "boolean" || !texts(reasons) ||
       typeof c?.equal !== "boolean" || !Number.isSafeInteger(c.compared) || !texts(c.differ) || !texts(c.not_run) ||
-      !Array.isArray(planted) || !planted.every((p) => typeof p?.name === "string" && typeof p.caught === "boolean"))
+      !Array.isArray(planted) || !planted.every((p) => typeof p?.name === "string" && (typeof p.caught === "boolean" || p.caught === null)))
     return none("the proof does not hold what it should");
   // A proof that says unchanged and shows otherwise is not believed.
-  if (unchanged && !(c.equal && c.compared > 0 && !c.differ.length && !c.not_run.length && planted.length && planted.every((p) => p.caught)))
+  if (unchanged && !(c.equal && c.compared > 0 && !c.differ.length && !c.not_run.length && planted.length && planted.every((p) => p.caught === true)))
     return none("the proof says unchanged and its own results do not");
   return { proof: { commit, region, stand_in, comparison: c, planted, unchanged, reasons }, body };
 }
@@ -367,7 +367,7 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
 /** What the person who releases it reads: what needs a yes, what was proven, and how to record the release. */
 function noteOf(r: DeployRequest, got: Built): string {
   const { needs_yes: needs, proof, release_by } = got.manifest;
-  const caught = proof?.planted.filter((p) => p.caught).length;
+  const caught = proof?.planted.filter((p) => p.caught === true).length;
   const proven = proof?.unchanged
     ? `behaviour unchanged in ${proof.region}, ${caught} of ${proof.planted.length} planted versions caught${proof.stand_in ? " (stand-in)" : ""}`
     : "behaviour not shown unchanged";
