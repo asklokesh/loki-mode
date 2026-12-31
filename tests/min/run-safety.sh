@@ -3615,7 +3615,7 @@ for (const host of ["github.com", "git.example.com"]) {
   writeFileSync(dir + "/seen", "");
   const push = Bun.spawn(["bash", root + "/autonomy/lib/engine10-push.sh", "ref-tip", "main"], { env: { ...env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: `https://${host}/o/r` }, stdout: "ignore", stderr: "ignore" });
   await push.exited;
-  console.log(`${host} ${wrong} ${session.LOKI_LEASE_TOKEN_URL ?? "withheld"} ${readFileSync(dir + "/seen", "utf8").trim().split("\n")[0]}`);
+  console.log(`${host} ${wrong} ${session.LOKI_LEASE_TOKEN_URL ?? session.LOKI_LEASE_TOKEN_KEY ?? "withheld"} ${readFileSync(dir + "/seen", "utf8").trim().split("\n")[0]}`);
   await cred.end();
 }
 process.exit(0);' "$ROOT" "$T/lease" 2>&1)"

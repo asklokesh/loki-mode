@@ -277,8 +277,8 @@ export interface LeaseCredentialUse {
   apply(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   /** apply, for the run of the item: its pushes can ask this worker for the code host token in force, which a long run outlives. */
   forRun(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
-  /** Asks again, for work of this worker that starts late (the code host's token lasts an hour at most). */
-  refresh(): Promise<void>;
+  /** Asks again, for work of this worker that starts late (the code host's token lasts an hour at most). keep: a token still in force stays when the answer carries none. */
+  refresh(keep?: boolean): Promise<void>;
   /** Revokes the code host token. Call when the item ends or its lease is lost; calling it again does nothing. */
   end(): Promise<void>;
 }
@@ -314,14 +314,14 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
     try { await fetchImpl(`${codeHostApi(held.host.host)}/installation/token`, { method: "DELETE", redirect: "error", headers: { authorization: `Bearer ${held.host.token}`, accept: "application/vnd.github+json" } }); } catch { /* the Hub revokes it too, and it expires */ }
   };
   // the run's pushes ask here (autonomy/lib/engine10-push.sh): loopback only, with a key only the run's own process is given
-  let door: { env: Record<string, string>; stop(): void } | null = null, renewing: Promise<void> | null = null;
+  let door: { env: Record<string, string>; stop(): void } | null = null, renewing: Promise<void> | null = null, ended = false;
   const openDoor = (): Record<string, string> => {
     if (door) return door.env;
     const key = randomBytes(32).toString("hex"), want = Buffer.from(`Bearer ${key}`);
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req) => {
       const got = Buffer.from(req.headers.get("authorization") ?? "");
       if (got.length !== want.length || !timingSafeEqual(got, want)) return new Response("", { status: 401 });
-      if (Date.parse(now.host?.expires ?? "") - Date.now() < RENEW_UNDER_MS) await (renewing ??= use.refresh().finally(() => { renewing = null; }));
+      if (Date.parse(now.host?.expires ?? "") - Date.now() < RENEW_UNDER_MS) await (renewing ??= use.refresh(true).finally(() => { renewing = null; }));
       return now.host?.token ? new Response(now.host.token) : new Response("", { status: 404 });
     } });
     door = { env: { LOKI_LEASE_TOKEN_URL: `http://127.0.0.1:${server.port}/`, LOKI_LEASE_TOKEN_KEY: key }, stop: () => void server.stop(true) };
@@ -336,14 +336,18 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
       return out;
     },
     forRun: (env) => (now.host?.token ? { ...use.apply(env), ...openDoor() } : use.apply(env)),
-    refresh: async () => {
+    refresh: async (keep = false) => {
       const next = await ask(), before = now;
       if (next.unreached) return; // a Hub that did not answer ended nothing: the token in hand stays until the lease ends
+      if (ended) return revoke(next); // the item was let go while the Hub answered
+      // the run is still pushing: a code host that did not answer the Hub does not take away a token that has time left
+      if (keep && !next.host?.token && Date.parse(before.host?.expires ?? "") > Date.now()) return;
       now = next;
       use.note = next.note;
       if (before.host?.token !== next.host?.token) await revoke(before);
     },
     end: async () => {
+      ended = true;
       door?.stop();
       door = null;
       const held = now;
