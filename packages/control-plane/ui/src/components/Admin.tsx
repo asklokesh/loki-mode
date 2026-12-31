@@ -6,7 +6,7 @@ import type { AllowedEndpoint, AuditFilter, AuditPage, AuditRecord, Retention, T
 import { pulse } from "../lib/pulse";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { useRoute } from "../lib/router";
-import { revokeKey } from "../client/org";
+import { revokeKey } from "../api";
 import { ago, AT_HUB_STORE, day, ORG_CLI, tokenState } from "../lib/model";
 import { Button, ConfirmDialog, TextField, toast, CopyButton } from "./Controls";
 import { DataTable, FilterBar, type Column, usePhone } from "./Table";

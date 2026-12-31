@@ -290,7 +290,12 @@ const numbers = (o: Record<string, unknown> = {}) => ({ sources: [{ id: "prom", 
 const UNREAD = numbers({ watched: [{ id: "n1", repo: "acme/shop", work: null, query: "up", state: "watching", before: null, after: null, line: "up is watched.", at: ago(1), live: false, reads_at: null }] });
 const STATIONS = { "/v1/stations": { stations: [], asks: [], on: true, say: "Loki asks your own steps.", can: { set: true, lift: true } } };
 const EVENTS = { "/v1/events/out": { out: null, sent: [], on: true, say: "No address is set.", can: { set: true } } };
-const TOOLS = { "/v1/tools": { servers: [], say: "No server is set.", can: { change: true } } };
+const CATALOG = [{ id: "docs", title: "Docs suite", fields: [{ name: "workspace", label: "Workspace" }], client: [], key: "API key", unattended: { say: "Runs may read without a person." }, approve: "An admin of the suite approves Loki once.", notes: [] }];
+const TOOLS = { "/v1/tools": { catalog: CATALOG, servers: [], say: "No server is set.", can: { change: true } } };
+// a connection nobody approved yet, with one read tool and one write tool whose kept rule still says allow while Writes is off
+const NOT_APPROVED = "An admin of the suite has not approved Loki yet.";
+const HELD_TOOLS = { "/v1/tools": { catalog: CATALOG, say: "One connection.", can: { change: true }, servers: [{ id: "t1", name: "Docs", address: "https://docs.example.com/mcp", catalog: "docs", state: "not_approved", do: NOT_APPROVED, writes: false, key_kept: true, removed: false, calls_7d: 0,
+  uses: { prefix: "https://docs.example.com/", read: { tool: "read_page", arg: "id" }, write: null }, tools: [{ name: "read_page", description: "Reads a page.", rule: "allow", read_only: true, held: null }, { name: "make_page", description: "Makes a page.", rule: "allow", read_only: false, held: null }] }] } };
 const AGENTS = { "/v1/a2a/tasks": { card_address: "https://loki.example.com/card.json", card_mark: "", tasks: [], callers: [], say: "No task yet.", can: { cancel: true, change: true } } };
 const CHAT = {
   "/v1/chat/door": { adapter: "slack", mode: "socket", signing_ref: "", token_ref: "env:LOKI_SLACK_TOKEN", app_token_ref: "", keys: [{ key: "token_ref", label: "Bot token", help: "It starts with xoxb.", from: "missing" }], bot_name: null, address: null, manifest: "", setup_url: null, steps: [], last_test: null, mark: "not run", say: "Not connected yet.", can: { change: true, keys: true } },
@@ -332,6 +337,11 @@ const allow = then((p) => serve(p, REFUSED), (p) => p.click('button:has-text("Wh
 const door = (name: string, file: string, part: string, answers: Record<string, unknown>, label: string, typed: string, press: string, path: string, pick: (b: any) => unknown, first: Record<string, string> = {}, want: unknown = typed): Field => ({
   name, file, at: CONNECT, reach: then(partOn(part, answers), opened, async (p) => { for (const [l, v] of Object.entries(first)) await p.fill(`#part-${part} >> role=textbox[name="${l}"s]`, v); }),
   box: `#part-${part} >> role=textbox[name="${label}"s]`, typed, press: `#part-${part} button:text-is("${press}")`, sends: { path, pick, want } });
+/** Settings, Connections with the company tools answered, and every fold of that part open: "Your own server" is one. */
+const toolsOn = (answers: Record<string, unknown>) => then(partOn("tools", answers), opened, async (p: any) => { await p.waitForSelector("#part-tools [data-testid=tool-door] details"); await p.evaluate(() => document.querySelectorAll("#part-tools details").forEach((d) => { (d as HTMLDetailsElement).open = true; })); });
+const ownTool = (name: string, label: string, typed: string, pick: (b: any) => unknown, first: Record<string, string>): Field => ({
+  name, file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(TOOLS), async (p: any) => { for (const [l, v] of Object.entries(first)) await p.fill(`#part-tools >> role=textbox[name="${l}"s]`, v); }),
+  box: `#part-tools >> role=textbox[name="${label}"s]`, typed, press: '#part-tools button:text-is("Add server")', sends: { path: "/v1/tools", pick, want: typed } });
 /** The page of an app that names no place to run; the proposed lines are read by a press. */
 const noPlace = then((p) => serve(p, PLACE), async (p) => { await p.click('button:text-is("Set up a place on this computer")'); });
 const sender = (label: string, typed: string, key: string, kind: string): Field => ({ ...door(`A signal source: ${label}`, "Proposals.tsx", "signals", SIGNALS, label, typed, "Add source", "/v1/signals/sources", (b) => b[key]), reach: then(partOn("signals", SIGNALS), opened, async (p) => {
@@ -448,10 +458,19 @@ export const FIELDS: readonly Field[] = [
   { name: "Who owns the dollars of a team", file: "TeamPools.tsx", at: "#org/members", reach: then((p) => serve(p, POOLS), (p) => p.click('text="Web team"'), (p) => p.fill('aside >> role=spinbutton[name="Dollars a month"i]', "50")), box: 'aside >> role=textbox[name="Owner (name or email)"i]', typed: NAME, press: 'aside button:text-is("Save")', sends: { path: "/v1/teams/pools", pick: (b) => b.owner, want: NAME } },
   { name: "The start command of an app with no place", file: "Deploys.tsx", at: "#deploys", reach: noPlace, box: 'role=textbox[name="Start command"i]', typed: `PORT=$PORT node "src/my server.js" --name='shop'`, press: '[data-testid=set-up-place] button:text-is("Set it up")', sends: { path: "/v1/ship/place", pick: (b) => b.start, want: `PORT=$PORT node "src/my server.js" --name='shop'` } },
   { name: "The port of an app with no place", file: "Deploys.tsx", at: "#deploys", reach: noPlace, box: 'role=textbox[name="Port"i]', typed: "4100", press: '[data-testid=set-up-place] button:text-is("Set it up")', sends: { path: "/v1/ship/place", pick: (b) => b.port, want: 4100 } },
-  door("The name of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Name", NAME, "Add server", "/v1/tools", (b) => b.name, { Address: "http://127.0.0.1:9000/mcp" }),
-  door("The address of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Address", "http://127.0.0.1:9000/mcp?a=1&b=2", "Add server", "/v1/tools", (b) => b.address, { Name: "Docs" }),
-  { ...door("The key of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Key", "k-'a'\"b\"&c:1", "Add server", "/v1/tools", (b) => b.key, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }), box: '#part-tools input[type=password]' },
-  door("The variable a tool server's key is in", "ToolDoor.tsx", "tools", TOOLS, "Environment variable", "DOCS_KEY-2", "Add server", "/v1/tools", (b) => b.key_ref, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }),
+  ownTool("The name of a tool server", "Name", NAME, (b) => b.name, { Address: "http://127.0.0.1:9000/mcp" }),
+  ownTool("The address of a tool server", "Address", "http://127.0.0.1:9000/mcp?a=1&b=2", (b) => b.address, { Name: "Docs" }),
+  { ...ownTool("The key of a tool server", "Key", "k-'a'\"b\"&c:1", (b) => b.key, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }), box: '#part-tools input[type=password]' },
+  ownTool("The variable a tool server's key is in", "Environment variable", "DOCS_KEY-2", (b) => b.key_ref, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }),
+  { name: "A field of a tool from the catalog", file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(TOOLS), (p) => p.click('#part-tools button:text-is("Docs suite")'), (p) => p.fill('#part-tools form input[type=password] >> nth=0', "made-up")), box: '#part-tools >> role=textbox[name="Workspace"s]', typed: LINE, press: '#part-tools button:text-is("Add")', sends: { path: "/v1/tools", pick: (b) => b.fields?.workspace, want: LINE } },
+  // guard: a connection that is not approved says what to do
+  { name: "A tool connection that is not approved shows what to do", file: "ToolDoor.tsx", at: CONNECT, again: true, reach: then(toolsOn(HELD_TOOLS), (p: any) => p.getByText(NOT_APPROVED).first().waitFor()), box: '#part-tools >> role=textbox[name="Name"s]', typed: NAME },
+  // guard: no write tool can be allowed while Writes is off; the same open panel holds the "Use for goals and notes" box
+  { name: "The link prefix of a tool, with every write held while Writes is off", file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(HELD_TOOLS), (p) => p.click('#part-tools tr[data-row] >> text="Docs"'), async (p: any) => {
+    const rule = 'aside [aria-label="Rule for make_page"]';
+    await p.locator(`${rule} button[aria-pressed="true"]:text-is("Refuse")`).waitFor();
+    if (await p.locator(`${rule} button:enabled`).count()) throw new Error("a write can be allowed while Writes is off");
+  }), box: 'aside >> role=textbox[name="Link prefix"s]', typed: "https://docs.example.com/p?a=1&b=2", press: 'aside button:text-is("Save")', sends: { path: "/v1/tools/t1/uses", pick: (b) => b.prefix, want: "https://docs.example.com/p?a=1&b=2" } },
   door("A service that may start work", "A2aDoor.tsx", "a2a", AGENTS, "Service name", NAME, "Add", "/v1/a2a/callers", (b) => b.caller, { "Limit in dollars": "5" }),
   door("The limit of a service", "A2aDoor.tsx", "a2a", AGENTS, "Limit in dollars", "12.50", "Add", "/v1/a2a/callers", (b) => b.limit_usd, { "Service name": "ci" }),
   { ...door("A key of team chat", "ChatDoor.tsx", "chat", CHAT, "", "xoxb-1:'a'&b", "Save", "/v1/chat/door/key/token_ref", (b) => b.value), box: '#part-chat input[type=password]' },
