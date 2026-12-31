@@ -549,6 +549,19 @@ const a = await resolveAdapter("gemini"), x = agentAccess("gemini", { GEMINI_API
 console.log([a.name, a.capabilities().sandboxModes.join("+"), x.endpoint, Object.keys(x.env).join("+"), at.env.GOOGLE_GEMINI_BASE_URL, PROTOCOL_AGENTS.gemini.command("m1").join(" "), PROTOCOL_AGENTS.gemini.settings("m1", {}).GEMINI_CLI_TRUST_WORKSPACE].join(" | "));' 2>&1)"
 [ "$gm" = "gemini | container | generativelanguage.googleapis.com:443 | GEMINI_API_KEY+LOKI_ACP_MODEL | http://host.docker.internal:9 | gemini --acp --model m1 | false" ] \
     && ok "gemini: a container only, its key and its model id only, its own endpoint, started in protocol mode in a folder it does not trust" || bad "gemini adapter: $gm"
+lane="$(env -u LOKI_MODEL_ROUTE LOKI_MODEL_OVERRIDE=fable ANTHROPIC_BASE_URL=http://127.0.0.1:9 bash -c '. "$1/providers/model_routes.sh"; printf "sh=%s " "$(loki_model_route_lane_label)"; cd "$1/loki-ts" && bun -e "const m = await import(\"./src/providers/model_routes.ts\"); console.log(\"ts=\" + m.gatewayLaneLabel())"' _ "$ROOT" 2>&1)"
+[ "$lane" = "sh= ts=null" ] && ok "gateway lane: the fable alias is a Claude model, not a gateway one" || bad "gateway lane for fable: $lane"
+
+gl="$(cd "$ROOT/loki-ts" && GL="$T/guard-links" bun -e '
+const { beginGuard, finishGuard } = await import("./src/providers/provider_guard.ts"), fs = await import("node:fs");
+const d = process.env.GL + "/repo", out = process.env.GL + "/outside", git = (...a) => Bun.spawnSync(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(out); git("init", "-q"); fs.writeFileSync(d + "/a", "a"); git("add", "a"); git("commit", "-qm", "a");
+fs.symlinkSync(out, d + "/mine");
+const s = beginGuard(d, process.env.GL), quiet = finishGuard(s).ok;
+fs.symlinkSync(out, d + "/made");
+const r = finishGuard(s), there = (p) => { try { fs.lstatSync(d + "/" + p); return true; } catch { return false; } };
+console.log(quiet, r.ok, there("mine"), there("made"));' 2>&1)"
+[ "$gl" = "true false true false" ] && ok "guard: a symlink that was there before the session is kept; one the session made is removed" || bad "guard symlinks: $gl"
 # The adapters need relative imports and conformance builds a temporary child in its own dist.
 # Keep those writes out of the shared release tree while other groups execute the pinned CLI.
 provider_probe_root="$T/provider-check/loki-ts"

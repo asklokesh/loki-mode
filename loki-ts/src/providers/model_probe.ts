@@ -62,7 +62,7 @@ export async function probeModel(spec: string, env: NodeJS.ProcessEnv = process.
   const out = (p: Partial<ModelProbe>): ModelProbe => ({ endpoint: host, style: null, serves: [], model, tool_call: "not asked", usage: "not asked", verdict: "did not answer", note: "", ...p });
   if (!base) return out({ note: `${spec.trim() || "(empty)"} is not a route name such as ollama/<model> or an address such as http://localhost:11434.` });
   const refused = (r: { status: number } | null): boolean => r !== null && (r.status === 401 || r.status === 403);
-  const noKey = (status: number, more: Partial<ModelProbe> = {}): ModelProbe => out({ ...more, verdict: "refused the request", note: key ? `The endpoint did not take the key in ${keyFrom} (it answered ${status}). Set a key it takes, then ask again.` : `The endpoint wants a key (it answered ${status}). Set ${KEY_NAME} to one it takes, then ask again.` });
+  const noKey = (status: number, more: Partial<ModelProbe> = {}): ModelProbe => out({ ...more, verdict: "refused the request", note: key ? `The endpoint did not take the key in ${keyFrom} (it answered ${status}). Set a key it takes, then ask again.` : `The endpoint wants a key (it answered ${status}). Set ${keyFrom} to one it takes, then ask again.` });
 
   const listed = await call(fetchImpl, `${base}/v1/models`, key);
   const serves = listed && listed.status < 300 ? ids(listed.json) : [];
@@ -75,16 +75,20 @@ export async function probeModel(spec: string, env: NodeJS.ProcessEnv = process.
   let style: "openai" | "anthropic" | null = null;
   let seen = { tool: false, usage: false };
   let last = oa;
-  if (oa && oa.status < 300 && arr(oa.json["choices"]).length > 0) { style = "openai"; seen = openaiSeen(oa.json); }
+  let reply: J = {};
+  if (oa && oa.status < 300 && arr(oa.json["choices"]).length > 0) { style = "openai"; reply = oa.json; seen = openaiSeen(reply); }
   else {
     const an = await call(fetchImpl, `${base}/v1/messages`, key, { model, max_tokens: 200, messages: [{ role: "user", content: ASK }], tools: [{ name: TOOL.name, description: TOOL.description, input_schema: TOOL.schema }] }, { "anthropic-version": "2023-06-01", ...(key ? { "x-api-key": key } : {}) });
-    if (!refused(oa)) last = an ?? oa;
-    if (an && an.status < 300 && arr(an.json["content"]).length > 0) { style = "anthropic"; seen = anthropicSeen(an.json); }
+    if (!refused(oa)) last = an && an.status !== 404 ? an : oa ?? an; // a 404 here only says the address has no such API: keep what the first one answered
+    if (an && an.status < 300 && arr(an.json["content"]).length > 0) { style = "anthropic"; reply = an.json; seen = anthropicSeen(reply); }
   }
   if (!style && last && refused(last)) return noKey(last.status, { serves, model });
   if (!style) return out({ serves, model, note: `The endpoint listed ${serves.length} model${serves.length === 1 ? "" : "s"} and gave no answer to a request${last ? ` (it answered ${last.status})` : ""}.` });
   const tool_call = seen.tool ? "made" : "not made";
   const usage = seen.usage ? "reported" : "not reported";
+  // A reply cut at this test's own length limit before any tool call says nothing about tools.
+  const cut = style === "openai" ? obj(arr(reply["choices"])[0])["finish_reason"] === "length" : reply["stop_reason"] === "max_tokens";
+  if (!seen.tool && cut) return out({ style, serves, model, tool_call, usage, note: "It reached this test's length limit before any tool call, so whether it can call tools is not known." });
   if (!seen.tool) return out({ style, serves, model, tool_call, usage, verdict: "cannot call tools, so not for building", note: "It answered but made no tool call." });
   if (!seen.usage) return out({ style, serves, model, tool_call, usage, verdict: "tests and small edits only", note: "It made a tool call but sent no use numbers, so cost and limits cannot be followed." });
   return out({ style, serves, model, tool_call, usage, verdict: "can build", note: "It made a tool call and sent use numbers." });
