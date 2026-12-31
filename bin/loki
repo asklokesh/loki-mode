@@ -496,6 +496,13 @@ _loki_role_preview() {
     if [ -z "$b" ] || [ -z "${BUN_CLI:-}" ] || [ ! -f "$BUN_CLI" ]; then return 3; fi
     env "$@" "$b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal role-preview --provider "$p"
 }
+# The hook of a dry run on several issues (route.sh): compares the tickets. Says nothing for any other start, and never fails the dry run.
+_loki_related_preview() {
+    local b
+    b="$(_loki_bun)"
+    if [ -z "$b" ] || [ -z "${BUN_CLI:-}" ] || [ ! -f "$BUN_CLI" ]; then return 0; fi
+    "$b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal related-preview "$@" || true
+}
 # FR02: --detach/-d on a Loki 10 run. Re-launches the same engine10 argv in its own session, so closing the terminal
 # sends it no SIGHUP (a foreground run stops on SIGHUP by design, runner/worker_proc.ts). stdin /dev/null, output to a log.
 _loki_e10_detach() { # $1 = bun, rest = engine10 args with --detach/-d already removed
