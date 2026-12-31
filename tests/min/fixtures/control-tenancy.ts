@@ -3509,6 +3509,19 @@ await leg("forgetting a readiness row does not lower the count of attempts", asy
   u.close();
 });
 
+// Plant: repositoryCounts taking the state of a pull request whose address is not in the run's own repository.
+await leg("a run counts a merged or unread pull request only when its address is in its own repository", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client;
+  for (const [n, repo, at] of [["1", "solo/a", "other/place"], ["2", "solo/b", "solo/b"], ["3", "solo/c", "other/place"]] as const) {
+    eq((await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: `src${n}`, run_id: `own${n}`, events: [started(`own${n}`, repo), ev(`own${n}`, 1, "run.completed", {})] } })).status, 200, "run");
+    sq.query("update runs set pr_url = ? where run_id = ?").run(`https://github.com/${at}/pull/${n}`, `own${n}`);
+  }
+  for (const url of ["https://github.com/other/place/pull/1", "https://github.com/solo/b/pull/2"]) sq.query("insert into pr_state (pr_url, state, checked_at) values (?, 'merged', '2026-12-01T00:00:00Z')").run(url);
+  const got = (await call(u, "GET", "/v1/org/ready?owner=solo", { tok: OWNER })).json.repositories as { ran: number; delivered: number; delivery_unread: number };
+  eq([got.ran, got.delivered, got.delivery_unread], [3, 1, 0], "only the merged pull request in its own repository counts");
+  u.close();
+});
+
 await leg("a scan that could not list the owner says why on the readiness page, not that nothing was ever scanned", async () => {
   const u = mk({ token: OWNER, tenancy: true });
   const begun = (await call(u, "PUT", "/v1/org/ready", { tok: OWNER, body: { owner: "solo", partial: true, rows: [], begin: true, scan: { repo: "", step: null, pid: process.pid, host: "elsewhere" } } })).json.generation;

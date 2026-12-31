@@ -96,6 +96,20 @@ try {
   const step = (JSON.parse(gone) as { checks: { state: string; what: string; say: string }[] }).checks.find((c) => c.what === "the Hub's store is gone");
   check("leaving: a copy left beside a removed store is not done, and is named", step?.state === "not done" && step.say.includes(g.copy));
 
+  // `loki control leave export|verify --export FILE`: only a store is a copy, and the folder of files beside it is read too
+  const leaving = async (step: string, file: string): Promise<{ state: string; what: string }[]> => {
+    let text = "";
+    await controlExitCmd("leave", [step, "--db", g.file, "--export", file, "--json"], { HOME: join(root, "leaving-home") }, { out: (t: string) => void (text += t) });
+    return (JSON.parse(text) as { checks: { state: string; what: string }[] }).checks;
+  };
+  const note = join(g.dir, "notes.txt");
+  writeFileSync(note, "not a store");
+  check("leaving: a file that is not a store is not reported as a copy of the Hub", (await leaving("export", note))[0]?.state === "unknown");
+  const beside = async (): Promise<string | undefined> => (await leaving("verify", a.copy)).find((c) => c.what === "the files beside the copy are whole")?.state;
+  check("leaving: a copy with no folder of files is unknown there", (await beside()) === "unknown");
+  mkdirSync(`${a.copy}.files`);
+  check("leaving: a folder of files that does not check out is not done", (await beside()) === "not done");
+
   const newer = new Database(a.file);
   newer.query("insert into __drizzle_migrations (hash, created_at) values ('newer', ?)").run(journal[journal.length - 1]!.when + 1);
   newer.close();

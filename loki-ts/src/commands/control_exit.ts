@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { lokiHome } from "../ship/secret_stores.ts";
+import { verifyFiles } from "./export_verify.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { defaultPort, storeAt, unattendedFiles } from "./control.ts";
 
@@ -88,7 +89,8 @@ function exportChecks(file: string | undefined, store: string): Check[] {
     return [one(what, "unknown", `no file was named: make one with loki control backup <file> (a database server: its own dump tool), then pass --export <file>.${last ? ` The last copy this Hub recorded is ${last.file} at ${last.at}.` : ""}`)];
   }
   const s = statSync(file, { throwIfNoEntry: false });
-  return [s?.isFile() && s.size > 0 ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "not done", `there is no file with content at ${resolve(file)}`)];
+  if (!s?.isFile() || s.size === 0) return [one(what, "not done", `there is no file with content at ${resolve(file)}`)];
+  return [isSqlite(file) === true ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "unknown", `${resolve(file)} is not a SQLite file, so this cannot tell whether it is a copy of the Hub`)];
 }
 
 function verifyChecks(file: string | undefined, store: string): Check[] {
@@ -102,6 +104,16 @@ function verifyChecks(file: string | undefined, store: string): Check[] {
       ? one(sum, "done", "it is unchanged since the checksum was written")
       : one(sum, "not done", "the file does not match its .sha256 file: it was changed or is not whole"));
   } catch (e) { out.push(one(sum, "unknown", why(e))); }
+
+  // restore refuses a copy whose folder of receipts, logs and pictures was changed or names another copy, so this reads it the same way
+  const beside = "the files beside the copy are whole", folder = `${file}.files`;
+  try {
+    if (!existsSync(folder)) out.push(one(beside, "unknown", `${folder} is not there: the copy holds no receipts, logs or pictures`));
+    else {
+      const f = verifyFiles(folder), own = f.ok && f.manifest?.records_sha256 === sha256(file);
+      out.push(one(beside, own ? "done" : "not done", own ? `${f.files} files match the list` : (f.problems[0] ?? "they were written for another copy")));
+    }
+  } catch (e) { out.push(one(beside, "unknown", why(e))); }
 
   const opens = "the copy opens as a Hub store", holds = "the copy holds as many runs as the store";
   if (isSqlite(file) !== true) {
