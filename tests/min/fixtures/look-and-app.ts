@@ -88,6 +88,13 @@ await leg("a wrong call is kept per kind and per person, and writes nothing else
   eq(JSON.stringify(sq.query("select * from events where run_id = 'high'").all()), before, "events unchanged");
   eq((sayWrong(app.db, { source: "s", run: "none", said: "too_low", note: null, actor: "ann", org: null }) as { status: number }).status, 409, "no reading to call");
 });
+await leg("an approver is told what the reach needs a yes for and could not read, and the tier stands", () => {
+  reading("reach", "o1", r("low", "routine"));
+  const data = { systems: null, counts: { units: 1, dependents: 0, unread: 1, elsewhere: 2 }, needs_yes: [{ why: "removed", what: "class ZCL_A", detail: "gone" }], unread: [{ kind: "abap", file: "src/b.abap", line: 4, why: "not parsed" }], elsewhere: [], removed: [], units: [] };
+  put("events", { source_id: "s", run_id: "reach", seq: 2, ts: "2026-12-22T00:00:00Z", type: "estate.reach", stage: "pr", data: JSON.stringify(data), line_sha256: "y", received_at: "2026-12-22T00:00:00Z" });
+  const v = riskOf(app.db, "s", "reach", null, null)!;
+  eq([v.tier, v.reading, v.not_checked], ["low", "routine", ["a check", "What this change reaches in the systems Loki reads is unknown.", "Needs a yes: class ZCL_A: removed, gone", "Not read: src/b.abap:4: not parsed", "Not read in files this change did not touch: 2."]], "added lines only");
+});
 const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, srv) => app.app.fetch(req, { requestIP: srv.requestIP.bind(srv) }) });
 const at = (p: string, init?: RequestInit): Promise<Response> => fetch(`http://127.0.0.1:${hub.port}${p}`, init);
 await leg("the wrong-call route asks for a said and keeps one", async () => {

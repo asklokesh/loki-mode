@@ -7,7 +7,7 @@ import type { Actor } from "./actor.ts";
 import { isAgentActor } from "./agent_actor.ts";
 import { audit } from "./audit.ts";
 import type { NeedAction } from "./routes/needs.ts";
-import { loadEvents } from "./runs.ts";
+import { loadEvents, reachView } from "./runs.ts";
 import { CHECKS_MAX_ITEMS, checkFolder, checksReadFor } from "./routes/work.ts";
 
 export interface RiskView {
@@ -116,6 +116,31 @@ export function ranOf(db: Db, source: string, run: string, prUrl: string | null,
   return { known: all.length > 0, counts, rows: all.slice(0, CHECKS_MAX_ITEMS), cut: Math.max(0, all.length - CHECKS_MAX_ITEMS), host: host ? { red: host.red, running: host.running } : null };
 }
 
+const REACH_SHOWN = 10;
+/** What an approver is told beside the deferred checks: what the change reaches that needs a yes, and what was not read about it. It only adds lines;
+ *  the tier is the stored reading's and is never worked out from this. */
+function reachOpen(db: Db, source: string, run: string): string[] {
+  const rows = db.$client.query("select type, stage, data from events where source_id = ? and run_id = ? and (type = 'estate.reach' or (stage = 'plan' and type in ('stage.completed', 'stage.skipped', 'stage.failed'))) order by seq").all(source, run) as { type: string; stage: string | null; data: string }[];
+  const v = reachView(rows.flatMap((r) => {
+    try { return [{ type: r.type, stage: r.stage, data: JSON.parse(r.data) as Rec }]; } catch { return []; }
+  }) as Parameters<typeof reachView>[0]);
+  if (!v) return [];
+  if ("before_build" in v) {
+    const { systems, unread } = v.before_build!;
+    if (systems === 0 || unread === 0) return [];
+    return [unread === null ? "What depends on this change is unknown: the systems were not all read before the build." : `Not read before the build: ${unread}.`];
+  }
+  const some = (list: readonly string[]): string[] => [...list.slice(0, REACH_SHOWN), ...(list.length > REACH_SHOWN ? [`and ${list.length - REACH_SHOWN} more like the line above`] : [])];
+  const elsewhere = v.counts.elsewhere ?? 0;
+  return [
+    ...(v.systems === null ? ["What this change reaches in the systems Loki reads is unknown."] : []),
+    ...some(v.needs_yes.map((n) => `Needs a yes: ${n.what}: ${n.why}, ${n.detail}`)),
+    ...some(v.unread.map((u) => `Not read: ${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`)),
+    ...(elsewhere ? [`Not read in files this change did not touch: ${elsewhere}.`] : []),
+    ...(v.left_out ? [`Rows of the reach record that could not be shown: ${v.left_out}.`] : []),
+  ];
+}
+
 export function riskOf(db: Db, source: string, run: string, prUrl: string | null, actor: Actor | null): RiskView | null {
   const org = orgOf(actor);
   if (notTheirs(db, source, run, org)) return null;
@@ -140,7 +165,7 @@ export function riskOf(db: Db, source: string, run: string, prUrl: string | null
   const repo = said === "too_low" && look.length ? repoOfRun(db, source, run) : null;
   return {
     tier: r["tier"] as RiskView["tier"], reading: r["reading"] === "routine" ? "routine" : "look", reasons: strs(r["reasons"]).slice(0, 5), look,
-    not_checked: strs(r["checks_deferred"]), kind, record: recordOf(db, kind, org), mine: said, wrong_call,
+    not_checked: [...strs(r["checks_deferred"]), ...reachOpen(db, source, run)], kind, record: recordOf(db, kind, org), mine: said, wrong_call,
     protect: repo ? protectOf(look[0]!.path, repo) : null,
   };
 }
