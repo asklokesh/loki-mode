@@ -64,7 +64,9 @@ export function mount(ctx: RouteCtx): void {
     const at = slugDir(ctx, repo);
     if (!at) return c.json({ error: "No copy of this repository is on this machine, so its links are not available.", code: "repo_not_local" }, 409);
     try {
-      return c.json(linksFor(journeyLinks(at.dir), deliveryRole()), 200, { "Cache-Control": "private, no-store" });
+      // Loki's own copy takes no link (the POST below), so none is offered there
+      const read = linksFor(journeyLinks(at.dir), deliveryRole());
+      return c.json(at.copy ? { ...read, can: [] } : read, 200, { "Cache-Control": "private, no-store" });
     } catch {
       return c.json({ error: "The links of this repository could not be read.", code: "unreadable" }, 409);
     }

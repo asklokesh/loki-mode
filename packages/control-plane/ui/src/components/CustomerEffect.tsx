@@ -9,11 +9,11 @@ import { Quiet, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 interface Said { text: string; source: string }
-interface Line { kind: "change" | "decision"; change_id: string; repo: string | null; at: string | null; title: string; what: string; who: Said | null; how: Said | null; run: { source_id: string; run_id: string } | null }
+interface Line { kind: "change" | "decision"; change_id: string; repo: string | null; at: string | null; title: string; what: string; who: Said | null; how: Said | null; unread?: boolean; run: { source_id: string; run_id: string } | null }
 interface Effects { lines: Line[]; read: number; total: number }
 
 const FIRST = 5;
-const said = (label: string, s: Said | null): string => `${label}: ${s ? `${s.text} (from the ${s.source})` : "not stated"}`;
+const said = (label: string, s: Said | null, unread?: boolean): string => `${label}: ${s ? `${s.text} (from the ${s.source})` : unread ? "not known" : "not stated"}`;
 
 /** run: draw only that run's line, for the run page. */
 export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id: string; run_id: string } }) {
@@ -36,7 +36,7 @@ export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id:
     const own = lines.filter((l) => l.run?.source_id === run.source_id && l.run.run_id === run.run_id);
     const l = own.find((x) => x.kind === "change") ?? own[0];
     return <p className="lk-f2">{failed === "denied" ? "Who this change affects is not shown from here."
-      : l ? `${said("Who is affected", l.who)}. ${said("How", l.how)}.${failed ? " This could not be read again; it is from before." : ""}`
+      : l ? `${said("Who is affected", l.who, l.unread)}. ${said("How", l.how, l.unread)}.${failed ? " This could not be read again; it is from before." : ""}`
       : failed ? "Who this change affects could not be read."
       : "Who this change affects is not known here. It is listed after a merge, a deploy or a decision, among the newest changes."}</p>;
   }
@@ -49,7 +49,7 @@ export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id:
         {(all ? lines : lines.slice(0, FIRST)).map((l, i) => (
           <div key={`${l.kind} ${l.change_id} ${i}`}>
             <ListRow href={l.run ? href.run(l.run.source_id, l.run.run_id) : undefined} title={l.title} facts={`${l.what}${l.repo ? `, ${l.repo}` : ""}`} right={<Time at={l.at} />} />
-            <p className="lk-quiet">{said("Who is affected", l.who)}. {said("How", l.how)}.</p>
+            <p className="lk-quiet">{said("Who is affected", l.who, l.unread)}. {said("How", l.how, l.unread)}.</p>
           </div>
         ))}
       </ListRows> : null}
