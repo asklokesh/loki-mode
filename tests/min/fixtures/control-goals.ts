@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writerFixtureOf, writerObservationOf } from "./hub-pages.ts";
 
 const ROOT = process.argv[2]!, CP = join(ROOT, "packages/control-plane"), UI = join(CP, "ui");
 // LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
@@ -84,44 +85,8 @@ const record = (g: O, codeOnly = false): string => renderToStaticMarkup(createEl
 const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 const idsOf = (goals: O[]): string[] => goals.map((g) => (g["program_id"] as string).replace(/0+$/, ""));
 const one = (g: O, o: O = {}): string => draw({ list: read(answer([g])), id: g["program_id"], one: read(g), ...o });
-const writerFixture = (() => {
-  const program = "a".repeat(16), repo = "acme/payments", request = "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", operator = "ada";
-  const item_id = "q-b69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf", request_ref = "req-" + request;
-  const members = [
-    { alias: ".", host: "github.com", repo, base_ref: "refs/heads/main", base_sha: "b".repeat(40), start_sha: "b".repeat(40) },
-    { alias: "orders", host: "github.com", repo: "acme/orders", base_ref: "refs/heads/main", base_sha: "c".repeat(40), start_sha: "c".repeat(40) },
-  ];
-  const workspace_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writers/1",
-    members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])])).digest("hex");
-  const heads = ["d".repeat(40), "e".repeat(40)];
-  const heads_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.writer-heads/1",
-    members.map((m, i) => [m.alias, m.repo, heads[i]])])).digest("hex");
-  const assignment_sha256 = "2".repeat(64), composite_sha256 = "3".repeat(64), expectation_sha256 = "4".repeat(64);
-  const result_sha256 = "5".repeat(64), review_sha256 = "6".repeat(64);
-  const commits = members.map((m, i) => ({ id: m.repo, base: m.base_sha, head: heads[i]! }));
-  const assignment = { owner: operator, request_ref, expectation_sha256, assignment_sha256, workspace_sha256 };
-  const progress = { phase: "settled", lease_epoch: 1, worker_claim_sha256: "7".repeat(64), result_sha256, review_sha256,
-    heads_sha256, updated_at: at(1) };
-  const work = { state: "done", repo, item_id, operator, request_ref, assignment_sha256, workspace_sha256, program_id: program, progress };
-  const workspaceChecks = { checked: true, name: "orders", held: null, composite_sha256, expectation_sha256, members: commits, observations: [] };
-  const goal = { ...G.finished, goal: "Restore the order writers.", goal_sha256: program + "a".repeat(48), program_id: program, repo, fresh: true,
-    assignment_work: work, hub_request: { owner: "owner", request_ref: request, assignment }, workspace_checks: workspaceChecks };
-  const scope = { program, repo, item_id, result_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256, members: commits };
-  const target = "orders", environment = "preview" as const;
-  const protected_members = members.map((m, i) => ({ ...m, head: heads[i]!, tree: String(1 + i).repeat(40),
-    archive_sha256: String(3 + i).repeat(64) }));
-  const approval = { target, environment, review_sha256, assignment_sha256, workspace_sha256, heads_sha256, composite_sha256,
-    protected_sha256: "a".repeat(64) };
-  const ready = { program, target, targets: [target], environment, rehearsal: true as const, ready: true, held: null, protected_members,
-    steps: commits.map(({ id, head }) => ({ service: id, commit: head })), approval };
-  const receipt = { ...approval, rehearsed: true as const, program, move_id: "ship-20261219T100000Z-a2b3c4" };
-  const terminal = { ...ready, ready: false, approval: undefined, receipt, writer_evidence: { item_id, result_sha256, repo } };
-  const recovery = { item_id, repo, request_ref, operator, updated_at: at(1), assignment_sha256, program_id: program, phase: "reconcile" as const,
-    settlement: { review_sha256, integrated_head: heads[0]!, composite_sha256, plan_revision: "8".repeat(64),
-      worker: "first", lease_epoch: 1 as const, workspace: { workspace_sha256, members }, heads_sha256, result_sha256 } };
-  const reconcile = { ...terminal, receipt: undefined, review_only: { ...approval, confirm_move: receipt.move_id } };
-  return { goal, scope, work, progress, workspaceChecks, ready, terminal, reconcile, recovery };
-})();
+const writerFixture = writerFixtureOf(G.finished, at);
+const writerObservation = (now: number, catalog = false) => writerObservationOf(writerFixture, now, catalog);
 
 function singleRehearsalFixture(now: number) {
   const { goal, ready, scope, work } = writerFixture, { agreement, pending } = writerObservation(now);
@@ -186,52 +151,6 @@ function requesterHistoryFixture(now: number) {
         restored_sha256: "d".repeat(64), restored_at: time(-1_900) } } };
 }
 
-// These are public Hub projections. The UI checks shape and readback. The
-// live writer fixture in control-queue exercises the observer signature.
-function writerObservation(now: number, catalog = false) {
-  const { goal, terminal, work } = writerFixture;
-  const when = (seconds: number) => new Date(now + seconds * 1000).toISOString();
-  const record = (seconds: number, suffix: string) => "ship-" + when(seconds).replace(/[-:]/g, "").slice(0, 15) + "Z-" + suffix;
-  const environment = "staging" as const, target = terminal.target;
-  const receipt = { ...terminal.receipt, environment, move_id: record(-240, "111111"), review_sha256: "1".repeat(64) };
-  const observer = { observer_sha256: "9".repeat(64), target, environment, min_samples: 2, max_age_s: 600 };
-  const agreement = { id: goal.hub_request.assignment.expectation_sha256, goal_sha256: goal.goal_sha256, owner: work.operator,
-    request_ref: work.request_ref, metric: catalog ? "rehearsal_manifest_available" : "order_errors",
-    baseline: catalog ? 0 : 1, direction: catalog ? "increase" as const : "decrease" as const, target: catalog ? 1 : 0, window_seconds: 60,
-    observer, observation: "pending" as const };
-  const assigned = { ...goal, hub_consent: "approved", assignment_work: { ...work, agreement } };
-  const boundary = { boundary_sha256: "b".repeat(64), installation_sha256: "c".repeat(64), release_sha256: receipt.protected_sha256,
-    expectation_sha256: agreement.id, goal_sha256: agreement.goal_sha256 };
-  const deployed_at = when(-240);
-  const observation = { ...boundary, deployed_at, observer_sha256: observer.observer_sha256, next_generation: 1, observation: "pending" as const };
-  const pending = { ...terminal, environment, receipt, observation };
-  const window = (generation: number, value: number, end: number) => {
-    const report = { schema: "loki.outcome-window/1" as const, boundary_sha256: boundary.boundary_sha256, generation,
-      started_at: when(end - 60), ended_at: when(end), observed_at: when(end + 1), samples: 3, value, complete: true as const,
-      signature: "ab".repeat(64) };
-    const { signature: _signature, complete: _complete, schema: _schema, ...fields } = report;
-    const sha256 = createHash("sha256").update(JSON.stringify([report.schema, report.boundary_sha256, generation,
-      report.started_at, report.ended_at, report.observed_at, report.samples, value, true])).digest("hex");
-    const measurement = { ...fields, ...boundary, target, environment, move: receipt.move_id, scope: "rehearsal" as const,
-      composite_sha256: receipt.composite_sha256, sha256, record: record(end + 2, generation === 1 ? "222222" : "444444"),
-      timing: { deployed_at, admitted_at: when(end + 2) }, expires_at: when(end + observer.max_age_s), prior_misses: generation - 1 };
-    return { report, measurement };
-  };
-  const first = window(1, catalog ? 0 : 1, -120), second = window(2, catalog ? 1 : 0, -10);
-  const point = (m: typeof first.measurement) => ({ record: m.record, sha256: m.sha256, admitted_at: m.timing.admitted_at, generation: m.generation });
-  const incident = { state: "open", miss: first.measurement.record, miss_sha256: first.measurement.sha256,
-    opened_at: first.measurement.timing.admitted_at, origin: point(first.measurement) };
-  const repair = { reference: "fix-42", by: "owner", reported_at: when(-100), record: record(-100, "333333") };
-  const request_history = { state: "confirmed" as const };
-  const missed = { ...pending, observation: { ...observation, request_history, observation: "missed", next_generation: 2, measurement: { ...first.measurement, incident } } };
-  const waiting = { ...missed, observation: { ...missed.observation, measurement: { ...first.measurement,
-    incident: { ...incident, state: "awaiting_observation", repair } } } };
-  const restored = { ...point(second.measurement), started_at: second.measurement.started_at };
-  const recovered = { ...pending, observation: { ...observation, request_history, next_generation: 3, observation: "met",
-    measurement: { ...second.measurement, incident: { ...incident, state: "target_restored", repair, restored_by: restored.record, restored },
-      timing: { ...second.measurement.timing, first_met_at: restored.admitted_at, first_restored_at: restored.admitted_at } } } };
-  return { assigned, agreement, pending, missed, waiting, recovered, first: first.report, second: second.report };
-}
 /** A section of the page, by its name. */
 const block = (html: string, title: string): string => { const i = html.indexOf(`<section class="lk-sect" aria-label="${title}"`); ok(i >= 0, `no section "${title}"`); return html.slice(i, html.indexOf("</section>", i)); };
 const li = (html: string, text: string): string => { const m = [...html.matchAll(/<li[\s>][\s\S]*?<\/li>|<tr data-row[\s\S]*?<\/tr>/g)].find((x) => x[0].includes(text.replace(/'/g, "&#x27;"))); ok(m, `no row "${text}"`); return m![0]; };
