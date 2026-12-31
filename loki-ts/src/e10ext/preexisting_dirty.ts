@@ -73,7 +73,9 @@ export function editsWhileStopped(repoDir: string, stoppedAtMs: number, graceMs:
   for (const p of paths) {
     const full = join(repoDir, p);
     if (!existsSync(full)) {
-      if (changedAfter(dirname(full))) tracked[p] = GONE;
+      let dir = dirname(full);
+      while (!existsSync(dir) && dir !== dirname(dir)) dir = dirname(dir); // a removed folder has no change time: the nearest one still there does
+      if (changedAfter(dir)) tracked[p] = GONE;
       continue;
     }
     if (changedAfter(full)) tracked[p] = blob(repoDir, p);

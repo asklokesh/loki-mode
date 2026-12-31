@@ -97,6 +97,9 @@ await leg("K0 review explains unchecked examples and stale targets without expos
   eq(ck.proofPath("acme/web", moved), null, "a stale row cannot request a proof");
   eq(rowsOf(changed({}, { ...moved, base_sha: base.base, stale: true })).map(r => r.chip), ["Stale result"], "a full revision mismatch overrides short hashes");
   eq(rowsOf(changed({ show: "verified" }, { ...moved, base_sha: base.base })).map(r => r.chip), ["Verified"], "a fresh result is visible");
+  // two siblings under one key: React drops track of one and leaves it, an older head's comparison, on the screen after a refresh
+  const keys = [...readFileSync(join(UI, "src/components/Checks.tsx"), "utf8").matchAll(/<(?:ReviewDetails|SignedProof) key=\{([^}]*\}?[^}]*)\}/g)].map((m) => m[1]);
+  eq([keys.length, new Set(keys).size], [2, 2], "the comparison and the signed proof have their own keys");
   const label = "<img src=x onerror=alert(1)>";
   const markup = draw({ query: { pr: "acme/api#12" }, reads: { ...READS, "acme/api": {
     ...READS["acme/api"], answer: { ...READS["acme/api"].answer, prs: [{

@@ -207,7 +207,7 @@ export function maskValues(text: string, values: Record<string, string>): string
 export interface StepRun { code: number; stdout: string; stderr: string }
 const OUTPUT_MAX = 2_000_000;
 /** Runs one child with only what it needs from this environment plus the step's values, and returns its output masked. Never throws. */
-export function runStep(argv: readonly string[], o: { cwd: string; secrets: Record<string, string>; extra?: Record<string, string>; timeoutMs: number; env?: NodeJS.ProcessEnv; stdin?: string }): Promise<StepRun> {
+export function runStep(argv: readonly string[], o: { cwd: string; secrets: Record<string, string>; extra?: Record<string, string>; timeoutMs: number; env?: NodeJS.ProcessEnv; /** stdout as printed, for a caller that only compares it: never show or keep it */ raw?: boolean }): Promise<StepRun> {
   const base = o.env ?? process.env;
   const plain = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"].flatMap((k) => (base[k] ? [[k, base[k]!]] : [])));
   return new Promise((done) => {
@@ -222,12 +222,13 @@ export function runStep(argv: readonly string[], o: { cwd: string; secrets: Reco
     };
     const end = (code: number, note = ""): void => {
       clearTimeout(timer);
-      done({ code, stdout: maskValues(Buffer.concat(out).toString("utf8"), o.secrets), stderr: maskValues(Buffer.concat(err).toString("utf8") + note, o.secrets) });
+      const text = Buffer.concat(out).toString("utf8");
+      done({ code, stdout: o.raw ? text : maskValues(text, o.secrets), stderr: maskValues(Buffer.concat(err).toString("utf8") + note, o.secrets) });
     };
     p.stdout.on("data", keep(out));
     p.stderr.on("data", keep(err));
     p.stdin.on("error", () => undefined);
-    p.stdin.end(o.stdin ?? "");
+    p.stdin.end();
     p.on("error", (e) => end(127, e.message));
     p.on("close", (code) => end(code ?? 1));
   });

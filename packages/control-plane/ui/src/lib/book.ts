@@ -15,6 +15,8 @@ export interface BookAnswer {
   edits: { id: string; section: string; text: string; state: string; by: string; at: string; work: string | null }[];
   job?: BookJob | null;
   made_at?: string | null;
+  /** the written chapters that are older than the code */
+  older?: { key: string; title: string; changed?: string[] }[];
   say: string;
   can: { make: boolean; edit: boolean; start: boolean };
   plan?: BookPlan;
@@ -54,6 +56,9 @@ export function introOf(b: BookAnswer): string {
 /** What a chapter was written from, each source once. */
 export const sourcesOf = (c: BookChapter): string[] => [...new Set(c.sections.flatMap((s) => s.sources.map((x) => `${x.path} (${x.symbol})`)))];
 
+/** The date a book was written, in full: a printed or saved copy is read long after. */
+export const writtenSay = (at: string): string => `Written ${at.slice(0, 10)} (UTC).`;
+
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ESC[c]!);
 
@@ -62,13 +67,14 @@ export function bookHtml(b: BookAnswer): string {
   const body = chaptersOf(b).map((c) => {
     const text = c.sections.map((s) => `<p>${esc(s.text)}</p>`).join("\n");
     const sources = `<details><summary>Sources</summary><ul>${sourcesOf(c).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>`;
-    return c.key === "builders" ? `<details><summary>${esc(c.title)}</summary>\n${text}\n${sources}</details>` : `<h2>${esc(c.title)}</h2>\n${text}\n${sources}`;
+    const stale = b.older?.some((o) => o.key === c.key) ? `<p><strong>${esc(c.title)} is older than the code.</strong></p>\n` : "";
+    return c.key === "builders" ? `<details><summary>${esc(c.title)}</summary>\n${stale}${text}\n${sources}</details>` : `<h2>${esc(c.title)}</h2>\n${stale}${text}\n${sources}`;
   }).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(b.repo)}</title>
 <style>body{max-width:66ch;margin:0 auto;padding:1rem;font:1rem/1.7 system-ui,sans-serif;overflow-wrap:anywhere}h2{margin-top:2rem}details{margin:1rem 0}</style></head>
 <body><h1>${esc(b.repo)}</h1>
-${body}
+${b.made_at ? `<p>${esc(writtenSay(b.made_at))}</p>\n` : ""}${body}
 </body></html>
 `;
 }

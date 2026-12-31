@@ -331,7 +331,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   const lastRun = rows.reduce((m, r) => (r.lastEventAt && r.lastEventAt > m ? r.lastEventAt : m), "");
   return {
     now: iso(now), pieces, deploys, delivered, ship_holds, ship_records: shipRecords,
-    read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
+    read_at: { runs: lastRun || iso(now), now: iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
   };
 }

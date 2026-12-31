@@ -227,8 +227,8 @@ highest amount quoted, Loki says so once and goes on. Only a cap you set stops a
 
 For the older loop, `loki plan ./prd.md --json` reports complexity, estimated iterations,
 token usage and cost without executing. No provider call, no spend.
-`LOKI_CONFIG_DUMP=1 loki start ./prd.md` prints the resolved configuration and exits, so you
-can confirm your caps are actually set before a real run.
+`loki start ./prd.md --dry-run` runs the preflight, prints the provider, model and cost cap
+(from the flag, `LOKI_BUDGET_LIMIT` or loki.yaml) and starts nothing.
 
 ## What you are charged for, stated plainly
 

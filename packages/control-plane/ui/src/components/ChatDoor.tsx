@@ -5,21 +5,25 @@ import { Field, Button, Segmented, Select, TextField, toast, CopyButton } from "
 import { DataTable, type Column } from "./Table";
 import { Loading, Note, plainTimes, Time, Unread } from "./Status";
 import { byName } from "../lib/wide";
+import { HttpError } from "../api";
 
 const words = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function ChatThread({ workId }: { workId: string }) {
   const [a, setA] = useState<ThreadAnswer | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const [turn, setTurn] = useState(0);
   useEffect(() => {
     let live = true;
     setA(null);
     setFailed(null);
-    getThread(workId).then((x) => { if (live) setA(x); }, (e: unknown) => { if (live) setFailed(words(e)); });
+    // 403 and 404: the door is off or not this caller's to see, which is not a failure
+    getThread(workId).then((x) => { if (live) setA(x); }, (e: unknown) => { if (live && !(e instanceof HttpError && (e.status === 403 || e.status === 404))) setFailed(words(e)); });
     return () => { live = false; };
-  }, [workId]);
+  }, [workId, turn]);
   // work that did not come from chat, or a Hub with the door off, shows no section at all
-  if (failed !== null || !a || a.lines.length === 0) return null;
+  if (failed !== null) return <section className="lk-sect" aria-label="Chat thread"><Unread what="The chat thread could not be read." details={failed} retry={() => setTurn((n) => n + 1)} /></section>;
+  if (!a || a.lines.length === 0) return null;
   return (
     <section className="lk-sect" aria-label="Chat thread">
       <h2>Chat thread</h2>
@@ -39,13 +43,13 @@ type Person = PeopleAnswer["people"][number];
 const STEPS = ["Copy the app description.", "Make an app in the chat system from it.", "Make its second key.", "Paste the keys.", "Press Test.", "Match your chat user to your name on this Hub.", "Invite the bot to a public channel and mention it with a question."];
 
 /** One key: a password field and Save while it is missing, else where it comes from and Forget. */
-function KeyRow({ k, can, busy, run }: { k: ChatDoorAnswer["keys"][number]; can: boolean; busy: boolean; run: (job: () => Promise<ChatDoorAnswer>) => void }) {
+function KeyRow({ k, can, busy, run }: { k: ChatDoorAnswer["keys"][number]; can: boolean; busy: boolean; run: (job: () => Promise<ChatDoorAnswer>) => Promise<boolean> }) {
   const [value, setValue] = useState("");
   return (
-    <form className="lk-block" onSubmit={(e) => { e.preventDefault(); const v = value; setValue(""); run(() => keepDoorKey(k.key, v)); }}>
+    <form className="lk-block" onSubmit={(e) => { e.preventDefault(); if (busy || !value.trim()) return; const v = value; void run(() => keepDoorKey(k.key, v)).then((kept) => { if (kept) setValue(""); }); }}>
       <TextField kind="secret" label={`${k.label}: ${k.from}`} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} disabled={!can} help={k.help} width="m" />
       {can ? <div className="lk-line"><Button type="submit" small busy={busy} disabled={!value.trim()}>{k.from === "kept here" ? "Replace" : "Save"}</Button>
-        {k.from === "kept here" ? <Button small kind="harm" busy={busy} onClick={() => run(() => forgetDoorKey(k.key))}>Forget</Button> : null}</div> : null}
+        {k.from === "kept here" ? <Button small kind="harm" busy={busy} onClick={() => void run(() => forgetDoorKey(k.key))}>Forget</Button> : null}</div> : null}
     </form>
   );
 }
@@ -62,7 +66,7 @@ export function ChatDoor() {
   const [busy, setBusy] = useState(false);
   const load = useCallback(() => { setFailed(null); Promise.all([getDoor(), getPeople()]).then(([x, y]) => { setD(x); setA(y); }, (e: unknown) => setFailed(words(e))); }, []);
   useEffect(load, [load]);
-  const run = (job: () => Promise<void>) => { setBusy(true); setFailed(null); job().catch((e: unknown) => setFailed(words(e))).finally(() => setBusy(false)); };
+  const run = (job: () => Promise<void>): Promise<boolean> => { setBusy(true); setFailed(null); return job().then(() => true, (e: unknown) => { setFailed(words(e)); return false; }).finally(() => setBusy(false)); };
   if (!d || !a) return failed !== null ? <Unread what="Team chat could not be read." details={failed} retry={load} /> : <Loading what="Reading team chat" rows={2} />;
   const change = d.can.change, chosen = person ?? a.members[0]?.id ?? "";
   const cols: Column<Person>[] = [

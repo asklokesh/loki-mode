@@ -350,6 +350,7 @@ export async function proveLines(o: ProveOptions): Promise<AppProof> {
           try {
             const r = await runScript(scriptFile(dir, s.n), sa.url, "stub", s.n, ro);
             stub = r.state === "shown" ? { result: "passes", reason: "the script passed with the line's routes stubbed out" }
+              : r.state === "not_runnable" || r.unanswered || r.dropped ? { result: "not_run", reason: r.reason } // a run that ended on anything but its own assertion was not seen to fail
               : sa.hits() === 0 ? { result: "not_run", reason: `the script failed without calling any route ${seen ? "the page asked for during the look" : "the checker named for this line"}, so its failure does not show that it detects the missing behaviour` }
               : { result: "fails", reason: r.reason };
           } finally { await sa.close(); }

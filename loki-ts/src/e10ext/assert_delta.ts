@@ -18,10 +18,9 @@ export interface AssertDeltaInput {
 }
 export interface AssertDeltaResult {
   verdict: "value-change" | "weakened";
-  changes: string[]; // "file:line old -> new"
   items?: { line: number; old: string; new: string; matched: "new" }[];
 }
-const WEAKENED: AssertDeltaResult = { verdict: "weakened", changes: [] };
+const WEAKENED: AssertDeltaResult = { verdict: "weakened" };
 const PY = String.raw`
 import ast, copy, io, json, re, sys, tokenize
 d = json.load(sys.stdin)
@@ -194,7 +193,7 @@ export function classifyAssertDelta(inp: AssertDeltaInput): AssertDeltaResult {
       if (!i || typeof i !== "object" || !Number.isInteger(i["line"]) || (i["line"] as number) < 1 || !okStr(i["old"]) || !okStr(i["new"]) || i["inTask"] !== true || i["matched"] !== "new") return WEAKENED;
       items.push({ line: i["line"] as number, old: i["old"], new: i["new"], matched: "new" });
     }
-    return { verdict: "value-change", changes: items.map((i) => `${inp.path}:${i.line} ${i.old} -> ${i.new}`), items };
+    return { verdict: "value-change", items };
   } catch {
     return WEAKENED;
   } finally {

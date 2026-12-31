@@ -2,7 +2,7 @@
 // the endpoints, how long records are kept, the organisations, the keys for programs) and the Audit log. Shown only when the server reports tenancy on and
 // only to the Hub's owner or an admin; the server refuses everybody else as well. Each part loads and fails alone. The figures of the company are on Montrics.
 // The parts of Access and of the audit are in Admin.tsx.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
@@ -18,7 +18,7 @@ import { Playbooks } from "./Playbooks";
 import { SavedEnvs } from "./SavedEnvs";
 import { TeamPools } from "./TeamPools";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time, Unread } from "./Status";
+import { ageText, Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time, Unread } from "./Status";
 import { StateWord } from "./LabelWord";
 
 export type Err = { status: number; code?: string; message?: string };
@@ -76,31 +76,54 @@ export function SetAside({ rows, onRelease }: { rows: Reserved[]; onRelease: (ru
     </section>
   );
 }
-interface CapRow { scope: string; subject: string; usd: number; warn_pct: number; spent_usd: number | null; reached: boolean | null }
-/** 80 percent of a cap or more, counted from the two measured numbers; nothing when either is missing or the cap is nothing. */
-export function nearLimit(cap: { usd: number | null; spent_usd: number | null } | null | undefined): boolean {
-  return !!cap && typeof cap.usd === "number" && typeof cap.spent_usd === "number" && cap.usd > 0 && cap.spent_usd / cap.usd >= 0.8;
+interface CapRow { scope: string; subject: string; usd: number; warn_pct: number; spent_usd: number | null; reached: boolean | null; unpriced_runs?: number | null; set_by?: string; set_at?: string }
+/** Where a person stands against the cap that holds them: the server's reached, else their spend against it; "near" from the cap's own warn_pct. */
+export function capState(cap: CapRow | null, spent: number | null): "reached" | "near" | null {
+  if (!cap) return null;
+  const s = cap.spent_usd ?? spent;
+  if (cap.reached ?? (s !== null && s >= cap.usd)) return "reached";
+  return s !== null && cap.usd > 0 && (s / cap.usd) * 100 >= cap.warn_pct ? "near" : null;
 }
+const spentText = (usd: number, unpriced: number | null | undefined): string => `${unpriced && unpriced > 0 ? "at least " : ""}${cap$(usd)}`;
+/** "2026-12" as "December 2026 (UTC)". */
+const monthWords = (m: string | undefined): string => (m && /^\d{4}-\d\d$/.test(m) ? `${new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })} (UTC)` : "this month (UTC)");
 const same = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 const capOf = (m: Person, caps: readonly CapRow[]): CapRow | null => caps.find((c) => c.scope === "person" && (same(c.subject, m.user_id) || same(c.subject, m.email))) ?? null;
 const leaveOf = (m: Person, grants: readonly Grant[], now = Date.now()): Grant[] => grants.filter((g) => !g.taken_back_at && Date.parse(g.until) > now && (same(g.given_by, m.user_id) || same(g.given_by, m.email) || same(g.given_by, m.name)));
+/** The tightest cap that holds this person, as the server weighs it (db/caps.ts capsFor): their own under any of their names, and the one for each
+ *  person unless they have one under their id. */
+function heldCap(m: Person, caps: readonly CapRow[], each: CapRow | null): CapRow | null {
+  const own = caps.filter((c) => c.scope === "person" && c.subject !== "*" && (same(c.subject, m.user_id) || same(c.subject, m.email)));
+  const all = each && !own.some((c) => same(c.subject, m.user_id)) ? [...own, each] : own;
+  return all.reduce<CapRow | null>((least, c) => (!least || c.usd < least.usd ? c : least), null);
+}
 const nameOf = (m: Person): string => m.name ?? m.user_id;
 const cap$ = (v: number): string => `$${v.toFixed(2)}`;
 
+/** What "Sign out everywhere" ends for one person (db/people.ts endSessions), from the organisation's keys answer, less the ones already past. */
+function SignInList({ user, qs }: { user: string; qs: string }) {
+  const read = useRead(() => getTokens(new URLSearchParams(qs).get("org") ?? undefined).then((r) => r.tokens), [user, qs]);
+  if (read.err) return <p className="lk-f2">Their sign-ins could not be read. <Button small onClick={read.again}>Try again</Button></p>;
+  if (!read.data) return <p className="lk-f2">Reading sign-ins.</p>;
+  const rows = read.data.filter((t) => t.user_id === user && /^(signin|computer)-/.test(t.name) && !t.revoked_at && !(t.expires_at && Date.parse(t.expires_at) <= Date.now()));
+  if (!rows.length) return <p className="lk-f2">No sign-in is open.</p>;
+  return <ul className="lk-left" aria-label="Open sign-ins">{rows.map((t) => <li key={t.id}><div className="lk-long">{t.name.startsWith("computer-") ? "Connected computer" : "Sign-in"}, made <Time at={t.created_at} />, {t.last_used_at ? <>last used <Time at={t.last_used_at} /></> : "never used"}</div></li>)}</ul>;
+}
 /** The sign-ins of one person: end every one of them at once and, where the company has no sign-in, make one link that signs them in once. The link is shown only here, once. */
 export function SignInsPart({ user, name, company, qs = "", onLink }: { user: string; name: string; company: boolean | null; qs?: string; onLink?: (r: { url: string; ends_at: string }) => void }) {
   const { busy, run } = useDo();
-  const [link, setLink] = useState<{ url: string; ends_at: string } | null>(null), [ask, setAsk] = useState(false);
+  const [link, setLink] = useState<{ url: string; ends_at: string } | null>(null), [ask, setAsk] = useState(false), [ended, setEnded] = useState(0);
   const path = `/v1/org/members/${encodeURIComponent(user)}`;
   return (
     <section className="lk-sect" aria-label="Sign-ins"><h2>Sign-ins</h2>
       <p className="lk-f2">{company === null ? `How ${name} signs in is not read.` : company ? `${name} signs in through the company sign-in.` : `${name} signs in with an invite link.`}</p>
+      <SignInList key={ended} user={user} qs={qs} />
       <div className="lk-acts">
         <Button disabled={busy} onClick={() => setAsk(true)}>Sign out everywhere</Button>
         {company === false ? <Button disabled={busy} onClick={() => void run(async () => { const r = await sendJson<{ url: string; ends_at: string }>("POST", `${path}/link${qs}`, {}); setLink(r); onLink?.(r); return "The link is made. It works once."; })}>Make a sign-in link</Button> : null}
       </div>
       {link ? <><CopyRow label="Sign-in link" text={link.url} /><p className="lk-f2 lk-sm">It works once and ends <Time at={link.ends_at} ago={false} />. It is not shown again.</p></> : null}
-      {ask ? <ConfirmDialog title={`Sign ${name} out everywhere?`} say={`Every browser and computer where ${name} is signed in stops working now. ${name} can sign in again.`} verb="Sign out" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await sendJson("DELETE", `${path}/sessions${qs}`, {}); setAsk(false); return `${name} is signed out everywhere.`; })} /> : null}
+      {ask ? <ConfirmDialog title={`Sign ${name} out everywhere?`} say={`Every browser and computer where ${name} is signed in stops working now. ${name} can sign in again.`} verb="Sign out" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await sendJson("DELETE", `${path}/sessions${qs}`, {}); setAsk(false); setEnded((n) => n + 1); return `${name} is signed out everywhere.`; })} /> : null}
     </section>
   );
 }
@@ -112,13 +135,23 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
   const held = m.held_to ?? null, name = nameOf(m);
   const [on, setOn] = useState<string[]>(held?.teams ?? []), [repos, setRepos] = useState((held?.named ?? []).join("\n"));
   const [widen, setWiden] = useState(false);
+  // the hold as read when the panel opened; a save names it, so one changed since is not overwritten
+  const [base, setBase] = useState({ teams: held?.teams ?? [], repos: held?.named ?? [] }), [moved, setMoved] = useState<{ teams: string[]; repos: string[] } | null>(null);
   const { busy, run } = useDo();
   if (m.role === "owner") return <p className="lk-f2">{`${m.user_id} is an owner of ${org}; give another role first`}</p>;
   const toTeams = on.filter((t) => teams.some((x) => x.id === t)), toRepos = repos.split("\n").map((r) => r.trim()).filter(Boolean);
   // an empty hold gives the whole organisation, also when the last team of the hold is gone, so a held person gets it only on a second press
-  const widens = held !== null && toTeams.length + toRepos.length === 0;
+  const widens = (held !== null || base.teams.length + base.repos.length > 0) && toTeams.length + toRepos.length === 0;
   const save = (): void => void run(async () => {
-    await onHold(m.user_id, toTeams, toRepos);
+    try {
+      const now = await onHold(m.user_id, toTeams, toRepos, base);
+      setBase(now ? { teams: now.teams, repos: now.named } : { teams: toTeams, repos: toRepos.map((r) => r.toLowerCase()) });
+      setMoved(null);
+    } catch (e) {
+      const now = e instanceof HttpError && e.body?.["code"] === "changed" ? e.body["current"] as { teams: string[]; repos: string[] } : null;
+      if (now) { setBase(now); setMoved(now); setWiden(false); }
+      throw e;
+    }
     setWiden(false);
     return "Saved.";
   });
@@ -133,6 +166,7 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
       {teams.filter((t) => !t.provisioned).map((t) => <p key={t.id}><Checkbox label={`Held to team ${t.name}`} checked={on.includes(t.id)} disabled={busy} onChange={(v) => setOn((was) => (v ? [...was, t.id] : was.filter((x) => x !== t.id)))} /></p>)}
       {teams.filter((t) => t.provisioned).map((t) => <p key={t.id} className="lk-f2">{`${t.name}: kept by your identity provider. ${name} ${held?.teams.includes(t.id) && held.waiting?.includes(t.id) ? "is not in it, so it gives no repository." : held?.teams.includes(t.id) ? "is in it." : "is not held to it."}`}</p>)}
       <TextArea label="Repositories, one owner/name on each line" value={repos} onChange={(e) => setRepos(e.target.value)} />
+      {moved ? <div role="status"><Note tone="warn" icon="alert">{`This changed since you opened it. Now held to teams: ${moved.teams.map((t) => teams.find((x) => x.id === t)?.name ?? t).join(", ") || "none"}; repositories: ${moved.repos.join(", ") || "none"}. Your choice is kept. Save again to replace it.`}</Note></div> : null}
       <div><Button type="submit" kind="main" disabled={busy}>Save</Button></div>
       <p className="lk-f2">No team and no repository: the whole organisation, as the role says.</p>
     </form>
@@ -140,21 +174,22 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
   </>);
 }
 
-export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [], capUnread = false, leaveUnread = false, handTo }: { /** the people a goal may go to; absent: another organisation, whose queue this page does not read */ handTo?: Person[]; capUnread?: boolean; leaveUnread?: boolean; org?: string; teams?: TeamRow[]; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
+export function PersonPanel({ month, m, cap, each, leave, onClose, acts, company, qs, caps = [], org = "", teams = [], capUnread = false, leaveUnread = false, handTo }: { /** every cap row, so the panel and the table judge the same ones */ caps?: CapRow[]; /** the people a goal may go to; absent: another organisation, whose queue this page does not read */ handTo?: Person[]; capUnread?: boolean; leaveUnread?: boolean; org?: string; teams?: TeamRow[]; month?: string; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
   const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
   const kept = !givenRole(m.role);
+  const state = capState(heldCap(m, [...caps, ...[cap, each].filter((c): c is CapRow => c !== null)], each), m.spent_usd);
   return (
     <SidePanel held title={nameOf(m)} onClose={onClose} label={`${nameOf(m)}, role and limit`}>
-      <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], ["Spent this month", <Money key="s" usd={m.spent_usd} />]]} />
+      <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], [`Spent, ${monthWords(month)}`, m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money key="s" usd={m.spent_usd} />]]} />
       {m.unpriced_runs > 0 ? <p className="lk-f2 lk-sm">{m.unpriced_runs} run{m.unpriced_runs === 1 ? "" : "s"} this month had no price, so the sum may be low.</p> : null}
       <section className="lk-sect"><h2>Role</h2>
         {kept ? <p className="lk-f2">{m.role}. A role like this is kept on the command line. Run this {AT_HUB_STORE}: <code>{ORG_CLI.members}</code></p>
           : <Select label={`Role of ${nameOf(m)}`} value={m.role} options={roleOptions} disabled={busy} onChange={(role) => void run(async () => { await acts.onRole(m.user_id, role); return `Now ${role}.`; })} />}
       </section>
       <section className="lk-sect"><h2>Monthly cap</h2>
-        <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : capUnread ? "The cap is not read, so it is unknown." : "No cap is set."}{nearLimit(cap) ? " This person is near the limit." : ""}</p>
+        <p className="lk-f2">{cap ? `${cap$(cap.usd)} a month.` : each ? `${cap$(each.usd)} a month, the same for each person.` : capUnread ? "The cap is not read, so it is unknown." : "No cap is set."}{state === "reached" ? " Reached." : state === "near" ? " This person is near the limit." : ""}</p>
         <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (okValue && !busy) void run(async () => { await acts.onCap(m.user_id, value); return `Cap for ${nameOf(m)} is ${cap$(value)} a month.`; }); }}>
           <TextField kind="number" label="Dollars a month" type="number" min="0" step="0.01" inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} width="s" />
           <Button type="submit" kind="main" disabled={busy || !okValue}>Save</Button>
@@ -181,7 +216,7 @@ export function PersonPanel({ m, cap, each, leave, onClose, acts, company, qs, o
   );
 }
 
-export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void>; onHold: (user: string, teams: string[], repos: string[]) => Promise<void> }
+export interface PeopleActs { onRole: (user: string, role: string) => Promise<void>; onRemove: (user: string) => Promise<void>; onCap: (user: string, usd: number | null) => Promise<void>; onTakeBack: (id: string) => Promise<void>; onHold: (user: string, teams: string[], repos: string[], expected?: { teams: string[]; repos: string[] }) => Promise<Hold | null | undefined | void> }
 
 /** Invite: a role and, with a company sign-in, the name or email that comes in through it; without one, a link the server made and the person copies. */
 export function InviteDialog({ org, company, onClose, onDone }: { org: string | undefined; company: boolean | null; onClose: () => void; onDone: () => void }) {
@@ -218,12 +253,13 @@ function Invites({ org, invites, again }: { org: string | undefined; invites: In
     { key: "role", label: "Role", w: 120, cell: (i) => i.role },
     { key: "by", label: "Made by", from: 1280, cell: (i) => i.invited_by },
     { key: "made", label: "Made", w: 110, cell: (i) => <Time at={i.created_at} /> },
+    { key: "ends", label: "Ends", w: 110, cell: (i) => (i.state === "open" ? <Time at={i.expires_at} ago={false} /> : null) },
     { key: "state", label: "State", w: 150, cell: (i) => <span className="lk-line"><StateWord word={INVITE_WORD[i.state]} weight={i.state === "open" || i.state === "used" ? undefined : "quiet"} />{i.used_by ? <span className="lk-f3 lk-cut">{i.used_by}</span> : null}</span> },
     { key: "do", label: "", w: 120, num: true, cell: takeBack },
   ];
   if (invites.length === 0) return null;
   return <section className="lk-sect" aria-label="Invites"><h2>Invites</h2><DataTable label="Invites" columns={cols} rows={invites} rowId={(i) => i.id} flush
-    summary={(i) => ({ title: i.role, facts: `${INVITE_WORD[i.state]}${i.used_by ? `, ${i.used_by}` : ""}`, right: takeBack(i) })} /></section>;
+    summary={(i) => ({ title: i.role, facts: `${INVITE_WORD[i.state]}${i.used_by ? `, ${i.used_by}` : ""}${i.state === "open" ? `, ends ${ageText(i.expires_at, undefined, false)}` : ""}`, right: takeBack(i) })} /></section>;
 }
 
 type Unmatched = { spent_usd: number; unpriced_runs: number };
@@ -262,6 +298,27 @@ function PersonGoal({ item, name, others, busy, onPriority, onHandOver }: { item
   );
 }
 
+/** The caps on projects and repositories, which no person's row shows. */
+function ProjectCaps({ caps, month }: { caps: CapRow[]; month: string | undefined }) {
+  const rows = caps.filter((c) => c.scope === "project");
+  if (!rows.length) return null;
+  const subject = (c: CapRow): string => (c.subject === "*" ? "Each repository" : c.subject);
+  const spent = (c: CapRow): string => (typeof c.spent_usd === "number" ? spentText(c.spent_usd, c.unpriced_runs) : "Counted per repository");
+  const reached = (c: CapRow): string => (c.reached === true ? "Reached" : c.reached === false ? "No" : "Per repository");
+  const cols: Column<CapRow>[] = [
+    { key: "subject", label: "Project or repository", cell: (c) => <span className="lk-long">{subject(c)}</span> },
+    { key: "cap", label: "Monthly cap", w: 120, num: true, cell: (c) => cap$(c.usd) },
+    { key: "spent", label: "Spent", w: 170, num: true, cell: spent },
+    { key: "unpriced", label: "Unpriced runs", from: 1280, w: 110, num: true, cell: (c) => c.unpriced_runs ?? "" },
+    { key: "reached", label: "Reached", w: 130, cell: (c) => reached(c) },
+    { key: "by", label: "Set by", from: 1280, cell: (c) => c.set_by ?? "" },
+    { key: "at", label: "When", from: 1280, w: 110, cell: (c) => <Time at={c.set_at} /> },
+  ];
+  const title = `Project and repository caps, ${monthWords(month)}`;
+  return <section className="lk-sect" aria-label={title}><h2>{title}</h2><DataTable label={title} columns={cols} rows={rows} rowId={(c) => c.subject} flush
+    summary={(c) => ({ title: subject(c), facts: `${spent(c)} of ${cap$(c.usd)}${c.unpriced_runs ? `, ${c.unpriced_runs} unpriced` : ""}${c.set_by ? `, set by ${c.set_by}` : ""}`, right: reached(c) })} /></section>;
+}
+
 /** People and limits: who is in the organisation, their role, what they spent this month and their cap. The row opens a panel to change role and cap. */
 export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: number }) {
   useFrame({ ownMain: true });
@@ -271,7 +328,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
   // said after the person has left the table, so it lives here and not in their panel
   const [remains, setRemains] = useState<{ of: string; lines: string[] } | null>(null);
   const people = useRead(() => (may ? getPeople(org) : Promise.resolve({ org: "", month: "", people: [] as Person[] })), [may, org, tick], scope);
-  const held = people.data as { org: string; people: Person[]; teams?: TeamRow[]; unmatched?: Unmatched } | null, folk = held?.people ?? null;
+  const held = people.data as { org: string; month: string; people: Person[]; teams?: TeamRow[]; unmatched?: Unmatched } | null, folk = held?.people ?? null;
   // a failed read stays unknown: it is never drawn as no cap, no leave or no invite
   const caps = useRead(() => (may ? get<{ caps: CapRow[]; reserved?: Reserved[] }>(`/v1/org/caps${qs}`) : Promise.resolve({ caps: [] as CapRow[], reserved: [] as Reserved[] })), [may, qs, tick], scope);
   const capRows = caps.data?.caps ?? null;
@@ -293,20 +350,22 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     onRemove: async (u) => { const r = await removeMember(org, u); setRemains({ of: scope, lines: r.remains ?? [] }); reload(); },
     onCap: async (u, usd) => { await sendJson("PUT", `/v1/org/caps${qs}`, { scope: "person", subject: u, usd }); reload(); },
     onTakeBack: async (id) => { await takeBackGrant(id); reload(); },
-    onHold: async (u, teams, repos) => { await sendJson("PUT", `/v1/org/members/${encodeURIComponent(u)}/scope${qs}`, { teams, repos }); reload(); },
+    onHold: async (u, teams, repos, expected) => {
+      try { return (await sendJson<{ held_to?: Hold | null }>("PUT", `/v1/org/members/${encodeURIComponent(u)}/scope${qs}`, { teams, repos, expected })).held_to; } finally { reload(); }
+    },
   };
   const cols: Column<Person>[] = [
     { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
-    { key: "spent", label: "Spent this month", w: 150, num: true, cell: (m) => <Money usd={m.spent_usd} missing="Not measured" /> },
-    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{nearLimit(c) ? <> <b>Near the limit</b></> : null}</span>; } },
+    { key: "spent", label: `Spent, ${monthWords(held?.month)}`, w: 190, num: true, cell: (m) => (m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money usd={m.spent_usd} missing="Not measured" />) },
+    { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; const state = capState(heldCap(m, capRows ?? [], each), m.spent_usd); return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{state ? <> <b>{state === "reached" ? "Reached" : "Near the limit"}</b></> : null}</span>; } },
     ...(showSeen ? [{ key: "seen", label: "Last seen", from: 1280 as const, w: 110, num: true, cell: (m: Person) => (!m.user_id ? null : m.last_seen ? <Time at={m.last_seen} /> : <span className="lk-f3">Never</span>) }] : []),
   ];
   const openRow = folk?.find((m) => m.user_id === open) ?? null;
   const body = people.err ? <Refused what="the list of people" err={people.err} cli={ORG_CLI.members} retry={people.again} />
     : folk === null ? <Loading what="Reading people, caps and leave" rows={4} />
     : <DataTable label="People and limits" columns={cols} rows={[...rows, ...nobody]} rowId={(m) => m.user_id} openId={open} onPeek={(m) => { if (m.user_id) setQuery({ org, open: m.user_id }); }} flush
-        summary={(m) => ({ title: nameOf(m), facts: `${m.role ? `${m.role} · ` : ""}${m.spent_usd === null ? "not measured" : cap$(m.spent_usd)} this month`, right: <Icon id="right" /> })}
+        summary={(m) => ({ title: nameOf(m), facts: `${m.role ? `${m.role} · ` : ""}${m.spent_usd === null ? "not measured" : spentText(m.spent_usd, m.unpriced_runs)} this month (UTC)`, right: <Icon id="right" /> })}
         empty={<Empty small icon="user" title={find ? "Nobody matches" : "Nobody is in this organisation yet"} action={find ? <Button onClick={() => setFind("")}>Clear</Button> : <Button kind="main" onClick={() => setInviting(true)}>Invite the first person</Button>}>{find ? "Try fewer letters." : "Invite a person to give them a place here."}</Empty>} />;
   return (
     <>
@@ -317,6 +376,8 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       {remains?.of === scope && remains.lines.length > 0 ? <section className="lk-field" aria-label="What remains after the removal" role="status"><h2 className="lk-label">What remains after the removal</h2>
         <ul className="lk-long">{remains.lines.map((x) => <li key={x}>{x}</li>)}</ul><Button small onClick={() => setRemains(null)}>Dismiss</Button></section> : null}
       {body}
+      {folk && /^\d{4}-\d\d$/.test(held?.month ?? "") ? <p className="lk-f2 lk-sm"><a className="lk-link lk-tap" href={`#montrics?period=dates&from=${held!.month}-01&to=${new Date().toISOString().slice(0, 10)}${org ? `&org=${encodeURIComponent(org)}` : ""}`}>Open these runs</a> The column above adds what the month's runs reported, including runs whose record was edited. Metrics leaves the money of edited records out, so the two can differ.</p> : null}
+      <ProjectCaps caps={capRows ?? []} month={(caps.data as { month?: string } | null)?.month ?? held?.month} />
       {caps.data?.reserved ? <SetAside rows={caps.data.reserved} onRelease={async (id) => { try { await sendJson("PUT", `/v1/org/caps${qs}`, { release: id }); } finally { caps.again(); } }} /> : null}
       {invites.data ? <Invites org={org} invites={invites.data} again={invites.again} /> : null}
       {caps.err ? <Refused what="the monthly caps" err={caps.err} retry={caps.again} /> : null}
@@ -327,7 +388,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       <SavedEnvs org={org} orgName={orgs.find((o) => o.id === org)?.name} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
-      {openRow ? <PersonPanel key={openRow.user_id} m={openRow} cap={capOf(openRow, capRows ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} capUnread={!caps.data} leaveUnread={!grants.data} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held?.org ?? ""} teams={held?.teams ?? []} handTo={!org || org === who?.org ? folk ?? [] : undefined} /> : null}
+      {openRow ? <PersonPanel key={openRow.user_id} caps={capRows ?? []} month={held?.month} m={openRow} cap={capOf(openRow, capRows ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} capUnread={!caps.data} leaveUnread={!grants.data} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held?.org ?? ""} teams={held?.teams ?? []} handTo={!org || org === who?.org ? folk ?? [] : undefined} /> : null}
     </>
   );
 }
@@ -405,6 +466,7 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
   return (
     <>
       <PageHead title="Audit log" facts={<span>Who did what, to what, and from where.</span>} />
+      <AuditStreams org={org} />
       {err && !page ? <Refused what="the audit list" err={err} retry={() => setN((x) => x + 1)} />
         : page === null ? <Loading what="Reading the audit list" rows={5} />
         : <Audit page={page} loading={loading} filter={filter} onFilter={(f) => setQuery({ ...f, org, open: null })} onMore={more} openId={open}
@@ -421,6 +483,16 @@ export function AuditLog({ who }: { who: WhoAmI | null }) {
       {err && page ? <Note tone="bad" icon="alert">{`Could not refresh, so these records are from the last read that worked. ${err.message}`}</Note> : null}
     </>
   );
+}
+
+interface Stream { id: string; org: string | null; last_ok_at: string | null; failures: number; last_error: string | null }
+/** One line for each place the audit records are sent as they come: the last delivery and what failed. */
+function AuditStreams({ org }: { org: string | undefined }) {
+  const read = useRead(() => get<{ streams: Stream[] }>("/v1/audit/streams").then((r) => r.streams), []);
+  if (read.err) return <p className="lk-f2">The audit streams could not be read. <Button small onClick={read.again}>Try again</Button></p>;
+  const rows = (read.data ?? []).filter((s) => !org || !s.org || s.org === org);
+  if (!rows.length) return null;
+  return <ul className="lk-left" aria-label="Audit streams">{rows.map((s) => <li key={s.id}><div className="lk-long">Stream <code>{s.id}</code>: {s.last_ok_at ? <>last delivery <Time at={s.last_ok_at} /></> : "nothing delivered yet"}, {s.failures} {s.failures === 1 ? "failure" : "failures"}{s.last_error ? `, error: ${s.last_error}` : ""}</div></li>)}</ul>;
 }
 
 // ---- Company sign-in ----
@@ -532,7 +604,15 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   const r = useRead(() => get<SignInRead>(`/v1/org/sign-in${qs}`), [qs]);
   const [form, setForm] = useState<SignInForm | null>(null), [saved, setSaved] = useState(false), [confirm, setConfirm] = useState(false);
   const { busy, run } = useDo();
-  useEffect(() => { if (r.data) { setForm(formOf(r.data)); setSaved(false); } }, [r.data]);
+  // a save of the domains or the require switch reads again; only what it saved is taken into the form, the other edits stay
+  const keep = useRef<((was: SignInForm, fresh: SignInForm) => SignInForm) | null>(null);
+  useEffect(() => {
+    if (!r.data) return;
+    const fresh = formOf(r.data), merge = keep.current;
+    keep.current = null;
+    setForm((was) => (merge && was ? merge(was, fresh) : fresh));
+    if (!merge) setSaved(false);
+  }, [r.data]);
   if (r.err) return <section className="lk-sect"><Refused what="the company sign-in" err={r.err} retry={r.again} /></section>;
   if (!r.data || !form) return <section className="lk-sect"><Loading what="Reading the company sign-in" rows={3} /></section>;
   if (!mayChange) {
@@ -549,8 +629,8 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
     onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}
     onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); r.again(); return "Company sign-in is on."; })}
-    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); r.again(); return "Domains saved."; })}
-    onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
+    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); keep.current = (was, fresh) => ({ ...was, domains: fresh.domains }); r.again(); return "Domains saved."; })}
+    onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); keep.current = (was) => was; r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
 }
 
 /** The Invite dialog for the owner's own organisation, read for itself: Settings and the set-up steps open it without the People page. */

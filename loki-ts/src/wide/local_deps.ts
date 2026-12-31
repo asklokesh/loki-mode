@@ -435,7 +435,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
       if (last?.type === "session.waiting" && last.data["reason"] === "provider_away") return { ...none, ...found, waits: "Your AI provider cannot be reached. Loki tries again and goes on by itself." };
       if (last?.type === "session.waiting" || rc.readRunControl(hit.dir, env) === "pause") return { ...none, ...found, waits: `This run is paused. Resume it with loki resume, in ${item.folder}.` };
       const quietS = last ? (Date.now() - Date.parse(last.ts)) / 1000 : 0;
-      if (quietS > 60 && !rp.runOwnerAlive(hit.dir)) return { ...none, ...found, ended: true, pr_url: s.pr_url, waits: GONE };
+      if (quietS > 60 && !rp.runOwnerAlive(hit.dir)) return { ...none, ...found, ended: true, pr_url: s.pr_url, ...await prOf(s.pr_url, t.pr_state, env, item.folder), waits: GONE };
       return { ...none, ...found };
     },
 
@@ -505,7 +505,7 @@ export function localDeps(envIn: NodeJS.ProcessEnv = process.env): WideDeps {
 
     look: async (rec): Promise<WideLeft> => {
       const layer = await openLayer(env, { create: false });
-      if (!layer) return { at: deps.now(), places: 0, repos: [] };
+      if (!layer) return { at: deps.now(), places: 0, repos: [], unread: rec.items.map((i) => i.repo) };
       try { return await lookAgain(rec, layer.k, { asker: LOCAL, run: null }); } finally { layer.close(); }
     },
 

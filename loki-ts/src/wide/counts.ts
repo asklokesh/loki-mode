@@ -93,7 +93,7 @@ export function seenBy(rec: WideRecord, repos: readonly string[] | null): WideRe
   const held = rec.held === null ? null : { ...rec.held, repos: rec.held.repos.filter(seen), ...(rec.held.waits ? { waits: rec.held.waits.filter((w) => seen(w.repo)) } : {}) };
   const left = rec.left === undefined || rec.left === null ? rec.left : (() => {
     const repos = rec.left.repos.filter((r) => seen(r.repo));
-    return { ...rec.left, repos, places: repos.reduce((n, r) => n + r.places, 0) };
+    return { ...rec.left, repos, places: repos.reduce((n, r) => n + r.places, 0), ...(rec.left.unread ? { unread: rec.left.unread.filter(seen) } : {}) };
   })();
   return {
     ...rec,
@@ -195,9 +195,10 @@ export function headline(rec: WideRecord): string {
   const lead = live.length === 0 ? "Nothing is in scope yet." : `${live.length} in scope${parts.length > 0 ? `: ${parts.join(", ")}` : ""}.`;
   const tried = rec.items.some((i) => i.tries.length > 0);
   const spent = !tried ? "" : c.spent_usd === null ? " Not every run has a price yet." : ` Spent ${usd(c.spent_usd)}${merged > 0 ? `, ${usd(c.spent_usd / merged)} per merged` : ""}.`;
+  const notRead = rec.left?.unread?.length ?? 0, couldNot = `${plural(notRead, "repository", "repositories")} could not be read`;
   const left = rec.left === undefined || rec.left === null ? "not searched again yet"
-    : rec.left.places === 0 ? "No place with the old way was found"
-    : `The old way is in ${plural(rec.left.places, "place", "places")} in ${plural(rec.left.repos.filter((r) => r.places > 0).length, "repository", "repositories")}`;
+    : rec.left.places === 0 ? (notRead > 0 ? `What is left of the old way is not known: ${couldNot}` : "No place with the old way was found")
+    : `The old way is in ${plural(rec.left.places, "place", "places")} in ${plural(rec.left.repos.filter((r) => r.places > 0).length, "repository", "repositories")}${notRead > 0 ? `; ${couldNot}` : ""}`;
   const tail = rec.left === undefined || rec.left === null ? ` The old way: ${left}.` : ` ${left}.`;
   return `${lead}${spent}${tail}`;
 }

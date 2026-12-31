@@ -94,6 +94,7 @@ export const HOSTILE_HELPER_SH = `
 #   Runs the command once for each row of the table, with the row's input on standard input. ${ROW_WORDS.replace(/`/g, "")}.
 #   absent reads the output with control characters taken out, in any case. Each absent and refused row is also tried with a tab, a newline and a carriage
 #   return inside its first long word, and in mixed case. Every row is one check. A table with no kept row fails: a command that drops everything would pass it.
+#   So does a table with no absent or refused row (nothing hostile ran), and a line with any other rule; blank lines and lines starting with # are skipped.
 #   A pattern grep cannot read fails its row. Inputs a reviewer asked for are run too, when the script calls loki_hostile on one line only: with more, nothing says which command they are for.
 _lhv() {  # the shapes of one input: itself, then the ones a reader misses
   printf '%s\\n' "$2"
@@ -103,7 +104,7 @@ _lhv() {  # the shapes of one input: itself, then the ones a reader misses
   printf '%s\\n' "$2" | awk '{ o = ""; k = 0; for (i = 1; i <= length($0); i++) { c = substr($0, i, 1); if (c == "\\\\") { o = o c substr($0, i + 1, 1); i++; continue } if (c ~ /[A-Za-z]/ && k++ % 2) c = toupper(c); o = o c } print o }'
 }
 loki_hostile() {
-  local n="$1" what="$2" table="$3" rule pat input v out flat rc bad shown rows=0 fails=0 kept=0 all vs
+  local n="$1" what="$2" table="$3" rule pat input v out flat rc bad shown hostile=0 fails=0 kept=0 all vs
   shift 3
   what="\${what//|//}"
   local cmdline; cmdline="$(printf '%s ' "$@" | tr '\\n' ' ' | cut -c1-200)"; cmdline="\${cmdline//|/%7C}"
@@ -112,10 +113,13 @@ loki_hostile() {
   if [ "$(grep -v '^[[:space:]]*#' "$0" 2>/dev/null | grep -c 'loki_hostile[[:space:]]')" -le 1 ]; then cat "$(dirname "\${BASH_SOURCE[0]}")/${HOSTILE_ROWS}" >> "$all" 2>/dev/null; fi
   _lstep "start $n $(date +%s) $(printf '%s' "$what" | tr '\\n' ' ')"
   while IFS="$(printf '\\t')" read -r rule pat input <&3 || [ -n "$rule" ]; do
-    case "$rule" in absent|refused|kept) ;; *) rule=""; continue ;; esac
+    case "$rule" in absent|refused|kept) ;; *)
+      shown="\${rule#"\${rule%%[![:space:]]*}"}"
+      case "$shown" in ''|'#'*) ;; *) fails=$((fails + 1)); shown="$(printf '%s' "$shown" | cut -c1-120)"; _lp FAILED "$n" "$what | exit 1 | cmd: $cmdline| unknown rule in the table (absent, refused or kept, then a tab): \${shown//|//}" ;; esac
+      rule=""; continue ;; esac
     printf '' | grep -Eiq -- "$pat" 2>/dev/null; rc=$?
     bad=""; [ "$rc" -le 1 ] || bad="grep -E cannot read the pattern: $pat"
-    rows=$((rows + 1)); [ "$rule" = kept ] && kept=1
+    if [ "$rule" = kept ]; then kept=1; else hostile=1; fi
     shown="$(printf '%s' "$input" | cut -c1-120)"; shown="\${shown//|//}"
     vs="$(_lhv "$rule" "$input")"
     while IFS= read -r v <&4; do
@@ -137,6 +141,7 @@ EOF
   rm -f "$all"
   _lstep "end $n $fails 0"
   if [ "$kept" = 0 ]; then _lp FAILED "$n" "$what | exit 1 | cmd: $cmdline| the table has no harmless row (kept), so a command that drops everything would pass it"; return 1; fi
+  if [ "$hostile" = 0 ]; then _lp FAILED "$n" "$what | exit 1 | cmd: $cmdline| the table has no absent or refused row, so no hostile input ran"; return 1; fi
   [ "$fails" = 0 ]
 }
 `;

@@ -12,7 +12,7 @@ import { Empty, Note } from "./Status";
 import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type ContractView, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, useAfterContent, type RepoChoice } from "../lib/data";
-import { keepDraft, noteStarted, requestedGoalHref, startedFrom, takeDraft, type Started } from "../lib/started";
+import { keepDraft, noteStarted, requestedGoalHref, startedFrom, takeDraft, useDraft, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
 import { appNameFrom, capOf, dollarText, plainRefusal, readStartText, startLine } from "../lib/issues";
 import { createWide } from "../lib/wide";
@@ -256,10 +256,16 @@ export const exactStartConfirmed = (r: StartAck, id: string): boolean =>
 const definitiveStartError = (e: unknown): boolean => e instanceof HttpError && e.status >= 400 && e.status < 500 &&
   e.status !== 408 && e.code !== "start_request_reserved" && e.code !== "contract_starting";
 
-export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame, chips = false, hint }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk or an example, with the repository they are about ("" is a new app); nothing starts */ fill?: { text: string; repo?: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode; /** the short box of Home: a row of chips; the other choices stay in New work */ chips?: boolean; hint?: string }) {
+export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, onMore, onFollow, ids = "sb", fill, frame, chips = false, hint, hidden = false, openedFor = null }: { defaultRepo: string | null; origins: string[]; onStarted: () => void; autoFocus?: boolean; onMore?: () => void; /** the person followed the line to the run (a dialog closes) */ onFollow?: () => void; /** starts the ids in the box: the dialog opens over a page that may hold the same box */ ids?: string; /** words handed over from Talk or an example, with the repository they are about ("" is a new app); nothing starts */ fill?: { text: string; repo?: string } | null; /** the dialog around the box; on a phone the start buttons go to its footer */ frame?: (body: ReactNode, foot?: ReactNode) => ReactNode; /** the short box of Home: a row of chips; the other choices stay in New work */ chips?: boolean; hint?: string; /** the dialog is closed: the box stays mounted and keeps its words and choices, and reads nothing */ hidden?: boolean; /** a new object each time the dialog is opened for one repository */ openedFor?: { repo: string } | null }) {
   const touch = useTouch(), phone = usePhone(), inFoot = !!frame && phone;
   const framed = (body: ReactNode) => (frame ? <>{frame(body)}</> : <>{body}</>);
-  const [text, setText] = useState("");
+  // the draft is the chosen repository on the first line, then the words, so words that come back keep where they were meant to go
+  const [kept, setKept] = useDraft(`start.${ids}`);
+  const text = kept.slice(kept.indexOf("\n") + 1), keptPick = kept.slice(0, kept.indexOf("\n"));
+  const pickNow = useRef(defaultRepo ?? ""), ours = useRef(false); // ours: the person has typed, so what is shown is not a restored draft
+  const setText = (t: string): void => { ours.current = true; setKept(t ? `${pickNow.current}\n${t}` : ""); };
+  const words0 = useRef(text); words0.current = text;
+  const hiddenNow = useRef(hidden); hiddenNow.current = hidden;
   const [where, setWhere] = useState(false);
   const sending = useRef(false); // two presses in one tick start one run
   const mounted = useRef(false);
@@ -268,6 +274,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [repoRead, setRepoRead] = useState<"loading" | "ready" | "failed">("loading");
   const repoReadTurn = useRef(0);
   const [pick, setPick] = useState(defaultRepo ?? ""); // "" explicitly starts a new app
+  pickNow.current = pick;
   const [app, setApp] = useState<string | null>(null); // the new folder's name, once the person edited it; emptied it stays empty while they type another
   const [choice, setChoice] = useState<RunChoice>(NO_CHOICE);
   const [budget, setBudget] = useState("");
@@ -385,11 +392,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     addEventListener(START_CHANGED, inThisTab);
     return () => { live = false; reread.current = () => {}; removeEventListener("storage", reload); removeEventListener(START_CHANGED, inThisTab); };
   }, [scope]);
-  useLive(() => reread.current(), 1500, !!scope && !coordinatedStart(), scope ?? "");
+  useLive(() => reread.current(), 1500, !hidden && !!scope && !coordinatedStart(), scope ?? "");
   const later = useAfterContent(true);
-  const refreshCaps = async (): Promise<void> => {
+  const refreshCaps = async (quiet = false): Promise<void> => {
     const token = authToken(), hub = base(), turn = ++capTurn.current;
-    setCapRead("reading");
+    if (!quiet) setCapRead("reading");
     try {
       const current = await readStartCaps();
       if (turn === capTurn.current && token === authToken() && hub === base()) { setCaps(current); setCapRead("ready"); }
@@ -399,6 +406,14 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   };
   useEffect(() => { if (later) void refreshCaps(); return () => { capTurn.current++; }; }, [later]);
   useEffect(() => { setPick(defaultRepo ?? ""); }, [defaultRepo]);
+  // "Hand in work" on a repository chooses it again, even when it is the one asked for last time
+  useEffect(() => { if (openedFor) setPick(openedFor.repo); }, [openedFor]);
+  useEffect(() => {
+    if (ours.current || !kept) return;
+    ours.current = true;
+    if (defaultRepo === null && !openedFor) setPick(keptPick);
+  }, [kept]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ours.current && text && keptPick !== pick) setText(text); }, [pick]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { void loadChoices(); return () => { repoReadTurn.current++; }; }, [defaultRepo, origins.join("|")]); // eslint-disable-line react-hooks/exhaustive-deps -- a new repository in the list never undoes the choice a person made
   useEffect(() => {
     if (!fill) return;
@@ -409,11 +424,21 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   }, [fill]); // eslint-disable-line react-hooks/exhaustive-deps
   // after the effect that empties the choice, so what was chosen on Home stays chosen here
   useEffect(() => {
-    const d = ids === "nw" ? takeDraft() : null;
+    const d = ids === "nw" && !hidden ? takeDraft() : null;
     if (!d) return;
-    setText(d.text);
+    const have = words0.current.trim();
+    if (d.text) setText(!have || d.text.includes(have) ? d.text : `${words0.current}\n\n${d.text}`);
+    else if (words0.current) return; // nothing typed on Home: the words kept here and their choice stay
     setPick(d.pick);
-  }, [ids]);
+  }, [ids, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+  // opened again: the repositories, the rights and the sign-in are read anew; the choices stay
+  const wasHidden = useRef(false);
+  useEffect(() => {
+    if (hidden) { wasHidden.current = true; return; }
+    if (!wasHidden.current) return;
+    wasHidden.current = false;
+    void loadChoices(); void refreshCaps(true); setReadScope((n) => n + 1); reread.current();
+  }, [hidden]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const list = choices ?? [];
   const chosen = choiceFor(list, pick);
@@ -489,6 +514,11 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? r.repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
+  // the dialog stays mounted, so the choices made for one start are put back before the next
+  const freshNext = (): void => {
+    if (ids !== "nw") return;
+    setMakeRepo(false); setTries("1"); setBudget(""); setSplit(false); setChoice(NO_CHOICE); setMore(false); setPick(defaultRepo ?? "");
+  };
   const recover = async (): Promise<void> => {
     if (!scope || !pending || sending.current) return;
     const token = authToken(), hub = base();
@@ -521,7 +551,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
             return;
           }
           if (!await clear()) return;
-          clearContract();
+          setText(""); clearContract();
           setRecoveredHref(current.kind === "assignment" && receipt.item_id ? requestedGoalHref({ item: receipt.item_id, request: "req-" + current.id }) :
             receipt.wide_id ? href.wide(receipt.wide_id) :
             receipt.source_id && receipt.run_id ? href.run(receipt.source_id, receipt.run_id) : href.view("all"));
@@ -539,7 +569,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           if (!inScope()) return;
           if (reply.state === "started" && reply.start && exactStartConfirmed(reply.start, current.id)) {
             if (!await clear()) return;
-            clearContract(); setRecoveredHref(href.view("all"));
+            setText(""); clearContract(); setRecoveredHref(href.view("all"));
             setRecovery("The Hub confirmed acceptance of the earlier contract.");
             onStarted(); return;
           }
@@ -615,7 +645,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     if (!idle || !can.ok || contract || (assigned && assignmentConflict)) return;
     const token = authToken(), hub = base();
     // Hash the same trimmed brief the Hub will retain, before reserving an
-    // idempotency key. No prompt text is persisted in the browser.
+    // idempotency key. The request reference holds no prompt text; the unsent words are only the tab's draft (useDraft).
     let hash: string | undefined;
     const had = !!composer.current?.contains(document.activeElement);
     await sendStart(assigned ? "assignment" : wide ? "wide" : "work", async (id) => {
@@ -640,19 +670,24 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         noteStarted({ ...startedFrom(r, { text, kind: "goal", where: selected.repo }),
           requestedGoal: { item: r.item_id, request: "req-" + id } });
         setWaits("The request is queued. The assigned worker and machine owner must accept it before planning starts.");
-        setText(""); setAssigned(false); setMetric(blankSuccess); onStarted(); return;
+        setText(""); setAssigned(false); setMetric(blankSuccess); freshNext(); onStarted(); return;
       }
       if (wide) {
         const w = await createWide({ request_id: id, text: text.trim(), ...(sign.trim() ? { signs: [{ id: "s1", kind: "text" as const, query: sign.trim(), why: "given by the person who asked" }] } : {}), ...(exRef.trim() ? { example: { kind: exKind, ref: exRef.trim() } } : {}) }, AbortSignal.timeout(60_000));
         if (!w || typeof w.id !== "string" || !w.id) throw new Error("The Hub did not confirm this wide request.");
-        if (!mounted.current || token !== authToken() || hub !== base()) return;
-        setText(""); setWide(false); setSign(""); setExRef(""); onStarted(); onFollow?.(); location.hash = href.wide(w.id);
+        if (token !== authToken() || hub !== base()) return;
+        setText("");
+        if (!mounted.current) return;
+        setWide(false); setSign(""); setExRef(""); freshNext(); onStarted();
+        if (!hiddenNow.current) { onFollow?.(); location.hash = href.wide(w.id); }
         return;
       }
       const r = await sendJson<StartAck>("POST", "/v1/start", { ...body(), request_id: id }, AbortSignal.timeout(60_000));
       if (!startConfirmed(r, id)) throw new Error("The Hub did not confirm this start.");
-      if (!mounted.current || token !== authToken() || hub !== base()) return;
-      noted(r, kindOf()); setText(""); setApp(null); setGoal(false); onStarted();
+      if (token !== authToken() || hub !== base()) return;
+      setText("");
+      if (!mounted.current) return;
+      noted(r, kindOf()); setApp(null); setGoal(false); freshNext(); onStarted();
       if (goal) for (const ms of [3000, 8000, 20000]) setTimeout(() => { if (token === authToken() && hub === base()) readGoals(true); }, ms);
       if (newApp) void loadChoices();
     }, undefined, assigned ? async () => {
@@ -711,8 +746,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     await sendStart("contract", async (id) => {
       const r = await startContract(contract.id, AbortSignal.timeout(60_000), id) as StartAck;
       if (!startConfirmed(r, id)) throw new Error("The Hub did not confirm this contract start.");
-      if (!mounted.current || token !== authToken() || hub !== base()) return;
-      noted(r, kindOf()); clearContract(); setText(""); setApp(null); onStarted();
+      if (token !== authToken() || hub !== base()) return;
+      setText("");
+      if (!mounted.current) return;
+      noted(r, kindOf()); clearContract(); setApp(null); freshNext(); onStarted();
     }, contract.id, undefined, () => currentDraft.current === draft);
   };
   const addIt = async (): Promise<void> => {
@@ -896,8 +933,13 @@ export function NewWork({ open, onClose, origins, defaultRepo, onStarted }: { op
   const [tab, setTab] = useState("start");
   const [fill, setFill] = useState<{ text: string } | null>(null);
   const talk = useTalk(open && tab === "talk", onClose, (text) => { setFill({ text }); setTab("start"); });
-  if (!open) { if (fill) setFill(null); return null; }
+  if (!open && fill) setFill(null);
+  // closing keeps the box mounted, so the words and choices stay; the repository last asked for stays with them
+  const repo = useRef(defaultRepo), asked = useRef<{ repo: string } | null>(null), wasOpen = useRef(false);
+  if (open && !wasOpen.current && defaultRepo !== null) asked.current = { repo: defaultRepo };
+  wasOpen.current = open;
+  if (open && defaultRepo !== null) repo.current = defaultRepo;
   const tabs = <Segmented label="How to ask" value={tab} options={[{ value: "start", label: "Start" }, { value: "talk", label: "Talk" }]} onChange={setTab} />;
   // one dialog for both tabs, so the start box keeps what was typed
-  return <StartBox defaultRepo={defaultRepo} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" fill={fill} frame={(body, foot) => <Dialog title="New work" onClose={onClose} foot={tab === "talk" ? talk.foot : foot}>{tabs}{tab === "talk" ? talk.body : <>{body}</>}</Dialog>} />;
+  return <StartBox defaultRepo={repo.current} origins={origins} onStarted={onStarted} onFollow={onClose} autoFocus ids="nw" hidden={!open} openedFor={asked.current} fill={fill} frame={(body, foot) => open ? <Dialog title="New work" onClose={onClose} foot={tab === "talk" ? talk.foot : foot}>{tabs}{tab === "talk" ? talk.body : <>{body}</>}</Dialog> : null} />;
 }

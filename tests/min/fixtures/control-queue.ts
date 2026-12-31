@@ -5646,13 +5646,13 @@ await leg("C7b a run stopped while its runner was down (#958): the next start wr
   const l = await call(a, "POST", "/v1/queue/lease", { body: { owner: "cli-w", kinds: ["start"], repo: "acme/api" } }), item = l.body.item as { id: string };
   mkdirSync(dir, { recursive: true });
   const ev = (seq: number, type: string, data: unknown) => `${JSON.stringify({ v: 1, seq, ts: `2026-12-21T00:00:0${seq}.000Z`, run: id, type, stage: null, data })}\n`;
-  writeFileSync(join(dir, "events.jsonl"), ev(0, "run.started", { started_by: `queue:${item.id}`, provider: "claude", model: "haiku" }) + ev(1, "note", { text: "killed here" }));
+  writeFileSync(join(dir, "events.jsonl"), ev(0, "run.started", { started_by: `queue:${item.id}`, provider: "claude", model: "haiku" }) + ev(1, "session.started", { session_id: "s1" }) + ev(2, "cost", { session_id: "s1", usd: 0.25 }));
   work.writeHeld(join(d, ".loki"), { item, lease_token: l.body.lease_token });
   const held = join(d, ".loki", "runner", `${item.id}.held.json`), rec = JSON.parse(readFileSync(held, "utf8")); writeFileSync(held, JSON.stringify({ ...rec, start: "another process" }));
   await call(a, "POST", `/v1/queue/items/${item.id}/cancel`, { body: { by: "ada", from: "chat" } });
   const ends = () => readFileSync(join(dir, "events.jsonl"), "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.type === "run.completed");
   await c.run(["work", "--once"]); await c.run(["work", "--once"]);
-  eq(ends().map((e) => [e.seq, e.data.outcome, e.data.stopped_by, e.data.stopped_from, e.data.not_proven]), [[2, "CANCELLED", "ada", "chat", ["run stopped by ada from team chat"]]], "one end, with who stopped it");
+  eq(ends().map((e) => [e.seq, e.data.outcome, e.data.stopped_by, e.data.stopped_from, e.data.not_proven, e.data.cost_usd]), [[3, "CANCELLED", "ada", "chat", ["run stopped by ada from team chat"], 0.25]], "one end, with who stopped it and what its priced session cost");
   eq([existsSync(held), c.calls.includes("POST /v1/ingest")], [false, true], "the item is let go and the end is sent");
   a.close();
 });

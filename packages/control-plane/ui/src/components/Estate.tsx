@@ -3,8 +3,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { addRule, getEstate, removeRule, startRule, type EstateAnswer, type EstateRow, type EstateRule } from "../lib/estate";
 import { Button, TextField, Tip } from "./Controls";
-import { Empty, Loading, Note, Unread } from "./Status";
+import { Empty, Loading, Note, Time, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
+import { ago } from "../lib/model";
+
+declare module "../lib/estate" {
+  /** The repositories behind the three counts, only those this sign-in sees; absent on an older server. */
+  interface EstateRule { names?: { yes: string[]; no: string[]; not_read: string[] } }
+}
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -36,6 +42,7 @@ export function Estate() {
   const repos: Column<EstateRow>[] = [
     { key: "repo", label: "Repository", cell: (r) => <span className="lk-long">{r.repo}</span> },
     { key: "facts", label: "Versions", cell: (r) => <span>{r.facts.map((f) => <span key={f.key}><Tip text={`From ${f.evidence}`}><span className="lk-long">{f.key} {f.value}</span></Tip><br /></span>)}</span> },
+    { key: "at", label: "Read", w: 120, cell: (r) => <Time at={r.at} /> },
   ];
   return (
     <section className="lk-sect">
@@ -45,6 +52,12 @@ export function Estate() {
       {said ? <Note tone={said.ok ? "ok" : "bad"}>{said.text}</Note> : null}
       {data.rules.length > 0 ? <DataTable label="Rules" columns={rules} rows={data.rules} rowId={(r) => r.id} wrap
         summary={(r) => ({ title: `${r.key} at least ${r.version}`, facts: `Meets it ${r.yes} · Below it ${r.no} · Not read ${r.not_read}`, right: acts(r) })} /> : null}
+      {data.rules.filter((r) => r.names).map((r) => (
+        <details key={`${r.id}-names`}>
+          <summary>Repositories for {r.key} at least {r.version}</summary>
+          {([["Meets it", r.names!.yes], ["Below it", r.names!.no], ["Not read", r.names!.not_read]] as const).map(([label, list]) => <p key={label} className="lk-long">{label}: {list.length ? list.join(", ") : "none"}</p>)}
+        </details>
+      ))}
       {data.rules.filter((r) => r.fell?.length).map((r) => <p key={r.id} className="lk-long">{r.key} at least {r.version}: {fellSay(r.fell!)}</p>)}
       {data.rules.filter((r) => r.alone).map((r) => <p key={`${r.id}-alone`} className="lk-long">{r.key} at least {r.version}: {r.alone}</p>)}
       {starting?.shown && starting.can?.start ? (
@@ -70,7 +83,7 @@ export function Estate() {
             <TextField kind="search" label="Filter by repository or version" value={filter} onChange={(e) => setFilter(e.target.value)} />
             <DataTable label="Repositories" columns={repos} rows={rows} rowId={(r) => r.repo} wrap
               empty={<Empty small title="No matching versions" action={<Button onClick={() => setFilter("")}>Clear filter</Button>} />}
-              summary={(r) => ({ title: r.repo, facts: r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ") })} />
+              summary={(r) => ({ title: r.repo, facts: `Read ${ago(r.at)} · ${r.facts.map((f) => `${f.key} ${f.value} (from ${f.evidence})`).join(" · ")}` })} />
           </>
         )}
     </section>

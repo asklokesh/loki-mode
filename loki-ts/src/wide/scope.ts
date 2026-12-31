@@ -385,10 +385,17 @@ export function reviewCallers(items: readonly WideItem[]): WideItem[] {
 function joined(item: WideItem, read: SourceRead): SourceRead {
   return { ...read, hits: [...item.hits, ...read.hits], hits_total: item.hits_total + read.hits_total, hits_more: item.hits_more || read.hits_more, owners: item.owners, needs: item.needs, folder: item.folder ?? read.folder };
 }
+/** The parts of an item with the lines of a new search added. The item keeps at most KEPT lines, so its counts are added to, never built again from those. The
+ *  new search is for signs not searched before, so no line is counted twice. */
+function addParts(item: WideItem, folder: string, found: Hit[]): NonNullable<WideItem["parts"]> {
+  if (item.parts === undefined) return partsOf(folder, [...item.hits, ...found]);
+  const count = new Map(item.parts.map((p) => [p.path, p.hits]));
+  for (const p of partsOf(folder, found)) count.set(p.path, (count.get(p.path) ?? 0) + p.hits);
+  return [...count].map(([path, hits]) => ({ path, hits })).sort((a, b) => b.hits - a.hits || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
 function takeHits(item: WideItem, read: SourceRead): void {
-  const all = [...item.hits, ...read.hits];
-  item.hits = keptHits(all); item.hits_total += read.hits_total; item.hits_more = item.hits_more || read.hits_more;
-  if (item.folder !== null) item.parts = partsOf(item.folder, all);
+  if (item.folder !== null) item.parts = addParts(item, item.folder, read.hits);
+  item.hits = keptHits([...item.hits, ...read.hits]); item.hits_total += read.hits_total; item.hits_more = item.hits_more || read.hits_more;
 }
 
 const FOUND_RULES = [
@@ -438,7 +445,8 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
     }
     const placed = (await placeItems(rec.text, signs, [joined(item, r)], ask))[0]!;
     const was = item.place;
-    Object.assign(item, { place: placed.place, reason: placed.reason, hits: placed.hits, hits_total: placed.hits_total, hits_more: placed.hits_more, parts: placed.parts, placed_by: LOKI });
+    const parts = placed.folder === null ? undefined : addParts(item, placed.folder, r.hits);
+    Object.assign(item, { place: placed.place, reason: placed.reason, folder: placed.folder, hits: placed.hits, hits_total: placed.hits_total, hits_more: placed.hits_more, parts, placed_by: LOKI });
     if (was !== item.place && item.place !== "unread") moved.push(item.repo);
   }
   if (fresh.length > 0) {
@@ -475,11 +483,17 @@ export async function lookAgain(rec: WideRecord, k: Knowledge, who: Reader): Pro
   const reads = await k.reading(() => readSources(k, who, rec.signs, rec.only));
   const byRepo = new Map(rec.items.map((i) => [i.repo, i]));
   const repos: NonNullable<WideRecord["left"]>["repos"] = [];
+  const unread: string[] = [];
+  // With no sign nothing is looked for, so no repository is known to be clean.
+  const searched = rec.signs.some((s) => s.query.trim() !== "");
   for (const r of reads) {
-    if (r.cause !== null) continue;
+    if (r.cause !== null || !searched) { unread.push(r.repo); continue; }
     const places = new Set(r.hits.filter((h) => h.kind === undefined).map((h) => `${h.path}:${h.line}`)).size; // a line two words find is one place
     if (places === 0) continue;
     repos.push({ repo: r.repo, places, what: whyLeft(byRepo.get(r.repo)) });
   }
-  return { at: new Date().toISOString(), places: repos.reduce((n, r) => n + r.places, 0), repos };
+  // A repository of the change that is no longer connected has no read at all: it was not searched.
+  const answered = new Set(reads.map((r) => r.repo));
+  for (const repo of byRepo.keys()) if (!answered.has(repo)) unread.push(repo);
+  return { at: new Date().toISOString(), places: repos.reduce((n, r) => n + r.places, 0), repos, unread };
 }

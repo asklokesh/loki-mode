@@ -23,7 +23,7 @@ import { groupOf, pausedRuns, retriedRuns, type IsRun } from "./work.ts";
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
-  network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none" };
+  network: NetworkSummary & { sessions: number; log_sha256: string | null; source: "proxy" | "none"; /** reached and refused hold the busiest 20 hosts; these count them all */ reached_total: number; refused_total: number; refused_requests: number };
   watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null; /** the CLI's sentence when this run used what was later withdrawn; null: none, or the record is not on this machine. For a person; nothing that sets a label reads it */ withdrawn_note?: string | null };
   /** every command the sessions ran; shown is the whole list when the outside log is here, else the longest of each session. null: not recorded */
@@ -81,6 +81,7 @@ export function safetyOf(events: readonly EventEnvelope[], trust: TrustRow | nul
     network: {
       reached: [...reached].map(([host, x]) => ({ host, count: x.count, bytes: x.bytes })).sort((a, b) => b.count - a.count).slice(0, TOP),
       refused: [...refused].map(([host, count]) => ({ host, count })).sort((a, b) => b.count - a.count).slice(0, TOP),
+      reached_total: reached.size, refused_total: refused.size, refused_requests: [...refused.values()].reduce((a, n) => a + n, 0),
       commands, denied, sessions, log_sha256: logSha, source: proxy ? "proxy" : "none",
     },
     watch,

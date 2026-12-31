@@ -492,7 +492,88 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   notes.length = 0;
   const told1 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv), told2 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv);
   say("A5 the owners are told once and a second pass posts nothing", told1.told && told2.told && notes.length === 1, [told1, told2, notes]);
+  // A run that opened its pull request and then died with no ending: the state is read, and the owners are not told of a proof that was never posted.
+  const died = join(away, ".loki", "runs", "e10-died");
+  mkdirSync(died, { recursive: true });
+  const ev = (seq: number, type: string, data: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, ts: new Date(Date.now() - 300000).toISOString(), run: "e10-died", type, stage: null, data });
+  writeFileSync(join(died, "events.jsonl"), `${ev(0, "run.started", { change_id: rec_.changeIdOf(lost.id, "svc") })}\n${ev(1, "pr.opened", { url: mr(7) })}\n`);
+  const deadTry = { n: 1, request_id: null, started_at: new Date(Date.now() - 600000).toISOString(), pr_state: null, label: null } as any;
+  const dead = await local.localDeps(awayEnv).follow(lost, { repo: "svc", folder: away } as any, deadTry);
+  say("W1 a run gone after it opened its pull request reads that pull request and keeps no label", dead.ended && dead.waits === local.GONE && dead.label === null && dead.pr_url === mr(7) && dead.pr_state === "open", dead);
+  const wayMod = await import(`${src}/wide/way.ts`);
+  const noProof = wayMod.ownerText(rec, item(rec, "svc-01"), deadTry), proved = wayMod.ownerText(rec, item(rec, "svc-01"), { ...deadTry, label: "VERIFIED" });
+  say("W1 with no label the owners are not pointed to a receipt comment", !noProof.includes("receipt comment") && proved.includes("receipt comment"), noProof);
   globalThis.fetch = realFetch;
+}
+
+// A pinned version in .tool-versions wins over the range a manifest allows.
+{
+  const dir = join(co, "estate");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".tool-versions"), "nodejs 20.11.1\n");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ engines: { node: ">=18" } }));
+  const { estateOf } = await import(`${src}/wide/estate.ts`);
+  const node = estateOf(dir).find((x: { key: string }) => x.key === "runtime:node");
+  say("W2 .tool-versions is read before the manifests", node?.value === "20.11.1", node);
+}
+// A round of widening: an unread item gets its folder, and the counts by part are added to.
+{
+  const r = create();
+  await settle(r, makeDeps(withModel));
+  Object.assign(item(r, "svc-01"), { place: "unread", folder: null, hits: [], hits_total: 0, parts: undefined });
+  Object.assign(item(r, "svc-02"), { parts: [{ path: ".", hits: 50 }] });
+  Object.assign(item(r, "svc-03"), { place: "unsure", parts: [{ path: ".", hits: 50 }] });
+  const ask: Deps["ask"] = async (role, prompt) => (role === "signs" ? JSON.stringify([{ kind: "text", query: "oldlog", why: "the package" }]) : withModel(role, prompt));
+  const layer = await openLayer(process.env, { create: false });
+  try { await scopeMod.widen(r, layer!.k, ME, "found", [], ask); } finally { layer?.close(); }
+  say("W3 an unread item that a later round places has its folder", item(r, "svc-01").place === "in" && !!item(r, "svc-01").folder?.endsWith("svc-01"), item(r, "svc-01"));
+  const root50 = (repo: string): number => item(r, repo).parts?.find((p) => p.path === ".")?.hits ?? 0;
+  say("W4 new lines are added to the parts of an item that is in", root50("svc-02") > 50, item(r, "svc-02").parts);
+  say("W4 and to the parts of an item that is placed again", root50("svc-03") > 50, item(r, "svc-03").parts);
+}
+// What was not read is told as not known, and only to a reader who may see it.
+{
+  const layer = await openLayer(process.env, { create: false });
+  let found: any, blind: any;
+  try { found = await scopeMod.lookAgain(rec, layer!.k, ME); blind = await scopeMod.lookAgain({ ...rec, signs: [] }, layer!.k, ME); } finally { layer?.close(); }
+  say("W5 the last search names what it could not read", found.unread?.join() === "gone-01", found.unread);
+  say("W5 with no sign nothing counts as searched", blind.unread?.length === 40, blind.unread);
+  const off = await local.localDeps({ ...process.env, HOME: join(co, "no-layer-home") }).look!(rec);
+  say("W5 with nothing connected every repository of the change is unread", off.unread?.length === rec.items.length, off.unread);
+  const extra = { ...rec, items: [...rec.items, { ...rec.items[0]!, repo: "removed-01" }] } as Rec;
+  const again = await openLayer(process.env, { create: false });
+  let removed: any;
+  try { removed = await scopeMod.lookAgain(extra, again!.k, ME); } finally { again?.close(); }
+  say("W5 a repository that is no longer connected is unread", removed.unread?.includes("removed-01") === true, removed.unread);
+  const withLeft = { ...rec, left: { at: found.at, places: 0, repos: [], unread: ["gone-01"] } } as Rec;
+  const line = cnt.headline(withLeft);
+  say("W5 the headline says one could not be read and does not claim clean", line.includes("1 repository could not be read") && !line.includes("No place with the old way"), line);
+  const held = cnt.seenBy(withLeft, ["svc-01"]) as Rec, theirs = cnt.seenBy(withLeft, ["gone-01"]) as Rec;
+  say("W5 an unread name is given only to a reader who may see it", held.left?.unread?.length === 0 && theirs.left?.unread?.join() === "gone-01" && !cnt.headline(held).includes("could not be read"), [held.left, theirs.left]);
+}
+// An answer pass after the change does not turn its wave or its own span bad.
+{
+  const r = structuredClone(rec);
+  const one = r.items.find((i) => i.wave === 1 && i.tries.length === 1)!;
+  one.tries.push({ ...one.tries[0]!, n: 2, kind: "answer" });
+  const out = spans.spansOfWide(r, all) as { name: string; ok: boolean | null; attributes: Record<string, unknown> }[];
+  const answer = out.find((s) => s.name === "wide.item" && s.attributes["loki.work"] === rec_.changeIdOf(r.id, one.repo) && s.attributes["loki.try"] === 2);
+  const wave = out.find((s) => s.name === "wide.wave" && s.attributes["loki.wave"] === 1);
+  say("W6 the span of a good answer pass is ok", answer?.ok === true, answer);
+  say("W7 the span of its wave stays ok", wave?.ok === true, wave);
+}
+// The name of a repository is in a refusal and is no trouble of the machine.
+{
+  const r = create();
+  const d = makeDeps(withModel);
+  await settle(r, d);
+  for (const n of ["note-01", "note-02", "note-03"]) await machine.act(r, { act: "scope", set: [{ repo: n, to: "out", reason: "prose only" }] }, ana, d, null);
+  await machine.act(r, { act: "scope", go: true }, ana, d, null);
+  const name = "login-credentials", lib = item(r, "oldlog");
+  lib.repo = name; lib.folder = join(co, name);
+  for (const w of r.waves) w.repos = w.repos.map((x) => (x === "oldlog" ? name : x));
+  await settle(r, { ...d, start: async (_rec, it) => ({ refused: `Loki would not start in ${it.repo} (${it.folder}): the build failed. ${it.repo} is no longer a connected repository.` }) });
+  say("W8 a refusal that only names the repository ends that try and holds nothing for the machine", item(r, name).tries[0]?.ended_at != null && r.held?.kind !== "machine", [r.stage, r.held, item(r, name).tries]);
 }
 
 process.exit(0);

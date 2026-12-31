@@ -194,10 +194,11 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
   const cols: Column<TokenRow>[] = [
     { key: "name", label: "Name", cell: (t) => <code className="lk-long">{t.name}</code> },
     { key: "kind", label: "Kind", w: 150, cell: (t) => keyKind(t.name) },
-    { key: "for", label: "For", from: 1280, cell: (t) => t.user_id ?? "A service" },
+    { key: "scopes", label: "Scopes", cell: (t) => <span className="lk-long">{t.scopes.join(", ") || "None"}</span> },
+    { key: "for", label: "For", cell: (t) => t.user_id ?? "A service" },
     { key: "role", label: "Role", from: 1280, w: 120, cell: (t) => t.role ?? "From membership" },
     { key: "made", label: "Created", from: 1400, w: 110, cell: (t) => day(t.created_at) },
-    { key: "ends", label: "Expires", from: 1400, w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
+    { key: "ends", label: "Expires", w: 110, cell: (t) => (t.expires_at ? day(t.expires_at) : "Never") },
     { key: "used", label: "Last used", w: 110, cell: (t) => (t.last_used_at ? ago(t.last_used_at) : "Never") },
     { key: "state", label: "State", w: 110, cell: (t) => { const s = tokenState(t); return <StateWord word={TOKEN_WORD[s]} weight={TOKEN_WEIGHT[s]} />; } },
     { key: "do", label: "", w: 96, num: true, cell: revoke },
@@ -210,7 +211,7 @@ export function Tokens({ tokens }: { tokens: readonly TokenRow[] }) {
         <p className="lk-f2">If a program still needs access after its key expires or is revoked, create a replacement with <code>{ORG_CLI.tokens}</code> {AT_HUB_STORE}. Then update the program. Save the new key when it appears. The Hub shows it only once.</p>
       </details>
       <p className="lk-f2">{`Active: ${active.length}. Of those, never expiring: ${active.filter((t) => !t.expires_at).length}, never used: ${active.filter((t) => !t.last_used_at).length}.`}</p>
-      <DataTable label="Keys and sign-ins" columns={cols} rows={[...rows]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${keyKind(t.name)}, ${TOKEN_WORD[tokenState(t)]}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}`, right: revoke(t) })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
+      <DataTable label="Keys and sign-ins" columns={cols} rows={[...rows]} rowId={(t) => t.id} flush summary={(t) => ({ title: t.name, facts: `${keyKind(t.name)}, ${TOKEN_WORD[tokenState(t)]}, for ${t.user_id ?? "a service"}, expires ${t.expires_at ? day(t.expires_at) : "never"}, last used ${t.last_used_at ? ago(t.last_used_at) : "never"}. Scopes: ${t.scopes.join(", ") || "none"}`, right: revoke(t) })} empty={<Empty small icon="key" title="No key yet">No program has a key to this organisation.</Empty>} />
       {ask ? <ConfirmDialog title={`${endVerb(ask)} ${ask.name}?`} say={`It is for ${ask.user_id ?? "a service"}, last used ${ask.last_used_at ? ago(ask.last_used_at) : "never"}. It is refused at its next request. A revoked key cannot be turned back on.`} verb={endVerb(ask)} busy={busy} onClose={() => setAsk(null)}
         onConfirm={() => void run(async () => { const r = await revokeKey(org, ask.id); setDone({ of: tokens, rows: r.tokens }); setAsk(null); return `${ask.name} is revoked.`; })} /> : null}
     </section>
@@ -246,7 +247,7 @@ export function Audit({ page, loading, filter, onFilter, onMore, onExport, onOpe
     { key: "did", label: "Did what", cell: ({ r }) => r.action },
     { key: "to", label: "To what", from: 1280, cell: ({ r }) => <code className="lk-cut">{clip(r.target)}</code> },
     { key: "from", label: "From where", from: 1400, w: 150, cell: ({ r }) => r.runner ?? r.login_kind ?? "" },
-    { key: "result", label: "Result", from: 1400, w: 160, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
+    { key: "result", label: "Result", w: 140, cell: ({ r }) => <span className="lk-cut">{resultWord(r.result)}</span> },
   ];
   return (
     <>

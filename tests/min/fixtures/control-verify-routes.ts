@@ -21,6 +21,7 @@ process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
 const CP = join(ROOT, "packages/control-plane/src");
 const verFile = join(T, "VERSION"); writeFileSync(verFile, "9.8.7\n"); process.env.LOKI_VERSION_FILE = verFile;
 const { createApp } = await import(join(CP, "server/app.ts"));
+const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono"));
 const schema = await import(join(CP, "db/schema.ts"));
 const vp = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
 for (const k of ["log", "warn", "error", "info", "debug"] as const) (console as unknown as Record<string, () => void>)[k] = () => {};
@@ -506,6 +507,64 @@ await leg("W6 the first check lowers and says so, the second gives the same word
   const a = await post(), b = await post();
   eq([a.lowered_now, a.effective_verdict, b.lowered_now, b.lowered], [true, "NOT_PROVEN", undefined, a.lowered], JSON.stringify(a).slice(0, 300));
   t.close();
+});
+
+// GET and POST /v1/verify-pr/planted: plantedCli.run is replaced, so no loki runs; the clone is a bare git init with a github.com origin.
+await leg("Q1 planted routes: guard, clone, argv, pass-through of the status JSON, 502 on anything else", async () => {
+  const co = join(T, "co-planted"); mkdirSync(co, { recursive: true });
+  execFileSync("git", ["init", "-q", co]);
+  execFileSync("git", ["-C", co, "remote", "add", "origin", "https://github.com/acme/planted.git"]);
+  const real = repos.plantedCli.run;
+  const calls: [string[], string][] = [];
+  let next: { exit: number | null; out: string } = { exit: 0, out: "" };
+  repos.plantedCli.run = async (argv: string[], cwd: string) => { calls.push([argv, cwd]); return next; };
+  try {
+    const dir = join(T, "app-planted"); mkdirSync(join(dir, "repo"), { recursive: true });
+    const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, ghImpl: setupGh(null), token: "owner" });
+    t.db.insert(schema.localRepos).values({ sourceId: "s", realpath: co, name: "planted", discoveredAt: "2026-12-22T00:00:00Z" }).run();
+    const send = async (path: string, body?: unknown, h: Record<string, string> = {}) => {
+      const r = await t.app.fetch(new Request(`http://127.0.0.1/v1/verify-pr/planted${path}`, { method: body === undefined ? "GET" : "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: "Bearer owner", ...h }, body: body === undefined ? undefined : JSON.stringify(body) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+      const text = await r.text(); let json: any = {}; try { json = JSON.parse(text); } catch { /* not JSON */ }
+      return { status: r.status, text, json };
+    };
+    const rows = () => (t.db.$client.query("select count(*) n from actions where kind = 'verify.planted'").get() as { n: number }).n;
+
+    eq((await send("?repo=acme/none")).json.state, "no_checkout", "GET without a clone");
+    eq((await send("", { repo: "acme/none" })).json.state, "no_checkout", "POST without a clone");
+    eq((await send("?repo=acme/planted", undefined, { "sec-fetch-site": "cross-site" })).status, 403, "cross-site GET");
+    eq((await send("", { repo: "acme/planted" }, { "sec-fetch-site": "cross-site" })).status, 403, "cross-site POST");
+    eq((await send("/stop", { repo: "acme/planted" }, { "sec-fetch-site": "cross-site" })).status, 403, "cross-site stop");
+    for (const bad of [0, 201, 1.5, "5", null]) eq((await send("", { repo: "acme/planted", n: bad })).status, 400, `n=${JSON.stringify(bad)}`);
+    eq((await send("", { repo: "--json" })).status, 400, "a repo that is no owner/name");
+    // the routes alone, with no sign-in in front of them: no actor, so the handler's own owner check is what answers
+    const bare = new Hono();
+    repos.mountVerifyPr(bare, t.db, () => true);
+    for (const path of ["", "/stop"]) eq((await bare.request(`http://127.0.0.1/v1/verify-pr/planted${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: "acme/planted" }) })).status, 403, `a non-owner POST${path}`);
+    eq(calls.length, 0, "a refused request ran loki");
+
+    const status = { repo: "acme/planted", state: "running", sentence: "S", prs: null, prs_done: 0, not_made: null, rows: [], per_version_s: null };
+    next = { exit: 0, out: `${JSON.stringify(status)}\n` };
+    eq((await send("?repo=acme/planted")).json, status, "status passes through with its nulls");
+    eq(calls.at(-1), [["verify-pr", "--history", "planted", "status", "acme/planted", "--json"], co], "status argv");
+    for (const [why, answer] of [["garbage", { exit: 0, out: "not json" }], ["cut", { exit: 0, out: '{"repo":"acme/planted"' }], ["other JSON", { exit: 0, out: "{}" }], ["failed", { exit: 1, out: JSON.stringify(status) }], ["no status", { exit: null, out: "gone" }]] as const) {
+      next = answer; eq((await send("?repo=acme/planted")).status, 502, why);
+    }
+    next = { exit: 2, out: "Usage: loki verify-pr --history [N] [owner/repo]\n" };
+    for (const r of [await send("?repo=acme/planted"), await send("", { repo: "acme/planted" })]) { eq(r.status, 502, "an old loki"); ok(/Update Loki/.test(r.json.error), r.text); }
+
+    const before = rows();
+    next = { exit: 0, out: "started\n" };
+    eq((await send("", { repo: "acme/planted", n: 200 })).json, { ok: true, said: "started\n" }, "start");
+    eq(calls.at(-1)![0], ["verify-pr", "--history", "planted", "200", "acme/planted"], "start argv");
+    next = { exit: 1, out: "already running\n" };
+    eq((await send("", { repo: "acme/planted" })).json, { ok: false, said: "already running\n" }, "a second job: the command's words");
+    eq(calls.at(-1)![0], ["verify-pr", "--history", "planted", "acme/planted"], "start argv without n");
+    next = { exit: 0, out: "stopping\n" };
+    eq((await send("/stop", { repo: "acme/planted", n: 9 })).json, { ok: true, said: "stopping\n" }, "stop");
+    eq(calls.at(-1)![0], ["verify-pr", "--history", "planted", "stop", "acme/planted"], "stop argv");
+    eq(rows() - before, 3, "one audit row per POST");
+    t.close();
+  } finally { repos.plantedCli.run = real; }
 });
 
 for (const l of out) process.stdout.write(`${l}\n`);

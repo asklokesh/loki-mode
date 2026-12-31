@@ -18,6 +18,7 @@ import { within, type View } from "../../db/company.ts";
 import { askedView } from "../auth.ts";
 import { resultLines } from "../result_lines.ts";
 import { factsOf } from "../montrics_facts.ts";
+import type { Row } from "../../../../../loki-ts/src/measures/types.ts";
 import { scoped } from "../../../../../loki-ts/src/measures/compute.ts";
 import { inPeriod } from "../../../../../loki-ts/src/measures/defs.ts";
 import { costUsdOf, measuredDollars } from "../../../../../loki-ts/src/util/child_ledger.ts";
@@ -91,7 +92,7 @@ export function readRun(dir: string): RunRead {
   const done = ended?.data.cost_usd;
   const lokiDir = dirname(dirname(dir));
   const summed = (ended ? endedCostUsd : runCostUsd)(events, f.run.tampered, lokiDir);
-  const usd = f.run.tampered ? null : isNum(done) ? done : summed; // the total sealed at its end counts helper calls whose records went with the worktree
+  const usd = f.run.tampered ? null : isNum(done) ? done : done === null ? null : summed; // the total sealed at its end counts helper calls whose records went with the worktree
   const read: RunRead = {
     phase: events.findLast((e) => !!e.stage)?.stage ?? "",
     started_at: f.run.started?.ts ?? null,
@@ -114,10 +115,11 @@ function newestElsewhere(repoDir: string): Rec[] | undefined {
 }
 
 const num0 = (v: unknown) => (isNum(v) ? v : 0);
-/** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no tokens cost nothing. */
+/** One record's dollars: its own figure, else its tokens at its model's price, else null (not measured). A record with no figure and no token count at all
+ *  is a session whose usage was never read, so it is not measured; one that counted zero tokens cost nothing. */
 const priced = (table: Record<string, Rec>, d: Rec): number | null =>
   d.cost_usd === null || d.cost_usd === undefined
-    ? !recordIsMeasured(d) ? 0 : modelCost(table, String(d.model ?? "unknown"), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
+    ? !recordIsMeasured(d) ? (MEASURED_FIELDS.some((k) => isNum(d[k])) ? 0 : null) : modelCost(table, String(d.model ?? "unknown"), num0(d.input_tokens), num0(d.output_tokens), num0(d.cache_read_tokens), num0(d.cache_creation_tokens))
     : num0(d.cost_usd);
 
 interface Bucket { input_tokens: number; output_tokens: number; cost_usd: number; measured: boolean; tokens_measured: boolean; unpriced?: boolean }
@@ -427,8 +429,13 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
   return { ok: true, running, spent_usd: spent, spend_coverage, spend_reason, minutes: mins, quoted, pace, bought };
 }
 
-// Select by merge date, then read the entire history of each accepted piece.
-function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> & { from: string; to: string }) {
+/** The one definition of "Cost per accepted change", said in the list of its rows and in the CSV. */
+export const ACCEPTED_COST = { id: "accepted_cost", name: "Cost per accepted change",
+  say: "Every try of each change merged in the period, failed tries included. The full cost of these tries over the number of merged changes. One row per try.",
+  rule: "Changes are pull requests merged in the period. Their cost is every charge of every try of the piece and of its Change, each charged once, divided by the number of merged changes. When any charge is missing there is no figure." } as const;
+
+// Select by merge date, then read the entire history of each accepted piece. rows: one per try counted, so the list behind the number is the same run set.
+export function acceptedCost(db: Db, view: View | undefined, q: Record<string, string | undefined> & { from: string; to: string }): { summary: AcceptedSummary; rows: Row[] } {
   const facts = scoped(factsOf(db, view), { org: q.org, repo: q.repo?.toLowerCase(), team: q.team, goal: q.goal });
   const changes = new Map<string, typeof facts.pieces>();
   for (const p of facts.pieces) {
@@ -464,21 +471,31 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
     const row = lookup.get(ids);
     if (row?.changeId) for (const other of runsOfChange(db, row, view)) if (!attempts.has(JSON.stringify([other.sourceId, other.runId]))) put(p, other.sourceId, other.runId);
   }
+  const rows: Row[] = [];
   for (const { p, ids } of attempts.values()) {
     tries++;
+    let own = 0, priced = true, any = false;
+    const count = (stage: string, usd: number | null) => {
+      if (usd === null) priced = false; else { own += usd; any = true; }
+      add(stage, usd);
+    };
     const row = lookup.get(ids);
-    if (!row || row.org !== p.org || row.tampered !== 0 || row.conflict !== 0 || p.distrusted || !row.endedAt) { add("Run", null); continue; }
-    const log = charges.all(ids) as ChargeLog;
-    accountAttempt(row, log, { org: p.org, repo: p.repo, ...ids }, bills, add);
+    if (!row || row.org !== p.org || row.tampered !== 0 || row.conflict !== 0 || p.distrusted || !row.endedAt) count("Run", null);
+    else accountAttempt(row, charges.all(ids) as ChargeLog, { org: p.org, repo: p.repo, ...ids }, bills, count);
+    const t = p.tries.find((x) => x.source_id === ids.source && x.run_id === ids.run);
+    rows.push({ kind: "session", id: `${ids.source}/${ids.run}`, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result: t?.label ?? "a try of the same Change", tries: p.tries.length, n: t?.n ?? null,
+      usd: any || priced ? micros(own) : null, priced, at: t?.started_at ?? null, source_id: ids.source, run_id: ids.run, trace_id: t?.trace_id ?? null, pr_url: p.pr?.url ?? null, ms: null });
   }
+  rows.sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id));
   const accepted = changes.size;
   const total = accepted && !missing ? micros(known) : null;
-  return {
+  return { rows, summary: {
     accepted, tries, known_usd: micros(known), missing, total_usd: total,
     per_accepted_usd: total === null ? null : micros(total / accepted),
     stages: Array.from(stages, ([stage, part]) => ({ stage, ...part, known_usd: micros(part.known_usd) })),
-  };
+  } };
 }
+export interface AcceptedSummary { accepted: number; tries: number; known_usd: number; missing: number; total_usd: number | null; per_accepted_usd: number | null; stages: { stage: string; known_usd: number; missing: number }[] }
 
 export const lokiDirOf = (repoDir: string) => join(repoDir, ".loki");
 export const lokiDirExists = (repoDir: string) => existsSync(lokiDirOf(repoDir));
@@ -493,7 +510,10 @@ export function mount(ctx: RouteCtx): void {
     const q = c.req.query();
     const { from, to } = q;
     if (!from || !to || !(Date.parse(from) < Date.parse(to))) return c.json({ error: "A valid period is required" }, 400);
-    return c.json(acceptedCost(ctx.db, asked.view, { ...q, from, to }));
+    // the address of the rows behind this number, with the same period and scope
+    const list = new URLSearchParams({ measure: ACCEPTED_COST.id, from, to });
+    for (const k of ["org", "team", "repo", "goal"]) if (q[k]) list.set(k, q[k]!);
+    return c.json({ ...acceptedCost(ctx.db, asked.view, { ...q, from, to }).summary, rows: `/v1/montrics/rows?${list}` });
   });
   ctx.app.get("/v1/cost/run", (c) => {
     const asked = askedView(c, ctx.db);

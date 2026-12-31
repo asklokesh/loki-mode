@@ -245,7 +245,7 @@ export function mount(ctx: RouteCtx): void {
       const started = newest ? { wide_id: newest.wide_id, state: newest.state, at: newest.at, by: newest.by, note: mine ? newest.note : null } : null;
       const can = { start: no.length > 0 && mayStart() };
       const fell = fellOf(sqlite, org, r.id, no), alone = newest && (mine || newest.state === "started") ? aloneOf(org, newest) : null;
-      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell, alone };
+      return { id: r.id, key: r.key, version: r.version, by: r.by, yes: judged.filter((j) => j.is === "yes").length, no: no.length, not_read: judged.filter((j) => j.is === "not read").length, names: { yes: judged.filter((j) => j.is === "yes").map((j) => j.repo), no, not_read: judged.filter((j) => j.is === "not read").map((j) => j.repo) }, ask: s.words, repos: s.repos, shown: shownOf(s), started, can, fell, alone };
     });
     const say = rows.length === 0
       ? "No repository has been read yet."

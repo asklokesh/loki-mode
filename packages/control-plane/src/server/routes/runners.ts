@@ -231,7 +231,7 @@ function pruneClaims(sqlite: Database, db: RouteCtx["db"], now: Date, orgId: str
  *  run.started recorded (runs.runner_id, identity "recorded"), else, when its source is a checkout on this Hub's own machine (local_repos), to this
  *  machine's runner (`local`, read with readRunnerBaseId: no write on a GET), else it joins its source's "no runner identity reported" group. A gone
  *  row never counts running work. Filters narrow the list; gone rows are hidden unless asked for, and counted in hidden_gone. */
-export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Date; orgId?: string | null; filter?: RunnerFilter; localId?: string | null; localName?: string } = {}): { runners: RunnerRow[]; hidden_gone: number; counts: RunnerCounts; thresholds: { live_s: number; gone_s: number } } {
+export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Date; orgId?: string | null; filter?: RunnerFilter; localId?: string | null; localName?: string } = {}): { runners: RunnerRow[]; hidden_gone: number; counts: RunnerCounts; thresholds: { live_s: number; gone_s: number }; newest_version: string | null } {
   const now = o.now ?? new Date();
   const scoped = o.orgId !== undefined && o.orgId !== null;
   const inOrg = (org: string | null): boolean => !scoped || org === o.orgId;
@@ -296,7 +296,7 @@ export function listRunners(sqlite: Database, db: RouteCtx["db"], o: { now?: Dat
   for (const r of out) if (matchBase(r)) counts[r.state]++;
   const shown = showGone ? matched : matched.filter((r) => r.state !== "gone");
   shown.sort((a, b) => (a.last_heard_at < b.last_heard_at ? 1 : a.last_heard_at > b.last_heard_at ? -1 : a.id.localeCompare(b.id)));
-  return { runners: shown.slice(0, 1000), hidden_gone: hidden, counts, thresholds: { live_s: LIVE_MS / 1000, gone_s: GONE_MS / 1000 } };
+  return { runners: shown.slice(0, 1000), hidden_gone: hidden, counts, thresholds: { live_s: LIVE_MS / 1000, gone_s: GONE_MS / 1000 }, newest_version: newest ? (newest as [number, number, number]).join(".") : null };
 }
 
 /** Forget one gone runner (owner only). Its run claims stay, so its runs never reappear as an unnamed runner; a later report brings it back. */

@@ -194,19 +194,20 @@ export async function secretLines(scriptPath: string, root: string, rel: string,
 }
 /** PUSH-SCAN: test data and templates (.env.example, tests/certs/ca.pem), the paths secret-scan.sh's content matcher treats the same way: their name says nothing. */
 const NAME_EXEMPT = /(^|\/)(__tests__|tests?|spec|e2e|fixtures|__fixtures__)\/|\.(example|sample|template|dist)(\.|$)|\.(test|spec)\./;
+/** `bash -c` body, run with `_ <secret-scan.sh> <content|path|both|firm> <file>...`: prints each file that matches. Exit 0 none, 1 matches, 3 not loaded. */
+export const SECRET_SCAN_FILES = 'script="$1"; mode="$2"; shift 2; . "$script" || exit 3; hit=0; for f in "$@"; do if { [ "$mode" != path ] && _commit_scan_secret_file "$f" "$mode"; } || { case "$mode" in path|both) _commit_path_looks_secret "$f" ;; *) false ;; esac; }; then printf "%s\\n" "$f"; hit=1; fi; done; exit "$hit"';
 /** One "security scan" check over the changed files: secret-scan.sh's two matchers (sourced, never edited) plus secure-scan.py.  A secret hit or a HIGH secure-scan finding is fail; else a missing or broken scanner is not_run (NOT PROVEN), never pass. */
 export async function runSecretScan(ctx: RunContext, changed: string[], opts: DeepOptions, checks: DeepCheck[], notProven: Set<string>): Promise<void> {
   const scriptPath = opts.secretScanShPath ?? DEFAULT_SECRET_SCAN_SH, name = "security scan", cmd = opts.pushScan ? "secret-scan.sh" : "secret-scan.sh + secure-scan.py";
   if (!existsSync(scriptPath)) { checks.push({ name, cmd, result: "not_run", duration_s: 0 }); notProven.add(`not run: ${name} (secret-scan.sh not found)`); return; }
   if (changed.length === 0) { checks.push({ name, cmd, result: "pass", duration_s: 0 }); return; }
-  const inline = 'script="$1"; mode="$2"; shift 2; . "$script" || exit 3; hit=0; for f in "$@"; do if { [ "$mode" != path ] && _commit_scan_secret_file "$f" "$mode"; } || { case "$mode" in path|both) _commit_path_looks_secret "$f" ;; *) false ;; esac; }; then printf "%s\\n" "$f"; hit=1; fi; done; exit "$hit"';
   // Every scan runs on repo-relative names (from repoDir, or from the added-lines copy), so a parent directory such as
   // /home/u/credential-service/ never reaches the path heuristic.  A killed scan (null exit) is -1, never a clean 0 or 1.
   const started = Date.now(), gaps: string[] = [], reasons: string[] = [], outs: { code: number; hits: string[]; mode: string }[] = [];
   const scan = async (mode: string, cwd: string, files: string[]): Promise<void> => {
     if (!files.length) return;
     const pre = opts.pushScan && mode !== "path" ? "./" : ""; // the matcher exempts test data by "*/tests/*": without a leading folder, tests/x at the root never matched it
-    const s = await run(["bash", "-c", inline, "_", scriptPath, mode, ...files.map((f) => pre + f)], { cwd, timeoutMs: 30_000 });
+    const s = await run(["bash", "-c", SECRET_SCAN_FILES, "_", scriptPath, mode, ...files.map((f) => pre + f)], { cwd, timeoutMs: 30_000 });
     outs.push({ code: s.exitCode ?? -1, hits: s.stdout.split("\n").map((l) => l.trim().slice(l.startsWith(pre) ? pre.length : 0)).filter(Boolean), mode });
   };
   // SECRET-PUSH: where each secret hit is, as "<file>:<head line>" (never the matched text). `lineOf` maps a scanned line index to its head line.
@@ -259,7 +260,7 @@ export async function runSecretScan(ctx: RunContext, changed: string[], opts: De
       await locate(root, (f, i) => { const m = headLines.get(f); return m ? (m[i] ?? null) : i + 1; }); // a fresh file was copied whole
       sec = await secureScanChanged(root, copied, opts.secureScanPath);
       if (opts.attributeBase && hadBase.length > 0) { // #765: the lines the base already had are attributed to it; a scan that cannot finish here leaves no disclosure and changes nothing
-        const b = await run(["bash", "-c", inline, "_", scriptPath, "content", ...hadBase], { cwd: ctx.repoDir, timeoutMs: 30_000 });
+        const b = await run(["bash", "-c", SECRET_SCAN_FILES, "_", scriptPath, "content", ...hadBase], { cwd: ctx.repoDir, timeoutMs: 30_000 });
         if (b.exitCode === 1) for (const f of b.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
           const idx = await secretLines(scriptPath, ctx.repoDir, f, 20), mine = new Set(headLines.get(f) ?? []);
           for (const i of idx ?? []) if (!mine.has(i + 1)) baseMatches.push(`${f}:${i + 1}`);

@@ -166,7 +166,6 @@ Recent Deliveries** shows request and response for each one.
 | `503 webhook secret not configured` | The receiver has no secret. Step 1. |
 | `503 server busy, retry later` | Dispatch queue full; load shed on purpose. |
 | `200 {"status":"duplicate"}` | Redelivery of a delivery ID already seen. |
-| `200 skipped (action=...)` | Delivered fine, but not an action that fires. |
 
 Then watch the workers:
 
@@ -687,7 +686,7 @@ In those modes:
 - The worker Deployment and the KEDA ScaledJob get `LOKI_QUEUE=control`, `LOKI_QUEUE_ANY_REPO=1` (with `anyRepo`), `LOKI_CONTROL_URL` (the in-cluster Hub service) and `LOKI_CONTROL_TOKEN` from `tokenSecret`, and run `loki queue work` (`--once` in a ScaledJob). `queue.command` replaces that command with your own consumer; with neither the Hub queue nor `queue.command` the render fails.
 - `/workspace` is an `emptyDir`: each item is cloned by `loki queue work`, and nothing needs a volume. When a worker pod is lost, its lease on the Hub expires, another worker leases the item again, and the run starts again from what the Hub recorded. A saved answer reaches only a worker whose folder holds that run, so after the pod that ran it is gone, an answer item is handed back rather than applied. `workspace.initClone` and `persistence.checkpoints.existingClaim` apply to job mode only; set in these modes, the render fails.
 - Starting in 13.111.0, a worker token sees only its own organisation's queue counts. The Hub owner sees totals across all organisations. Use a separate stats token for each organisation's autoscaler. A shared owner token could scale a pool for another team's jobs.
-- With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (`workers_wanted`: items queued or being built, `queuedPerWorker` of them per worker) and a TriggerAuthentication with `statsTokenSecret`, or the worker token when that is empty. At v11.236.0 the Hub serves that route to the owner token only; once it has the `queue:stats` scope (being added by another lane), give KEDA a token with only that scope so the autoscaler never holds a token that can lease or change work. The ScaledJob always has the trigger; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
+- With `scaleOnQueued`, KEDA gets a `metrics-api` trigger on the Hub's `GET /v1/queue/stats` (`workers_wanted`: items queued or being built, `queuedPerWorker` of them per worker) and a TriggerAuthentication with `statsTokenSecret`, or the worker token when that is empty. From v11.237.0 the Hub serves that route to a token with the `queue:stats` scope. Create one with `loki enterprise token create <name> --org <org> --role worker --scopes queue:stats`, so the autoscaler cannot lease or change work. Older Hubs serve the route to the owner token only. The ScaledJob always has the trigger; a Deployment has it when `keda.enabled=true`. Your own `keda.triggers` are kept and come first.
 - Put the git and model credentials in the worker secret (`GITHUB_TOKEN`, `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`).
 
 `job` mode (one build per release, no longer the default from chart 0.2.0) ignores `worker.hubQueue`.
@@ -1100,10 +1099,10 @@ job that image ever runs, including builds from submitters who should never
 have had it, and rotating it means rebuilding and redeploying everything that
 consumes it.
 
-**A 200 response does not mean a build started.** `200 skipped (action=...)`
-means the webhook was delivered and authenticated perfectly, and then did
-nothing because it was not one of the three firing combinations. Only `202
-queued` means a build is coming. Check worker logs, not just the delivery
+**A 202 response does not mean a build started.** `202 queued` means the delivery
+was authenticated and accepted. The receiver then skips anything outside
+[What actually fires](#4-what-actually-fires) and records that only in its log and
+`.loki/triggers/events.log`. Check those and the worker logs, not just the delivery
 response.
 
 **Nothing here rate-limits spend.** The receiver's bounded queue caps
@@ -2134,7 +2133,7 @@ A `pipeline` run that outlasts its watch, or a `command` or `cli` deploy whose L
 
 ```bash
 loki deploy reconcile-data --target web --environment production --move ID
-loki deploy reconcile-data --target web --environment production --move ID \\
+loki deploy reconcile-data --target web --environment production --move ID \
   --observed not-deployed --by Dana --reason "the run was cancelled before its deploy step"
 ```
 
@@ -3190,7 +3189,7 @@ through the check. Loki can reject a report that changes or expires during verif
 | Env var | Where | Meaning |
 |---|---|---|
 | `GITHUB_WEBHOOK_SECRET` | receiver | HMAC-SHA256 webhook secret. Required. |
-| `LOKI_API_TOKEN` | receiver | Bearer token for `POST /jobs` (not yet live). |
+| `LOKI_API_TOKEN` | receiver | Bearer token for `POST /jobs` and `GET /jobs/<id>`; unset, both answer 503. On Kubernetes a `/jobs` build fails in the receiver ([Path 3](#path-3-the-api-endpoint)). |
 | `ANTHROPIC_API_KEY` | worker | Provider credential. Worker only. |
 | `GITHUB_TOKEN` | worker | Used by builds for push / PR creation. |
 | `LOKI_CONTROL_URL` | receiver, worker | The Hub whose queue is used. |

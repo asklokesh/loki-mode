@@ -357,9 +357,10 @@ export function productionDeps(repoDir: string, runDirect: () => Promise<number>
         // nothing stageable
       }
       // Bytes, not a string: a file that is not UTF-8 must reach the primary tree unchanged.
-      const diff = safeGitSpawn(wt, ["diff", "--cached", "--binary", base]);
+      const diff = safeGitSpawn(wt, ["diff", "--cached", "--binary", "--no-color", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/", base]);
       if (diff.status !== 0) throw new Error(`git diff of the winner failed: ${diff.error?.message ?? String(diff.stderr ?? "").trim()}`);
-      if (diff.stdout.length > 0) git(repoDir, ["apply", "--whitespace=nowarn"], diff.stdout);
+      // At the top of the checkout: run from a subfolder, `git apply` skips every file outside it and exits 0.
+      if (diff.stdout.length > 0) git(git(repoDir, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""), ["apply", "--whitespace=nowarn"], diff.stdout);
     },
     ...(opts.noPr ? {} : {
       preflight: () => {

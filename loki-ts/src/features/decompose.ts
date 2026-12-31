@@ -5,9 +5,6 @@ import type { RepoMap } from "../engine10/repomap.ts";
 export interface DecomposeOpts {
   /** Keyword selection over the repo map (context.ts selectRelevantFiles shape). */
   select: (task: string, map: RepoMap, max: number) => string[];
-  /** Package workspace roots (for example "packages/api"); a file inside one belongs to that module. */
-  workspaces?: string[];
-  maxFilesPerItem?: number;
 }
 export interface Unit {
   id: string;
@@ -121,9 +118,7 @@ export function parseMilestones(spec: string): Milestone[] {
   }
   return list.length >= 2 ? list : [];
 }
-export function moduleOf(path: string, workspaces: string[]): string {
-  const ws = [...workspaces].sort((a, b) => b.length - a.length || (a < b ? -1 : 1)).find((w) => path === w || path.startsWith(`${w}/`));
-  if (ws) return ws;
+function moduleOf(path: string): string {
   const i = path.indexOf("/");
   return i < 0 ? "." : path.slice(0, i);
 }
@@ -140,10 +135,8 @@ function mentioned(item: string, known: Set<string>): string[] {
 export function decompose(spec: string, map: RepoMap, o: DecomposeOpts): Dag {
   const items = parseItems(spec);
   const known = new Set(map.files);
-  const max = o.maxFilesPerItem ?? 8;
-  const ws = o.workspaces ?? [];
   const raw = items.map((text) => {
-    const files = uniqSorted([...mentioned(text, known), ...o.select(text, map, max).filter((f) => known.has(f))]);
+    const files = uniqSorted([...mentioned(text, known), ...o.select(text, map, 8).filter((f) => known.has(f))]);
     return { text, files: files.filter((f) => !isSharedFile(f)), shared: files.filter(isSharedFile) };
   });
   // union-find over item indexes; items sharing any write-set file collapse into one unit
@@ -185,7 +178,7 @@ export function decompose(spec: string, map: RepoMap, o: DecomposeOpts): Dag {
       id: `u${n + 1}`,
       items: idx.map((i) => raw[i]!.text),
       writeSet,
-      modules: uniqSorted([...writeSet, ...serialized].map((f) => moduleOf(f, ws))),
+      modules: uniqSorted([...writeSet, ...serialized].map(moduleOf)),
       serialized,
     };
   });
