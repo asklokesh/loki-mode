@@ -349,7 +349,8 @@ const repoOf = (pr: string | undefined): string | null => { const r = /^(.+)#\d+
 /** The repositories one load asks GitHub for: the one picked, else the first ten; a link to a pull request of another one takes a place among them. */
 export const askFor = (known: readonly string[], picked: string | undefined, pr?: string): string[] => {
   const first = picked ? [picked] : known.slice(0, ASK_AT_MOST), also = repoOf(pr);
-  return !also || first.includes(also) ? first : [also, ...first].slice(0, ASK_AT_MOST);
+  // the link's own spelling stands for the same repository in another case, so it is read once and the row the link names is found
+  return !also || first.includes(also) ? first : [also, ...first.filter((r) => r.toLowerCase() !== also.toLowerCase())].slice(0, ASK_AT_MOST);
 };
 /** "a", "a and b", "a, b and 8 more". */
 const names = (rs: readonly string[]): string => { const l = rs.length > 3 ? [...rs.slice(0, 2), `${rs.length - 2} more`] : rs; return l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`; };

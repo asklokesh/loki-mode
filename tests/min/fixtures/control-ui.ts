@@ -5797,6 +5797,8 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
   await leg("typed searches replace the entry, and one repository is offered once", async () => {
     ok0(src("lib/router.ts").includes('k === "q" || k === "cq"'), "a connections search does not add a step back per letter");
     ok0(src("components/Checks.tsx").includes("x.toLowerCase() === r.toLowerCase()"), "names are compared without case");
+    const { askFor } = await import(join(ui, "components/Checks.tsx"));
+    eq(askFor(["Acme/App", "o/r"], undefined, "acme/app#1"), ["acme/app", "o/r"], "a link to the same repository in another case reads it once");
   });
   await leg("start handoff clears the old brief and repository on scope changes", async () => {
     const st = await import(join(ui, "lib/started.ts"));

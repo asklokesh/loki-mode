@@ -3693,6 +3693,9 @@ await leg("GET /v1/config says where each setting comes from and which a pull re
   try {
     const rows = (await call(t, "/v1/config")).json.sources;
     eq(["budgets.run_cap_s", "pr.author", "verify.install_deps"].map((k) => rows.find((r: any) => r.key === k)?.env), ["LOKI_E10_CAP_S", "LOKI_PR_AUTHOR", "LOKI_E10_INSTALL"], "the environment wins and is named");
+    Object.assign(process.env, { LOKI_E10_CAP_S: "abc", LOKI_PR_AUTHOR: "  " });
+    const blank = (await call(t, "/v1/config")).json.sources;
+    eq(["budgets.run_cap_s", "pr.author"].map((k) => blank.find((r: any) => r.key === k)?.from), ["default", "default"], "a value no run uses overrides nothing");
   } finally { for (const [k, v] of was) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   t.close();
 });

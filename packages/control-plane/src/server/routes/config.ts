@@ -256,8 +256,10 @@ function settingSources(config: Json, env: Record<string, string | undefined>): 
     let at: Json = config;
     for (const k of key.split(".")) at = isObj(at) && Object.hasOwn(at, k) ? at[k] : undefined;
     const set_by_repo = at !== undefined;
+    // a blank value, or a run time limit that is no positive number, overrides nothing (util/run_cap.ts)
+    const takes = (n: string): boolean => { const v = (env[n] ?? "").trim(); return v !== "" && (n !== "LOKI_E10_CAP_S" || (Number.isFinite(Number(v)) && Number(v) > 0)); };
     // LOKI_E10_INSTALL overrides only as "0" (loki-ts/src/project_model/install.ts optedOut)
-    const name = key === "verify.install_deps" ? (env["LOKI_E10_INSTALL"] === "0" ? "LOKI_E10_INSTALL" : undefined) : ENV_OF[key]?.find((n) => (env[n] ?? "") !== "");
+    const name = key === "verify.install_deps" ? (env["LOKI_E10_INSTALL"] === "0" ? "LOKI_E10_INSTALL" : undefined) : ENV_OF[key]?.find(takes);
     if (name) return { key, from: "environment", set_by_repo, env: name };
     return { key, from: set_by_repo ? "loki.yaml" : "default", set_by_repo };
   });
