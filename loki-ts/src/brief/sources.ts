@@ -88,16 +88,19 @@ function linkedTickets(runDir: string, env: NodeJS.ProcessEnv): { key: string; r
  *  or an answer that no connected tool reads the link or that tools are off: nothing. */
 async function linkedItems(request: string, env: NodeJS.ProcessEnv): Promise<{ link: string; text: string | null }[]> {
   const links = new Set((request.match(/https:\/\/[^\s<>()"'`\[\]]+/g) ?? []).map((l) => l.replace(/[.,;:!?]+$/, "")));
-  if (!links.size || !env["LOKI_CONTROL_TOKEN"]) return [];
+  if (!links.size) return [];
+  // in the engine worker of a walled run the token is held, not in the environment; a worker without a wall is never handed one
+  const held = (await import("../runner/container_network.ts")).withHubToken(env);
+  if (!held["LOKI_CONTROL_TOKEN"]) return [];
   let hub: string | null = null;
   try {
-    hub = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(env);
+    hub = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(held);
   } catch { /* no Hub */ }
   if (!hub) return [];
   const out: { link: string; text: string | null }[] = [];
   for (const link of links) {
     try {
-      const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/tools/read`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...hubHeaders(env, hub) }, body: JSON.stringify({ link }) });
+      const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/tools/read`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...hubHeaders(held, hub) }, body: JSON.stringify({ link }) });
       if (r.status !== 200) continue;
       const j = (await r.json()) as { outcome?: unknown; text?: unknown };
       out.push({ link, text: j.outcome === "allowed" && typeof j.text === "string" ? j.text : null });
