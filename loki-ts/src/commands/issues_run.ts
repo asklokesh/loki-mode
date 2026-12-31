@@ -1436,7 +1436,7 @@ async function runWithRetry(d: Pick<IssuesRunDeps, "runner" | "sleep" | "out" | 
 
 /** What one slice or part spent, and whether its cap stopped it. */
 const spentOf = (r: RunResult): Pick<SliceResult, "cost" | "usd" | "partial" | "budget"> => ({
-  cost: typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : r.partial ? partialCostText(r.partial.usd, r.partial.measured, r.partial.total, 2) : "NOT RECORDED",
+  cost: typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : r.partial ? partialCostText(r.partial.usd, r.partial.measured, r.partial.total) : "NOT RECORDED",
   usd: typeof r.costUsd === "number" ? r.costUsd : null,
   ...(typeof r.costUsd !== "number" && r.partial ? { partial: r.partial } : {}),
   budget: r.rc === 3 || /^Outcome:\s+BUDGET_STOP\b/m.test(r.output),

@@ -1,6 +1,7 @@
 // The audit records a security team takes out of the Hub (#850): runs, with who or what started each and how it was signed in; what people and services did
 // through the Hub; and policy decisions. New file: audit.ts writes the rows and routes/audit.ts pages them; the export route, `loki audit export` and the
 // stream to a sink (audit_stream.ts) all send these same records.
+import { usdText } from "../../../../loki-ts/src/measures/compute.ts";
 import { createHash } from "node:crypto";
 import { proxyAuthority } from "../../../../loki-ts/src/util/safe_types.ts";
 import { getRetention } from "../db/prune.ts";
@@ -459,7 +460,7 @@ function goalRecords(sqlite: Database, org: string | undefined, goal: string): T
         + `run time ${timed > 0 ? `${Math.round(seconds)} s over ${timed} of ${runs.size} runs` : "unknown"}; ${runs.size - timed} runs with no known time` });
     add("cost", { org, action: "cost.runs", target: goal, result: priced === runs.size ? "complete" : "unknown", cost_usd: priced === runs.size ? usd : null, source: "runs",
       detail: priced === runs.size ? `${priced} runs, each with a recorded cost` : `${runs.size - priced} of ${runs.size} runs have no known cost, so the total is unknown; `
-        + (priced > 0 || partial > 0 ? `the known part is at least ${usd + partial} USD` : "no part of it is known") });
+        + (priced > 0 || partial > 0 ? `the known part is at least ${usdText(usd + partial)}` : "no part of it is known") });
   }
 
   for (const s of SECTIONS) if (!out.some((r) => r.section === s)) gaps.push([s, "No record of this is held on this Hub for the goal. That does not show that none happened."]);

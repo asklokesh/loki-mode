@@ -19,7 +19,7 @@ import { askedView } from "../auth.ts";
 import { resultLines } from "../result_lines.ts";
 import { factsOf } from "../montrics_facts.ts";
 import type { Row } from "../../../../../loki-ts/src/measures/types.ts";
-import { scoped } from "../../../../../loki-ts/src/measures/compute.ts";
+import { usdText, scoped } from "../../../../../loki-ts/src/measures/compute.ts";
 import { inPeriod } from "../../../../../loki-ts/src/measures/defs.ts";
 import { costUsdOf, measuredDollars } from "../../../../../loki-ts/src/util/child_ledger.ts";
 import { loadEvents } from "../runs.ts";
@@ -269,7 +269,6 @@ export function costTimeline(lokiDir: string, o: { runs?: readonly string[]; cur
 // Every figure is the run's stored cost (runs.cost_usd, else its priced part), the one the Spent measure reads per try (measures/defs.ts sessionRow) and the ledger sums.
 // A run with no stored cost answers null, never 0. Nothing here stops, caps or refuses a run.
 const micros = (n: number): number => Math.round(n * 1e6) / 1e6;
-const usdText = (n: number): string => (n > 0 && n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`);
 type CostRow = Pick<typeof runs.$inferSelect, "costUsd" | "partialUsd" | "tampered" | "conflict">;
 /** One try's money as Spent counts it: its price, else its priced part; null when nothing was priced or the record was edited. */
 export function storedCost(r: CostRow): number | null {

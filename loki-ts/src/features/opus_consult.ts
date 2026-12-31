@@ -13,6 +13,7 @@
 // Never-stop (same knob): a headless run that would end SPEC_CONFLICT instead infers the most likely intent, implements it, names
 // the choice on an ASSUMPTION line, and is capped at NOT PROVEN by seal (neverStopNotes). LOKI_E10_INTAKE_ASK=1 is the explicit
 // interactive opt-in that keeps the old stop (a person is there to answer `loki answer`).
+import { usdText } from "../measures/compute.ts";
 import { noteRoleModel, providerOf, resolveClaudeModel, resolveLabelModel, roleModel, roleValue, type Role } from "../util/claude_model.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { sessionWords, withheldFile } from "../util/withheld.ts";
@@ -122,7 +123,7 @@ export function neverStopNotes(implement: Record<string, unknown> | undefined): 
 }
 /** Seal: a disclosure per consult (never a cap): trigger, model, dollars. */
 export function consultNotes(runDir: string): string[] {
-  return readConsults(runDir).map((c) => `Opus consult (${c.trigger}, ${c.stage}, ${c.model}): ${c.outcome}${typeof c.usd === "number" ? `, $${c.usd.toFixed(4)}` : ", cost not measured"}${c.advice ? `; advice: ${one(c.advice)}` : ""}`);
+  return readConsults(runDir).map((c) => `Opus consult (${c.trigger}, ${c.stage}, ${c.model}): ${c.outcome}${typeof c.usd === "number" ? `, ${usdText(c.usd)}` : ", cost not measured"}${c.advice ? `; advice: ${one(c.advice)}` : ""}`);
 }
 
 // JUDGE (founder 2026-12-10, "add intelligence not generic filtering ... use models"): one shared tool-less judgment call for the points where a fixed

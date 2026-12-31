@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getImported, getKnowledge, getWorkIndex, HttpError, ownsHub, type ImportedRun, type RepoKnowledge, type WorkItem } from "../api";
 import { keep, useKept, useWorkIndex } from "../lib/data";
 import { href, withQuery, type AboutPart, type RepoTab } from "../lib/router";
-import { plainScope, sigUnchecked, workHref, workTitle } from "../lib/model";
+import { amountText, plainScope, sigUnchecked, workHref, workTitle } from "../lib/model";
 import { copyText } from "../lib/touch";
 import { GuideIntro, GuideLine } from "./Book";
 import { ChecksLine } from "./Checks";
@@ -86,7 +86,7 @@ function importedPart(runs: ImportedRun[] | undefined): ReactNode {
       {runs.map((r) => (
         <div key={r.run_id}>
           <p className="lk-text lk-long">{r.asked ?? r.run_id}</p>
-          <p className="lk-f2 lk-sm lk-long">Said {r.result} there. {r.cost_usd === null ? "Cost not measured" : `$${r.cost_usd.toFixed(2)}`}, model {r.model ?? "not recorded"}. From machine {r.from.machine}, file {r.from.file}, exported {r.from.exported_at.slice(0, 10)}. Here: {r.signature.say}.</p>
+          <p className="lk-f2 lk-sm lk-long">Said {r.result} there. {r.cost_usd === null ? "Cost not measured" : amountText(r.cost_usd)}, model {r.model ?? "not recorded"}. From machine {r.from.machine}, file {r.from.file}, exported {r.from.exported_at.slice(0, 10)}. Here: {r.signature.say}.</p>
           {r.reasons.slice(0, 3).map((why, i) => <p key={i} className="lk-f3 lk-sm lk-long">{why}</p>)}
         </div>
       ))}

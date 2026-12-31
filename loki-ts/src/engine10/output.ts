@@ -1,4 +1,5 @@
 // E-13: live stage lines, the 60s heartbeat line, and the end of a run (endOfRun). Pure formatting: callers feed in already-folded numbers (events.ts fold(), section 5), this module never reads events.jsonl itself. Null is never rendered as 0 (section 5, section 10): a missing cost reads "not measured", a partially-priced run reads "partial: $X for N of M sessions" (E-69), and a priced-but-zero-usage session is never shown as a real $0.00.
+import { usdText } from "../measures/compute.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import { COST_KEY, STAGE_OF, stageRows, type StageKey } from "../measures/stages.ts";
 import { clipWords, collapseNotProven, formatClock, formatDuration, formatTokens, shortenNameList } from "../util/term_width.ts"; import { plainHold } from "./hold_labels.ts"; import { faultOf } from "./receipt_story.ts";
@@ -177,7 +178,7 @@ export interface SummaryInput {
   };
 }
 /** The one wording for a cost known for some sessions only (E-69): shared by the receipt and the split rows, so a partial figure never reads NOT RECORDED. */
-export const partialCostText = (usd: number, measured: number, total: number, digits = 4): string => `partial: $${usd.toFixed(digits)} for ${measured} of ${total} sessions`;
+export const partialCostText = (usd: number, measured: number, total: number): string => `partial: ${usdText(usd)} for ${measured} of ${total} sessions`;
 export function labelCol(text: string): string { return `${text}:`.padEnd(LABEL_WIDTH); }
 /** The kinds a sealed run's label is held by (receipt.sealed held_by), for notProvenForDisplay; [] when none was recorded. */
 export const heldByKindsOf = (events: readonly EventEnvelope[]): string[] => { const h = events.findLast((e) => e.type === "receipt.sealed")?.data.held_by; return Array.isArray(h) ? h.map((x) => String((x as { kind?: unknown } | null)?.kind ?? "")).filter(Boolean) : []; };

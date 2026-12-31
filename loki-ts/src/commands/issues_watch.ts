@@ -6,6 +6,7 @@
 // (New file: issues_run.ts owns one pickup pass; this owns the service lifecycle around it: the checkout, the interval, shutdown.)
 // Safe by default: the checkout lives in a directory this command created and marked, and only a marked directory is ever reset; credentials come from
 // the environment (GH_TOKEN, ANTHROPIC_API_KEY or a Claude sign-in) and are never placed in a command line; a failed pass is logged and the loop goes on.
+import { usdText } from "../measures/compute.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -568,7 +569,7 @@ export function followStart(args: readonly string[], env: NodeJS.ProcessEnv = pr
     if (code === 130 || code === 143 || code === EXIT.BUDGET_STOP) return; // stopped by the person or by their spend line: nothing more is started
     const prs = urls.flatMap((u) => { const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/.exec(u); return m ? [{ url: u, slug: m[1]!, number: Number(m[2]) }] : []; });
     if (!prs.length) return;
-    const cap = (await import("../e10ext/budget_cap.ts")).parseCapUsd(mine["LOKI_BUDGET_LIMIT"]), money = `which costs money${cap ? ` (each run has its own limit of $${cap})` : ""}`;
+    const cap = (await import("../e10ext/budget_cap.ts")).parseCapUsd(mine["LOKI_BUDGET_LIMIT"]), money = `which costs money${cap ? ` (each run has its own limit of ${usdText(Number(cap))})` : ""}`;
     let turn: Promise<unknown> = Promise.resolve(); // one fix run at a time, however many pull requests this start opened
     const pass: typeof followUpPass = (...x) => { const next = turn.then(() => followUpPass(...x)); turn = next.catch(() => {}); return next; };
     const was = ownStop(true); // Ctrl-C ends the watch, and the process then ends with the start's own exit code

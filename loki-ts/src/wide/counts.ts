@@ -1,5 +1,6 @@
 // The numbers of a wide change, defined once: the page, the command and the card on Needs you all print from here. New file: measures/ counts pieces of
 // work over a period; this counts the repositories of one change.
+import { usdText } from "../measures/compute.ts";
 import type { ItemTry, WideCounts, WideEvent, WideForecast, WideItem, WideRecord, WideSummary } from "./types.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
@@ -164,7 +165,7 @@ export function summary(rec: WideRecord): WideSummary {
 
 // ---------------------------------------------------------------- one line, and the numbers before Go
 
-const usd = (n: number): string => `$${n.toFixed(2)}`;
+const usd = usdText;
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 /** The items a change is carried out in: in, and not left out by a person. */
 const liveItems = (rec: Pick<WideRecord, "items">): WideItem[] => rec.items.filter((i) => i.place === "in" && i.state !== "left_out");

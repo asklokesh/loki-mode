@@ -5,7 +5,7 @@
 import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, HttpError, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
-import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
+import { amountText, releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { healthRows, type HubFact } from "../lib/hubHealth";
 import { href, setQuery, useRoute, withQuery, type SettingsPart, type SettingsTab } from "../lib/router";
@@ -614,9 +614,9 @@ interface TeamImpact {
 export function TeamPreview({ impact }: { impact: TeamImpact }) {
   return <div role="status">
     <p>{impact.org} / {impact.team} ({impact.repos.join(", ") || "No repositories"})</p>
-    <p>Preview only. Proposed monthly cap ${impact.usd} and retention {impact.days} days.</p>
+    <p>Preview only. Proposed monthly cap {amountText(Number(impact.usd))} and retention {impact.days} days.</p>
     <p>{impact.spent === null || impact.reached === null ? "Spending unavailable (incomplete attribution, pricing or dates)" :
-      `Spent $${impact.spent} this month. Proposed cap ${impact.reached ? "reached" : "not reached"}.`}</p>
+      `Spent ${amountText(Number(impact.spent))} this month. Proposed cap ${impact.reached ? "reached" : "not reached"}.`}</p>
     <p>{impact.aged ? `${impact.aged.runs} finished run(s) and ${impact.aged.logs} log(s) older than the limit.` :
       "Age counts unavailable (incomplete attribution or dates)."}</p>
     {impact.hold_status === "matched" && impact.expiring !== null && impact.protected !== null ? <>
@@ -698,7 +698,7 @@ function TeamResult({ query }: { query: string }) {
       <label>Budget owner <input value={owner} disabled={busy || confirmedOwner !== null} onChange={e => setOwner(e.target.value)} /></label>
       <button type="button" disabled={busy || !owner.trim()} onClick={() => setConfirmedOwner(owner.trim())}>Review application</button>
       {confirmedOwner && <ConfirmDialog title={`Apply policy to ${impact.team}?`} typeName={impact.team}
-        say={`In ${impact.org}, assign ${confirmedOwner} as budget owner, set the team’s monthly cap to $${impact.usd}, and remove ${impact.expiring} expired run(s) and ${impact.expiring_logs} log(s). Future retention requires another review.`}
+        say={`In ${impact.org}, assign ${confirmedOwner} as budget owner, set the team’s monthly cap to ${amountText(Number(impact.usd))}, and remove ${impact.expiring} expired run(s) and ${impact.expiring_logs} log(s). Future retention requires another review.`}
         verb="Apply budget and retention" busy={busy} onClose={() => setConfirmedOwner(null)} onConfirm={() => void apply()} />}
     </> : <p>Application unavailable. Check spending, current-month evidence, the hold inventory and organisation-wide retention.</p>}
   </>;

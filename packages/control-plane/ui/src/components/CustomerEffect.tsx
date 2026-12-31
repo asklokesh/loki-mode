@@ -16,6 +16,23 @@ interface Effects { lines: Line[]; read: number; total: number }
 const FIRST = 5;
 const said = (label: string, s: Said | null, unread?: boolean): string => `${label}: ${s ? `${s.text} (from the ${s.source})` : unread ? "not known" : "not stated"}`;
 
+const silent = (l: Line): boolean => !l.who && !l.how && !l.unread;
+/** The list's rows: a row with neither statement carries no line, and the list says it once. */
+export function CustomerLines({ lines }: { lines: Line[] }) {
+  const quiet = lines.filter(silent).length;
+  return <>
+    {quiet ? <p className="lk-quiet">{quiet === lines.length ? "Who is affected and how: not stated for any of these." : "Where a row says nothing more, who is affected and how is not stated."}</p> : null}
+    <ListRows label="What changed for customers">
+      {lines.map((l, i) => (
+        <div key={`${l.kind} ${l.change_id} ${i}`}>
+          <ListRow href={l.run ? href.run(l.run.source_id, l.run.run_id) : undefined} title={l.title} facts={`${l.what}${l.repo ? `, ${l.repo}` : ""}`} right={l.at ? <Time at={l.at} /> : <span className="lk-f3">time unknown</span>} />
+          {silent(l) ? null : <p className="lk-quiet">{said("Who is affected", l.who, l.unread)}. {said("How", l.how, l.unread)}.</p>}
+        </div>
+      ))}
+    </ListRows>
+  </>;
+}
+
 /** run: draw only that run's line, for the run page. */
 export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id: string; run_id: string } }) {
   const [read, setData] = useState<Effects | null>(null), [failed, setFailed] = useState<"error" | "denied" | "absent" | null>(null);
@@ -60,14 +77,7 @@ export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id:
       {!data && !failed ? <StillReading what="what changed" on /> : null}
       {data && !lines.length ? <Quiet>No merged or deployed change and no decision {repo ? "in this repository " : ""}is known to this Hub among the changes read.</Quiet> : null}
       {query["person"] && lines.length ? <p className="lk-quiet">These are for everyone; they are not filtered by person.</p> : null}
-      {lines.length ? <ListRows label="What changed for customers">
-        {(all ? lines : lines.slice(0, FIRST)).map((l, i) => (
-          <div key={`${l.kind} ${l.change_id} ${i}`}>
-            <ListRow href={l.run ? href.run(l.run.source_id, l.run.run_id) : undefined} title={l.title} facts={`${l.what}${l.repo ? `, ${l.repo}` : ""}`} right={l.at ? <Time at={l.at} /> : <span className="lk-f3">time unknown</span>} />
-            <p className="lk-quiet">{said("Who is affected", l.who, l.unread)}. {said("How", l.how, l.unread)}.</p>
-          </div>
-        ))}
-      </ListRows> : null}
+      {lines.length ? <CustomerLines lines={all ? lines : lines.slice(0, FIRST)} /> : null}
       {lines.length > FIRST ? <Button small kind="plain" onClick={() => setQuery({ ...query, effects: all ? null : "all" })}>{all ? "Show fewer" : `Show all ${lines.length}`}</Button> : null}
       {data && data.total > data.read ? <p className="lk-quiet">Read from the newest {data.read} of {data.total} changes.</p> : null}
     </section>

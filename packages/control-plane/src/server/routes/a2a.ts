@@ -5,6 +5,7 @@
 //   GET, PUT /v1/a2a/callers, DELETE /v1/a2a/callers/:caller  the services that may start work, each inside a spending limit
 // Behind the switch "a2a" and, except the card, the Hub's own sign-in. The caller's text is data. Nothing starts before a plain yes on the same task from
 // a person's token, or from a service an administrator named, inside its limit.
+import { usdText } from "../../../../../loki-ts/src/measures/compute.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { Context } from "hono";
@@ -41,7 +42,7 @@ const PUSH_METHOD = /^(Create|Get|List|Delete)TaskPushNotificationConfigs?$/;
 
 interface Caller { caller: string; limit_usd: string; removed_at: string | null }
 interface Push { id: string; org_id: string; task_id: string; url: string; token_ref: string | null }
-const usd = (n: number): string => `$${n.toFixed(2)}`;
+const usd = usdText;
 /** The one secret a caller's push may carry: an administrator stores it on the Hub under this name. A caller can name no other secret. */
 const pushSecretName = (org: string, caller: string): string => `A2A_PUSH_${createHash("sha256").update(`${org}|${caller}`).digest("hex").slice(0, 12).toUpperCase()}_TOKEN`;
 
@@ -120,11 +121,11 @@ export function mount(ctx: RouteCtx): void {
   /** What a service's new work may cost, for its run to stop at, or the sentence that refuses its yes. No cost range is a refusal: a limit cannot be kept without one. */
   const room = (r: Row, limit: string): { budget: string } | { no: string } => {
     const e = expectedFor(db, r.org_id || null, r.repo, r.text);
-    if (!e.usd) return { no: `This start is refused because no expected cost range can be worked out, so the limit of $${limit} cannot be kept: ${e.text}` };
+    if (!e.usd) return { no: `This start is refused because no expected cost range can be worked out, so the limit of ${usd(Number(limit))} cannot be kept: ${e.text}` };
     const got = spentBy(r.org_id, r.caller);
     const left = Math.floor((Number(limit) - got.spent - got.held) * 100) / 100;
     if (left > 0 && e.usd[1] <= left) return { budget: Math.min(left, 999_999).toFixed(2) };
-    return { no: `This start is refused: ${r.caller} has spent ${usd(got.spent)}${got.held ? ` with ${usd(got.held)} held for work whose cost is not reported yet` : ""}, this work is expected to cost up to ${usd(e.usd[1])}, and its limit is $${limit}.` };
+    return { no: `This start is refused: ${r.caller} has spent ${usd(got.spent)}${got.held ? ` with ${usd(got.held)} held for work whose cost is not reported yet` : ""}, this work is expected to cost up to ${usd(e.usd[1])}, and its limit is ${usd(Number(limit))}.` };
   };
 
   const orgOf = (c: Context): string | null => {
@@ -157,7 +158,7 @@ export function mount(ctx: RouteCtx): void {
     sqlite.query("insert into a2a_callers (org_id, caller, limit_usd, by, at, removed_at) values (?, ?, ?, ?, ?, null) on conflict (org_id, caller) do update set limit_usd = excluded.limit_usd, by = excluded.by, at = excluded.at, removed_at = null")
       .run(a.org, caller, limit, actorLabel(), new Date().toISOString());
     callerAct("a2a.caller.set", a.org, caller, limit);
-    return c.json({ callers: callersOf(a.org), say: `${caller} may start work up to $${limit} in all.`, can: { change: true } });
+    return c.json({ callers: callersOf(a.org), say: `${caller} may start work up to ${usd(Number(limit))} in all.`, can: { change: true } });
   });
 
   app.delete("/v1/a2a/callers/:caller", (c) => {

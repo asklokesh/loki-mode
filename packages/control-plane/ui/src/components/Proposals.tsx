@@ -1,5 +1,6 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
 // Proposals self-reads GET /v1/proposals and draws incidents first, as cards. A start shows its text and expected cost before the yes. SignalDoor shows the sources, their addresses and the last signals.
+import { amountText } from "../lib/model";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { authToken, base, get, HttpError } from "../api";
 import { decideProposal, forgetSourceSecret, getFeedbackEvidence, getLook, getProposals, getSources, pinFeedbackEvidence, pressChoice, startLook, type FeedbackEvidence as FeedbackEvidenceResult, type IncidentChoice, type IncidentStep, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
@@ -59,7 +60,7 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
         {look.state === "running" ? <div>{look.why ?? "Looking..."}</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
-          <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(2)}` : "Cost not measured"}</div>
+          <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost ${amountText(look.usd)}` : "Cost not measured"}</div>
         </>}
       </div> : null}</div>
     </div>

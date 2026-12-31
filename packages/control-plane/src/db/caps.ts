@@ -9,6 +9,7 @@
 // instead of stopping. A hold ends when its run has ended since the grant with a known cost; a run that ended without one, or never reported, keeps it
 // until the month ends or an admin releases it, and one still reported as running keeps it past the month. A planning hold has no run: it is money set
 // aside, never something to wait for.
+import { usdText } from "../../../../loki-ts/src/measures/compute.ts";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { and, eq, gte, inArray, isNull, ne, lt, notInArray, or, sql } from "drizzle-orm";
@@ -25,7 +26,7 @@ type Cap = typeof spendCaps.$inferSelect;
 const EACH = "*", REPO = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const refuse = (m: string): never => { throw new TenancyError(m); };
 const dollars = (micros: number): number => Math.round(micros / 10_000) / 100;
-const money = (micros: number): string => `$${(micros / 1e6).toFixed(2)}`;
+const money = (micros: number): string => usdText(micros / 1e6);
 
 export interface CapIn { scope?: unknown; subject?: unknown; usd?: unknown; warn_pct?: unknown }
 /** Sets one cap, or takes it away with usd null. */

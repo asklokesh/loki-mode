@@ -1,5 +1,6 @@
 // loki control teams: the shared monthly budget of each team, from a terminal. New file: the teams command body had no owner.
 // The Hub keeps and judges everything (routes/team_pools.ts); this prints its sentences.
+import { usdText } from "../measures/compute.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf } from "./holes.ts";
 
@@ -10,7 +11,7 @@ export const TEAMS_USAGE = `Usage: loki control teams <command>
 `;
 
 interface Row { team: string; spent_usd: number | null; pool_usd: number | null; owner: string | null; people: number; repos: number }
-const money = (v: number): string => `$${v.toFixed(2)}`;
+const money = usdText;
 
 export async function teamsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => void process.stdout.write(s), err = (s: string): void => void process.stderr.write(s);

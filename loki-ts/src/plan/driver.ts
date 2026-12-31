@@ -1,6 +1,7 @@
 // The goal driver: one goal delivered as round after round of ordinary runs (`loki start --program`). New file: it was the program part of
 // commands/issues_run.ts; plan/ owns a goal from its frozen lines to its ledger (record.ts the file on disk, planner.ts the plans, orders.ts the graph of work
 // orders and its checks, pack.ts what each order starts with, ledger.ts what is shown and the label).
+import { usdText } from "../measures/compute.ts";
 import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
@@ -486,7 +487,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (!saved && prior?.cap_usd && prior.cap_usd > 0 && !o.capNamed && !noLimit) {
       const standing = o.capUsd ?? 0;
       o = { ...o, capUsd: standing > 0 ? Math.min(standing, prior.cap_usd) : prior.cap_usd };
-      d.out(`loki: program ${progId}: the cost limit of $${o.capUsd} holds, and what was spent under it counts. Another one: --max-cost <usd>; none: LOKI_BUDGET_LIMIT=0\n`);
+      d.out(`loki: program ${progId}: the cost limit of ${usdText(o.capUsd ?? null)} holds, and what was spent under it counts. Another one: --max-cost <usd>; none: LOKI_BUDGET_LIMIT=0\n`);
     }
     if (ws && oldRun && prior?.complete) {
       // A completed rerun can display the current signed hold without opening or rewriting the program.
@@ -1935,7 +1936,7 @@ function orderSpend(x: R.ProgramPart): OrderCostView {
   const known = records.flatMap(record => record.usd === null ? [] : [record.usd]);
   const usd = known.reduce((a, b) => a + b, 0), measured = records.filter(record => record.complete).length;
   if (!known.length || !Number.isFinite(usd)) return { cost: x.result || records.length ? "NOT RECORDED" : "-", usd: null };
-  const cost = usd > 0 && usd < 0.005 ? "less than $0.01" : `$${usd.toFixed(2)}`;
+  const cost = usdText(usd);
   return measured === records.length ? { cost, usd }
     : { cost: `${cost} known (partial)`, usd: null, partial: { usd, measured, total: records.length } };
 }
