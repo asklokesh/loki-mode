@@ -13,6 +13,7 @@ import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { DataPlaces } from "./DataPlaces";
+import { AccessStatement } from "./AccessStatement";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -426,6 +427,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
+      <AccessStatement key={`statement ${org ?? ""}`} org={owner ? org : undefined} name={(owner ? org : who?.org) || ""} />
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}
