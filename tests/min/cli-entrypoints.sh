@@ -1563,7 +1563,7 @@ while IFS= read -r t; do
     esac
 done < <(run bin/loki help renamed | sed -n '/^Still work/,/^Removed/p' | sed -n 's/^  [a-z][a-z0-9-]*  *//p')
 # A start flag: run it with a value of its placeholder's kind on a goal, through the real bin/loki pre-processing and route.
-ht_val() { case "$1" in NAME) echo claude ;; ID) echo sonnet ;; USD) echo 5 ;; PROFILE) echo lean ;; DUR) echo 90m ;; FILE|PATH) echo prd.md ;; PRESET) echo healthcare ;; URL) echo http://localhost:1 ;; IMG) echo img ;; N|S|K) echo 3 ;; LEVEL) echo info ;; L) echo bug ;; '"TEXT"') echo '"use Postgres"' ;; *) echo "" ;; esac; }
+ht_val() { case "$1" in NAME) echo claude ;; ID) echo sonnet ;; TIER) echo small ;; USD) echo 5 ;; PROFILE) echo lean ;; DUR) echo 90m ;; FILE|PATH) echo prd.md ;; PRESET) echo healthcare ;; URL) echo http://localhost:1 ;; IMG) echo img ;; N|S|K) echo 3 ;; LEVEL) echo info ;; L) echo bug ;; '"TEXT"') echo '"use Postgres"' ;; *) echo "" ;; esac; }
 ht_flag() { # FLAG PLACEHOLDER
     case "$1" in
         --prd) ht_probe "$1" '"$L" start --prd prd.md --explain-route' "(prd.md)" ;;
@@ -1577,7 +1577,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --worktree) ht_probe "$1" "\"\$L\" start -w $G --explain-route" "engine10" ;;
         --dry-run) ht_probe "$1" "\"\$L\" start $G --dry-run" "dry-run" ;;
         --deploy) ht_probe "$1" "\"\$L\" start --deploy $G --explain-route" "engine10" ;;
-        --provider|--model|--no-pr|--budget|--max-cost|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
+        --provider|--model|--session-model|--no-pr|--budget|--max-cost|--max-duration|--max-time|--detach|--fresh|--explain-route|--yes|--quiet|--no-dashboard|--no-follow)
             ht_probe "$1" "\"\$L\" start $1 $(ht_val "$2") $G --explain-route" "engine10" ;;
         --allow-unpinned-agent) ht_probe "$1" "\"\$L\" start --allow-unpinned-agent $G --explain-route" "engine10" ;; # #945
         --host) ht_probe "$1" "\"\$L\" start --host ghe.example.com $G --explain-route" "engine10" ;; # #996
@@ -2608,6 +2608,10 @@ cm_port() { env -u LOKI_DASHBOARD_PORT PATH="$1:$PATH" bash -c '. "$1/autonomy/l
 printf 'dashboard:\n  port: 1234\n' > "$cm/a.yaml"
 v="$(cm_port "$cm/other" "$cm/a.yaml")"; [ "$v" = 1234 ] && ok "config: a yq that is not mikefarah is not used" || bad "config: foreign yq gave $v"
 v="$(cm_port "$cm/mike" "$cm/a.yaml")"; [ "$v" = false ] && ok "config: a false value is kept with yq" || bad "config: false became $v"
+# Plant: config-map.sh loki_config_unknown_keys removing "${scratch_json:-/dev/null}": as root that takes the device off the machine.
+mkdir -p "$cm/rmlog" && printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"%s"\n' "$cm/rm.args" > "$cm/rmlog/rm" && chmod +x "$cm/rmlog/rm"
+v="$(cm_port "$cm/rmlog:$cm/mike" "$cm/a.yaml")"
+[ -s "$cm/rm.args" ] && ! grep -qx /dev/null "$cm/rm.args" && ok "config: reading a config file never asks to remove /dev/null" || bad "config: rm was asked for: $(tr '\n' ' ' < "$cm/rm.args" 2>/dev/null)"
 printf 'LOKI_DASHBOARD_PORT="1234" \r\n' > "$cm/a.env"
 v="$(cm_port "$cm/other" "$cm/a.env")"; [ "$v" = 1234 ] && ok "config: a CRLF .env value loses the CR and its quotes" || bad "config: CRLF .env gave $(printf %q "$v")"
 printf 'dashboard:\n  port: a#b\n' > "$cm/b.yaml"; printf 'dashboard:\n  port: # none\n' > "$cm/c.yaml"

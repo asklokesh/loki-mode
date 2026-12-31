@@ -2,7 +2,9 @@
 """A stand-in docker for the hermetic suites: no daemon, no image. It understands the few commands Loki's container sessions use and runs them on this
 machine, keeping what the docker command line asked for: only the environment names it passed, a new empty HOME, the filtering proxy it was told to start,
 and, on macOS (sandbox-exec), only the mounted folders (read-only ones read-only, files laid over with an empty one unreadable) and only the proxy as a way
-out. What it cannot show is the image itself; a run in a real container is a release check. State sits under $HOME/.docker-stand-in.
+out. On Linux DOCKER_STAND_IN_JAIL=1 asks the kernel (Landlock) for the same: writes only under the writable mounts, nothing read from the person's HOME or
+from a file laid over with an empty one, no capabilities (so no other process's environment), and only the proxy's port. A read-only mount inside a writable one is not held there.
+What it cannot show is the image itself; a run in a real container is a release check. State sits under $HOME/.docker-stand-in.
 DOCKER_STAND_IN_DOWN=1: no daemon answers. DOCKER_STAND_IN_LOG: every command line. DOCKER_STAND_IN_KEEP: a comma list of names a suite's own stub agent
 needs inside the session. DOCKER_STAND_IN_OPEN=1: no file or network rules (a stub agent whose files sit outside the repository). Loki gives docker only
 PATH and HOME, so a suite that sets these calls this through a wrapper of its own."""
@@ -83,6 +85,72 @@ def profile(mounts, home, proxy_port, network):
     return "\n".join(rules)
 
 
+def jail(mounts, home, proxy_port, network):
+    """The Landlock rules of one Linux session, as a function for the child to run before exec. A kernel that cannot make them ends the session, never opens it."""
+    import ctypes, stat as st
+    libc = ctypes.CDLL(None, use_errno=True)
+    execute, write_file, read_file, read_dir, truncate = 1, 2, 4, 8, 1 << 14
+    writes = write_file | truncate | sum(1 << b for b in (4, 5, 6, 7, 8, 9, 10, 11, 12, 13))
+    outside = os.path.realpath(os.environ.get("DOCKER_STAND_IN_HIDE") or os.environ.get("HOME", ""))
+    laid = {os.path.realpath(dst) for src, dst, _ in mounts if src != dst and os.path.basename(src) == "empty"}
+
+    class Path(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("allowed", ctypes.c_uint64), ("fd", ctypes.c_int32)]
+
+    class Port(ctypes.Structure):
+        _fields_ = [("allowed", ctypes.c_uint64), ("port", ctypes.c_uint64)]
+
+    def must(n):
+        if n < 0:
+            raise OSError(ctypes.get_errno(), "Landlock refused the stand-in's rules")
+        return n
+
+    def enter():
+        net = 2 if (proxy_port or network == "none") else 0  # LANDLOCK_ACCESS_NET_CONNECT_TCP
+        attr = (ctypes.c_uint64 * 2)((1 << 15) - 1, net)
+        rules = must(libc.syscall(444, ctypes.byref(attr), ctypes.sizeof(attr), 0))
+
+        def allow(at, rights, never=()):
+            if at in never:
+                return
+            inside = at.rstrip("/") + "/"
+            if any(n.startswith(inside) for n in never):  # a rule covers all below it: go round what is left out
+                for name in os.listdir(at):
+                    allow(inside + name, rights, never)
+                return
+            try:
+                fd = os.open(at, os.O_PATH | os.O_NOFOLLOW)
+            except OSError:
+                return
+            mode = os.fstat(fd).st_mode
+            if not st.S_ISLNK(mode):
+                rule = Path(rights if st.S_ISDIR(mode) else rights & (execute | write_file | read_file | truncate), fd)
+                must(libc.syscall(445, rules, 1, ctypes.byref(rule), 0))
+            os.close(fd)
+
+        allow("/", execute | read_dir)
+        allow("/", read_file, laid | {outside})
+        for src, dst, ro in mounts:
+            if os.path.realpath(dst) not in laid:
+                if not ro:
+                    allow(os.path.realpath(dst), writes)
+                allow(os.path.realpath(dst), read_file, laid)
+        allow(home, read_file | writes)
+        for device in ("/dev/null", "/dev/tty"):
+            allow(device, write_file)
+        if proxy_port:
+            must(libc.syscall(445, rules, 2, ctypes.byref(Port(2, int(proxy_port))), 0))
+        must(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
+        if os.geteuid() == 0:  # --cap-drop=ALL: root's ptrace right would read another process's environment past Landlock
+            for cap in range(64):
+                libc.prctl(24, cap, 0, 0, 0)  # PR_CAPBSET_DROP, so that no exec gets one back
+            must(libc.capset((ctypes.c_uint32 * 2)(0x20080522, 0), (ctypes.c_uint32 * 6)()))
+        must(libc.syscall(446, rules, 0))
+
+    return enter
+
+
 def run_session(opts, command):
     home = os.path.realpath(tempfile.mkdtemp(prefix="loki-standin-home."))
     name = dict(opts).get("--name", "")
@@ -123,7 +191,10 @@ def run_session(opts, command):
     log("session env: " + " ".join(sorted(env)))
     log("session HOME: " + home)
     stdin = None if ("--interactive", "") in opts else subprocess.DEVNULL
-    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, start_new_session=True)  # as a container: only rm ends it for certain
+    enter = None
+    if sys.platform.startswith("linux") and os.environ.get("DOCKER_STAND_IN_JAIL") == "1" and os.environ.get("DOCKER_STAND_IN_OPEN") != "1":
+        enter = jail(mounts, home, proxy, dict(opts).get("--network"))
+    p = subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, preexec_fn=enter, start_new_session=True)  # as a container: only rm ends it for certain
     with open(path(name, ".json"), "w") as f:
         json.dump({"pid": p.pid, "home": home}, f)
     signal.signal(signal.SIGTERM, lambda *_: p.send_signal(signal.SIGTERM))
