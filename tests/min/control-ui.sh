@@ -363,6 +363,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The Hub's own health (server/hub_health.ts): driver tests/min/fixtures/hub-health.ts, in-process ----
+echo "TEST: control plane reports its own health"
+mkdir -p "$T/hub-health/home"
+res="$(env HOME="$T/hub-health/home" bun "$ROOT/tests/min/fixtures/hub-health.ts" "$ROOT" "$T/hub-health" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "hub health: ${l#PASS }" ;; FAIL\ *) bad "hub health: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "hub health driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- The incident card's steps: driver tests/min/fixtures/hub-incident-card.ts, static markup, nothing bound or spawned ----
 mkdir -p "$T/incident-card"
 res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
@@ -833,6 +842,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "say driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# The first task of a person who joins a Hub that already has work (GET /v1/me `started`, and Home): driver tests/min/fixtures/hub-first-task.ts.
+mkdir -p "$T/first-task" "$T/home-first-task"
+first_rc=0
+res="$(HOME="$T/home-first-task" bun "$ROOT/tests/min/fixtures/hub-first-task.ts" "$ROOT" "$T/first-task" 2>&1)" || first_rc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "first task: ${l#PASS }" ;; FAIL\ *) bad "first task: ${l#FAIL }" ;; esac
+done <<< "$res"
+[ "$first_rc" = 0 ] || bad "hub-first-task exited $first_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
+
 # A run that is over with a stage that never ended: that step is not done and its time does not grow. A step the run went past stays done.
 CUT="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const d = await import(process.env.ROOT + "/packages/control-plane/ui/src/lib/detail.ts");
@@ -1011,6 +1029,10 @@ echo "TEST: Hub misses fixture (hub-misses.ts)"
 res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-misses.ts" 2>&1)" || bad "hub-misses failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "misses: ${l#ok }" ;; bad\ *) bad "misses: ${l#bad }" ;; esac; done <<< "$res"
 
+echo "TEST: Hub receipt key fixture (hub-receipt-key.ts)"
+res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-receipt-key.ts" 2>&1)" || bad "hub-receipt-key failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in ok\ *) ok "receipt key: ${l#ok }" ;; bad\ *) bad "receipt key: ${l#bad }" ;; esac; done <<< "$res"
+
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
 # not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.
@@ -1108,5 +1130,13 @@ fi
 
 # The shipper's loop: a Hub down then up, no re-read with nothing new, and an append made after the read.
 if fx="$(HOME="$T/home" LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/control-ship.ts" "$T/ship" 2>&1)"; then ok "shipper: an unchanged log is not read again and no line is lost"; else bad "shipper: $fx"; fi
+
+# Company tools in the Hub: guard cases of the browser sign-in (tool-connect.ts) and of the note written to a linked item (tool-items.ts).
+echo "TEST: company tools sign-in and linked items"
+mkdir -p "$T/tool-connect/home" "$T/tool-items/home"
+res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts" "$T/tool-connect" 2>&1)" || bad "tool-connect failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
+res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
 
 finish

@@ -12,8 +12,8 @@ import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 import { codeHostAccess, NARROW_HOW, repoAccessRequired } from "../runner/github_token.ts";
 
-const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard access [owner/repo] [--require] [--json]  Say how far the code host sign-in reaches.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
-const PILOT_HELP = "Usage: loki onboard pilot-summary FILE\n  Summarize loki.first-use-pilot/1 observations from a local JSON file.\n  Report ready and blocked cohorts, including attempts without a useful result.\n  See docs/QUICKSTART.md for the input format.\n";
+const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard access [owner/repo] [--require] [--json]  Say how far the code host sign-in reaches.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard pilot-summary --this-machine  Summarize the first-use attempts recorded on this machine.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+const PILOT_HELP = "Usage: loki onboard pilot-summary FILE | --this-machine\n  Summarize loki.first-use-pilot/1 observations from a local JSON file.\n  Report ready and blocked cohorts, including attempts without a useful result.\n  See docs/QUICKSTART.md for the input format.\n  --this-machine summarizes the connect and first question attempts recorded here, failed and abandoned included.\n  The records stay on this machine and are not sent.\n";
 
 const cohorts = ["ready", "blocked"] as const;
 const unfinished = ["prerequisite", "stopped", "time_limit", "no_useful_result"] as const;
@@ -22,6 +22,29 @@ interface PilotAttempt {
   cohort: typeof cohorts[number];
   elapsed_seconds: number;
   outcome: "useful" | typeof unfinished[number];
+}
+
+/** The same summary from this machine's own records. Cohort is not recorded, so none is assigned. */
+async function machineSummary(): Promise<number> {
+  const { readFirstUse, FIRST_USE_STEPS } = await import("../util/funnel.ts");
+  let records: Awaited<ReturnType<typeof readFirstUse>>;
+  try { records = await readFirstUse(); }
+  catch {
+    process.stderr.write("loki onboard: the first-use records on this machine could not be read\n");
+    return 2;
+  }
+  const by_step = records && FIRST_USE_STEPS.map(step => {
+    const rows = records.attempts.filter(a => a.step === step);
+    const count = (end: typeof rows[number]["end"]) => rows.filter(a => a.end === end).length;
+    const done = rows.find(a => a.end === "completed");
+    return { step, recorded_attempts: rows.length, completed: count("completed"), failed: count("failed"),
+      abandoned: count("abandoned"), no_end_recorded: count("no_end_recorded"),
+      seconds_to_first_completed: done?.ended_at ? Math.max(0, Math.round((Date.parse(done.ended_at) - Date.parse(rows[0]!.at)) / 1000)) : null };
+  });
+  process.stdout.write(JSON.stringify({ schema: "loki.first-use-local/1", source: "this_machine", status: records ? "recorded" : "no_records",
+    cohort: "not_recorded", records_since: records?.attempts[0]?.at ?? null, unreadable_lines: records?.unreadable_lines ?? null, by_step,
+    evidence: { basis: "local_records", qualification: "not_established" } }) + "\n");
+  return 0;
 }
 
 async function pilotSummary(file: string): Promise<number> {
@@ -126,7 +149,7 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
   if (args[0] === "access") return runOnboardAccess(args.slice(1));
   if (args[0] === "pilot-summary") {
     if (args.length === 2 && ["--help", "-h"].includes(args[1]!)) { process.stdout.write(PILOT_HELP); return 0; }
-    if (args.length === 2) return pilotSummary(args[1]!);
+    if (args.length === 2) return args[1] === "--this-machine" ? machineSummary() : pilotSummary(args[1]!);
     process.stderr.write(PILOT_HELP);
     return 2;
   }

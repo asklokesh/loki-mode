@@ -684,4 +684,8 @@ has "the refusal says why" "$planted" "test driver refused: HOME is the person's
 found="$(bun --no-env-file --config=/dev/null -e 'console.log((await import(process.argv[1])).accountHome())' "$ROOT/tests/min/fixtures/home-guard.ts" 2>&1)"
 [ "$found" = "$(eval "printf %s ~$(id -un)")" ] && [ "$found" != "$HOME" ] && ok "the guard reads the account's home, not HOME" || bad "account home under a throwaway HOME: $found"
 
+# The replaced opening line stays gone, case ignored; CHANGELOG.md is history. The bracket keeps this file out of its own match.
+opening="$(git -C "$ROOT" grep -n -i 'verifiable software [f]actory' -- . ':!CHANGELOG.md' 2>&1)"
+[ -z "$opening" ] && ok "the replaced opening line is in no tracked file but CHANGELOG.md" || bad "replaced opening line: $opening"
+
 finish

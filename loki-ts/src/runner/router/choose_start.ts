@@ -50,7 +50,23 @@ async function practised(repoDir: string, repo: string): Promise<unknown[]> {
   }
 }
 
-export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy; task?: string }): Promise<Chosen> {
+export async function chooseAtStart(o: StartAsk): Promise<Chosen> {
+  const hub = await chooseFromHub(o);
+  return hub.choice?.chosen ? hub : await triedHere(o, hub);
+}
+type StartAsk = { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy; task?: string };
+
+/** A model raise a person is trying or kept in this repository (metrics/improve_loop.ts), applied only where neither a person, the project nor the
+ *  Hub named the model, within the ceiling, and never to a model that checks the run. */
+async function triedHere(o: StartAsk, hub: Chosen): Promise<Chosen> {
+  const { policy, runModel } = o, r = (await import("../../metrics/improve_loop.ts")).liveRoute(o.repoDir, o.env as NodeJS.ProcessEnv);
+  if (!r || pinOf(o.env, o.provider, policy) || !sameModel(policy.build[0]!, r.from) || !withinCeiling(o.env, r.to) || Object.values(policy.checker).some((c) => c.model !== "" && sameModel(c.model, r.to))) return hub;
+  const usual = policy.build[0]!, choice: Choice = { model: r.to, chosen: true, from: "repository", because: `${r.state === "kept" ? "a person kept" : "a person is trying"} starting on it in this repository (${r.id})` };
+  const next: ModelPolicy = { ...policy, build: [r.to, usual, ...policy.build.slice(1).filter((m) => !sameModel(m, r.to) && !sameModel(m, usual))], chosen: choice };
+  return { policy: next, env: startSettings({ ...next, source: "file" }, o.env, runModel), choice };
+}
+
+async function chooseFromHub(o: StartAsk): Promise<Chosen> {
   const { provider, policy, runModel } = o, env = o.env as NodeJS.ProcessEnv;
   const unchanged: Chosen = { policy, env: {}, choice: null };
   if (env["LOKI_CONTROL"] === "0" && !env["LOKI_CONTROL_URL"]) return unchanged;

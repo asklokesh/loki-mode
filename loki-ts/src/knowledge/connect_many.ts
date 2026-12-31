@@ -160,10 +160,6 @@ const canonicalPlace = (place: string): string => {
   const p = place.trim();
   return PREFIXED.test(p) || isAddress(p) ? p : resolve(p);
 };
-export function forget(k: Knowledge, id: string): void {
-  if (/^km-[0-9a-f]{12}$/.test(id)) rmSync(recordFile(k, id), { force: true });
-}
-
 /** One process adds a record at a time. A lock whose process is gone (a kill) is taken over. */
 function lock(k: Knowledge, id: string): () => void {
   mkdirSync(manyDir(k), { recursive: true, mode: 0o700 });
@@ -204,12 +200,14 @@ const named = (anyway: readonly string[], name: string): boolean => anyway.some(
 const DISCONNECTED = "you disconnected it; add it by its own folder or address to bring it back";
 const wasDisconnected = (k: Knowledge, l: Listed): boolean => (l.folder !== null ? k.disconnected(l.folder) : l.address !== null && k.disconnectedAddress(l.address));
 
+/** The connected source of a row, if it has one. */
+const heldAs = (k: Knowledge, l: Listed): SourceRow | undefined => k.store.sources().find((s: SourceRow) => s.kind === "code" && (l.folder !== null ? s.location === l.folder : l.address !== null && s.name.toLowerCase() === keptName(l.address).toLowerCase()));
+
 /** Decides a row's state: already connected, skipped with its reason, or to add. */
 function placed(k: Knowledge, l: Listed, anyway: readonly string[]): ManyRow {
-  const sources = k.store.sources().filter((s: SourceRow) => s.kind === "code");
   const clean = { ...l, name: cleanQuoted(l.name, 200) };
-  const there = l.folder !== null ? sources.some((s) => s.location === l.folder) : l.address !== null && sources.some((s) => s.name.toLowerCase() === keptName(l.address!).toLowerCase());
-  if (there) return { ...clean, state: "already", why: null };
+  // connected and never read is not there yet: it is tried again
+  if (heldAs(k, l)?.commit_sha) return { ...clean, state: "already", why: null };
   const gone = wasDisconnected(k, l);
   if (gone && !named(anyway, l.name)) return { ...clean, state: "skipped", why: DISCONNECTED };
   const skip = SKIPS.find(([f]) => l[f]);
@@ -353,7 +351,7 @@ async function addRow(k: Knowledge, row: ManyRow, env: NodeJS.ProcessEnv): Promi
     // A list made before the person disconnected this one does not bring it back.
     if (!row.again && wasDisconnected(k, row)) return { state: "skipped", why: DISCONNECTED };
     if (row.folder === null) clearHalf(k, target);
-    const source = k.connect(target);
+    const source = heldAs(k, row) ?? k.connect(target); // one connected earlier keeps its settings
     delete row.again; // the choice is used up: a later disconnect holds
     const r = await k.sync(source, { drift: false });
     return r.ok ? { state: "added" } : { state: "failed", why: `connected, but not read: ${cleanQuoted(r.note ?? "no reason given", 250)}` };

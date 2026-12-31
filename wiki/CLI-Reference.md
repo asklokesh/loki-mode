@@ -23,14 +23,17 @@ loki doctor
 ## Quick Start Examples
 
 ```bash
-# Build a sample todo app end to end to see Loki Mode in action (real run)
-loki demo
+# Replay a signed sample receipt offline (no provider, no spend)
+loki tour
+
+# A tiny real task in a temporary repository (asks before spending)
+loki tour --live
 
 # One small task (no pull request is opened)
 loki quick "add dark mode to the app"
 
-# Guided first build
-loki quickstart
+# Say what you want done
+loki "add a health check endpoint"
 
 # Start with a spec (PRD markdown file)
 loki start ./prd.md
@@ -146,24 +149,6 @@ loki quick "refactor the database connection pool to use async/await"
 
 ---
 
-### `loki demo`
-
-Build a sample todo app end to end in a temporary directory to see Loki Mode in action. This is a real autonomous run (it drives the provider and builds actual code), not a simulation. It works in a temp dir, so it does not touch your current project.
-
-The demo asks for confirmation on interactive terminals (`[Y/n]`, Enter
-confirms). `--yes` skips the prompt; non-interactive runs without `--yes` refuse
-with exit 2 rather than spending unattended. Declining prints "Cancelled.
-Nothing was spent."
-
-```bash
-loki demo
-loki demo --yes       # skip the confirm
-loki demo --dry-run   # show what would run, never spends
-loki demo --offline   # replay a bundled sample receipt: no provider, no spend
-```
-
----
-
 ### `loki mcp`
 
 Launch the Loki Mode MCP server (up to 41 tools) over stdio from any project
@@ -206,37 +191,9 @@ transport is unaffected by this variable.
 
 ---
 
-### `loki quickstart` (v7.29.0)
-
-A guided first build: four quick questions, then the build starts. Pressing
-Enter at every step builds the sample Todo app.
-
-1. Setup check: detects an AI provider CLI; if none is installed, offers to
-   install Claude Code (consent-gated, interactive terminals only; the only
-   install command it ever runs is `npm install -g @anthropic-ai/claude-code`,
-   printed before execution; auth via `claude auth login`).
-2. What to build: one line, or a path to an existing PRD file.
-3. Template pick: the closest 3 of the bundled templates, matched by a
-   deterministic offline keyword scorer (no LLM, no network).
-4. Plan review: the real estimator's tier/cost/time/iterations, labeled as
-   an estimate, then a final `[Y/n]` confirm before any spend.
-
-The PRD lands at `./prd.md`; existing files are never silently overwritten
-(declining the overwrite walks to `prd-quickstart.md`, `prd-quickstart-2.md`,
-and so on). Non-interactive/CI invocations exit 2 with an automation hint
-and produce zero side effects, unless given an idea or PRD path with `--yes`,
-or `--dry-run`.
-
-```bash
-loki quickstart
-loki quickstart --yes   # auto-confirm the final build prompt only
-```
-
----
-
 ### `loki init`
 
-`loki init` was removed and exits 2. Use `loki "<idea>"` in an empty folder, or `loki quickstart`.
+`loki init` was removed and exits 2. Use `loki "<idea>"` in an empty folder.
 
 ---
 
@@ -1464,7 +1421,6 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `loki models [--local] [--json]` | Model routes per provider |
 | `loki onboard org <owner>`, `loki onboard pr` | Scan an owner's repositories (`--stop <owner/name>`); open a PR that adds `loki.yaml` and a CODEOWNERS line |
 | `loki modernize edge record\|replay\|show` | Record the old system's answers (`--old <address>`) and replay them against the new one (`--new <address>`) |
-| `loki wow` | A tiny real task in a temporary repository (asks before spending); same as `loki tour --live` |
 | `loki factory "<task>"` | Same as `loki start` |
 | `loki setup-skill` | Install the Loki Mode skill into the Claude Code skills folder |
 | `loki agents list\|new\|show\|export` | Your own child agents in `.loki/agents/` |

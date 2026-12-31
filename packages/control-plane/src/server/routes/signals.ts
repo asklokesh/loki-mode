@@ -8,7 +8,8 @@
 //   GET  /v1/proposals             proposals ranked by signals, then customers, then newest, each with how its accepted work ended; the address to give a sender; the last signals received
 // A signal lands on the repository it names, or on the one its service is named after.
 // An error, alert or slow signal with a named deployment joins its scoped incident; a one-change incident is accepted as a repair (follow.ts).
-//   POST /v1/proposals/:id/decide  accept (needs repo; without yes it only shows the brief; yes: true needs seen, the mark of the brief shown), reject, withdraw; an agent's credential is refused
+//   GET  /v1/proposals?timeline=ID  one request (a proposal, a queued piece of work or a change) from signal to release, each row only if the reader may see it
+//   POST /v1/proposals/:id/decide  expect states the benefit and the measure, read back after release; accept (needs repo; without yes it only shows the brief; yes: true needs seen, the mark of the brief shown), reject, withdraw; an agent's credential is refused
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import type { Context } from "hono";
@@ -41,6 +42,7 @@ import { incidentSteps, recoveredStep, type Fix, type Well } from "../incident_s
 import { runFileOf } from "../repos.ts";
 import { runDetail } from "../runs.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { expectedFor as proposalExpected, stateExpectation, timelineOf, type TimelineCtx } from "../timeline.ts";
 import { syncWork } from "../work_index.ts";
 import { audit, recordAction } from "../audit.ts";
 import { browserEnded, currentActor, personKey } from "../auth.ts";
@@ -552,6 +554,18 @@ export function mount(ctx: RouteCtx): void {
     } catch { return blocked("evidence_unavailable"); }
   };
 
+  /** The release records for a timeline. A folder that is not here, or records that cannot all be read, are unknown, never "none". */
+  const timelineCtx = (org: string): TimelineCtx => ({
+    db, sqlite, org, reader: currentActor(),
+    records: (repo) => {
+      try {
+        const dir = folderOf(repo);
+        const rows = dir ? readRecords(shipRecordDir(dir, process.env)) : null;
+        return rows && !rows.unreadable ? rows : null;
+      } catch { return null; }
+    },
+  });
+
   const answer = (c: Context, org: string, say?: string, more: Record<string, unknown> = {}) => {
     const viewer = currentActor();
     const rows = (sqlite.query("select * from proposals where org_id = ?").all(org) as PRow[]).filter(p =>
@@ -563,6 +577,7 @@ export function mount(ctx: RouteCtx): void {
     const ran = (p: PRow): boolean => p.state === "accepted" && p.item_id !== null;
     if (rows.some(ran)) syncWork(db);
     const records = recordsNow();
+    const following = timelineCtx(org), only = viewer && viewer.kind !== "owner" ? viewer.repos : null;
     const proposals = rows.map((p) => {
       const all = by.get(p.id) ?? [], mine = all.filter((s) => s.state !== RESOLVED);
       // Follow only this approved work item, never another run of the same
@@ -596,7 +611,8 @@ export function mount(ctx: RouteCtx): void {
         : feedbackMatches[0]?.ended_at ? "The regression run ended. Check the outcome evidence for the current customer result." : null;
       return { ...(isFeedback ? { kind: "feedback", feedback, work_source: run?.source_id ?? null } : {}), incident: incidentOf(p, org, all, records), id: p.id,
         title: isFeedback ? "Customer regression example" : p.title, why: isFeedback ? feedback?.example ?? "The reviewed example could not be confirmed" : p.why,
-        repo: p.repo, place: p.repo ? null : PLACE, signals: isFeedback ? 0 : mine.length, customers: isFeedback ? 0 : new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: isFeedback ? [] : [...new Set(mine.map((s) => s.source))], state: p.state, end, work: p.item_id, work_run: run?.run_id ?? null, at: p.at };
+        repo: p.repo, place: p.repo ? null : PLACE, signals: isFeedback ? 0 : mine.length, customers: isFeedback ? 0 : new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: isFeedback ? [] : [...new Set(mine.map((s) => s.source))], state: p.state, end,
+        ...(isFeedback || (only && !(p.repo && only.includes(p.repo.toLowerCase()))) ? {} : proposalExpected(following, p.id)), work: p.item_id, work_run: run?.run_id ?? null, at: p.at };
     }).sort((a, b) => Number(!!b.incident) - Number(!!a.incident) || b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -943,6 +959,12 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), disabled = off(c, org);
     if (disabled) return disabled;
     const evidence = c.req.query("evidence");
+    const request = c.req.query("timeline");
+    if (request !== undefined && evidence === undefined) {
+      const line = request && request.length <= 200 ? timelineOf(timelineCtx(org), request) : null;
+      c.header("Cache-Control", "no-store");
+      return line ? c.json(line) : c.json({ error: "No such request.", code: "not_found" }, 404);
+    }
     if (evidence === undefined) return answer(c, org);
     const denied = () => c.json({ error: "This feedback proposal is unavailable." }, 404);
     if (c.req.queries("evidence")?.length !== 1) return denied();
@@ -1064,6 +1086,14 @@ export function mount(ctx: RouteCtx): void {
       }).immediate();
       return refusal ? wrong(refusal) : answer(c, org, b.act === "reject" ? "Rejected. Nothing was started." : "Taken back. Review the example before confirming it again.");
     }
+    if (b.act === "expect") {
+      // the statement is a person's, about a repository they may act on
+      const only = a && a.kind !== "owner" ? a.repos : null;
+      if ((a && isAgentActor(a)) || (only && !(p.repo && only.includes(p.repo.toLowerCase()))) || (p.repo && tenantOf(db, p.repo) !== org))
+        return c.json({ error: "A person with access to this repository can state what is expected.", code: "role_missing" }, 403);
+      const no = stateExpectation({ sqlite, org }, id, b as Record<string, unknown>);
+      return no ? c.json({ error: no, code: "bad_body" }, 400) : answer(c, org, "The expected benefit and its measure are recorded.");
+    }
     if (b.act === "reject") {
       if (p.state !== "proposed") return wrong(`This proposal is already ${p.state}.`);
       set("rejected", p.repo, null);
@@ -1086,7 +1116,7 @@ export function mount(ctx: RouteCtx): void {
       act("proposal.withdraw", id, org, { work: p.item_id });
       return answer(c, org, "Taken back. The proposal waits for a person again.");
     }
-    if (b.act !== "accept") return c.json({ error: "act is accept, reject or withdraw", code: "bad_body" }, 400);
+    if (b.act !== "accept") return c.json({ error: "act is accept, reject, withdraw or expect", code: "bad_body" }, 400);
     if (p.state !== "proposed") return wrong(`This proposal is already ${p.state}.`);
     const repo = typeof b.repo === "string" && REPO.test(b.repo) ? b.repo : "";
     if (!repo) return c.json({ error: "Choose the repository, as owner/name.", code: "bad_repo" }, 400);
@@ -1095,7 +1125,7 @@ export function mount(ctx: RouteCtx): void {
     if (p.kind === "incident" && p.repo && repo.toLowerCase() !== p.repo.toLowerCase()) return c.json({ error: `This incident belongs to ${p.repo}.`, code: "bad_repo" }, 400);
     if (p.kind === "feedback" && p.repo?.toLowerCase() !== repo.toLowerCase()) return wrong("Review this example in its original repository.");
     if (!canStart(sqlite, !!ctx.queue)) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
-    let repair: { dir: string; extra: string; traces: string; brief: string; live: boolean } | null = null;
+    let repair: { dir: string; extra: string; traces: string; brief: string; live: boolean; request: string | null } | null = null;
     if (one && p.repo) {
       const may = deliveryRole();
       if (!may.person || !may.act) return c.json({ error: "A person who may start work on this Hub can do this.", code: "role_missing" }, 403);
@@ -1110,7 +1140,7 @@ export function mount(ctx: RouteCtx): void {
       const until = (sqlite.query("select max(at) until from signals where proposal_id = ? and org_id = ?").get(id, org) as { until: string | null }).until;
       const cause = causeFrom(p);
       const traces = live && cause && until ? await causeTraces(dir, cause, until) : "";
-      repair = { dir, extra, live, traces, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }, traces) };
+      repair = { dir, extra, live, traces, request: rec.ids?.work ?? null, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }, traces) };
     }
     let proposed = repair ? markOf(repair.brief) : briefOf(id, org);
     let feedbackCurrent = () => false;
@@ -1141,7 +1171,8 @@ export function mount(ctx: RouteCtx): void {
         let item: string | null = null;
         try { item = (JSON.parse(last?.detail ?? "{}") as { item?: string | null }).item ?? null; } catch { /* a cut row names no item */ }
         set("accepted", p.repo, item);
-        act("proposal.accept", id, org, { work: item });
+        // stamped with the request that made the repaired change, so the repair is found from it
+        act("proposal.accept", id, org, { work: item, request: repair.request, repo: p.repo, change: one.change });
         const by = signsAs();
         const not = by === null ? "The incident line was not written: your sign-in name cannot be written in the signed record." : await incidentLine(ctx, { org, repo: p.repo, change: one.change, by, dir: repair.dir, origin: new URL(c.req.url).origin });
         return answer(c, org, [done.say, not].filter(Boolean).join(" "));
@@ -1160,7 +1191,8 @@ export function mount(ctx: RouteCtx): void {
       if (!claim) {
         const item = (q.body as { item?: { id?: string } }).item?.id ?? null;
         set("accepted", repo, item);
-        act("proposal.accept", id, org, { work: item });
+        const queued = item ? sqlite.query("select change_id from queue_items where id = ? and org_id = ?").get(item, org) as { change_id: string | null } | null : null;
+        act("proposal.accept", id, org, { work: item, request: queued?.change_id ?? null, repo });
       }
       return answer(c, org, ctx.queue ? "Accepted. The work is queued." : "Accepted. The work runs on the computer that runs this Hub.");
     } finally { deciding.delete(id); }
