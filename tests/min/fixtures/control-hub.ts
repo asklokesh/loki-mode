@@ -1170,7 +1170,7 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
 });
 
 await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
-  const { appendShip, decisionStatement, gitopsSource, heldMigrationDecision, readShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { appendShip, decisionStatement, gitopsSource, heldMigrationDecision, newShipId, readShip, readShipJournal, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
   const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
   const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
@@ -1316,6 +1316,16 @@ if (held) process.exitCode = 1;
         writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: result }), { mode: 0o600 });
         const { state } = await history();
         if (variant === "before-write") {
+          // a traffic line in the record, on either store, leaves what the Hub shows as it was
+          const whole = async () => {
+            const app = (await call(t, "/v1/ship/history?repo=" + encodeURIComponent(repo))).json.repos.find((r: { repo: string }) => r.repo === repo);
+            return [app.environments, app.matrix, app.history];
+          };
+          const shown = await whole(), kept = readFileSync(journalPath);
+          appendShip(journal, { id: newShipId(new Date()), kind: "journey", at: new Date().toISOString(), target: "web", environment: "staging",
+            commit, by: "Dana", data: { act: "traffic_contain", step: "isolate", state: "done", reason: "cut", pid: process.pid } });
+          eq([readShipJournal(journal).complete, await whole()], [true, shown], "a traffic line moves nothing on the Hub");
+          writeFileSync(journalPath, kept);
           eq([state.reversal_blocked_before_write, state.reversal_unconfirmed, state.pending_reversal],
             [true, undefined, undefined], "an exact pre-write refusal stays separate");
           // The original refusal predates a later acceptance whose reversal
@@ -2632,9 +2642,9 @@ await leg("needs: a service whose review is due has its card, only for the perso
   const id = `service:github.com/${repo}:web:review`, mine = async (query = "") => (await call(t, `/v1/needs?repo=${repo}${query}`)).json;
   const got = await mine();
   eq(got.queue.map((x: any) => x.id), [id], "the card is in the queue");
-  // the card is no piece of work, so Montrics names it beside "Waiting on people" instead of adding it, as it does for a held deploy
+  // Waiting on people counts work only; a card that is no piece of work is named beside it, as a held deploy is (control-pages.ts)
   const waiting = (await call(t, `/v1/montrics?repo=${repo}`)).json.six.find((f: any) => f.id === "waiting");
-  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, got.count, waiting.n, waiting.note], [1, 1, 0, "1 card about delivery or a service review is counted in Needs you, not here"], "the list and Montrics count it");
+  eq([(await call(t, `/v1/work?repo=${repo}`)).json.counts.needs, waiting.n, waiting.note], [got.count, 0, "1 card about delivery or a service is counted in Needs you, not here"], "the list counts it and Montrics says it is there");
   eq((await mine("&person=someone")).queue.length, 0, "it is nobody's request");
   const needs = await import(join(CP, "server/routes/needs.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
   const member = { kind: "user", label: "user:bo@acme", orgId: "acme", tokenId: "", userId: "bo", role: "admin", scopes: ["runs:read", "work:start", "org:admin"], repos: null, company: null };

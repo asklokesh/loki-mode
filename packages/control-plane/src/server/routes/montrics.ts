@@ -109,7 +109,7 @@ const namesOn = (db: Db, orgIds: readonly string[]): boolean => {
   return orgIds.every((o) => on.has(o));
 };
 
-interface Asked { view: View | undefined; scope: Scope; p: Period; f: MontricsFacts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the long goals the caller sees */ goals: ReturnType<typeof goalsSeenBy>; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number; /** and for its delivery and service review cards */ deliveryCards: number }
+interface Asked { view: View | undefined; scope: Scope; p: Period; f: MontricsFacts; names: boolean; /** the deploys held on this machine that Needs you counts and Waiting on people does not */ heldDeploys: number; /** the long goals the caller sees */ goals: ReturnType<typeof goalsSeenBy>; /** the same for its cards about recurring jobs */ jobCards: number; /** and for its cards about one change in every repository */ wideCards: number; /** and for its delivery cards and service reviews */ deliveryCards: number }
 /** The view, filters, period and facts of one request, or the answer that refuses it. */
 function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const { db } = ctx;
@@ -133,8 +133,8 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   // a deploy has a repository and nothing else the filters name; only the owner on this machine has them in Needs you (routes/work.ts GET /v1/work)
   const only = scope.repo, heldDeploys = !ownerHere(ctx, c) || scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : heldDeployNeeds(ctx).filter((n) => !only || n.repo?.toLowerCase() === only || n.repo?.toLowerCase().endsWith(`/${only}`)).length;
   const jobCards = scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : jobRepos(ctx.jobs?.needs(c) ?? []).filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
-  const cardsIn = (all: string[][]): number => (scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : all.filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length);
-  const wideCards = cardsIn(wideRepos(wideNeeds(ctx, currentActor()))), deliveryCards = cardsIn(deliveryRepos(deliveryNeeds(ctx)));
+  const counted = (cards: string[][]): number => scope.org || scope.team || scope.model || scope.person || scope.goal ? 0 : cards.filter((rs) => !only || rs.some((r) => r === only || r.endsWith(`/${only}`))).length;
+  const wideCards = counted(wideRepos(wideNeeds(ctx, currentActor()))), deliveryCards = counted(deliveryRepos(deliveryNeeds(ctx)));
   return { view, scope, p, f, names, goals, heldDeploys, jobCards, wideCards, deliveryCards };
 }
 
@@ -315,7 +315,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const shipFigure = (id: MeasureId): Figure => {
     return deploymentFigure(fig(id), coverage);
   };
-  const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : []), ...(a.wideCards ? [`${a.wideCards} ${a.wideCards === 1 ? "card" : "cards"} about a change in every repository`] : []), ...(a.deliveryCards ? [`${a.deliveryCards} ${a.deliveryCards === 1 ? "card" : "cards"} about delivery or a service review`] : [])];
+  const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : []), ...(a.wideCards ? [`${a.wideCards} ${a.wideCards === 1 ? "card" : "cards"} about a change in every repository`] : []), ...(a.deliveryCards ? [`${a.deliveryCards} ${a.deliveryCards === 1 ? "card" : "cards"} about delivery or a service`] : [])];
   const gone = removedRuns(db, a.view, p);
   const held = beside.length ? `${beside.join(" and ")} ${a.heldDeploys + a.jobCards + a.wideCards + a.deliveryCards === 1 ? "is" : "are"} counted in Needs you, not here` : "";
   // Compose the sentence from the same six figures, before the page adds separate notices to the waiting note.

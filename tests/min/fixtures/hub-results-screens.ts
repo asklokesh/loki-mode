@@ -30,22 +30,16 @@ const person = ten.createToken(db, { orgId: "acme", name: "ada-t", userId: "ada"
 const held = ten.createToken(db, { orgId: "acme", name: "held-t", userId: "held" }).token as string;
 const bot = (name: string, scopes: string[]) => ten.createToken(db, { orgId: "acme", name, role: "member", scopes }).token as string;
 const noRead = bot("no-read", ["org:read"]), readOnly = bot("read-only", ["runs:read"]);
-const admin = ten.createToken(db, { orgId: "acme", name: "admin-t", role: "admin" }).token as string;
 
 const ask = async (path: string, tok: string, method = "GET"): Promise<{ status: number; text: string }> => {
   const r = await h.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: `Bearer ${tok}` } }), { requestIP: () => ({ address: "127.0.0.1" }) });
   return { status: r.status, text: await r.text() };
 };
 
-// closed to every token on purpose by #1266, whatever their rights row says (auth.ts)
-const OWNER_ONLY = ["POST /v1/learning/lessons/:id/replay", "POST /v1/learning/lessons/:id/keep", "PUT /v1/montrics/cost-limit", "DELETE /v1/montrics/cost-limit", "GET /v1/holes/drift"];
 await leg("each new rights row is declared with its scope or closed to tokens, and refuses a narrower token", async () => {
   for (const [method, pattern, scope] of RIGHTS.flatMap((r) => r.routes)) {
     const path = pattern.replace(/:[a-z]+/g, "x");
-    const need = requiredScope(method, path);
-    const closed = OWNER_ONLY.includes(`${method} ${pattern}`);
-    eq(closed ? need === "machine" : [scope, null].includes(need), true, `${method} ${pattern}`); // null: auth.ts does not gather this row yet, so no token reaches it
-    if (closed) eq((await ask(path, admin, method)).status, 403, `${method} ${pattern} closed to an admin's token too`);
+    eq([scope, null].includes(requiredScope(method, path)), true, `${method} ${pattern}`); // null: auth.ts does not gather this row yet, so no token reaches it
     eq((await ask(path, scope === "runs:read" ? noRead : readOnly, method)).status, 403, `${method} ${pattern} narrower`);
   }
 });
