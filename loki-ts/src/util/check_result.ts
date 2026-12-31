@@ -708,8 +708,10 @@ export function corroborateGoPassSync(c: Classified, out: string, cmdOrLine: str
   if (c.result !== "pass" || goRunner(cmdOrLine, args).runner !== "go") return c;
   const g = corroborateGoSteps(c, out, cmdOrLine, args, args ? [cmdOrLine, ...args] : cmdOrLine.trim().split(/\s+/), o); let step = g.next();
   while (!step.done) {
-    const [cmd, a, to] = step.value, at = checkCommand(cmd, a, { ...(to.cwd !== undefined ? { cwd: to.cwd } : {}), ...(to.env ? { env: to.env } : {}), timeoutMs: to.timeoutMs }), ended = startStep([cmd, ...a].join(" "), to.cwd), r = spawnSync(at.cmd, at.args, { cwd: to.cwd, env: at.env, timeout: to.timeoutMs, encoding: "utf8", maxBuffer: to.maxBytes ?? 1024 * 1024 }), res: SpawnRes = { status: r.error || r.signal ? null : r.status, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` };
-    ended(); step = g.next(res);
+    const ended = startStep([step.value[0], ...step.value[1]].join(" "), step.value[2].cwd);
+    const [cmd, a, to] = step.value, at = checkCommand(cmd, a, { ...(to.cwd !== undefined ? { cwd: to.cwd } : {}), ...(to.env ? { env: to.env } : {}), timeoutMs: to.timeoutMs }), r = spawnSync(at.cmd, at.args, { cwd: to.cwd, env: at.env, timeout: to.timeoutMs, encoding: "utf8", maxBuffer: to.maxBytes ?? 1024 * 1024 }), res: SpawnRes = { status: r.error || r.signal ? null : r.status, output: `${r.stdout ?? ""}\n${r.stderr ?? ""}` };
+    ended();
+    step = g.next(res);
   }
   return step.value;
 }

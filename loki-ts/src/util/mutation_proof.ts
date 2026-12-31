@@ -245,7 +245,9 @@ export function proofBudgetS(tests: readonly { runner: string }[], env: NodeJS.P
 export function warmGoBuild(wt: string, tests: readonly { runner: string; path: string }[], remaining: () => number): number {
   const dirs = [...new Set(tests.filter((t) => t.runner === "go").map((t) => { const d = dirname(t.path); return d === "." ? "./" : `./${d}`; }))];
   let n = 0;
-  for (const d of dirs) { const ms = remaining() - 10_000; if (ms < 2_000) break; try { const at = checkCommand("go", ["test", "-run", "^$", "-count=1", d], { cwd: wt, timeoutMs: ms }), ended = startStep(`go test -run ^$ ${d}`, wt); spawnSync(at.cmd, at.args, { cwd: wt, ...(at.env ? { env: at.env } : {}), timeout: ms, stdio: "ignore" }); ended(); n++; } catch { /* warming is best effort; the timed run decides */ } }
+  const warmed = startStep("go test -run ^$, to build the test packages before the timed run", wt);
+  for (const d of dirs) { const ms = remaining() - 10_000; if (ms < 2_000) break; try { const at = checkCommand("go", ["test", "-run", "^$", "-count=1", d], { cwd: wt, timeoutMs: ms }); spawnSync(at.cmd, at.args, { cwd: wt, ...(at.env ? { env: at.env } : {}), timeout: ms, stdio: "ignore" }); n++; } catch { /* warming is best effort; the timed run decides */ } }
+  warmed();
   return n;
 }
 /** Runs the proof. Never throws; the temp worktree is removed on every path with `git worktree remove --force <exact path>`. */
