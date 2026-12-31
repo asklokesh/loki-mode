@@ -2014,6 +2014,29 @@ await leg("R12 automatic recovery is off until a named person turns it on, takes
   } finally {
     rehearsalRoutes.delete("/r12");
   }
+  // the same for a local target: it holds and names the command while off, and takes back while on
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() }), port = probe.port;
+  probe.stop(true);
+  const here = mkRepo({ targets: [target({ provider: "local", environments: ["preview"], url: undefined, local: { start: [process.execPath, "server.js"], port } })], approvers: [{ name: "Dana" }] });
+  const first = put(here, { "server.js": 'const bad = require("node:fs").existsSync("broken");\nBun.serve({ hostname: "127.0.0.1", port: Number(process.env.PORT), fetch: () => new Response("x", { status: bad ? 500 : 200 }) });\n' });
+  const served = async () => (await fetch(`http://127.0.0.1:${port}/`)).status;
+  // the server takes a moment to listen, so it is asked more than once
+  Object.assign(process.env, { LOKI_DEPLOY_HEALTH_ATTEMPTS: "3", LOKI_DEPLOY_HEALTH_INTERVAL: "1" });
+  try {
+    eq((await move(here, "preview")).end, "accepted", "the earlier local build");
+    put(here, { broken: "1" });
+    const off = await move(here, "preview");
+    eq([off.end, await served()], ["held", 500], "a local target holds while off: " + off.say.join(" "));
+    has(off.say, "loki deploy recovery --target web --environment preview --on --by", "the command that turns it on, for a local target");
+    yes("say" in envs.setRecovery(place(here), { ...ask, on: true, by: "Dana" }), "turned on for the local target");
+    put(here, { broken: "2" });
+    const back = await move(here, "preview");
+    eq([back.end, await served(), now(here, "preview").commit], ["rolled back", 200, first], back.say.join(" "));
+  } finally {
+    Object.assign(process.env, { LOKI_DEPLOY_HEALTH_ATTEMPTS: "1", LOKI_DEPLOY_HEALTH_INTERVAL: "0" });
+    const { localDeploy } = await import(src("ship/adapters/local.ts"));
+    await localDeploy.remove({ target: place(here).policy.targets[0], environment: "preview", recordDir: place(here).recordDir });
+  }
 });
 await leg("R7 a reversal that drops what was written into a new table says so, and a copy of the data from before it is kept", async () => {
   const p = dbOf(mkRepo(withData), "staging");
@@ -2479,7 +2502,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
   const imported = await image("import", doc);
   eq(imported.code, 0, imported.err);
   for (const environment of ledger.ENVIRONMENTS)
-    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+    secrets.putSecret(box(dir, environment), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: environment === "production" ? 3600 : null });
   const log = join(HOME, "gh.log"), runs = join(HOME, "gh.runs"), ack = join(HOME, "gh.start");
   const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
   const before = starts().length;
@@ -2499,7 +2522,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
     const originalCalls = readFileSync(log, "utf8");
     const p = place(dir);
     ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-      target: "web", environment: "preview", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      target: "web", environment: "preview", commit, by: "Dana", data: { ...envs.yesTo(p.policy.targets[0]), setup: "0".repeat(64) } });
     has((await move(dir, "preview")).refused, "service owner", "a replacement decision blocks resume");
     sayYes(dir, commit, "preview");
     const clock = Date.now;
@@ -2532,7 +2555,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
       sayYes(dir, commit, "production");
       const p = place(dir);
       ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-        target: "web", environment: "production", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+        target: "web", environment: "production", commit, by: "Dana", data: { ...envs.yesTo(p.policy.targets[0]), setup: "0".repeat(64) } });
       has((await move(dir, "production")).refused, "service owner", "withdrawal blocks production dispatch");
       eq(starts().length, before + 2, "production has not dispatched");
       sayYes(dir, commit, "production");
