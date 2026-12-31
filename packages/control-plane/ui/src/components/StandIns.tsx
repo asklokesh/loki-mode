@@ -58,7 +58,7 @@ export function StandInsView({ a, error, onRetry, onYes, onBack, busy = false }:
       {a.also?.length ? (
         <div>
           <h3>Other hosts you said yes to</h3>
-          <ul className="lk-left">{a.also.map((h) => <li key={h}><span className="lk-long">{h}</span>{a.can_say_yes ? <Button small kind="plain" disabled={busy} onClick={() => onBack(h)}>Take the yes back</Button> : <span />}</li>)}</ul>
+          <ul className="lk-left">{a.also.map((h) => <li key={h}><span className="lk-long">{h}</span>{a.can_say_yes ? <Button small kind="plain" aria-label={`Take the yes back: ${h}`} disabled={busy} onClick={() => onBack(h)}>Take the yes back</Button> : <span />}</li>)}</ul>
         </div>
       ) : null}
       {!a.can_say_yes && a.roles.some((r) => r.order.some((m) => m.yes === "needed")) ? <NotAllowed>An endpoint here needs a yes before code may go there. Only an administrator can say it.</NotAllowed> : null}

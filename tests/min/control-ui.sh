@@ -322,6 +322,10 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# Plant: drop `check` from the export|stream arm of cmd_audit; this leg fails.
+ac="$(bash "$ROOT/autonomy/loki" audit check 2>&1 </dev/null)"
+case "$ac" in *"Usage: loki audit check FILE"*) ok "loki audit check reaches the access statement check" ;; *) bad "loki audit check gave: $ac" ;; esac
+
 # ---- The audit export, its stream to a security team's system and spend caps (#850, #861, #862): driver tests/min/fixtures/control-audit.ts, in-process ----
 echo "TEST: audit export, audit streams and spend caps"
 mkdir -p "$T/audit"
@@ -395,6 +399,15 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "live numbers: ${l#PASS }" ;; FAIL\ *) bad "live numbers: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub live numbers driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# ---- Journey links, customer effect, timelines and tries on the Hub's screens: driver tests/min/fixtures/hub-results-screens.ts, a real store ----
+mkdir -p "$T/results-screens/home"
+res="$(env HOME="$T/results-screens/home" bun "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/results-screens" 2>&1)"; rs_rc=$?
+[ "$rs_rc" = 0 ] || bad "results screens driver exited $rs_rc"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "results screens: ${l#PASS }" ;; FAIL\ *) bad "results screens: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "results screens driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
@@ -524,7 +537,6 @@ else
         done
     done
     i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 0.3 # every worker has started its loop before the first item exists
     for r in r1 r2 r3; do
         for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
     done
@@ -720,6 +732,13 @@ else
         bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
         pg_ok=false
     fi
+    # The level of a repository, lease credentials and the start revision, on the same server.
+    mkdir -p "$T/pg/repo-level/home"
+    res="$("${pg_fixture_env[@]}" HOME="$T/pg/repo-level/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/repo-level.ts" "$ROOT" "$T/pg/repo-level" 2>&1)"; got=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "postgres, repo-level: ${l#PASS }" ;; FAIL\ *) bad "postgres, repo-level: ${l#FAIL }"; pg_fail_count=$((pg_fail_count + 1)); pg_ok=false ;; esac
+    done <<< "$res"
+    { [ "$got" = 0 ] && grep -q '^PASS ' <<< "$res"; } || { bad "postgres, repo-level: incomplete driver (exit $got): $(head -3 <<< "$res" | tr '\n' ' ')"; pg_ok=false; }
     if "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1; then
         trap _min_cleanup EXIT
     else
@@ -957,10 +976,10 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
 else
     bad "signals help failed"
 fi
-# signals-cli-steps.ts: list prints the steps of each incident.
+# signals-cli-steps.ts: list prints the steps of each incident; source-add replaces a source only with --yes.
 res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
-if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
-    ok "signals list prints each incident's steps"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 13 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps and source-add keeps a named source"
 else
     bad "signals list steps: $res"
 fi
@@ -1074,8 +1093,8 @@ tag_leg() { # tag_leg <tag>:<fixture>, written tag=fixture because the name is a
 }
 _min_parts tag_leg "look-and-app=look-and-app lines-hub=lines-hub lines=lines answer-once=answer-once" \
     "control-after=control-after learning-hub=learning-hub looks=control-looks" \
-    "wrote=control-needs review-eval=review-eval review-misses=review-misses book=control-book book-write=book-write stop-effects=stop-effects"
-for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs" "review-eval:review-eval" "review-misses:review-misses" "book:control-book" "book-write:book-write" "stop-effects:stop-effects"; do
+    "wrote=control-needs review-eval=review-eval review-misses=review-misses book=control-book book-write=book-write stop-effects=stop-effects repo-level=repo-level"
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs" "review-eval:review-eval" "review-misses:review-misses" "book:control-book" "book-write:book-write" "stop-effects:stop-effects" "repo-level:repo-level"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
@@ -1099,6 +1118,11 @@ while IFS= read -r l; do case "$l" in ok\ *) ok "misses: ${l#ok }" ;; bad\ *) ba
 echo "TEST: Hub receipt key fixture (hub-receipt-key.ts)"
 res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-receipt-key.ts" 2>&1)" || bad "hub-receipt-key failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "receipt key: ${l#ok }" ;; bad\ *) bad "receipt key: ${l#bad }" ;; esac; done <<< "$res"
+
+echo "TEST: Hub upgrade copy (hub-upgrade-copy.ts)"
+mkdir -p "$T/upgrade-copy"
+res="$(HOME="$T/upgrade-copy" bun --no-env-file "$ROOT/tests/min/fixtures/hub-upgrade-copy.ts" 2>&1)" || bad "hub-upgrade-copy: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }";; FAIL\ *) bad "${l#FAIL }";; esac; done <<< "$res"
 
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may

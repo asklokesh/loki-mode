@@ -2440,6 +2440,7 @@ await leg("LANE 7 pull request truth: draft and merged come from GitHub when rea
   ok(calls.some((a) => a.includes("number,state,mergedAt,isDraft")), "isDraft is asked for");
   const w = (await call(t, "/v1/work")).json.work[0];
   eq([w.pr.state, w.pr.draft], ["open", false], "the work row shows GitHub's draft, not the run's copy");
+  eq(w.pr.merged_at, null, "the work row sends when it was merged, and null for one that was not"); // Plant: merged_at left off the row in routes/work.ts
   eq((await call(t, "/v1/runs?limit=5")).json.runs[0].pr_draft, false, "the run list and page agree");
   t.close();
 });
@@ -2674,6 +2675,18 @@ await leg("roles: a viewer does none of the acts, a member answers and decides, 
   const row = t.db.$client.query("select actor, result, detail from actions where kind = 'act.stop' order by id desc limit 1").get() as { actor: string; result: string; detail: string };
   eq([row.result, row.actor, row.detail.includes("viewer")], ["refused", "user:x@acme", true], "the refusal is kept with the person and the role");
   eq((t.db.$client.query("select count(*) n from actions where kind = 'act.stop'").get() as { n: number }).n, before + 1, "only the refusal is written");
+  t.close();
+});
+
+await leg("S4 receipt: the run page gets what was run before the label, the review among it, only from the sealed receipt, and no proof for a result that does not read proven", async () => {
+  const t = mk(), rv = await import(join(CP, "server/runs.ts")), { computeReceiptHash: hashOf } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const body = { verdict: "VERIFIED", verified_by: { ran: ["vitest:a.test.ts", "review by claude"], proved_by: "a check that fails without the change" } }, sha = hashOf(body);
+  const { runDir } = repoFor(t, "sv", "w-by");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: sha }));
+  await putPlus(t, "sv", "w-by", { repo: "acme/api", title: "By", verdict: "VERIFIED" }, [{ type: "receipt.sealed", data: { receipt_sha256: sha, verdict: "VERIFIED", signed: false, path: join(runDir, "receipt.json") } }]);
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, { ran: body.verified_by.ran, proved_by: null }, "unsigned: what ran, no proof claimed");
+  writeFileSync(join(runDir, "receipt.json"), JSON.stringify({ ...body, verified_by: { ran: ["made up"], proved_by: "x" }, receipt_sha256: sha }));
+  eq(rv.runDetail(t.db, "sv", "w-by").receipt.verified_by, null, "a receipt that is not the sealed one is not quoted");
   t.close();
 });
 
@@ -3725,7 +3738,8 @@ await leg("the dollars of a judge call are a part of building, and a judge event
   const t = mk(), events = runEvents("judge-run", { repo: "acme/api", verdict: "VERIFIED" });
   events.splice(events.length - 1, 0, ev("judge-run", 0, "cost", { session_id: "s1", usd: 1 }, "implement"), ev("judge-run", 0, "judge", { key: "k1", usd: 0.25 }, "implement"), ev("judge-run", 0, "judge", { key: "k2", usd: 0 }, "implement"));
   await ingestNow(t, "srcJudge", "judge-run", events);
-  eq((await call(t, "/v1/montrics/stages")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
+  // the period around the day ts() dates its events: with none, the Hub reads the last 30 days of the real clock
+  eq((await call(t, "/v1/montrics/stages?from=2026-12-01T00:00:00Z&to=2026-12-02T00:00:00Z")).json.usd_not_delivered, 1.25, "the run's dollars hold the judge call once");
   const { localStages } = await import(join(ROOT, "loki-ts/src/measures/local.ts")); // loki stats stages counts what the Hub counts
   const here = join(T, "judge-local"), log = join(here, ".loki/runs/judge-run");
   mkdirSync(log, { recursive: true });
@@ -4236,6 +4250,39 @@ await leg("SPEED budget: a warm GET walks no record, computes no line, starts no
   if (!recordWalks!()) bad.push("recordWalks() never moved");
   if (!lineComputes!()) bad.push("lineComputes() never moved");
   ok(!bad.length, bad.join("; "));
+});
+
+await leg("versions: a repository with none read is listed, counts as not read and meets no rule; a failed reading and parts not read are said", async () => {
+  const { estateTick } = await import(join(CP, "server/routes/estate.ts")), { estateOf } = await import(join(ROOT, "loki-ts/src/wide/estate.ts"));
+  const dir = join(T, "estate-bare"), was = process.env.LOKI_CONTROL_ALLOW_TMP;
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", dir]);
+  writeFileSync(join(dir, "sfdx-project.json"), '{"sourceApiVersion":"61.0"}');
+  execFileSync("git", ["-C", dir, "add", "sfdx-project.json"]);
+  eq(estateOf(dir).find((f: { key: string }) => f.key === "runtime:salesforce-api")?.value, "61.0", "the Salesforce API version");
+  const t = mk(), sql = t.db.$client;
+  await send(t, "PUT", "/v1/estate", { repo: "acme/sap", facts: [{ key: "repo:not-read", value: "1", evidence: "abap: src/x.xml: not parsed" }] });
+  await send(t, "PUT", "/v1/estate/rules", { key: "runtime:node", version: "20" });
+  let got = (await call(t, "/v1/estate")).json;
+  eq(got.rows.map((r: { repo: string; facts: unknown[]; not_read?: string }) => [r.repo, r.facts.length, r.not_read]), [["acme/sap", 0, "abap: src/x.xml: not parsed"]], "kept with no version");
+  eq([got.rules[0].yes, got.rules[0].no, got.rules[0].not_read], [0, 0, 1], "unknown never passes");
+  sql.query("delete from local_repos").run();
+  sql.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('src-bare', ?, 'gone', ?)").run(join(T, "no-such-folder"), ts());
+  await put(t, "src-bare", "e10-bare", {}); // a source with a run that names no repository stays listed when its folder cannot be opened
+  try {
+    process.env.LOKI_CONTROL_ALLOW_TMP = "1";
+    estateTick(sql);
+    got = (await call(t, "/v1/estate")).json;
+    const failed = got.rows.filter((r: { failed?: boolean }) => r.failed);
+    eq([failed.length, got.rules[0].not_read, got.say.includes("1 could not be read.")], [1, 2, true], "the folder that could not be read is listed");
+    sql.query("update estate_rows set evidence = 'abap: a part' where repo = ? and key = 'repo:read'").run(failed[0].repo);
+    estateTick(sql, new Date(Date.now() + 7 * 3_600_000));
+    got = (await call(t, "/v1/estate")).json;
+    eq(got.rows.find((r: { repo: string }) => r.repo === failed[0].repo)?.not_read, "abap: a part", "a later failed reading keeps what was not read");
+  } finally {
+    if (was === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP; else process.env.LOKI_CONTROL_ALLOW_TMP = was;
+  }
+  t.close();
 });
 
 for (const k of kids) { try { process.kill(k, "SIGKILL"); } catch { /* already gone */ } }
