@@ -147,7 +147,9 @@ function readUsedSignatures() {
 }
 
 function mainCheckout(gitDir) {
-  try { return fs.statSync(path.join(gitDir, 'HEAD')).isFile() && fs.statSync(path.join(gitDir, 'objects')).isDirectory() && !fs.existsSync(path.join(gitDir, 'commondir')); } catch (_) { return false; }
+  // what git requires before it takes the folder for a repository (a valid HEAD, objects, refs): anything less and git answers for a parent folder
+  // a symlinked HEAD is left to git, which judges it by where the link points
+  try { return fs.lstatSync(path.join(gitDir, 'HEAD')).isFile() && /^(?:ref:\s*refs\/|[0-9a-f]{40})/.test(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8')) && ['objects', 'refs'].every(function (x) { return fs.statSync(path.join(gitDir, x)).isDirectory(); }) && !fs.existsSync(path.join(gitDir, 'commondir')); } catch (_) { return false; }
 }
 
 /**
