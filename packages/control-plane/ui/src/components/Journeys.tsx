@@ -42,8 +42,8 @@ function Examples({ c }: { c: NonNullable<JourneyView["coverage"]> }) {
       </>}
       <p className="lk-sm">Files covered</p>
       <ul>{c.files.map((f) => <li className="lk-mono lk-long" key={f}>{f}</li>)}</ul>
-      {r ? <table className="lk-table lk-examples" aria-label="Expected responses">
-        <thead><tr><th scope="col">{c.input}</th><th scope="col">HTTP</th><th scope="col">Exact response</th></tr></thead>
+      {r ? <table className="lk-table lk-wrap" aria-label="Expected responses">
+        <thead><tr><th scope="col">{c.input}</th><th scope="col">HTTP</th><th scope="col" className="lk-grow">Exact response</th></tr></thead>
         <tbody>{[...c.cases].sort((a, b) => Number(a.value) - Number(b.value)).map(row => <tr key={row.value}>
           <th scope="row">{row.value}</th><td>{row.status}</td><td><code>{row.body}</code></td>
         </tr>)}</tbody>
@@ -63,7 +63,7 @@ function JourneyRow({ j, busy, onAct, repo }: { j: JourneyView; busy: boolean; o
   const observed = [[j.live?.target ? `Live check (${j.live.target})` : "Live check", j.live], ["App check", j.head]] as const;
   const details = [...observed.filter(([, r]) => r?.ok !== false), ["With the feature taken away", j.shown_to_fail] as const];
   return (
-    <div className="lk-sect lk-each lk-long" data-testid="journey">
+    <div className="lk-sect lk-each lk-field lk-long" data-testid="journey">
       <h3 className="lk-name">{j.words}</h3>
       <p>Expected: {j.expected}</p>
       {observed.map(([label, r]) => r?.ok === false ? <p key={label} className="lk-note lk-bad">
