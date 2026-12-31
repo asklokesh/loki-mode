@@ -676,6 +676,41 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     process.stdout.write = (() => true) as never; try { rc = await giveRun(["acme/fixture#16"], env, F, hub); } finally { process.stdout.write = write; }
     eq([rc, sent.length, sent[1]?.ref], [0, 2, "acme/fixture#16"], "the issue goes to the runner, not its older stopped run");
   });
+  // Planted defects (each turns its leg red): runClaim list dropping a claim it cannot read; runOne starting a temp worktree run with no lease or claim;
+  // `safe` asking for a pull request under --no-pr.
+  await leg("K16 loki claim list says a claim it could not read, and exits 1: never that nobody is working", async () => {
+    const o = mkOrigin("k16o"), d = cloneOf(o, "k16d"), bad = join(T, "k16-push.sh"); writeFileSync(bad, "echo 'engine10-push: no answer' >&2; exit 1\n");
+    eq(take(d, o, 3, "r-k16").kind, "claimed", "claimed");
+    const list = async (...a: string[]) => { let said = ""; const rc = await ir.runClaim(["list", ...a], { repoDir: d, scriptPath: bad, out: (x: string) => { said += x; } }); return [rc, said] as [number, string]; };
+    eq(await list(), [1, "#3 could not be read\n"], "text");
+    const [rc, json] = await list("--json"); eq([rc, JSON.parse(json).map((r: any) => [r.issue, r.live, r.error])], [1, [[3, null, "could not be read"]]], "json");
+  });
+  const many = (d: string, over: Record<string, unknown>) => ({ repoDir: d, lokiDir: join(T, "many"), gh: (q: readonly string[]) => ({ rc: 0, stderr: "", stdout: q[0] === "issue" && q[1] === "view" ? JSON.stringify({ number: Number(q[2]), title: "t", body: "b", labels: [] }) : "[]" }), triage: async () => ({ decision: "actionable", reason: "r" }), decompose: async () => "", estimate: () => ({ ok: false, reason: "none" }), confirm: async () => true, isTTY: false, sleep: async () => undefined, now: () => new Date(), out: () => undefined, err: () => undefined, ...over });
+  const args = (slug: string, number: number, more: object = {}) => ({ slug, numbers: [number], label: null, milestone: null, limit: 5, parallel: 1, draft: false, dryRun: false, yes: true, comment: false, split: false, triage: false, json: false, fromStart: true, noPr: false, ...more });
+  await leg("K17 an issue run in a temp worktree: the parent holds its lease and claim while the child runs and drops both after; a held issue starts nothing; a VERIFIED --no-pr run is exit 0", async () => {
+    const url = "https://github.com/acme/k17.git", o = mkOrigin("k17o"), d = mkRepo("k17", true, url), env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${o}.insteadOf`, GIT_CONFIG_VALUE_0: url };
+    const dir = rr.repoRecord(d).dir, seen: unknown[] = [];
+    const deps = many(d, { env, worktree: ir.makeWorktrees(d), runner: async () => { seen.push([rr.readLease(dir, 21)?.live === true, refOn(o, REF(21)) !== ""]); return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 1 }; } });
+    await ir.issuesRun(args("acme/k17", 21), deps);
+    eq([seen, rr.readLease(dir, 21), refOn(o, REF(21))], [[[true, true]], null, ""], "held during the run, gone after it");
+    eq(await ir.issuesRun(args("acme/k17", 21, { noPr: true }), deps), 0, "--no-pr and VERIFIED");
+    eq(seen[1], [true, false], "--no-pr holds the lease and claims nothing on origin");
+    eq(ir.takeClaim({ issue: 21, runId: "r-far", who: "Bo", sh: (a: string[]) => ir.claimSh(d, url, { env })(a.map((x) => x.replace(/^Machine: .*$/m, "Machine: 0123456789abcdef"))), leaseHeld: false }).kind, "claimed", "another machine");
+    eq([await ir.issuesRun(args("acme/k17", 21), deps), seen.length], [1, 2], "the child is not started");
+  });
+  await leg("K18 a split after a failed whole-issue run adds that run's cost to the slices' cost in the digest", async () => {
+    const d = mkRepo("k18"), slice = (id: string) => ({ id, title: id, acceptance: ["a"], depends_on: [], files: [] }); let said = "";
+    await ir.issuesRun(args("acme/k18", 31, { fromStart: false, split: true }), many(d, { out: (x: string) => { said += x; }, worktree: { create: (n: string) => join(T, n), remove: () => undefined }, decompose: async () => JSON.stringify({ slices: [slice("s1"), slice("s2")] }),
+      runner: async (ref: string) => (ref === "acme/k18#31" ? { rc: 3, output: "", verdict: "BUDGET_STOP", costUsd: 2 } : { rc: 0, output: "", verdict: "VERIFIED", costUsd: 1 }) }));
+    yes(said.includes("Cost: $4.00 in all"), `digest: ${said}`);
+  });
+  await leg("K19 a split task run in this folder keeps a part's partial cost and its budget stop", async () => {
+    const d = mkRepo("k19"), run = join(d, "run"), slice = (id: string) => ({ id, title: id, acceptance: [`line ${id}`], depends_on: [], files: [] }); mkdirSync(run);
+    await ir.startTextEpic({ repoDir: d, runDir: run, noPr: true, provider: "claude", task: "two parts", reason: "two", env: { LOKI_DIR: join(d, ".loki") }, inject: { decompose: async () => JSON.stringify({ slices: [slice("s1"), slice("s2")] }),
+      runner: async () => ({ rc: 3, output: "", verdict: "BUDGET_STOP", partial: { usd: 0.39, measured: 1, total: 2 } }), out: () => {}, err: () => {} } });
+    const r = JSON.parse(readFileSync(join(run, "epic.json"), "utf8")).results[0];
+    eq([r.cost, r.partial?.usd, r.budget], ["partial: $0.39 for 1 of 2 sessions", 0.39, true], "the part's row");
+  });
   await leg("K9 every merge Loki makes passes the head it checked (gh --match-head-commit, so a moved head is refused by the server)", () => {
     const src = readFileSync(join(ROOT, "autonomy/loki"), "utf8"), calls = src.split("\n").filter((l) => /gh pr [m]erge /.test(l) && !/^\s*(#|echo)/.test(l.trim()) && !l.includes('echo "'));
     yes(calls.length >= 1 && calls.every((l) => l.includes("--match-head-commit")), `merge calls: ${JSON.stringify(calls)}`);
