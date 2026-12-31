@@ -548,7 +548,7 @@ const go = async (args, o = {}) => {
   return { args: f.args, calls, said, env, marked };
 };
 const a = await go(["fix it", "--max-cost", "2", "--provider=opencode"]), c = a.calls[0];
-const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money \(each run has its own limit of \$2\)\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
+const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money \(each run has its own limit of \$2\.00\)\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
 const q = []; for (const o of [{ tty: false }, { env: { CI: "true" } }, { env: { LOKI_NONINTERACTIVE: "1" } }, { env: { LOKI_STARTED_BY: "queue:1" } }]) { const r = await go(["x"], o); q.push(`${r.calls.length}${r.marked ?? "-"}`); }
 const off = []; for (const [args, o] of [[["x", "--no-follow"]], [["x", "--no-pr"]], [["x", "--json"]], [["x"], { cwd: `${D}/off` }]]) { const r = await go(args, o); off.push(`${r.calls.length}${r.args.includes("--no-follow") ? "F" : ""}`); }
 const f4 = [(await go(["x"], { code: 130 })).calls.length, (await go(["x"], { code: 3 })).calls.length, (await go(["x"], { code: 6 })).calls.length].join("|");
