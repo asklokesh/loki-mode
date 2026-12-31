@@ -4,11 +4,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 # netlog reads what a container run's record says: a stand-in docker answers for the daemon and the image, so no row hangs on Docker running here
 mkdir -p "$T/docker-bin" && printf '#!/bin/sh\necho 1.0\n' > "$T/docker-bin/docker" && chmod 755 "$T/docker-bin/docker"
-for k in netlog watch grants identity trust trace hub; do
+for k in netlog watch grants identity trust; do # safe-trace runs in traces.sh, safe-hub in decompose-and-intake.sh
     if [ "${1:-}" = --enterprise-supplement ]; then
         case "$k" in
-            # traces and decompose-and-intake already own these in the 49.
-            trace|hub) continue ;;
             netlog)
                 [ -x "$T/docker-bin/docker" ] || { bad "safe-netlog Docker stand-in missing"; continue; }
                 PATH="$T/docker-bin:$PATH" _min_supplement_case safe-netlog 'hosts|ok a fix round asks again which hosts are allowed' ;;
@@ -46,6 +44,14 @@ if [ "${1:-}" != --enterprise-supplement ]; then
     else
         sed 's/^/    /' "$T/out-newer-store.txt" | tail -20
         bad "hub-newer-store"
+    fi
+    # The same question at the command line: loki undo --distrust --check.
+    mkdir -p "$T/home-recall"
+    if HOME="$T/home-recall" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/recall.ts" >"$T/out-recall.txt" 2>&1 && grep -q '^ok ' "$T/out-recall.txt"; then
+        ok "recall"
+    else
+        sed 's/^/    /' "$T/out-recall.txt" | tail -20
+        bad "recall"
     fi
 fi
 finish

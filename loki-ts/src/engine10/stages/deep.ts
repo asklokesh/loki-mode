@@ -457,10 +457,10 @@ export async function deepWorker(args: string[], deps: { opts?: DeepOptions } = 
   if (!runId) { process.stderr.write("engine10 deep-worker: missing run id\n"); return 2; }
   const repoDir = process.cwd(), lokiRoot = join(repoDir, ".loki"), runDir = join(lokiRoot, "runs", runId);
   rmSync(join(runDir, LAST_CHECK_FILE), { force: true }); // an earlier attempt's last check is not this one's
-  const { readEvents } = await import("../events.ts"), { eventsRelPath } = await import("../../util/engine_origin.ts"), { outputsFromEvents } = await import("../../util/run_outputs.ts");
-  let outputs: ReturnType<typeof outputsFromEvents>;
-  try { outputs = outputsFromEvents(readEvents(join(repoDir, eventsRelPath(runId)))); } catch (err) { process.stderr.write(`engine10 deep-worker: cannot read run events: ${(err as Error).message}\n`); return 1; }
-  const baseSha = outputs["intake"]?.["base_sha"];
+  const { readEvents } = await import("../events.ts"), { eventsRelPath } = await import("../../util/engine_origin.ts"), { outputsFromEvents, runBaseOverride } = await import("../../util/run_outputs.ts");
+  let outputs: ReturnType<typeof outputsFromEvents>, moved: string | null = null;
+  try { const events = readEvents(join(repoDir, eventsRelPath(runId))); outputs = outputsFromEvents(events); moved = runBaseOverride(events); } catch (err) { process.stderr.write(`engine10 deep-worker: cannot read run events: ${(err as Error).message}\n`); return 1; }
+  const baseSha = moved ?? outputs["intake"]?.["base_sha"]; // a resume that merged a moved target measures from there, as seal did
   if (typeof baseSha !== "string" || !baseSha) { process.stderr.write("engine10 deep-worker: run has no recorded base sha\n"); return 1; }
   (await import("../../util/run_pid.ts")).adoptFolder(repoDir, runId); // the supervisor is gone but this folder stays on the run branch until finishDeferredRun: the one-run-per-folder record is now this process's
   const resolved = model || (await import("../session.ts")).resolveModel(provider);

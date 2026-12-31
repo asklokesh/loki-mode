@@ -208,5 +208,16 @@ while IFS= read -r l; do
     esac
 done <<< "$res"
 grep -q '^PASS ' <<< "$res" || bad "incident steps: the driver printed no legs: $res"
+# Recovery nobody measured returns to Needs you, and a person confirms it (fixtures/incident-returns.ts).
+mkdir -p "$T/incident-returns"
+res="$(bun "$ROOT/tests/min/fixtures/incident-returns.ts" "$ROOT" "$T/incident-returns" 2>&1)"; returns_rc=$?
+[ "$returns_rc" = 0 ] || bad "incident-returns exited $returns_rc"
+while IFS= read -r l; do
+    case "$l" in
+        "PASS "*) ok "incident returns: ${l#PASS }" ;;
+        "FAIL "*) bad "incident returns: ${l#FAIL }" ;;
+    esac
+done <<< "$res"
+grep -q '^PASS ' <<< "$res" || bad "incident returns: the driver printed no legs: $res"
 
 finish
