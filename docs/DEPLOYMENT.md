@@ -2160,7 +2160,7 @@ Read this before choosing a `provider`. No provider reads the bytes that serve a
 
 Where the last column says no, Loki records the environment as held or unconfirmed and a person decides whether to run `loki deploy rollback`. With a `database` of `postgres` or `neon`, a schema write whose outcome is unknown is held and never run again. A write with no recorded result can be closed by a named approver (see Schema changes).
 
-**See what serves, and turn automatic recovery on.** `serving` asks the target and changes nothing. `recovery` is off until a named approver turns it on:
+**See what serves, and turn automatic recovery on.** `serving` asks the target and changes nothing there. For a production target with `numbers` or `availability` it also reads each once and keeps the reading. `recovery` is off until a named approver turns it on:
 
 ```bash
 loki deploy serving --target web --environment staging
