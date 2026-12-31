@@ -186,9 +186,12 @@ function waitingIn(dir: string, repo: string | null): (ReviewNote & { repo: stri
 export function notesWaiting(db: Db): { org: string; repo: string; notes: ReviewNote[] }[] {
   if (!approvalOn()) return [];
   const out = new Map<string, { org: string; repo: string; notes: ReviewNote[] }>();
+  // one lookup reads every checkout's git config, so a repository with many notes is looked up once
+  const acting = new Map<string, string | undefined>();
+  const actsOn = (repo: string): string | undefined => { if (!acting.has(repo)) acting.set(repo, repoDirsOf(db, repo)[0]); return acting.get(repo); };
   for (const dir of new Set(listedRepos(db).map((r) => r.realpath))) {
     for (const { repo, ...note } of waitingIn(dir, null)) {
-      if (!REPO_NAME.test(repo) || repoDirsOf(db, repo)[0] !== dir) continue;
+      if (!REPO_NAME.test(repo) || actsOn(repo) !== dir) continue;
       const held = out.get(repo.toLowerCase()) ?? { org: tenantOf(db, repo) ?? "", repo, notes: [] };
       held.notes.push(note);
       out.set(repo.toLowerCase(), held);

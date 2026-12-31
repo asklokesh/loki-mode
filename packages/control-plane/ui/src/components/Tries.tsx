@@ -7,9 +7,9 @@ import { Loading, Note, Tag } from "./Status";
 
 interface Try {
   index: number; model: string | null; selected: boolean; verify: "green" | "red" | null; spec_conflict: boolean | null; not_proven: number | null;
-  diff_lines: number | null; outside_files: number | null; reason: string; diff: string | null;
+  diff_lines: number | null; outside_files: number | null; reason: string; diff: string | null; patch?: string;
 }
-interface Reply { tries: { winner: number; reason: string; requested: number; tries: Try[] } | null; say: string | null }
+interface Reply { tries: { winner: number; reason: string; requested: number; tries: Try[]; base?: string } | null; say: string | null }
 
 const scoreOf = (t: Try): string => [
   t.verify === null ? "checks: not known" : `checks ${t.verify}`,
@@ -48,6 +48,7 @@ export function Tries({ workId }: { workId: string }) {
               <h3>Try {t.index + 1}{t.model ? ` on ${t.model}` : ""} {t.selected ? <Tag>kept</Tag> : null}</h3>
               <p>{scoreOf(t)}</p>
               <p className="lk-f2">{t.reason}</p>
+              {t.patch ? <p className="lk-f2">To use this try instead, run git apply on {t.patch} (in this run's folder on the machine that ran it) on a clean checkout{record.base ? ` of ${record.base.slice(0, 12)}` : ""}.</p> : null}
               {t.diff === null ? <p className="lk-f2">The diff of this try is not available.</p>
                 : t.diff === "" ? <p className="lk-f2">This try changed nothing.</p>
                 : <details><summary>Diff</summary><pre className="lk-code">{t.diff}</pre></details>}

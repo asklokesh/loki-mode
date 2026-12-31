@@ -251,7 +251,11 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const chosen = word ? pick(k, word) : null;
     if (word && !chosen) return fail(`no source named ${word}; see: loki knowledge sources`);
     const results: SyncResult[] = [];
-    for (const s of chosen ? [chosen] : k.store.sources()) results.push(await k.sync(s, { full: p.flags.has("--full") }));
+    for (const s of chosen ? [chosen] : k.store.sources()) {
+      // one host that refuses the sign-in does not leave the other sources unread
+      try { results.push(await k.sync(s, { full: p.flags.has("--full") })); }
+      catch (e) { results.push({ source: k.store.source(s.id) ?? s, ok: false, note: (e as Error).message, items: k.store.items(s.id).length, differences: [] }); }
+    }
     if (json) out(JSON.stringify(results));
     else results.flatMap(syncLines).forEach(out);
     if (!word && !json) {

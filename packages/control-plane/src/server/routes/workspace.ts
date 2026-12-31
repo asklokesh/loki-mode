@@ -79,7 +79,7 @@ export function reposWithRuns(db: Db): string[] {
   return [...new Set(names)].sort();
 }
 /** Every repository the UI can name: the ones found on this machine plus the ones runs recorded. */
-export const knownRepos = (db: Db): string[] => [...new Set([...repoNames(db), ...reposWithRuns(db)])].sort();
+export const knownRepos = (db: Db, withRuns: string[] = reposWithRuns(db)): string[] => [...new Set([...repoNames(db), ...withRuns])].sort();
 /** The repositories with runs that no project holds yet, so work is never invisible (a machine can hold hundreds of idle checkouts; those stay in the picker). */
 export const unassigned = (ws: Workspace, withRuns: string[]): string[] => { const held = new Set(ws.orgs.flatMap((o) => o.projects.flatMap((p) => p.repos))); return withRuns.filter((r) => !held.has(r)); };
 
@@ -235,7 +235,7 @@ export function mount(ctx: RouteCtx): void {
     if (!probeAllowed(ctx, c)) return c.json(deny, 403);
     if (c.req.query("impact") === "1") return reviewImpact(ctx, c);
     const active = reposWithRuns(db), ws = current(active);
-    return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active), folders: unnamedFolders(db), recorded: recordedRepos() });
+    return c.json({ ...ws, repos: knownRepos(db, active), unassigned: unassigned(ws, active), folders: unnamedFolders(db), recorded: recordedRepos() });
   });
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
@@ -263,7 +263,7 @@ export function mount(ctx: RouteCtx): void {
     if (inStore) { try { saveWorkspaceOrgs(db, p.ws.orgs); } catch (e) { storeErr = `; the store was not updated: ${(e as Error).message}`; } }
     audit(db, { kind: "workspace.save", result: "saved", detail: `${p.ws.orgs.length} org(s), ${p.ws.orgs.reduce((a, o) => a + o.projects.length, 0)} project(s)${storeErr}` });
     const active = reposWithRuns(db), ws = ctx.tenancy ? current(active) : p.ws;
-    return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active) });
+    return c.json({ ...ws, repos: knownRepos(db, active), unassigned: unassigned(ws, active) });
   });
   if (ctx.tenancy) {
     // The caller's own organisation: a token's, or the owner's tenant.

@@ -474,8 +474,9 @@ except: print(0)
             # boundary. Compare each boundary to its golden-master baseline; block
             # any undocumented boundary change. Honest degrade (no baseline / no
             # boundaries) falls through as a no-op -- never a false-green.
-            local boundary_report boundary_rc
-            boundary_report=$(hook_compare_behavioral_baseline "$codebase_path") && boundary_rc=0 || boundary_rc=$?
+            # The status is taken on the same line: under set -e a failed assignment of its own would end the gate before it prints the report.
+            local boundary_report boundary_rc=0
+            boundary_report=$(hook_compare_behavioral_baseline "$codebase_path") || boundary_rc=$?
             if [[ "$boundary_rc" -ne 0 ]]; then
                 echo "GATE_BLOCKED: boundary equivalence violated after modernization (unit tests green but an observable boundary changed)."
                 echo "$boundary_report"

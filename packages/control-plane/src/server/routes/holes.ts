@@ -18,7 +18,7 @@
 import { readCell } from "../../db/unreadable.ts";
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { DEFAULT_RULE, holeCounts, plan, reconcile, reportRows, ruleSha, stateOf, fixBrief } from "../../../../../loki-ts/src/supply/findings.ts";
 import type { Decision, DecisionKind, Finding, FixGroup, HoleState, Joined, Rule, ScanRecord, StepKind } from "../../../../../loki-ts/src/supply/findings.ts";
@@ -127,7 +127,10 @@ interface Known { versions: ScanAnswer["versions"]; reads: FileRead[]; scan: typ
 
 /** The newest scan of each repository that answered, by organisation and repository. */
 function newestScans(db: Db, view: View | undefined): { answered: Map<string, Known>; tried: Map<string, typeof holeScans.$inferSelect> } {
-  const rows = db.select().from(holeScans).where(view ? within(view, holeScans.orgId, holeScans.repo) : undefined).orderBy(desc(holeScans.at), desc(holeScans.id)).all();
+  // per repository only its newest try and its newest answered one: a scan's history grows without end and its versions are large
+  const newest = sql`${holeScans.id} in (select id from (select ${holeScans.id} as id, row_number() over (partition by ${holeScans.orgId}, ${holeScans.repo}, ${holeScans.failureKind} is null
+    order by ${holeScans.at} desc, ${holeScans.id} desc) as n from ${holeScans} where ${view ? within(view, holeScans.orgId, holeScans.repo) : sql`1 = 1`}) x where n = 1)`;
+  const rows = db.select().from(holeScans).where(newest).orderBy(desc(holeScans.at), desc(holeScans.id)).all();
   const answered = new Map<string, Known>(), tried = new Map<string, typeof holeScans.$inferSelect>();
   for (const s of rows) {
     const k = `${s.orgId}|${s.repo}`;
@@ -572,7 +575,10 @@ export function mount(ctx: RouteCtx): void {
     if (l instanceof Response) return l;
     const canDecide = mayDecide(), canWork = mayWork(), queue = canStart(sqlite(), !!ctx.queue);
     const ordered = [...l.shown].sort((x, y) => (x.f.gone_at === null ? 0 : 1) - (y.f.gone_at === null ? 0 : 1) || y.f.back - x.f.back || (x.f.due_at ?? "9").localeCompare(y.f.due_at ?? "9") || x.f.key.localeCompare(y.f.key));
-    const decided = l.rows.filter((r) => r.decisions.length > 0); // few of many: every row is held against these alone
+    // the rows with a decision, by hole: each row is held against its own hole's alone
+    const holeOf = (r: HoleRow): string => JSON.stringify([r.org, r.f.ecosystem, r.f.name, r.f.group]);
+    const decided = new Map<string, HoleRow[]>();
+    for (const r of l.rows) if (r.decisions.length > 0) { const k = holeOf(r), same = decided.get(k); if (same) same.push(r); else decided.set(k, [r]); }
     // who the rule's first scan was asked by; a repository the rule asked about and nobody has scanned yet has a row of its own
     const asks = new Map(ruleAsks(sqlite()).filter((x) => (tenantOf(db, x.repo) ?? "") === x.org && (!l.view || covers(l.view, x.org, x.repo))).map((x) => [`${x.org}|${x.repo}`, x]));
     const askedSay = (k: string): string | null => { const x = asks.get(k); return x ? `First scan asked by the rule ${x.detail.slice("the rule of ".length)} set.` : null; };
@@ -585,7 +591,7 @@ export function mount(ctx: RouteCtx): void {
     const listed = [...repos, ...waiting].filter((r) => !l.repo || r.repo === l.repo).sort((a, b) => a.repo.localeCompare(b.repo));
     return c.json({
       at: l.at, counts: holeCounts(l.shown.map((r) => ({ f: r.f, state: r.state })), l.at), repos: listed, can: { decide: canDecide, fix: canWork && queue, scan: canWork },
-      holes: ordered.map((r) => { const before = decidedBefore(decided, r, l.at); return ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
+      holes: ordered.map((r) => { const before = decidedBefore(decided.get(holeOf(r)) ?? [], r, l.at); return ({ key: r.f.key, repo: r.f.repo, file: r.f.file, ecosystem: r.f.ecosystem, name: r.f.name, versions: r.f.versions, group: r.f.group, ids: r.f.ids, severity: r.f.severity, score: r.f.score, fixed: r.f.fixed,
         reach: r.f.reach, reach_at: r.f.reach_at, direct: r.f.direct, dev: r.f.dev, via: r.f.via, exploited: r.f.exploited, first_seen: r.f.first_seen, last_seen: r.f.last_seen, due_at: r.f.due_at, gone_at: r.f.gone_at, came_back: r.f.back,
         state: r.state, say: r.say, note: r.note, fix_group: r.group?.key ?? null, step: r.j.step, decision: r.j.decision, decided_before: before, pr_url: r.j.change?.pr_url ?? null, ...actionsOf(r, canDecide, canWork, queue, before) }); }),
     });
@@ -594,11 +600,13 @@ export function mount(ctx: RouteCtx): void {
     const l = listing(c);
     if (l instanceof Response) return l;
     const canDecide = mayDecide(), canWork = mayWork(), queue = canStart(sqlite(), !!ctx.queue), seenKey = new Set<string>(), groups: unknown[] = [];
+    const inGroup = new Map<string, HoleRow[]>();
+    for (const r of l.rows) if (r.group) { const same = inGroup.get(r.group.key); if (same) same.push(r); else inGroup.set(r.group.key, [r]); }
     for (const r of l.shown) {
       const g = r.group;
       if (!g || seenKey.has(g.key)) continue;
       seenKey.add(g.key);
-      const mine = l.rows.filter((x) => x.group?.key === g.key);
+      const mine = inGroup.get(g.key) ?? [];
       const go = g.kind === "breaking" && mine.every((x) => holds(x, "go_breaking")), accept = !g.steps.some((s) => s.comes.length > 0) || mine.every((x) => holds(x, "accept_new") || holds(x, "go_breaking"));
       const running = mine.some((x) => x.j.running), may = canWork && queue && g.kind !== "no fix" && !running && (g.kind !== "breaking" || go) && accept;
       groups.push({
