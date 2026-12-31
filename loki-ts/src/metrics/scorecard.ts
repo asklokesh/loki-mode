@@ -106,6 +106,16 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
   const merged = rec.rows.flatMap((r) => [r.outcome?.merge_sha, r.outcome?.final_head]).filter((s): s is string => typeof s === "string");
   const versions = new Map<CardRow, number>();
   const out = { rows: [] as CardRow[], complete: rec.complete, unread: 0, open: 0, lost_usd: lostUsd(rec.dir, all, rec.rows), loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
+  // A run is counted in one row only: its own pull request's, else one of the same issue (the first opened at or after it, else the newest).
+  // rec.rows is newest first; `all` is oldest first.
+  const mineOf = new Map(rec.rows.map((row) => [row, rec.runs.find((r) => r.start.run_id === row.run_id)!]));
+  const oldestFirst = [...rec.rows].reverse();
+  const ownerOf = new Map(all.map((r, i) => {
+    const sameIssue = oldestFirst.filter((row) => r.start.issue !== null && mineOf.get(row)!.start.issue === r.start.issue);
+    const owner = rec.rows.find((row) => !!r.end?.pr_url && mineOf.get(row)!.end?.pr_url === r.end.pr_url)
+      ?? sameIssue.find((row) => all.findIndex((x) => x.start.run_id === row.run_id) >= i) ?? sameIssue.at(-1);
+    return [r, owner] as const;
+  }));
   for (const row of rec.rows) {
     const o = row.outcome;
     if (!o) {
@@ -116,8 +126,8 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
       out.open++;
       continue;
     }
-    const mine = rec.runs.find((r) => r.start.run_id === row.run_id)!;
-    const runs = all.filter((r) => r.end?.pr_url === o.pr_url || (mine.start.issue !== null && r.start.issue === mine.start.issue));
+    const mine = mineOf.get(row)!;
+    const runs = all.filter((r) => ownerOf.get(r) === row);
     let usd: number | null = 0;
     let asks = 0;
     const answer_minutes: number[] = [];
