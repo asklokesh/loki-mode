@@ -1087,6 +1087,14 @@ py_launch="$(grep -nF -e '-m dashboard.server' -e 'dashboard.server:app' -e 'ens
 py_left="$(cd "$ROOT" && ls dashboard/server.py dashboard/requirements.txt dashboard/Dockerfile collab 2>/dev/null | head -3)"
 [ -z "$py_launch" ] && [ -z "$py_left" ] && ok "no CLI path launches dashboard.server, and server.py, requirements.txt, the dashboard Dockerfile and collab/ are deleted" || bad "classic server still launched or shipped: $py_launch $py_left"
 (cd "$ROOT" && python3 -I -c 'import sys; sys.path.insert(0, "autonomy/lib"); [sys.modules.__setitem__(m, None) for m in ("fastapi", "uvicorn", "sqlalchemy", "pydantic")]; import project_registry, audit_verify' 2>"$T/pylib.err") && ok "the registry and audit check modules the CLI uses load from autonomy/lib with no web framework installed" || bad "registry and audit check import: $(head -c 300 "$T/pylib.err")"
+# A registry file that cannot be read is copied aside before anything overwrites it, and readers do not crash on it.
+mkdir -p "$T/reg-home/.loki/dashboard" "$T/reg-proj"; printf '\377{bad' > "$T/reg-home/.loki/dashboard/projects.json"
+(cd "$ROOT" && HOME="$T/reg-home" python3 -I -c 'import glob, sys; sys.path.insert(0, "autonomy/lib"); import project_registry as r
+assert r.list_projects() == []
+r.register_project(sys.argv[1])
+kept = glob.glob(str(r.REGISTRY_FILE) + ".corrupt-*")
+assert len(kept) == 1 and open(kept[0], "rb").read() == b"\xff{bad", kept
+assert len(r.list_projects()) == 1' "$T/reg-proj" 2>"$T/reg.err") && ok "an unreadable projects.json is kept as a .corrupt copy before it is rewritten" || bad "unreadable projects.json: $(tail -c 300 "$T/reg.err")"
 for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
@@ -2211,5 +2219,57 @@ bc_ins="$(cd "$ROOT/loki-ts" && HOME="$bc_home" bun --no-env-file --config=/dev/
 const { rmSync } = await import("node:fs"), home = process.env.HOME!, o = { home, version: "1", env: {}, fpath: [] }, f = home + "/.local/share/bash-completion/completions/loki";
 const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status, autoInstall({ ...o, force: true }).status, await Bun.file(f).exists());' 2>&1)"
 [ "$bc_ins" = "installed current installed true" ] && ok "completions asked for by name are written again when the file is gone" || bad "completion install gave: $bc_ins"
+
+# Config file parsing (autonomy/lib/config-map.sh, loki_yaml.py). Plant: revert either file; each leg fails.
+cm="$T/cm"; mkdir -p "$cm/other" "$cm/mike"
+cat > "$cm/other/yq" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] && { echo "yq 3.4.3"; exit 0; }
+echo wrong
+SH
+# Stands in for mikefarah yq holding `dashboard.port: false`: `//` swallows false.
+cat > "$cm/mike/yq" <<'SH'
+#!/bin/sh
+[ "$1" = --version ] && { echo "yq (https://github.com/mikefarah/yq/) version v4.44.1"; exit 0; }
+case "$*" in *".dashboard.port //"*) echo ;; *".dashboard.port |"*) echo false ;; esac
+SH
+chmod +x "$cm/other/yq" "$cm/mike/yq"
+cm_port() { env -u LOKI_DASHBOARD_PORT PATH="$1:$PATH" bash -c '. "$1/autonomy/lib/config-map.sh"; loki_apply_config_file "$2" >/dev/null 2>&1; printf "%s" "${LOKI_DASHBOARD_PORT:-unset}"' _ "$ROOT" "$2"; }
+printf 'dashboard:\n  port: 1234\n' > "$cm/a.yaml"
+v="$(cm_port "$cm/other" "$cm/a.yaml")"; [ "$v" = 1234 ] && ok "config: a yq that is not mikefarah is not used" || bad "config: foreign yq gave $v"
+v="$(cm_port "$cm/mike" "$cm/a.yaml")"; [ "$v" = false ] && ok "config: a false value is kept with yq" || bad "config: false became $v"
+printf 'LOKI_DASHBOARD_PORT="1234" \r\n' > "$cm/a.env"
+v="$(cm_port "$cm/other" "$cm/a.env")"; [ "$v" = 1234 ] && ok "config: a CRLF .env value loses the CR and its quotes" || bad "config: CRLF .env gave $(printf %q "$v")"
+printf 'dashboard:\n  port: a#b\n' > "$cm/b.yaml"; printf 'dashboard:\n  port: # none\n' > "$cm/c.yaml"
+v="$(cm_port "$cm/other" "$cm/b.yaml") $(cm_port "$cm/other" "$cm/c.yaml")"; [ "$v" = "a#b unset" ] && ok "config: without yq, # starts a comment only after a space" || bad "config: comment handling gave $v"
+cm_bad=""
+printf '{"dashboard": \n' > "$cm/broken.json"; printf '[1]\n' > "$cm/list.json"; printf 'dashboard: [1\n' > "$cm/broken.yaml"
+cm_files="broken.json list.json"; python3 -c "import yaml" 2>/dev/null && cm_files="$cm_files broken.yaml"  # without a YAML parser validate says INCOMPLETE
+for f in $cm_files; do
+    o="$(bash -c '. "$1/autonomy/lib/config-map.sh"; loki_config_validate_file "$2"' _ "$ROOT" "$cm/$f" 2>&1)"; r=$?
+    case "$r $o" in "1 "*ERROR*) ;; *) cm_bad="$cm_bad $f:rc=$r" ;; esac
+done
+[ -z "$cm_bad" ] && ok "config validate: a malformed or non-mapping file is an ERROR" || bad "config validate passed:$cm_bad"
+o="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import loki_yaml as y; c = {"models": None}; y.apply_env(c, y.load_schema(), {"LOKI_MODEL_FAST": "m"}); print(c["models"]["cheap"])' "$ROOT/autonomy/lib" 2>&1)"
+[ "$o" = m ] && ok "loki.yaml: an env override applies over a section left empty" || bad "loki.yaml empty section: $o"
+
+echo "TEST: cost detail, diff risk, wiki file list, end-of-run summary and the plan-mode guard"
+LB="$T/lib-cases"; mkdir -p "$LB/.loki/metrics/efficiency" "$LB/.loki/context" "$LB/repo/sub"
+printf '{"iteration":1,"cost_usd":0.1,"input_tokens":5,"cache_read_tokens":1}' > "$LB/.loki/metrics/efficiency/iteration-1.json"
+printf '{"iteration":2,"cost_usd":0.1,"tokens_measured":false}' > "$LB/.loki/metrics/efficiency/iteration-2.json"
+o="$(python3 -I "$ROOT/autonomy/lib/cost-summary.py" "$LB" --json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["total_input_tokens"], d["total_output_tokens"], d["cache_hit_ratio"])' 2>&1)"
+[ "$o" = "None None None" ] && ok "cost detail: a token total with an unmeasured or missing count is unknown" || bad "cost detail token totals: $o"
+o="$(printf 'diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n--- old\n\033[32m+++ new\033[m\n' | python3 -I "$ROOT/autonomy/lib/review_risk.py" --json)"
+case "$o" in *'"2 changed lines"'*) ok "review --risk counts changed lines that start with ++ or --, colored or not" ;; *) bad "review --risk line count: $o" ;; esac
+git -C "$LB/repo" init -q && git -C "$LB/repo" config user.email t@example.com && git -C "$LB/repo" config user.name t
+printf 'one\n' > "$LB/repo/é.py"; printf 'one\n' > "$LB/repo/sub/a.txt"
+git -C "$LB/repo" add é.py sub/a.txt && git -C "$LB/repo" commit -qm base
+o="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1] + "/autonomy/lib"); import wiki_index as w; print("\u00e9.py" in w.list_source_files(sys.argv[2]))' "$ROOT" "$LB/repo" 2>&1)"
+[ "$o" = True ] && ok "wiki: a tracked file with a non-ASCII name is indexed" || bad "wiki non-ASCII file: $o"
+printf '{"totals":{"total_cost_usd":1.5}}' > "$LB/.loki/context/tracking.json"
+o="$(env -u LOKI_SUMMARY_COST LOKI_SUMMARY_JSON=1 LOKI_DIR="$LB/.loki" bash -c '. "$1/autonomy/lib/run-summary.sh"; loki_run_summary 0' _ "$ROOT" 2>&1)"
+case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file is not this run's cost" ;; *) bad "run summary cost: $o" ;; esac
+o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
+[ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
 
 finish
