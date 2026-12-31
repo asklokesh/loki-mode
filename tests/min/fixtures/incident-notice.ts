@@ -1,0 +1,80 @@
+import "./home-guard.ts";
+// Driver for tellIncidents (packages/control-plane/src/server/notices.ts) and the repair brief (server/follow.ts), run by tests/min/outcome-metrics.sh
+// with a HOME of its own. The channel is a webhook on this machine. Prints "ok <row>" or "bad <row>: why". Usage: bun incident-notice.ts <repo root> <workdir>
+import { join } from "node:path";
+
+const [ROOT] = process.argv.slice(2) as [string, string];
+for (const k of Object.keys(process.env)) if (/^LOKI_(WEBHOOK|SMTP|SLACK|TEAMS|NOTIFY|CONTROL_URL|CONTROL_PUBLIC)/.test(k)) delete process.env[k];
+const cp = (p: string): string => join(ROOT, "packages/control-plane/src", p);
+const { createApp } = await import(cp("server/app.ts"));
+const { tellIncidents } = await import(cp("server/notices.ts"));
+const { deliveryPass, repairBrief } = await import(cp("server/follow.ts"));
+const { recordAction } = await import(cp("server/audit.ts"));
+const { ownerOrg } = await import(cp("db/tenancy.ts"));
+const schema = await import(cp("db/schema.ts"));
+
+let bad = 0;
+const say = (name: string, pass: boolean, got?: unknown): void => {
+  if (!pass) bad++;
+  console.log(pass ? `ok ${name}` : `bad ${name}: ${JSON.stringify(got)?.slice(0, 600)}`);
+};
+
+const { db } = createApp({ dbPath: ":memory:", repoDir: join(ROOT, "no-such-folder") });
+db.delete(schema.localRepos).run();
+const sql = db.$client, own = ownerOrg(db)!;
+const got: string[] = [];
+const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
+const env = { LOKI_CONTROL: "", LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
+
+const secret = `gh${"p_"}${"a1B2".repeat(9)}`; // shaped like a login, and none
+const AT = "2027-03-01T10:00:00.000Z";
+const flip = (org: string, state: string): void => {
+  sql.query("delete from org_switches where org_id = ? and name = 'signals'").run(org);
+  sql.query("insert into org_switches (org_id, name, state, by, at) values (?, 'signals', ?, 'test', ?)").run(org, state, AT);
+};
+const incident = (id: string, org: string, state: string, cause: unknown): void => {
+  sql.query("insert into proposals (id, org_id, repo, title, why, state, at, updated_at, kind, cause) values (?, ?, 'acme/api', ?, ?, ?, ?, ?, 'incident', ?)")
+    .run(id, org, `Outside title ${secret}`, `Outside reason ${secret}`, state, AT, AT, JSON.stringify(cause));
+  for (const [n, source, at, over] of [[1, "sentry", AT, null], [2, "pager", "2027-03-01T11:00:00.000Z", null], [3, "old", "2027-02-01T00:00:00.000Z", "resolved"]] as const)
+    sql.query("insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, state) values (?, ?, ?, ?, 1, ?, 0, ?, ?)")
+      .run(`${id}-${n}`, org, source, `Outside text ${secret}`, id, at, over);
+};
+const one = { change: "4", pr_url: "https://github.com/acme/api/pull/4" };
+
+incident("p1", own, "proposed", { named_by: "deployment", changes: [one] });
+flip(own, "off");
+await tellIncidents(db, env);
+say("I1 with signals off nothing is told", got.length === 0, got);
+flip(own, "on");
+incident("p2", own, "accepted", { named_by: "deployment", changes: [one] });
+await tellIncidents(db, {});
+say("I2 with no channel nothing is sent or kept", got.length === 0 && sql.query("select 1 from notice_record").all().length === 0, got);
+await deliveryPass(db, { env: { ...process.env, ...env } }); // no repository delivers here
+await tellIncidents(db, env);
+say("I3 a new incident is told once over two passes, and an accepted one not at all", got.length === 1, got);
+say("I4 the notice names repository, signals that still fire, first sight and the deployed change",
+  ["Production has a problem", "acme/api", "2 from sentry, pager", "2027-03-01 10:00 UTC", "4 https://github.com/acme/api/pull/4", "http://127.0.0.1:1/#needs"].every((s) => got[0]?.includes(s)), got[0]);
+say("I5 no title, reason, signal text or secret is sent", !got.join().includes("Outside") && !got.join().includes(secret), got);
+
+recordAction(sql, { actor: "test", kind: "proposal.again", target: "p1", result: "ok", org: own, detail: "{}" });
+await tellIncidents(db, env);
+await tellIncidents(db, env);
+say("I6 an incident that came back is told once more", got.length === 2 && !!got[1]?.includes("A problem came back after its fix"), got);
+
+incident("p3", own, "proposed", { named_by: "time", changes: [one] });
+await tellIncidents(db, env);
+say("I7 a cause named by time says Not known", got.length === 3 && !!got[2]?.includes('"Likely cause":"Not known"') && !got[2].includes(one.pr_url), got[2]);
+
+incident("p4", "red", "proposed", { named_by: "deployment", changes: [one] });
+flip("red", "on");
+await tellIncidents(db, env);
+say("I8 another organisation's incident is never told here", got.length === 3 && sql.query("select 1 from notice_record where question_key like 'incident:p4:%'").all().length === 0, got);
+
+const sentence = "First add a test, where this repository keeps its tests, that fails on the code as it is live and passes with your fix.";
+for (const live of [true, false]) {
+  const brief = repairBrief("acme/api", "4", "Paging", "It failed.", live, "") as string;
+  say(`I9 the repair brief asks for the test first (${live ? "live" : "taken back"}), outside the tags`, brief.split("<untrusted-")[0]!.includes(sentence), brief);
+}
+
+hook.stop(true);
+process.exit(bad ? 1 : 0);

@@ -1,4 +1,4 @@
-// One notice per question, and one per change taken back from production, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
+// One notice per question, one per change taken back from production and one per new incident, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
 // The sending itself is loki-ts util/notify.ts (sendOnce: one channel at a time, the first that delivers ends it). Here: who is told, the unique row rule
 // (a channel that took a notice once is not asked again), every try kept, and the sentence behind an old link.
 // The notice text is data: nothing in it picks a person, a channel or an address.
@@ -10,10 +10,12 @@ import { NOTIFIERS, cleanLink, noticeOrder, questionKey, sendOnce, type Notice, 
 import type { Db } from "../db/migrate.ts";
 import { choicesOf, deliveriesOf, recordDelivery } from "../db/connections.ts";
 import { runAnswers } from "../db/schema.ts";
+import type { Cause } from "../../../../loki-ts/src/ship/after_ship.ts";
 import { listMembers, ownerOrg } from "../db/tenancy.ts";
 import { needsYouLink } from "../shipper/discover.ts";
 import { answerStands, askedOf } from "./answers.ts";
 import { audit } from "./audit.ts";
+import { switchOn } from "./routes/switches.ts";
 
 /** Everyone who has no choice yet is this one person, told in the Hub's order. */
 export const EVERYONE = "everyone";
@@ -122,6 +124,49 @@ export async function tellDelivery(db: Db, org: string, step: TakenStep, env: No
     const notice: Notice = { id, kind: "alarm", title: part ? "A change could not be taken back whole" : "A change was taken back from production", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
     await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);
   });
+}
+
+/** The likely cause only when one deployment with one change was named; anything less exact is "Not known". */
+function causeLine(stored: string | null): string {
+  try {
+    const c = JSON.parse(stored ?? "null") as Cause | null;
+    const one = c?.named_by === "deployment" && c.changes.length === 1 ? c.changes[0]! : null;
+    return one ? [one.change, one.pr_url].filter(Boolean).join(" ") : "Not known";
+  } catch { return "Not known"; }
+}
+
+/** Tells the chosen channels of each incident that waits for a person, once, and once more each time it came back after its fix. The title, the reason and every
+ *  signal text of an incident come from outside and are not sent. A stop does not hold it back. */
+export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const sqlite = db.$client;
+  const rows = sqlite.query("select id, org_id, repo, cause, at from proposals where kind = 'incident' and state = 'proposed'")
+    .all() as { id: string; org_id: string; repo: string | null; cause: string | null; at: string }[];
+  // side by side, so one silent channel does not hold up the next incident
+  await Promise.all(rows.map(async (p) => {
+    try {
+      if (!switchOn(sqlite, p.org_id || null, "signals")) return;
+      const orgKey = p.org_id || (ownerOrg(db) ?? "");
+      const again = (sqlite.query("select count(*) n from actions where kind = 'proposal.again' and target = ? and org_id is ?").get(p.id, p.org_id || null) as { n: number }).n;
+      const id = `incident:${p.id}:${again}`, start = `${id}:`;
+      await alone(`${orgKey}|${id}`, async () => {
+        // the signal count can change between two passes, and with it the question key: any kept try ends it
+        if (sqlite.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start)) return;
+        const firing = sqlite.query("select source, at from signals where proposal_id = ? and org_id = ? and coalesce(state, '') <> 'resolved' order by at").all(p.id, p.org_id) as { source: string; at: string }[];
+        const sources = [...new Set(firing.map((s) => s.source))];
+        const clean = (t: string): string => redactSecrets(t).slice(0, 500);
+        const lines: Notice["lines"] = [["Repository", p.repo ?? "Not known"], ["Signals", firing.length ? `${firing.length} from ${sources.join(", ")}` : "0"],
+          ["First seen", `${(firing[0]?.at ?? p.at).slice(0, 16).replace("T", " ")} UTC`], ["Likely cause", causeLine(p.cause)]];
+        const page = cleanLink(await needsYouLink(env).catch(() => null));
+        // a link whose page part cleanLink would drop opens the front page, so Needs You without the id is sent instead
+        const exact = page && cleanLink(`${page}?proposal=${encodeURIComponent(p.id)}`);
+        const link = exact && new URL(exact).hash ? exact : page;
+        const notice: Notice = { id, kind: "alarm", title: again ? "A problem came back after its fix" : "Production has a problem", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
+        await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);
+      });
+    } catch (e) {
+      process.stderr.write(`loki-control: the notice for incident ${p.id} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }));
 }
 
 export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }
