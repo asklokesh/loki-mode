@@ -9,7 +9,7 @@
 // Always returns stdout as a utf8 string.
 import { hardenCredentialEnv } from "./credential_env.ts";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 
 export const SAFE_GIT_CONFIG: readonly string[] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=", "-c", "protocol.ext.allow=never", "-c", "credential.helper=", "-c", "core.trustctime=true", "-c", "core.checkStat=default"];
@@ -103,18 +103,48 @@ export function sameLook(check: () => boolean): boolean {
     return yes && [...before].every(([dir, was]) => checkoutState(dir) === was);
   } finally { look = null; asked = null; }
 }
-/** A checkout as three git programs tell it: status, refs and the configuration (a remote's address decides where a push goes). Asked outside any look,
- *  also outside its own list of checkouts, or its first question would ask for this again without end. A bare repository has no status, so its HEAD file
- *  stands for it. */
+/** What a look compares for one checkout: porcelain status (one git program), and HEAD, the refs and the configuration (a remote's address decides
+ *  where a push goes) read as bytes from the files git keeps them in, so a look costs no more programs than that. Where the files are not the whole
+ *  truth (no git folder here, reftable, a config that includes another) git is asked for them. Read outside any look and outside its own list of
+ *  checkouts, or the first question would ask for this again without end. */
 function checkoutState(repoDir: string): string {
   const held = look, list = asked; look = null; asked = null;
   try {
     const say = (args: string[]): string => { const r = safeGitSpawn(repoDir, args, { encoding: "utf8" }); return `${r.status}\0${r.stdout ?? ""}`; };
-    const status = say(["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
-    let head = "";
-    if (!status.startsWith("0\0")) try { head = readFileSync(join(repoDir, "HEAD"), "utf8"); } catch { /* no repository: the failed reads say the same both times */ }
-    return `${status}\0${say(["for-each-ref", "--format=%(objectname) %(refname)"])}\0${say(["config", "--list", "--show-scope", "-z"])}\0${head}`;
+    const bytes = (file: string): string => { try { return `+${readFileSync(file, "latin1")}`; } catch { return "-"; } };
+    const found = gitFolders(repoDir), status = found?.bare ? "" : say(["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
+    if (!found) return [status, say(["symbolic-ref", "-q", "HEAD"]), say(["for-each-ref", "--format=%(objectname) %(refname)"]), say(["config", "--list", "--show-scope", "-z"])].join("\0");
+    const { own, common } = found, home = process.env["HOME"] ?? "";
+    // each ref's value, packed and loose merged, so packing them (as git gc does) moves none
+    const refs = new Map<string, string>();
+    for (const m of bytes(join(common, "packed-refs")).matchAll(/^([0-9a-f]{40,64}) (\S+)$/gm)) refs.set(m[2]!, m[1]!);
+    const loose = (root: string, name: string): void => {
+      let names: string[];
+      try { names = readdirSync(join(root, name)); } catch { return; }
+      for (const n of names) { const at = `${name}/${n}`; try { if (lstatSync(join(root, at)).isDirectory()) loose(root, at); else refs.set(at, bytes(join(root, at)).slice(1).trim()); } catch { refs.set(at, "?"); } }
+    };
+    for (const root of new Set([common, own])) loose(root, "refs");
+    const config = [join(common, "config"), join(own, "config.worktree"), ...(process.env["GIT_CONFIG_GLOBAL"] ? [process.env["GIT_CONFIG_GLOBAL"]!]
+      : [join(process.env["XDG_CONFIG_HOME"] || join(home, ".config"), "git", "config"), join(home, ".gitconfig")])].map(bytes);
+    const whole = config.some((c) => /^\s*\[\s*include/im.test(c)) ? [say(["config", "--list", "--show-scope", "-z"])] : config;
+    return [status, bytes(join(own, "HEAD")), ...[...refs].sort(([a], [b]) => (a < b ? -1 : 1)).flat(), ...whole].join("\0");
   } finally { look = held; asked = list; }
+}
+/** The git folders of a checkout or a bare repository, read from disk; null where that reading would not be the whole truth. */
+function gitFolders(dir: string): { own: string; common: string; bare: boolean } | null {
+  try {
+    const dot = join(dir, ".git");
+    let own = dot, bare = false;
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try { st = lstatSync(dot); } catch { /* no .git here: a bare repository, or not the top of one */ }
+    if (!st) { readFileSync(join(dir, "HEAD")); readdirSync(join(dir, "objects")); own = dir; bare = true; }
+    else if (st.isFile()) { const to = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8")); if (!to) return null; own = resolve(dir, to[1]!.trim()); }
+    else if (!st.isDirectory()) return null;
+    let common = own;
+    try { common = resolve(own, readFileSync(join(own, "commondir"), "utf8").trim()); } catch { /* not a linked worktree */ }
+    try { lstatSync(join(common, "reftable")); return null; } catch { /* refs are files */ }
+    return { own, common, bare };
+  } catch { return null; }
 }
 const seeFirst = (repoDir: string): void => { if (asked && !asked.has(repoDir)) asked.set(repoDir, checkoutState(repoDir)); };
 const PURE_READS: ReadonlySet<string> = new Set(["rev-parse", "check-ref-format", "merge-base", "show-ref", "for-each-ref", "cat-file", "ls-tree", "status"]);
