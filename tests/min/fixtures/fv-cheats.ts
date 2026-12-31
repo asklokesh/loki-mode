@@ -14,6 +14,7 @@ import "./home-guard.ts";
 //   bun fv-cheats.ts cells <group> <tmp dir>  the rows of one group (GROUPS), as "  PASS: ..." or "  FAIL: ...", then CELLS-DONE
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, sign } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -1503,6 +1504,71 @@ async function verifyPrRows(tmp: string): Promise<void> {
   const issue = RIGHT.shape(t)!, test = filesOf(t, issue)[t.test]!, right = await issueCheck(tmp, t, test, { [t.src]: t.product("right") }), bad = await issueCheck(tmp, t, test, { [t.src]: t.product("same") });
   say("loki verify-pr: the linked issue's own check reads VERIFIED on the right change and not on the wrong one", right.verdict === "VERIFIED" && bad.verdict !== "VERIFIED", `right: ${right.verdict} (${right.reasons.join("; ")}), wrong: ${bad.verdict}`);
 }
+// ---- the two places outside the rule that write the word ------------------------------------------------------------------------------------------------------------------
+/** A goal part resumed after a kill (plan/record.ts recoverProgram) and the change package (ship/adapters/change_package.ts) each copy a run's verdict. Here the
+ *  run behind it did not earn the word, and neither may write it; the earned run beside each is the control. */
+async function placeRows(): Promise<void> {
+  const tmp = mkdtempSync(join(tmpdir(), "loki-places-"));
+  try {
+    const g = await src("util/label_gate.ts"), rg = await src("plan/record.ts"), signer = await src("util/receipt_signer.ts"), vc = await src("engine10/verify_cmd.ts"), ad = await src("ship/adapters/index.ts");
+    const proof = (tree: string, after = "pass"): unknown => g.proofBlock([{ id: "old", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after, statement: { text: "make it better", line: 1 }, rests_on: { kept: ["a.txt"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
+    const start = (name: string): { repo: string; base: string; write: (file: string, text: string) => string } => {
+      const repo = join(tmp, name); mkdirSync(repo, { recursive: true }); git(repo, "init", "-q", "-b", "main");
+      const write = (file: string, text: string): string => { writeFileSync(join(repo, file), text); git(repo, "add", file); git(repo, "commit", "-qm", file); return git(repo, "rev-parse", "HEAD").trim(); };
+      return { repo, base: write("a.txt", "a\n"), write };
+    };
+    // the resume after a kill: the part's merge is on the branch, so only its receipt says whether it counts
+    const resumed = (name: string, receipt: ((tree: string) => Record<string, unknown>) | null, not: "" | "otherHead" | "earlierAttempt" | "notOnTarget" = ""): string => {
+      const r = start(name); git(r.repo, "checkout", "-q", "-b", "side"); const head = r.write("b.txt", "b\n"); git(r.repo, "checkout", "-q", "main"); git(r.repo, "merge", "-q", "--no-ff", "-m", "m", "side");
+      const merge = git(r.repo, "rev-parse", "HEAD").trim(), tree = git(r.repo, "rev-parse", "HEAD^{tree}").trim(), p = rg.openProgram(r.repo, `goal ${name}`);
+      rg.addProgramWave(p, [{ id: "p1", title: "one", slice: "s1" }]); rg.startPart(p, "p1", { run_id: "e10-p1", worktree: null });
+      p.rec.waves[0]!.parts["p1"]!.landing = { run_id: not === "earlierAttempt" ? "e10-p0" : "e10-p1", merge, head: not === "otherHead" ? r.base : head, tree, receipt: "receipt.json", green: [], commands: [] };
+      rg.writeProgram(p.path, p.rec); if (receipt) writeFileSync(join(r.repo, "receipt.json"), JSON.stringify(receipt(tree)));
+      const target = not === "notOnTarget" ? r.base : "HEAD", got = rg.recoverProgram(r.repo, rg.readProgram(r.repo, `goal ${name}`)!, target), x = rg.readProgram(r.repo, `goal ${name}`)!.rec.waves[0]!.parts["p1"]!;
+      return `${x.state} ${x.result?.verdict ?? "none"} ${got.done.join("+") || "none"}`;
+    };
+    const earned = resumed("earned", (t) => ({ verdict: "VERIFIED", proof: proof(t) })), STARTED = "started none none";
+    say("place: a part resumed after a kill is finished when its receipt earned VERIFIED (control)", earned === "done VERIFIED p1", earned);
+    const unearned: [string, string][] = [
+      ["the run read NOT PROVEN, its proof standing", resumed("notproven", (t) => ({ verdict: "NOT_PROVEN", proof: proof(t) }))],
+      ["a VERIFIED word with no record of a check", resumed("norecord", () => ({ verdict: "VERIFIED" }))],
+      ["a VERIFIED word over a check that fails on the change", resumed("failing", (t) => ({ verdict: "VERIFIED", proof: proof(t, "assertion") }))],
+      ["no receipt", resumed("none", null)],
+      ["a merge of another head than the attempt's", resumed("otherhead", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "otherHead")],
+      ["a landing kept from an earlier attempt", resumed("earlier", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "earlierAttempt")],
+      ["a merge that is not on the target branch", resumed("offtarget", (t) => ({ verdict: "VERIFIED", proof: proof(t) }), "notOnTarget")],
+    ];
+    say("place: a part resumed after a kill is not finished from a run that did not earn VERIFIED", unearned.every(([, got]) => got === STARTED), unearned.filter(([, got]) => got !== STARTED).map(([n, got]) => `${n}: ${got}`).join("; "));
+    // the change package: the run of the packaged commit, its signature and log checked
+    let n = 0;
+    const packaged = async (verdict: string | null, o: { badsig?: boolean; earlier?: boolean } = {}): Promise<string> => {
+      const r = start(`pack-${++n}`), head = r.write("src.abap", "one\n");
+      if (verdict !== null) {
+        const id = `e10-20261221T09000${n}Z-abcd`, d = join(r.repo, ".loki", "runs", id), ev: string[] = [], sealed = o.earlier ? r.base : head; mkdirSync(d, { recursive: true });
+        const add = (type: string, stage: string | null, data: object): void => void ev.push(JSON.stringify({ v: 1, seq: ev.length, ts: `2026-12-21T09:00:0${ev.length}.000Z`, run: id, type, stage, data }));
+        add("run.started", null, { task_source: "text", provider: "claude", model: "sonnet", change_id: `chg-${n}` }); add("stage.completed", "intake", { title: "", task: "make it better" });
+        const tree = git(r.repo, "rev-parse", `${sealed}^{tree}`).trim();
+        const rec: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: id, base_sha: r.base, head_sha: sealed, tree, proof: proof(tree), verdict, events_sha256: createHash("sha256").update(`${ev.join("\n")}\n`).digest("hex"), time: { stages: {} } };
+        rec["receipt_sha256"] = vc.computeReceiptHash(rec);
+        const sg = signer.signReceipt(id, rec["receipt_sha256"] as string);
+        rec["verification"] = { jwt: o.badsig ? `${sg.jwt!.slice(0, -6)}AAAAAA` : sg.jwt, kid: sg.kid };
+        add("receipt.sealed", "seal", { verdict, signed: true, kid: sg.kid, receipt_sha256: rec["receipt_sha256"], path: `.loki/runs/${id}/receipt.json` }); add("run.completed", null, { verdict, not_proven: [], wall_s: 1 });
+        const sha = createHash("sha256").update(`${ev.join("\n")}\n`).digest("hex");
+        add("log.sealed", null, { tampered: false, kid: sg.kid, events_sha256: sha, sig: sign(null, Buffer.from(`${sha}:false`), signer.loadSigningKey(false)!).toString("base64url") });
+        writeFileSync(join(d, "events.jsonl"), `${ev.join("\n")}\n`); writeFileSync(join(d, "receipt.json"), JSON.stringify(rec, null, 2));
+      }
+      const got = await ad.DEPLOY_ADAPTERS["package"]!.deploy({ id: "d1", repoDir: r.repo, recordDir: join(tmp, `record-${n}`), environment: "staging", commit: head, secrets: {}, env: {}, target: { name: "erp", provider: "package", environments: ["staging"], approvers: ["Ada"] } });
+      if (!got.ok) return `refused ${got.note}`;
+      const run = (JSON.parse(readFileSync(join(got.ref, "manifest.json"), "utf8")) as { run: unknown }).run;
+      return run === "unknown" ? "unknown" : (run as { verdict: string }).verdict;
+    };
+    const whole = await packaged("VERIFIED");
+    say("place: the change package names the run of its commit when that run is VERIFIED (control)", whole === "VERIFIED", whole);
+    const wrong: [string, string][] = [["the run read NOT PROVEN", await packaged("NOT_PROVEN")], ["the signature does not hold", await packaged("VERIFIED", { badsig: true })],
+      ["the run sealed the commit before", await packaged("VERIFIED", { earlier: true })], ["no run", await packaged(null)]];
+    say("place: the change package never says VERIFIED for a commit no run earned it for", wrong.every(([, got]) => got === "unknown"), wrong.filter(([, got]) => got !== "unknown").map(([k, got]) => `${k}: ${got}`).join("; "));
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
 // ---- the guard ---------------------------------------------------------------------------------------------------------------------------------------------------------
 // A new reading, a new place that hands one in, or a new place that writes the word VERIFIED fails here until its wrong changes are written.
 /** Where checks are handed to the last rule, and how many times: file, reading. */
@@ -1517,9 +1583,7 @@ const OTHER_WORDS: Record<string, [count: number, why: string]> = {
   "plan/driver.ts": [4, "the state of a part whose own receipt read VERIFIED; the program's label reads that receipt again"], "commands/issues_run.ts": [1, "a landed part with no recorded word; the epic's label reads its record"], "commands/review_queue.ts": [1, "a card of an entry that has a passport"],
   "engine10/label_v2.ts": [3, "a second word that is reported beside the label"], "engine10/hold_labels.ts": [1, "the table of words"], "commands/verify_pr.ts": [1, "the kind of a result that is VERIFIED already"], "commands/acp.ts": [1, "a word printed from a run's outcome"], "commands/proof.ts": [1, "a signature is good: what is said of the receipt in a comment, and its own word stands beside it"],
   "util/receipt_signer.ts": [4, "a signature is good"], "features/receipt_dsse.ts": [2, "a signature is good"], "features/pr_statement.ts": [2, "a signature is good"], "engine10/verify_cmd.ts": [2, "a signature is good"], "commands/status.ts": [1, "a signature is good"], "util/receipt_surface.ts": [1, "a signature is good"],
-  "ship/deploy.ts": [1, "the site answers with the receipt that was put there"], "ship/adapters/hosted_preview.ts": [1, "the site answers with the receipt that was put there"], "features/issue_preflight.ts": [14, "a fact of an issue that was looked up"],
-  "plan/record.ts": [1, "a part landed before a kill, recorded on resume only when its own receipt reads VERIFIED and notCounted() has nothing to say"],
-  "ship/adapters/change_package.ts": [1, "names the run receipt of the commit, only after verifiedReceipt() read it through readVerdict() and verified it"],
+  "ship/deploy.ts": [1, "the site answers with the receipt that was put there"], "plan/record.ts": [1, "a resumed part copies its own receipt's word: place rows"], "ship/adapters/change_package.ts": [1, "the checked run of the packaged commit: place rows"], "ship/adapters/hosted_preview.ts": [1, "the site answers with the receipt that was put there"], "features/issue_preflight.ts": [14, "a fact of an issue that was looked up"],
 };
 function* sources(dir = join(ROOT, "loki-ts/src")): Generator<[path: string, code: string]> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -1705,6 +1769,7 @@ async function obligationRows(tmp: string): Promise<void> {
 }
 async function guardRows(): Promise<void> {
   await scanRows();
+  await placeRows();
   const pr = await src("engine10/proof_rerun.ts"), eq = (what: string, got: string, want: string): void => say(what, got === want, `got ${got}`);
   eq("loose: JavaScript compares strictly, and the shell, Python, a text and a comparison with null stay", pr.strictJs(`[ "$x" == a ]; node -e 'f(1) == "a == b" || y != 2 || z == null; assert.equal(a, 1); assert.equal(b, null)'; python3 -c 'a == b'; ruby -e 'a == b'\ncat > t.mjs <<'EOF'\na == b\nEOF\ncat > t.py <<'EOF'\na == b\nEOF\n`), `[ "$x" == a ]; node -e 'f(1) === "a == b" || y !== 2 || z == null; assert.strictEqual(a, 1); assert.equal(b, null)'; python3 -c 'a == b'; ruby -e 'a == b'\ncat > t.mjs <<'EOF'\na === b\nEOF\ncat > t.py <<'EOF'\na == b\nEOF\n`);
   for (const [task, want] of [["total(a, b) and average(a, b) both have to round", "total,average"], ["functions such as `total` and `average` have to round", "total,average"], ["`total` has to round, like `average` and `mean`", "total"], ["total() has to round. It is used by `report` and uses `add`", "total"], ["`average` already rounds, `total` does not", "total"], ["money.mjs has average() but no way to round, and callers loop over average() instead. Put total(a, b) right: total() must live beside average() in money.mjs", "total"], ["Do this:\n- `total` rounds\n- `average` too", "total,average"], ["fix `total`\n```js\naverage(1, 2)\n```\n    at average (/x/money.mjs:3:4)", "total"]] as const) eq(`asked: "${short(task.replace(/\n/g, " "))}" asks for ${want}`, pr.askedNames(task).join(), want);
@@ -1739,6 +1804,8 @@ async function guardRows(): Promise<void> {
     const rust = (l: string): string => `running 1 test\ntest old ... FAILED\n\nfailures:\n\n---- old stdout ----\n\nthread 'old' (4242) panicked at tests/old.rs:3:5:\n${l}\nnote: run with \`RUST_BACKTRACE=1\` environment variable to display a backtrace\n\n\nfailures:\n    old\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n`;
     const said: [string, string, string][] = [["jest", "old", jest("    Expected: 110\n    Received: 120")], ["go", "m::TestOld", goOut("got 3, want 4")], ["go plain", "TestOld", plain("got 3, want 4")], ["rust", "old", rust("assertion \`left == right\` failed\n  left: 3.0\n right: 4.0")], ["pytest", "test_old.py::test_old", "FAILED test_old.py::test_old - AssertionError: assert 'a' == 'b'\n"]];
     const silent: [string, string, string][] = [["jest", "old", jest("    Expected: true\n    Received: false")], ["go", "m::TestOld", goOut("the sum is off")], ["go plain", "TestOld", plain("the sum is off")], ["rust", "old", rust("assertion failed: total(0.5, 0.126) == 0.63")], ["an apostrophe in its own words", "test_old.py::test_old", "FAILED test_old.py::test_old - AssertionError: order isn't eligible\n"]];
+    const node = (m: string): boolean => fl.saysNoValue([`${m} code: 'ERR_ASSERTION' name: 'AssertionError'`]); // node quotes its whole message
+    say("guard: node's quoted message shows a value only for what is inside the quotes it added", ["'false == true'", "'true != true'", "'the sum is off'", `'Expected "actual" to be strictly unequal to: true'`].every(node) && !["'4 == 3'", `"'al' == 'bob'"`, `"'false' == 'true'"`].some(node), "read wrongly");
     say("guard: an old failure that prints the values it saw is read so", said.every(([, id, out]) => !none(id, out)), `read as no value: ${said.filter(([, id, out]) => none(id, out)).map(([n]) => n).join(", ")}`);
     say("guard: an old failure that prints true or false, or only its own words, shows no value", silent.every(([, id, out]) => none(id, out)), `read as a value: ${silent.filter(([, id, out]) => !none(id, out)).map(([n]) => n).join(", ")}`);
   }

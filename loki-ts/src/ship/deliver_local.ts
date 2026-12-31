@@ -33,7 +33,7 @@ import { liveUrl } from "./after_deploy.ts";
 import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, canGuardRollback, type Place } from "./environments.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
-import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type ReadLine, type Environment, type Standing } from "./ledger.ts";
 import { AUTO_OVER, AUTO_REHEARSAL, BY_PERSON, JOURNEYS_EVERY, approvedArm, deliveryReview, type DeliveryHold, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, lookedSay, mayBeArmed, mayKey, needsCancellation, pendingGitHubQueue, withdrawQueue, newRecord, notAllBack, placedOn, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveLook, type LiveFail } from "./deliver.ts";
 import { OWNER_CHANGED, NONE_CONFIRMED, checkBuildJourneys, checkJourneys, checkPromotionExamples, journeysAnswer, journeysState, readJourneyReport, livedOn, passedIn, type JourneyResult } from "./journeys.ts";
 
@@ -338,7 +338,7 @@ function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSp
 
 /** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
  *  alone, and nothing goes back to an earlier build that still holds it. */
-export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string; deliveryOn?: () => boolean }): Promise<AdapterResult<{ say: string; moved?: false }>> {
+export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string; deliveryOn?: (reservation?: string) => boolean }): Promise<AdapterResult<{ say: string; moved?: false }>> {
   const p = placeOf(repoDir, env);
   const where = `${a.environment} of ${a.target}`;
   const t = p.policy.targets.find((x) => x.name === a.target);
@@ -518,10 +518,11 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
 }
 
 /** Why this pull request may not be asked to merge now because of its workspace goal; member false for any other pull request. */
-async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter) {
+async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter,
+    others = (dir: string): SourceControlAdapter => codeHost(originOf(dir), env)) {
   const { workspaceMergeHold } = await import("./program_deploy.ts");
   return workspaceMergeHold(repoDir, change, head, env, {
-    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : codeHost(originOf(dir), env) }),
+    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : others(dir) }),
     baseTip: currentBase,
   });
 }
@@ -888,7 +889,8 @@ export function acceptedQueueEntry(q: QueueRequest, key: string, entry: string, 
   return Boolean(queueEntryEvidence(q, key, entry, env));
 }
 
-export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env)): DeliverDeps {
+export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env),
+    others?: (dir: string) => SourceControlAdapter): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
   const ask = { repoDir, pinnedOrigin, env };
   const record = shipRecordDir(repoDir, env);
@@ -952,18 +954,19 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
   const stillObserved = (d: NonNullable<JourneysAsked["deployments"]>[number], reversing = false, reservation?: string) => {
     const p = placeOf(repoDir, env), t = p.policy.targets.find(x => x.name === d.target);
     // The provider has checked ownership. Compare the prior live site behind only our own signed reservation.
+    const beforeOurs = (lines: readonly ReadLine[]) => lines.filter(l => !(l.id === reservation && (l.kind === "deploy" || l.kind === "rollback") &&
+      l.target === d.target && l.environment === d.environment && l.data["end"] === "started"));
     if (reservation) {
       const { complete, lines } = readShipJournal(record);
       if (!complete) return false;
-      p.lines = lines.filter(l => !(l.id === reservation && l.kind === "deploy" && l.target === d.target &&
-        l.environment === d.environment && l.data["end"] === "started"));
+      p.lines = beforeOurs(lines);
     }
     if (!t || yesTo(t).setup !== d.setup) return false;
     const installed = thereIn(p, t, d.environment);
     if (installed?.state !== "live" || installed.commit !== d.build || installed.deploy !== d.deploy) return false;
     if (!t.journey_monitor) return !d.report_sha256;
     if (reversing && !t.journey_monitor.auto_rollback) return false;
-    const monitor = targetMonitor(p, t, d.environment);
+    const monitor = targetMonitor(p, t, d.environment, reservation ? beforeOurs : undefined);
     return !!monitor && !!d.report_sha256 && readJourneyReport(repoDir, monitor, env)?.pin.sha256 === d.report_sha256;
   };
   const noConflict = (matches: (other: DeliveryRecord) => boolean): boolean => {
@@ -1562,7 +1565,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
-    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host)).hold ?? null,
+    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host, others)).hold ?? null,
     mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
     signLook: (r, look) => {
       const signed = signDeployRecord(lookBody(record, r, look));
@@ -1768,7 +1771,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
-      const order = await workspaceMerge(repoDir, r.change, head, env, host);
+      const order = await workspaceMerge(repoDir, r.change, head, env, host, others);
       if (order.hold) return no(order.hold);
       if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || directQueueBlocked(r))
         return suspend(r, "The direct merge permission changed before dispatch.");
@@ -1942,7 +1945,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         if (!enabled()) return no(`${target} is not a target of delivery any more`);
         // Re-read the exact installation at reservation. A newer version may contain
         // this commit, and reinstalling the same commit still changes the owner.
-        const deliveryOn = () => {
+        const deliveryOn = (reservation?: string) => {
           const proof = delivery && recoveryProof(delivery);
           const source = proof?.deployments?.find(d => d.target === target && d.environment === environment);
           if (!proof?.confirmed_at || !source || source.build !== commit || !enabled()) return false;
@@ -1956,7 +1959,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
             if (!delivery.done.includes(`deploy_${d.environment}:${d.target}:${commit}`))
               return d.environment === "production" && d.target !== target && holds(repoDir, d.build, commit) === false && stillObserved(d, true);
             return d.build === commit && (delivery.done.includes(`take_back:${d.environment}:${d.target}:${commit}`) ?
-              reversal(delivery, d) === "done" : stillObserved(d, true));
+              reversal(delivery, d) === "done" : stillObserved(d, true, d.target === target && d.environment === environment ? reservation : undefined));
           });
         };
         if (!deliveryOn() || !await ownersCurrent(delivery)) {
@@ -2512,7 +2515,8 @@ export async function rehearseMergePass(home: string, ask: { program: string; co
       const deps = localDeps(dir, { ...env, GIT_ALLOW_PROTOCOL: "file" }, { ...host,
         setStatus: async a => { await check("post_answer", a.sha); return host.setStatus(a); },
         armMerge: async a => { await check("arm", a.head); return host.armMerge(a); },
-      });
+      // the order check reads every step's pull request: each from its own rehearsal worker's stand-in host
+      }, d => local.workers.get(view.pulls.find(p => p.origin === originOf(d))?.pin.name ?? "")?.host ?? codeHost(originOf(d), env));
       const after = await step(before, { ...deps, answer: async () => never("The reviewed change must be rebuilt.") });
       return after.waits || after.intent ? held(after.waits || SHARED_PASS) : turn;
     } finally { leave(); }

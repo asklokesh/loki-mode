@@ -58,8 +58,19 @@ function loweredOf(f: Facts): Lowered {
 }
 
 export function rowsOf(id: MeasureId, f: Facts, s: Scope, p: Period): Row[] {
-  return MEASURES[id].rows(scoped(f, s), s, p);
+  return [...rowsIn(id, scoped(f, s), s, p)];
 }
+/** The rows of one measure over already narrowed facts, made once for the object that holds them: one page asks for the same list many times over. Kept
+ *  only as long as those facts, which belong to one request and so to one caller's view. Readers never change the list. */
+function rowsIn(id: MeasureId, sf: Facts, s: Scope, p: Period): readonly Row[] {
+  let held = rowsHeld.get(sf);
+  if (!held) rowsHeld.set(sf, held = new Map());
+  const key = JSON.stringify([id, p.from, p.to, s.cause, s.wait, s.stand]);
+  let rows = held.get(key);
+  if (!rows) held.set(key, rows = MEASURES[id].rows(sf, s, p));
+  return rows;
+}
+const rowsHeld = new WeakMap<Facts, Map<string, readonly Row[]>>();
 
 const plural = (n: number, one: string, many: string = `${one}s`): string => (n === 1 ? one : many);
 export function usdText(n: number | null): string {
@@ -113,7 +124,7 @@ const before = (p: Period): { prev: Period; days: number } => {
 /** "Cost per delivered piece": the money spent in the period, failed work included, over the pieces delivered in it. */
 export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
   const sf = scoped(f, s);
-  const delivered = MEASURES.delivered.rows(sf, s, p).length, rows = MEASURES.spent.rows(sf, s, p), spent = moneyOf(rows);
+  const delivered = rowsIn("delivered", sf, s, p).length, rows = rowsIn("spent", sf, s, p), spent = moneyOf(rows);
   if (delivered === 0) return "Nothing delivered";
   if (spent === null) return usdText(null);
   // a session with no price, or an edited record, makes the total a floor: never a figure
@@ -123,12 +134,12 @@ export function costPerDelivered(f: Facts, s: Scope, p: Period): string {
 /** The money of every try of the settled changes, and of the work that ended in the period with nothing delivered, over the changes kept (reviewed or checked, and
  *  still standing); null when nothing was kept or the money is not fully known. */
 function costPerKeptUsd(f: Facts, s: Scope, p: Period): number | null {
-  const sf = scoped(f, s), settled = MEASURES.settled.rows(sf, s, p);
+  const sf = scoped(f, s), settled = rowsIn("settled", sf, s, p);
   const ids = new Set(settled.map((r) => r.id)); // a closed pull request is settled and not delivered: once
-  const paid = [...settled, ...MEASURES.not_delivered.rows(sf, s, p).filter((r) => !ids.has(r.id))];
+  const paid = [...settled, ...rowsIn("not_delivered", sf, s, p).filter((r) => !ids.has(r.id))];
   const edited = (r: Row): boolean => !!pieceAt(sf, r.piece_id)?.tries.some((t) => t.label.toUpperCase().startsWith("TAMPERED"));
   const usd = paid.some((r) => !r.priced || r.usd === null || edited(r)) ? null : microsOf(paid) / 1e6;
-  return costPerKept(usd, MEASURES.kept.rows(sf, s, p).length);
+  return costPerKept(usd, rowsIn("kept", sf, s, p).length);
 }
 
 /** "Cost per such change", in words. */
@@ -141,13 +152,13 @@ export function costPerKeptText(f: Facts, s: Scope, p: Period): string {
 /** One number with the rows it counts. n === rowsOf(...).length always; a count never reads 0 where nothing was recorded at all. */
 export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Address): Figure {
   const m = MEASURES[id], sf = scoped(f, s);
-  const forPeriod = (period: Period): Row[] => id === "sessions" ? sessionRows(sf, period) : m.rows(sf, s, period);
+  const forPeriod = (period: Period): readonly Row[] => id === "sessions" ? sessionRows(sf, period) : rowsIn(id, sf, s, period);
   const rows = forPeriod(p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
   const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
   if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
   if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live" && !(id === "unattended" && f.delivered?.length)) return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
-  const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
+  const other = (x: MeasureId): readonly Row[] => rowsIn(x, sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
     case "delivered": {
@@ -229,7 +240,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     }
     case "unattended": {
       if (sf.delivered === undefined) return { ...base, n: 0, value: null, text: "Not known", note: "no delivery record was read", unmeasured: m.unmeasured };
-      const live = MEASURES.person_acts.rows(sf, s, p).length;
+      const live = rowsIn("person_acts", sf, s, p).length;
       base.of = live;
       value = live < KEPT_MIN ? null : n;
       text = live === 0 ? "Not known" : live < KEPT_MIN ? `Not enough yet: ${n} of ${live} (${KEPT_MIN} are needed)` : `${n} of ${live} (${Math.round((n / live) * 100)}%)`;
@@ -319,10 +330,10 @@ export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   const period = { from: out[0]!.from, to: out[out.length - 1]!.to }, start = Date.parse(period.from);
   const week = (r: Row): number => Math.floor((Date.parse(r.at!) - start) / span);
   for (const id of ["delivered", "not_delivered", "settled", "kept"] as const) {
-    for (const r of MEASURES[id].rows(sf, s, period)) out[week(r)]![id]++;
+    for (const r of rowsIn(id, sf, s, period)) out[week(r)]![id]++;
   }
   const costs = out.map((): Row[] => []);
-  for (const r of MEASURES.spent.rows(sf, s, period)) costs[week(r)]!.push(r);
+  for (const r of rowsIn("spent", sf, s, period)) costs[week(r)]!.push(r);
   costs.forEach((rows, i) => { if (rows.length) out[i]!.spent_usd = moneyOf(rows); });
   return out;
 }
