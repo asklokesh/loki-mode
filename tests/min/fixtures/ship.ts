@@ -1594,7 +1594,7 @@ await leg("M8i a half-stopped forward write closed by its move ID runs again onl
     eq([back.end, h.ran(down) - downs, await facts(dir, "preview")], ["held", 0, kept], JSON.stringify(back.say));
   }
 }));
-await leg("M8j an unknown reversal in a rollback of several steps is closed, accepted and rolled back again without repeating SQL", () => hosted(async (h) => {
+await leg("M8j an unknown reversal in a rollback of one step or several is closed, accepted and rolled back again without repeating SQL", () => hosted(async (h) => {
   const row = { "migrations/003_row.up.sql": "insert into users (id, name, email) values (9, 'z', 'z@x');\n", "migrations/003_row.down.sql": "delete from users where id = 9;\n" };
   const [one, two, three] = [M1["migrations/001_users.down.sql"], M2["migrations/002_email.down.sql"], row["migrations/003_row.down.sql"]];
   for (const [observed, lands] of [["complete", true], ["unchanged", false]] as const) {
@@ -1615,6 +1615,44 @@ await leg("M8j an unknown reversal in a rollback of several steps is closed, acc
     eq([taken.end, since()], ["accepted", [0, 1, 1]], `an acceptance runs none of it: ${JSON.stringify(taken)}`);
     const second = await roll();
     eq([second.end, since()], ["rolled back", [1, observed === "complete" ? 1 : 2, 1]], `${observed}: ${JSON.stringify(second.say)}`);
+  }
+  // One step: the only reversal is the one nobody confirmed. After the close it is accepted and built on, or rolled back at once.
+  const up = M1["migrations/001_users.up.sql"];
+  for (const [observed, lands, then] of [["complete", true, "accept"], ["unchanged", false, "accept"], ["complete", true, "roll back"], ["unchanged", false, "roll back"]] as const) {
+    const dir = await h.dir(), downs = h.ran(one), ups = h.ran(up), label = `one step, ${observed}, then ${then}`;
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], label);
+    h.lose(one, lands);
+    const roll = () => envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    const first = await roll();
+    eq([first.end, h.ran(one) - downs], ["held", 1], `${label}: ${JSON.stringify(first.say)}`);
+    yes((await h.close(dir, first.id, observed)).id, `${label}: closed`);
+    if (then === "roll back") {
+      // the build already went back, and nothing is under it: nothing runs
+      const second = await roll();
+      eq([second.ok, h.ran(one) - downs], [false, 1], `${label}: ${JSON.stringify(second)}`);
+      continue;
+    }
+    const taken = await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "checked" });
+    eq([taken.end, h.ran(one) - downs], ["accepted", 1], `${label}, an acceptance runs none of it: ${JSON.stringify(taken)}`);
+    // the next build ships the migration again only where its reversal happened
+    const next = await h.step(dir, { "later.txt": "later\n" });
+    eq([next.end, h.ran(up) - ups], ["accepted", observed === "complete" ? 2 : 1], `${label}: ${JSON.stringify(next)}`);
+  }
+  // Two steps, the newest one unconfirmed: the older one never ran back, so the build that ships both again must not run it again.
+  for (const [observed, lands] of [["complete", true], ["unchanged", false], ["repaired-applied", false]] as const) {
+    const dir = await h.dir(), mid = M2["migrations/002_email.up.sql"], top = row["migrations/003_row.up.sql"], ran = [h.ran(mid), h.ran(top)];
+    eq([(await h.step(dir, { "next.txt": "next\n" })).end, (await h.step(dir, M1)).end], ["accepted", "accepted"], "two builds");
+    __setJudgeCallForTests(async () => ({ text: '{"action":"hold","reason":"a person must look"}', usd: 0, outcome: "ok" }));
+    await h.step(dir, M2, { ...process.env, LOKI_JUDGE: "on" });
+    __setJudgeCallForTests(null);
+    eq((await h.step(dir, row)).end, "accepted", "a build on the held one");
+    h.lose(three, lands);
+    const first = await envs.rollBack(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "x" });
+    if (observed === "repaired-applied") await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (7, 'by hand')");
+    yes((await h.close(dir, first.id, observed)).id, `two steps, ${observed}: ${JSON.stringify(first.say)}`);
+    eq((await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "checked" })).end, "accepted", "taken");
+    const next = await h.step(dir, { "later.txt": "later\n" });
+    eq([next.end, h.ran(mid) - ran[0]!, h.ran(top) - ran[1]!], ["accepted", 1, observed === "complete" ? 2 : 1], `two steps, ${observed}: ${JSON.stringify(next)}`);
   }
 }));
 await leg("M8k an unknown reversal from an acceptance is closed, and the next acceptance runs it again only when it was closed as unchanged", () => hosted(async (h) => {
@@ -3504,6 +3542,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
   const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
   const { requiredScope } = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
   const dir = mkRepo({ targets: [target({ approvers: ["Dana"] })] });
+  sayYes(dir, head(dir), "preview"); // a target that names an approver asks for a yes in every environment
   await move(dir, "preview");
   eq((await said(() => runDeployCli(["recovery", "--target", "web", "--environment", "preview", "--off", "--by", "Dana", "--dir", dir]))).code, 0, "a named approver says whether recovery is on");
   const cp = createApp({ dbPath: join(T, "ship-hub.db"), loopbackOnly: true, repoDir: dir });
@@ -3513,7 +3552,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
     eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
-    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true], ["recovery", true]]], "history");
+    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["yes", true], ["deploy", true], ["recovery", true]]], "history");
   } finally {
     void hub.stop(true);
     cp.close();
