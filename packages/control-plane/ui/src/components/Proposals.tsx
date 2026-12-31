@@ -1,7 +1,7 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
 // Proposals self-reads GET /v1/proposals and draws incidents first, as cards. A start shows its text and expected cost before the yes. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { authToken, base, HttpError } from "../api";
+import { authToken, base, get, HttpError } from "../api";
 import { decideProposal, forgetSourceSecret, getFeedbackEvidence, getLook, getProposals, getSources, pinFeedbackEvidence, pressChoice, startLook, type FeedbackEvidence as FeedbackEvidenceResult, type IncidentChoice, type IncidentStep, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Field, Button, ConfirmDialog, CopyButton, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
@@ -204,10 +204,22 @@ function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, c
   </div>;
 }
 
-/** Read only when opened. */
-function RequestTimeline({ id, can }: { id: string; can: boolean }): ReactNode {
-  const [open, setOpen] = useState(false);
-  return <div><Button small onClick={() => setOpen(!open)}>{open ? "Hide the timeline" : "Show the timeline"}</Button>{open ? <Timeline request={id} canState={can} /> : null}</div>;
+/** Read only when opened. A Hub that has no timeline to give (404, signals off, an older server) draws nothing. */
+export function RequestTimeline({ id, can = false }: { id: string; can?: boolean }): ReactNode {
+  const [open, setOpen] = useState(false), [state, setState] = useState<"reading" | "show" | "denied" | "absent">("reading");
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    setState("reading");
+    // any other failure is the timeline's own to say, with its retry
+    get<{ rows?: unknown }>(`/v1/proposals?timeline=${encodeURIComponent(id)}`).then((d) => { if (live) setState(Array.isArray(d.rows) ? "show" : "absent"); },
+      (e: unknown) => { const status = e instanceof HttpError ? e.status : 0; if (live) setState(status === 404 ? "absent" : status === 403 ? "denied" : "show"); });
+    return () => { live = false; };
+  }, [open, id]);
+  if (state === "absent") return null;
+  return <div><Button small onClick={() => setOpen(!open)}>{open ? "Hide the timeline" : "Show the timeline"}</Button>
+    {!open ? null : state === "reading" ? <Loading what="the timeline" /> : state === "denied" ? <Note>The timeline is not shown from here.</Note> : <Timeline request={id} canState={can} />}
+  </div>;
 }
 
 /** How the accepted work stands: the link to it and how it ended. */

@@ -23,6 +23,7 @@ for (const u of ["ada", "held"]) { ten.createUser(db, { id: u }); ten.setMembers
 db.insert(schema.memberScopes).values({ orgId: "acme", userId: "held", scope: "repository", subject: "acme/api", setBy: "test", setAt: now }).run();
 for (const [run, repo] of [["r1", "acme/api"], ["r2", "acme/web"]]) {
   db.insert(schema.runs).values({ sourceId: "src1", runId: run, changeId: `c-${run}`, originRepo: repo, orgId: "acme", actor: "ada", startedAt: now, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 0, tampered: 0 }).run();
+  db.insert(schema.changes).values({ changeId: `c-${run}`, repo, status: "completed", lastRunId: run, lastSourceId: "src1", runCount: 1, tampered: 0, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, decisionCount: 0, approvalCount: 0, lastSeen: now, orgId: "acme" }).run();
   db.insert(schema.runReady).values({ sourceId: "src1", runId: run, receiptSha256: "0".repeat(64), prUrl: `https://github.com/${repo}/pull/1`, headSha: "0".repeat(40), actor: "ada", items: "[]", commentPosted: 0, statusSet: 0, createdAt: now }).run();
 }
 const person = ten.createToken(db, { orgId: "acme", name: "ada-t", userId: "ada" }).token as string;
@@ -51,7 +52,7 @@ await leg("a held reader gets no other repository's row", async () => {
   }
 });
 await leg("the run page: no tries record says so, unknown work is 404, a reader without the patch is 403", async () => {
-  const work = JSON.parse((await ask("/v1/work/c-r1", OWNER)).text) as { id: string };
+  const work = (JSON.parse((await ask("/v1/work/c-r1", OWNER)).text) as { work: { id: string } }).work;
   const none = await ask(`/v1/work/${encodeURIComponent(work.id)}/diff?tries=1`, OWNER);
   eq([none.status, (JSON.parse(none.text) as { tries: unknown }).tries], [200, null], "no record");
   eq((await ask("/v1/work/nothing/diff?tries=1", OWNER)).status, 404, "unknown work");
