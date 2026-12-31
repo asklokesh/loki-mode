@@ -179,6 +179,9 @@ export function mount(ctx: RouteCtx): void {
     if (!on(kept.org)) return stop("Company tools are turned off.");
     if (!s || s.removed_at) return stop("The tool server was removed.");
     if (s.address !== keep.for_address) return stop("The server's address changed during the sign-in. Start it again.");
+    // RFC 9207: every server shares this callback, so an answer must not come from another sign-in server than the one asked
+    const iss = c.req.query("iss"), metadata = keep["metadata"] as { issuer?: string; authorization_response_iss_parameter_supported?: boolean } | undefined;
+    if (iss === undefined ? metadata?.authorization_response_iss_parameter_supported === true : iss !== metadata?.issuer) return stop("The answer did not come from the sign-in server that was asked. Start it again.");
     if (!code) return stop("The vendor did not allow the sign-in.");
     try {
       const done = await finishSignIn(keep, code, state);
