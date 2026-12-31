@@ -2575,6 +2575,25 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
   for (const host of [undefined, "127.0.0.1", "0.0.0.0"]) ok(/begins with lkt_/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: host, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "lkt_abc" }))), `lkt_ owner token refused (host ${host ?? "default"})`);
   eq(auth.bindRefusal({ LOKI_CONTROL_TOKEN: "lkt_abc", LOKI_TENANCY: "0" }), null, "tenancy off: allowed");
 });
+await leg("revoke from the Hub: an admin ends a member's key and it is refused next; owner and service keys, the caller's own, another organisation's and a member are refused", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const worker = ten.createToken(u.db, { orgId: "acme", name: "box-worker", role: "worker" }), boss = ten.createToken(u.db, { orgId: "acme", name: "boss-key", role: "owner" });
+  const revoke = (id: string, tok: string) => call(u, "POST", `/v1/org/tokens/${id}/revoke`, { tok, body: {} });
+  const rows = () => u.db.$client.query("select count(*) n from actions where kind = 'tenancy.token.revoke'").get() as { n: number };
+  eq((await revoke(k.vic.id, k.alice.token)).json.code, "scope_missing", "a member cannot revoke");
+  for (const x of [worker, boss]) eq([(await revoke(x.id, k.ada.token)).status, (await call(u, "GET", "/v1/whoami", { tok: x.token })).status !== 401], [403, true], `${x.name} is the Hub owner's to revoke`);
+  const own = await revoke(k.ada.id, k.ada.token);
+  eq([own.status, own.json.error], [400, "This is the sign-in you are using. Sign out instead."], "the caller's own");
+  eq([(await revoke(k.bob.id, k.ada.token)).status, (await call(u, "GET", "/v1/whoami", { tok: k.bob.token })).status], [404, 200], "another organisation's key is unknown");
+  eq((await call(u, "GET", "/v1/whoami", { tok: k.alice.token })).status, 200, "alice before");
+  const r = await revoke(k.alice.id, k.ada.token);
+  ok(r.status === 200 && r.json.org === "acme" && (r.json.tokens as { id: string; revoked_at: string | null }[]).some((x) => x.id === k.alice.id && x.revoked_at), "the answer holds the revoked row");
+  eq((await call(u, "GET", "/v1/whoami", { tok: k.alice.token })).status, 401, "alice after");
+  const before = rows().n;
+  eq(before, 4, "one row for each revoke that found a key: three refused, one done");
+  eq([(await revoke(k.alice.id, k.ada.token)).status, rows().n - before], [200, 0], "a second revoke writes no row");
+  u.close();
+});
 // The real server (serve.ts) in a home of its own on a free port, as `loki control serve` starts it. Its PID is the only one signalled.
 // Plants (each restored): serve.ts without the keptToken line (a call with no token is 200, the old loopback rule); credential_env.ts hubToken returns the
 // file for any address (the stranger leg); auth.ts openRoute without used.set (the second use is 200); run_identity.ts hubOwner returns "local"; keptToken without
