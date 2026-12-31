@@ -926,8 +926,8 @@ hub_leg() { # hub_leg <fixture>
     LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" ${dir:+"$dir"}
 }
 _min_parts hub_leg "control-verify-routes control-checks control-setup" "control-programs-routes control-goals" \
-    "control-pages control-scale control-montrics"
-for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
+    "control-pages control-scale control-montrics drift-screens"
+for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics" "drift-screens:drift-screens:"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi
