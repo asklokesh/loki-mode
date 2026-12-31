@@ -2,7 +2,7 @@
 // read and write tools, and the calls of one run. Buttons come from the server's `can`. A tool not known to be read only counts as a write.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
-import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState } from "../lib/tools";
+import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar } from "./Table";
@@ -87,7 +87,7 @@ export function ToolDoor() {
       {said}
       <DataTable label="Tool connections" rows={data.servers} rowId={(s) => s.id} openId={open} onPeek={(s) => setOpen(s.id)} wrap
         columns={[
-          { key: "name", label: "Name", cell: (s) => <span><b className="lk-name">{s.name}</b>{sentence(s) ? <><br /><span className="lk-f3 lk-sm">{sentence(s)}</span></> : null}</span> },
+          { key: "name", label: "Name", cell: (s) => <span><Button kind="plain" small className="lk-tap lk-name lk-long" onClick={() => setOpen(s.id)}>{s.name}</Button>{sentence(s) ? <><br /><span className="lk-f3 lk-sm">{sentence(s)}</span></> : null}</span> },
           { key: "state", label: "State", w: 160, cell: (s) => { const t = stateOf(s); return <StateWord word={t.word} weight={t.weight} />; } },
           { key: "calls", label: "Calls in 7 days", w: 130, num: true, cell: (s) => s.calls_7d },
           { key: "act", label: "", w: 110, num: true, cell: act },
@@ -112,16 +112,19 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
   // one list for every box the chosen row asks for; a name that starts with a colon is not one of the row's own fields
   const boxes = row ? [
     ...row.fields.map((f) => ({ ...f, secret: false, need: true })),
-    ...(pasted ? [{ name: ":id", label: "Client id", secret: false, need: row.client.length === 1 }, { name: ":secret", label: "Client secret", secret: true, need: false }] : []),
-    ...(row.key ? [{ name: ":key", label: row.key, secret: true, need: true }] : []),
+    ...(pasted ? [{ name: ":id", label: "Client id", secret: false, need: row.client.length === 1 && !typed[":key"] }, { name: ":secret", label: "Client secret", secret: true, need: false }] : []),
+    // the row's `key` is the header word sent before it, not a name for the box; left empty, the person signs in
+    ...(row.key ? [{ name: ":key", label: "Access key", secret: true, need: false }] : []),
   ] : [];
+  // the Hub takes a key or a client, never both
+  const keyed = !!row?.key && !!typed[":key"];
   const add = (): void => {
     if (!row) return;
     void save({
       catalog: row.id, fields: Object.fromEntries(row.fields.map((f) => [f.name, typed[f.name] ?? ""])),
-      ...(row.key ? { key: typed[":key"] ?? "" } : {}),
-      ...(pasted && typed[":id"] ? { client_id: typed[":id"] } : {}), ...(pasted && typed[":secret"] ? { client_secret: typed[":secret"] } : {}),
-    }, !row.key, () => { setPick(null); setTyped({}); });
+      ...(keyed ? { key: typed[":key"] } : {}),
+      ...(!keyed && pasted && typed[":id"] ? { client_id: typed[":id"] } : {}), ...(!keyed && pasted && typed[":secret"] ? { client_secret: typed[":secret"] } : {}),
+    }, !keyed, () => { setPick(null); setTyped({}); });
   };
   const own = (yes: boolean): void => {
     const host = otherHost(address);
@@ -135,7 +138,7 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
         <>
           <h3>Add a tool</h3>
           <FilterBar filters={[]} search={{ value: find, onChange: setFind, placeholder: "Filter tools" }} />
-          <div className="lk-acts">{rows.map((r) => <Button key={r.id} small active={r.id === pick} onClick={() => { setPick(r.id); setTyped({}); }}>{r.title}</Button>)}</div>
+          <div className="lk-acts">{rows.map((r) => <Button key={r.id} small active={r.id === pick} aria-pressed={r.id === pick} onClick={() => { setPick(r.id); setTyped({}); }}>{r.title}</Button>)}</div>
           {rows.length === 0 ? <p className="lk-f3">No tool matches.</p> : null}
         </>
       ) : null}
@@ -145,7 +148,7 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
           {row.notes.map((n) => <p key={n} className="lk-f2">{n}</p>)}
           <p className="lk-f2">{row.unattended.say}</p>
           {boxes.map((b) => <TextField key={`${row.id} ${b.name}`} kind={b.secret ? "secret" : "code"} type={b.secret ? "password" : "text"} autoComplete="off" label={b.label} value={typed[b.name] ?? ""} onChange={(e) => { const v = e.target.value; setTyped((t) => ({ ...t, [b.name]: v })); }} />)}
-          <Button type="submit" kind="main" busy={busy} disabled={boxes.some((b) => b.need && !typed[b.name])}>{row.key ? "Add" : "Sign in"}</Button>
+          <Button type="submit" kind="main" busy={busy} disabled={boxes.some((b) => b.need && !typed[b.name])}>{keyed ? "Add" : "Sign in"}</Button>
         </form>
       ) : null}
       <details>
@@ -205,6 +208,8 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
       {change ? (
         <div className="lk-acts">
           {act}
+          {/* the row offers Sign in there, and a server with a corrected key still has to be tested */}
+          {!s.removed && s.state === "not_signed_in" ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
           {s.removed ? null : <>{s.key_kept ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>Forget the key</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
         </div>
       ) : null}
@@ -213,7 +218,8 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
 }
 
 function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: boolean; busy: boolean; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean> }) {
-  const u = s.uses;
+  // the Hub keeps the uses as JSON text and may answer it as it is
+  const u = typeof s.uses === "string" ? (JSON.parse(s.uses) as ToolUses) : s.uses;
   const [v, setV] = useState({ prefix: u?.prefix ?? "", read: u?.read.tool ?? "", arg: u?.read.arg ?? "", write: u?.write?.tool ?? "", link: u?.write?.link_arg ?? "", text: u?.write?.text_arg ?? "" });
   const box = (k: keyof typeof v, label: string, off = false): ReactNode => <TextField kind="code" label={label} value={v[k]} disabled={off} onChange={(e) => { const x = e.target.value; setV((o) => ({ ...o, [k]: x })); }} />;
   const choose = (k: "read" | "write", label: string, tools: ToolRow[], off = false, none: string[] = []): ReactNode => (

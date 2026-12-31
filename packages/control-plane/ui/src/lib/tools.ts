@@ -6,7 +6,7 @@ export interface ToolRow { name: string; description: string; rule: "allow" | "r
 export interface ToolUses { prefix: string; read: { tool: string; arg: string }; write: { tool: string; link_arg: string; text_arg: string } | null }
 export type ToolState = "working" | "not_signed_in" | "not_approved" | "not_reachable" | "not_tested";
 export interface ToolServerRow {
-  id: string; name: string; address: string; catalog: string | null; state: ToolState; do: string; writes: boolean; key_kept: boolean; removed: boolean; calls_7d: number; uses: ToolUses | null; tools: ToolRow[];
+  id: string; name: string; address: string; catalog: string | null; state: ToolState; do: string; writes: boolean; key_kept: boolean; removed: boolean; calls_7d: number; uses: ToolUses | string | null; tools: ToolRow[];
   key_ref?: string | null; last_test?: string | null; mark?: string;
 }
 export interface CatalogRow { id: string; title: string; fields: { name: string; label: string }[]; client: string[]; key: string | null; unattended: { say: string }; approve: string | null; notes: string[] }
@@ -20,7 +20,8 @@ export type ToolSave = { name: string; address: string; key_ref: string | null; 
 export const saveTool = (b: ToolSave): Promise<ToolsAnswer> => sendJson("PUT", "/v1/tools", b);
 export const signInTool = (id: string): Promise<{ open: string }> => sendJson("POST", `${one(id)}/sign-in`, {});
 export const setToolRule = (id: string, b: { tool: string; rule: "allow" | "refuse" } | { writes: boolean } | { tool: string; seen: true }): Promise<ToolsAnswer> => sendJson("PUT", `${one(id)}/rules`, b);
-export const setToolUses = (id: string, uses: ToolUses): Promise<ToolsAnswer> => sendJson("PUT", `${one(id)}/uses`, uses);
+// this route answers only what it saved, so the whole list is read again
+export const setToolUses = (id: string, uses: ToolUses): Promise<ToolsAnswer> => sendJson("PUT", `${one(id)}/uses`, uses).then(getTools);
 export const testTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `${one(id)}/test`, {});
 export const removeTool = (id: string): Promise<ToolsAnswer> => sendJson("DELETE", one(id), {});
 export const restoreTool = (id: string): Promise<ToolsAnswer> => sendJson("POST", `${one(id)}/restore`, {});
