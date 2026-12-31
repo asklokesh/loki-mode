@@ -20,6 +20,9 @@
 #===============================================================================
 
 set -euo pipefail
+# An option given with no value ends a parser at its `shift`: errexit then closed the command with nothing said. One sentence, for every parser.
+set -E
+trap 'case $BASH_COMMAND in shift*) echo "loki: ${1:-the last option} needs a value. Add --help to the command to see its form." >&2 ;; esac' ERR
 
 # Direct invocation of the older launcher must also fail closed on a mixed tour or plan.
 if [[ "${BASH_SOURCE[0]}" = "$0" && ( "${1:-}" = tour || "${1:-}" = deploy ) ]]; then
@@ -787,7 +790,15 @@ _loki_start_flag_kind() {
 # cmd_start parser and both scans use it, so they cannot disagree.
 _loki_start_optval_consumes() { [[ -n "${1:-}" && "${1:-}" != --* ]]; }
 # The one unknown-flag refusal of cmd_start (its parser and both scans).
-_loki_start_unknown_flag() { echo -e "${RED}Unknown option: $1${NC}"; exit 64; }
+_loki_start_unknown_flag() {
+    case "${1%%=*}" in
+        # The Bun start command owns these and takes them beside a goal; alone, they reach this parser, which must not call them unknown.
+        --workspace|--deploy|--health-url|--health-match|--auto-rollback|--destination|--canary|--domain)
+            echo -e "${RED}loki start: ${1%%=*} goes with a goal or a spec, as in: loki start \"<goal>\" ${1%%=*} ...${NC}" >&2 ;;
+        *) echo -e "${RED}Unknown option: $1${NC}" ;;
+    esac
+    exit 64
+}
 
 # Same default as _loki_trim_default in bin/loki. Direct bash starts never
 # see the shim. An explicit 0 or 1 wins. --help does not set it.
@@ -2256,6 +2267,8 @@ cmd_dashboard() {
             if [ "${LOKI_CONTROL:-}" != "0" ]; then
                 if [ "${2:-}" = "--from-source" ]; then export LOKI_CONTROL_FROM_SOURCE=1; fi
                 _loki_control_cli stop || true
+            else
+                echo "loki control is off (LOKI_CONTROL=0). Unset it to turn the Control Plane back on."
             fi
             _loki_stop_classic_dashboard
             ;;
@@ -2689,7 +2702,6 @@ cmd_preview() {
                 echo ""
                 echo "Usage: loki preview [--no-open]"
                 echo "       loki preview --public [--provider cloudflared|ngrok] [--yes] [--no-host-rewrite]"
-                echo "       loki open      (alias)"
                 echo ""
                 echo "Prints the URL of the app Loki built and started locally, then"
                 echo "opens it in your browser. The app runner starts the app after the"
@@ -4235,7 +4247,9 @@ cmd_config_init() {
     echo "  1) $target (project-local, recommended)"
     echo "  2) $global_target (user-global)"
     echo ""
-    read -p "Choice [1]: " choice
+    local choice=""
+    # At the end of input there is no answer: say so. errexit used to end the command here with nothing said.
+    read -r -p "Choice [1]: " choice || [ -n "$choice" ] || { echo "No choice was read, so no config file was created. Run this in a terminal, or answer on stdin: echo 1 | loki config init" >&2; exit 1; }
     choice="${choice:-1}"
 
     case "$choice" in
@@ -4415,8 +4429,7 @@ if added:
 else:
     print("UNCHANGED %s" % path)
 PY
-)"
-    rc=$?
+)" && rc=0 || rc=$?
     printf '%s\n' "$out"
     [ "$rc" -eq 0 ] || return "$rc"
     [ "$print_only" -eq 1 ] || echo "Next: in Claude Code run /reload-plugins, then try /loki-mode:start, /loki-mode:loki-verify, /loki-mode:handoff."
@@ -5552,7 +5565,7 @@ cmd_logs() {
     # Parse arguments
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --tail|-n) lines="$2"; shift 2 ;;
+            --tail|-n) lines="${2:-}"; shift 2 ;;
             --tail=*) lines="${1#--tail=}"; shift ;;
             -n=*) lines="${1#-n=}"; shift ;;
             --follow|-f) follow=true; shift ;;
@@ -6971,9 +6984,9 @@ cmd_trigger() {
             local dry_run_flag=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
-                    --port) port="$2"; shift 2 ;;
+                    --port) port="${2:-}"; shift 2 ;;
                     --port=*) port="${1#--port=}"; shift ;;
-                    --secret) secret="$2"; shift 2 ;;
+                    --secret) secret="${2:-}"; shift 2 ;;
                     --secret=*) secret="${1#--secret=}"; shift ;;
                     --dry-run) dry_run_flag="--dry-run"; shift ;;
                     *) shift ;;
@@ -7075,9 +7088,9 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             local issue_num=""
             while [[ $# -gt 0 ]]; do
                 case "$1" in
-                    --repo) repo="$2"; shift 2 ;;
+                    --repo) repo="${2:-}"; shift 2 ;;
                     --repo=*) repo="${1#--repo=}"; shift ;;
-                    --issue) issue_num="$2"; shift 2 ;;
+                    --issue) issue_num="${2:-}"; shift 2 ;;
                     --issue=*) issue_num="${1#--issue=}"; shift ;;
                     *) shift ;;
                 esac
@@ -7128,7 +7141,7 @@ print(json.loads(p.read_text()).get('port', 7373) if p.exists() else 7373)
             local tail_n="50"
             while [[ $# -gt 0 ]]; do
                 case "$1" in
-                    --tail) tail_n="$2"; shift 2 ;;
+                    --tail) tail_n="${2:-}"; shift 2 ;;
                     --tail=*) tail_n="${1#--tail=}"; shift ;;
                     *) shift ;;
                 esac
@@ -8421,11 +8434,14 @@ main() {
                 echo "loki diff: not inside a git repository" >&2
                 exit 1
             fi
+            local _diff_rc=0
             if git diff --quiet HEAD -- 2>/dev/null; then
-                git show --format='%h %s' "$@" HEAD
+                git show --format='%h %s' "$@" HEAD || _diff_rc=$?
             else
-                git diff "$@" HEAD
+                git diff "$@" HEAD || _diff_rc=$?
             fi
+            # git's own 128 is not a code of Loki's: what git refused is named above, and it is a usage error.
+            case "$_diff_rc" in 0|1|141) exit "$_diff_rc" ;; *) echo "loki diff: git refused those arguments (see its message above)." >&2; exit 2 ;; esac
             ;;
         run|factory|serve|api|share|init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state|migrate|docs|checkpoint|cp|welcome|setup|quickstart|demo|wow)
             # Removed commands. bin/loki refuses them first, one line each with the replacement (_loki_removed_suffix); this covers a direct call.
@@ -8769,6 +8785,10 @@ main() {
             else
                 show_help
             fi
+            ;;
+        engine10)
+            echo "loki engine10 is the engine that loki start runs, not a command to type. Use: loki start, loki status or loki verify." >&2
+            exit 2
             ;;
         *)
             echo -e "${RED}Unknown command: $command${NC}" >&2
