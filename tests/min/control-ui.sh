@@ -386,7 +386,8 @@ case "$res" in *PASS*) ;; *) bad "hub live numbers driver printed no legs: $(hea
 
 # ---- Journey links, customer effect, timelines and tries on the Hub's screens: driver tests/min/fixtures/hub-results-screens.ts, a real store ----
 mkdir -p "$T/results-screens/home"
-res="$(env HOME="$T/results-screens/home" bun "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/results-screens" 2>&1)"
+res="$(env HOME="$T/results-screens/home" bun "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/results-screens" 2>&1)"; rs_rc=$?
+[ "$rs_rc" = 0 ] || bad "results screens driver exited $rs_rc"
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "results screens: ${l#PASS }" ;; FAIL\ *) bad "results screens: ${l#FAIL }" ;; esac
 done <<< "$res"

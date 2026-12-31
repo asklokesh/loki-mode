@@ -51,6 +51,10 @@ await leg("a statement on a long line is read at once, with one space for a run 
   eq(statedIn("## Who is affected ?:\nEveryone      on   call", "decision note").who?.text, "Everyone on call", "the heading and its words");
 });
 await leg("a held reader gets no other repository's row", async () => {
+  // the routes are closed to tokens until auth.ts gathers their rows, so the filtering itself is asked too
+  const { customerEffects } = await import(join(CP, "src/server/customer_effect.ts"));
+  const own = JSON.stringify(customerEffects(db, { orgs: ["acme"], repos: ["acme/api"] }));
+  eq([own.includes("acme/api"), own.includes("acme/web")], [true, false], "the held view");
   const all = await ask("/v1/customer-effect", OWNER);
   eq([all.status, all.text.includes("acme/api"), all.text.includes("acme/web")], [200, true, true], "the owner sees both, so there is a row to leak");
   for (const path of ["/v1/customer-effect", "/v1/journey-links?repo=acme/web"]) {
