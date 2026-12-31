@@ -19,7 +19,8 @@ export type GitRunner = (repoDir: string, args: readonly string[]) => { status: 
 
 /** "merged": not an ancestor of the default branch, but its change is there (rebase or squash merge). */
 export type CommitState = "on-default" | "merged" | "pushed" | "local-only";
-export interface PlanCommit { sha: string; subject: string; state: CommitState }
+/** where: for a "merged" commit, the ref that has its change, in words. */
+export interface PlanCommit { sha: string; subject: string; state: CommitState; where?: string }
 export interface UndoPlan {
   run_id: string;
   verdict: Verdict;
@@ -143,7 +144,11 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
     const ancestors = new Set(commits.filter((c) => c.state === "on-default").map((c) => c.sha));
     for (const target of targets) {
       const there = new Set(landedOn(g, repoDir, target, refs, runId, prUrl, open0.map((c) => c.sha), ancestors));
-      for (const c of open0) if (there.has(c.sha)) c.state = "merged";
+      for (const c of open0) {
+        if (c.state === "merged" || !there.has(c.sha)) continue;
+        c.state = "merged";
+        c.where = `on ${target.startsWith("refs/heads/") ? `local ${local}` : target}${g(repoDir, ["merge-base", "--is-ancestor", "--end-of-options", c.sha, target]).status === 0 ? "" : " (rebase or squash merge)"}`;
+      }
     }
   }
 
@@ -158,9 +163,10 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
 
   const merged = commits.filter((c) => c.state === "on-default"), open = commits.filter((c) => c.state !== "on-default" && c.state !== "merged");
   const rewritten = commits.filter((c) => c.state === "merged").length;
+  const where = [...new Set(commits.flatMap((c) => c.where ?? []))].join(" and ");
   const actions: string[] = [];
   if (commits.length === 0) actions.push("nothing to undo: no commit in the range carries this run's Loki-Run trailer");
-  if (rewritten > 0) actions.push(`nothing is taken back: the change of ${rewritten} commit(s) is already on ${defaultBranch} (rebase or squash merge); revert it there yourself`);
+  if (rewritten > 0) actions.push(`nothing is taken back: the change of ${rewritten} commit(s) is already ${where}; revert it there yourself`);
   if (merged.length > 0 && rewritten === 0) actions.push(`revert ${merged.length} commit(s) already on ${defaultBranch}, newest first, on a new branch (git revert --no-edit; history is never rewritten)`);
   if (open.length > 0 && branchLocal && rewritten === 0) actions.push(`delete local branch ${branch} (${open.length} commit(s) not on ${defaultBranch ?? "the default branch"})`);
   if (open.length > 0 && !branchLocal) actions.push(`${open.length} commit(s) not on ${defaultBranch ?? "the default branch"} but local branch ${branch} is gone; nothing to delete`);

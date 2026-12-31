@@ -83,7 +83,8 @@ export async function applyUndo(plan: UndoPlan, o: ApplyOpts): Promise<number> {
   const HEX = /^[0-9a-f]{40,64}$/;
   if (plan.commits.some((c) => !HEX.test(c.sha))) return refuse("plan holds a commit id that is not a full hex object id");
   if (plan.commits.length === 0) { o.out("nothing to undo: no commit in the range carries this run's Loki-Run trailer\n"); return finish("nothing", 0); }
-  if (plan.commits.some((c) => c.state === "merged")) return refuse(`the run's change is already on ${plan.default_branch} (rebase or squash merge); nothing was taken back; revert it there yourself`);
+  const where = [...new Set(plan.commits.flatMap((c) => c.where ?? []))].join(" and ");
+  if (plan.commits.some((c) => c.state === "merged")) return refuse(`the run's change is already ${where}; nothing was taken back; revert it there yourself`);
   const merged = plan.commits.filter((c) => c.state === "on-default"), open = plan.commits.filter((c) => c.state !== "on-default");
   if (!plan.default_branch) return refuse("default branch could not be determined");
   if (plan.warnings.some((w) => w.startsWith("cannot list"))) return refuse("the run's commits are missing from this repository");

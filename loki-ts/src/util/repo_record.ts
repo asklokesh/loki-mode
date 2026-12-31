@@ -773,13 +773,15 @@ export function readIssue(dir: string, n: number): IssueRecord | null {
   return issueNum(n) ? asIssue(readJson(join(dir, "issues", `${n}.json`)), n) : null;
 }
 
-/** A gate's holder that still runs here keeps it, however old. A gate with no readable pid, or from another host (its pid says nothing here), is judged by
+/** A gate's holder that still runs here keeps it, however old; a process that started after the gate was written only reuses the holder's pid. A gate with no readable pid, or from another host (its pid says nothing here), is judged by
  *  age alone; so is our own pid, which this synchronous function cannot be holding. */
 function gateHeld(text: string): boolean {
-  const [p, , , host] = text.trim().split(/\s+/), pid = Number(p);
+  const [p, at, , host] = text.trim().split(/\s+/), pid = Number(p);
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
   if (host !== undefined && host !== hostId() && !sameMac(host, hostId())) return false;
-  return !pidGone(pid);
+  if (pidGone(pid)) return false;
+  const start = processStartTime(pid, "UTC"); // unreadable: NaN, so the gate stays held. The margin covers a clock correction
+  return !(Date.parse(`${start} UTC`) > Number(at) + GATE_STALE_MS);
 }
 
 /** A gate FILE (exclusive create, removed by unlink): one process at a time in a read-modify-write. A gate older than GATE_STALE_MS whose holder no longer runs is a crashed holder's. */
