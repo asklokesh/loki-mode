@@ -11,7 +11,7 @@
 // (the 0012 tables are missing, a bug) rolls back to its own savepoint, prints one stderr line and the queue call goes on exactly as before (rule 2).
 import { createHash, randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import { instructionProblem, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 import { recordAction } from "../audit.ts";
 import { dbOf } from "../../db/migrate.ts";
@@ -32,6 +32,8 @@ type Camp = {
 type Item = { campaign_id: string; seq: number; ref: string; repo: string; path: string | null; state: string; queue_item_id: string | null; change_id: string | null; runs: number; last_error: string | null; updated_at: string; finished_at: string | null };
 
 const bad = (error: string, code = "bad_request"): QueueResult => ({ status: 400, body: { error, code } });
+/** Campaigns take issues. A stored campaign of the old instruction kind stays readable and can only be paused or stopped. */
+const USE_WIDE = "A change for many repositories is made with loki wide. Campaigns take issues.";
 const clip = (s: string, n: number): string => (s.length > n ? s.slice(0, n) : s);
 const oneLine = (s: string | null): string | null => (s === null ? null : clip(redactSecrets(s).replace(/\s+/g, " ").trim(), 300));
 const campOut = (c: Camp) => ({
@@ -53,20 +55,14 @@ export function campaignRef(raw: string): { ref: string; repo: string } | null {
   const repo = normRepo(m[1]!), ref = `${repo}#${m[2]}`;
   return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) && startRefOk(ref) && redactSecrets(ref) === ref ? { ref, repo } : null;
 }
-/** sha256 of the canonical refs, one per line in order (an instruction campaign: the instruction, a NUL, then repo TAB path per line): what the
- *  client computes before it sends the items, and the seal compares. */
-export const specSha256 = (refs: readonly string[], instruction: string | null = null): string =>
-  createHash("sha256").update(instruction === null ? refs.join("\n") : `${instruction}\u0000${refs.join("\n")}`).digest("hex");
-
-/** A checkout path as stored: absolute, at most 4096 characters, no control characters. The worker checks the directory itself before a run. */
-const pathOk = (p: unknown): p is string => typeof p === "string" && p.startsWith("/") && p.length <= 4096 && !/[\x00-\x1f\x7f]/.test(p);
-/** The change id of an instruction item: minted once from its campaign and seq, so a pause and resume never make a second Change. */
-export const itemChangeId = (campaignId: string, seq: number): string => `chg-${createHash("sha256").update(`${campaignId}:${seq}`).digest("hex").slice(0, 20)}`;
+/** sha256 of the canonical refs, one per line in order: what the client computes before it sends the items, and the seal compares. */
+export const specSha256 = (refs: readonly string[]): string => createHash("sha256").update(refs.join("\n")).digest("hex");
 
 export type CreateIn = { name?: unknown; kind?: unknown; instruction?: unknown; spec_sha256?: unknown; items_expected?: unknown; concurrency?: unknown; stop_after_failures?: unknown; max_runs?: unknown; pr?: unknown };
 /** Create a draft campaign, or answer with the one that already has this name and spec (200, existing true): a replayed or concurrent create of
  *  the same campaign makes one row. The same name with another spec is a 409. */
 export function createCampaign(sqlite: Database, b: CreateIn, o: { now?: Date } = {}): QueueResult {
+  if (b.kind === "instruction") return bad(USE_WIDE, "use_wide");
   if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return bad("name must be 1 to 64 of A-Z a-z 0-9 . _ - and start with a letter or digit");
   if (typeof b.spec_sha256 !== "string" || !SHA_RE.test(b.spec_sha256)) return bad("spec_sha256 must be the sha256 (64 hex) of the item list");
   const expected = optInt(b.items_expected, 1, CAMPAIGN_CAPS.maxItems);
@@ -79,10 +75,8 @@ export function createCampaign(sqlite: Database, b: CreateIn, o: { now?: Date } 
   if (maxRuns === undefined) return bad(`max_runs must be an integer from 1 to ${CAMPAIGN_CAPS.maxItems * 10}`);
   if (b.pr !== undefined && b.pr !== null && typeof b.pr !== "boolean") return bad("pr must be true, false or null");
   const kind = b.kind === undefined ? "issues" : b.kind;
-  if (kind !== "issues" && kind !== "instruction") return bad("kind must be issues or instruction");
-  if (kind === "instruction") { const why = instructionProblem(b.instruction); if (why) return bad(why, "bad_instruction"); }
-  else if (b.instruction !== undefined && b.instruction !== null) return bad("an issues campaign has no instruction");
-  const instruction = kind === "instruction" ? (b.instruction as string) : null;
+  if (kind !== "issues") return bad("kind must be issues");
+  if (b.instruction !== undefined && b.instruction !== null) return bad("an issues campaign has no instruction");
   const now = (o.now ?? new Date()).toISOString(), name = b.name, spec = b.spec_sha256;
   let out: QueueResult = { status: 503, body: { error: "not written" } };
   sqlite.transaction(() => {
@@ -97,7 +91,7 @@ export function createCampaign(sqlite: Database, b: CreateIn, o: { now?: Date } 
     if (n >= CAMPAIGN_CAPS.maxCampaigns) { out = { status: 429, body: { error: `the store holds ${n} campaigns (limit ${CAMPAIGN_CAPS.maxCampaigns})`, code: "campaigns_full" } }; return; }
     const id = `cmp-${randomUUID()}`;
     sqlite.query(`insert into campaigns (id, name, kind, instruction, spec_sha256, state, sealed, items_expected, concurrency, stop_after_failures, max_runs, pr, generation, created_at, updated_at, org_id)
-      values (?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(id, name, kind, instruction, spec, expected, conc, saf, maxRuns, b.pr === undefined || b.pr === null ? null : b.pr ? 1 : 0, now, now, ownerOrg(dbOf(sqlite)));
+      values (?, ?, ?, null, ?, 'draft', 0, ?, ?, ?, ?, ?, 0, ?, ?, ?)`).run(id, name, kind, spec, expected, conc, saf, maxRuns, b.pr === undefined || b.pr === null ? null : b.pr ? 1 : 0, now, now, ownerOrg(dbOf(sqlite)));
     record(sqlite, now, "create", id, "ok", { name, kind, items_expected: expected, concurrency: conc, stop_after_failures: saf, max_runs: maxRuns });
     out = { status: 201, body: { campaign: campOut(getCamp(sqlite, id)!), existing: false } };
   }).immediate();
@@ -126,17 +120,16 @@ export function addItems(sqlite: Database, id: string, b: { items?: unknown }, o
     for (const raw of b.items as unknown[]) {
       const it = raw as { seq?: unknown; ref?: unknown; path?: unknown };
       if (!Number.isInteger(it?.seq) || (it.seq as number) < 0 || (it.seq as number) >= c.items_expected) throw new Abort(bad(`seq must be an integer from 0 to ${c.items_expected - 1}`));
-      const instr = c.kind === "instruction";
-      const cr = typeof it.ref !== "string" ? null : instr ? (/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9_.][a-z0-9_.-]*$/.test(it.ref) && !/\/\.\.?$/.test(it.ref) ? { ref: it.ref, repo: it.ref } : null) : campaignRef(it.ref);
-      if (!cr || cr.ref !== it.ref) throw new Abort(bad(`item ${String(it.seq)}: ref must be ${instr ? "a repository, owner/repo in lower case" : "an issue of a named repository in canonical form (owner/repo#N, lower-case repository)"}: ${clip(String(it.ref), 120)}`, "bad_ref"));
-      if (instr ? !pathOk(it.path) : it.path !== undefined && it.path !== null) throw new Abort(bad(instr ? `item ${String(it.seq)}: path must be the absolute path of its checkout` : "an issue item has no path", "bad_path"));
-      const seq = it.seq as number, path = instr ? (it.path as string) : null;
-      const at = sqlite.query("select ref, path from campaign_items where campaign_id = ? and seq = ?").get(id, seq) as { ref: string; path: string | null } | null;
-      if (at) { if (at.ref !== cr.ref || at.path !== path) throw new Abort({ status: 409, body: { error: `item ${seq} is already ${at.ref}${at.path ? ` at ${at.path}` : ""}, not ${cr.ref}${path ? ` at ${path}` : ""}`, code: "item_conflict" } }); continue; }
+      const cr = typeof it.ref !== "string" ? null : campaignRef(it.ref);
+      if (!cr || cr.ref !== it.ref) throw new Abort(bad(`item ${String(it.seq)}: ref must be an issue of a named repository in canonical form (owner/repo#N, lower-case repository): ${clip(String(it.ref), 120)}`, "bad_ref"));
+      if (it.path !== undefined && it.path !== null) throw new Abort(bad("an issue item has no path", "bad_path"));
+      const seq = it.seq as number;
+      const at = sqlite.query("select ref from campaign_items where campaign_id = ? and seq = ?").get(id, seq) as { ref: string } | null;
+      if (at) { if (at.ref !== cr.ref) throw new Abort({ status: 409, body: { error: `item ${seq} is already ${at.ref}, not ${cr.ref}`, code: "item_conflict" } }); continue; }
       const dup = sqlite.query("select seq from campaign_items where campaign_id = ? and ref = ?").get(id, cr.ref) as { seq: number } | null;
-      if (dup) throw new Abort({ status: 409, body: { error: `${cr.ref} is listed twice (items ${dup.seq} and ${seq})${instr ? "; a campaign runs one item per repository" : ""}`, code: "duplicate_item" } });
-      sqlite.query("insert into campaign_items (campaign_id, seq, ref, repo, path, state, change_id, runs, updated_at) values (?, ?, ?, ?, ?, 'pending', ?, 0, ?)")
-        .run(id, seq, cr.ref, cr.repo, path, instr ? itemChangeId(id, seq) : null, now);
+      if (dup) throw new Abort({ status: 409, body: { error: `${cr.ref} is listed twice (items ${dup.seq} and ${seq})`, code: "duplicate_item" } });
+      sqlite.query("insert into campaign_items (campaign_id, seq, ref, repo, path, state, change_id, runs, updated_at) values (?, ?, ?, ?, null, 'pending', null, 0, ?)")
+        .run(id, seq, cr.ref, cr.repo, now);
       added++;
     }
     const stored = (sqlite.query("select count(*) n from campaign_items where campaign_id = ?").get(id) as { n: number }).n;
@@ -155,9 +148,9 @@ export function sealCampaign(sqlite: Database, id: string, o: { now?: Date } = {
     const c = getCamp(sqlite, id);
     if (!c) { out = { status: 404, body: { error: "campaign not found", code: "campaign_not_found" } }; return; }
     if (c.sealed === 1) { out = { status: 200, body: { campaign: campOut(c) } }; return; }
-    const refs = (sqlite.query("select ref, path from campaign_items where campaign_id = ? order by seq").all(id) as { ref: string; path: string | null }[]).map((r) => (c.kind === "instruction" ? `${r.ref}\t${r.path}` : r.ref));
+    const refs = (sqlite.query("select ref from campaign_items where campaign_id = ? order by seq").all(id) as { ref: string }[]).map((r) => r.ref);
     if (refs.length !== c.items_expected) { out = { status: 409, body: { error: `${c.items_expected - refs.length} of ${c.items_expected} items are not stored yet; send them again`, code: "items_missing", stored: refs.length } }; return; }
-    if (specSha256(refs, c.kind === "instruction" ? c.instruction : null) !== c.spec_sha256) { out = { status: 409, body: { error: "the stored items do not match spec_sha256", code: "spec_mismatch" } }; return; }
+    if (specSha256(refs) !== c.spec_sha256) { out = { status: 409, body: { error: "the stored items do not match spec_sha256", code: "spec_mismatch" } }; return; }
     sqlite.query("update campaigns set sealed = 1, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "seal", id, "ok", { items: refs.length });
     out = { status: 200, body: { campaign: campOut(getCamp(sqlite, id)!) } };
@@ -211,6 +204,7 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
   if (!c) return;
   reconcile(sqlite, c, now);
   if (c.state !== "running") return;
+  if (c.kind === "instruction") { stopNow(sqlite, c, now, "replaced by loki wide", true); return; }
   const count = (state: string): number => (sqlite.query("select count(*) n from campaign_items where campaign_id = ? and state = ?").get(c.id, state) as { n: number }).n;
   const failed = count("failed");
   if (c.stop_after_failures !== null && failed >= c.stop_after_failures) { stopNow(sqlite, c, now, `stopped after ${failed} failed item${failed === 1 ? "" : "s"} (stop_after_failures ${c.stop_after_failures})`, false); return; }
@@ -233,9 +227,7 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
   for (const it of next) {
     const key = `camp:${c.id}:${it.seq}:${c.generation}`;
     const pr = c.pr === null ? {} : { pr: c.pr === 1 };
-    const r = c.kind === "instruction"
-      ? enqueue(sqlite, { kind: "task", ref: `task:${c.id}:${it.seq}`, repo: it.repo, request: { ...pr, campaign: c.id, path: it.path }, dedupe_key: key }, { now: new Date(now), limits: lim, internal: { changeId: it.change_id ?? itemChangeId(c.id, it.seq) } })
-      : enqueue(sqlite, { kind: "start", ref: it.ref, repo: it.repo, request: { ...pr, campaign: c.id }, dedupe_key: key }, { now: new Date(now), limits: lim });
+    const r = enqueue(sqlite, { kind: "start", ref: it.ref, repo: it.repo, request: { ...pr, campaign: c.id }, dedupe_key: key }, { now: new Date(now), limits: lim });
     if (r.status === 429) return;
     if (r.body.code === "region_pinned") continue; // the item stays pending: it is not a failed one
     const q = r.body.item as { id: string; change_id: string | null; dedupe_key: string | null; state: string } | undefined;
@@ -294,6 +286,7 @@ export function transition(sqlite: Database, id: string, how: "start" | "pause" 
   sqlite.transaction(() => {
     const c = getCamp(sqlite, id);
     if (!c) { out = { status: 404, body: { error: "campaign not found", code: "campaign_not_found" } }; return; }
+    if (c.kind === "instruction" && (how === "start" || how === "resume")) { out = { status: 409, body: { error: USE_WIDE, code: "use_wide", state: c.state } }; return; }
     const same = (how === "start" && c.state === "running") || (how === "pause" && c.state === "paused") || (how === "resume" && c.state === "running") || (how === "stop" && c.state === "stopped");
     if (same) { out = { status: 200, body: { campaign: campOut(c), changed: false } }; return; }
     const from: Record<typeof how, string[]> = { start: ["draft"], pause: ["running"], resume: ["paused"], stop: ["draft", "running", "paused"] };
@@ -397,13 +390,7 @@ export function mount(ctx: RouteCtx): void {
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
   const id = (c: { req: { param: (n: string) => string } }) => c.req.param("id");
   app.get("/v1/campaigns", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listCampaigns(sqlite, { name: q.name, state: q.state, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
-  // An instruction campaign stores free text and a directory for a worker to run it in. On a network bind a remote holder of the owner token
-  // would choose both for a worker on another machine, which POST /v1/start never allows (it is not mounted there). Until the worker resolves
-  // checkouts from its own map, this kind is created only on a loopback bind.
-  const loopbackBind = ctx.act === ctx.app;
-  app.post("/v1/campaigns", async (c) => send(c, await guard(c, (b) => (!loopbackBind && (b as CreateIn)?.kind === "instruction"
-    ? { status: 403, body: { error: "an instruction campaign can be created only on a Control Plane bound to loopback in this release", code: "instruction_loopback_only" } } as QueueResult
-    : createCampaign(sqlite, b)))));
+  app.post("/v1/campaigns", async (c) => send(c, await guard(c, (b) => createCampaign(sqlite, b))));
   app.get("/v1/campaigns/:id", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => campaignStatus(sqlite, id(c), { failed_cursor: q.failed_cursor, waiting_cursor: q.waiting_cursor }))); });
   app.get("/v1/campaigns/:id/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => campaignItems(sqlite, id(c), { state: q.state, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.post("/v1/campaigns/:id/items", async (c) => send(c, await guard(c, (b) => addItems(sqlite, id(c), b))));
