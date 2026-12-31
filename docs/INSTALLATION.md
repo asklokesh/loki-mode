@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.127.0
+**Version:** v13.129.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 
@@ -198,7 +198,7 @@ loki control serve   # 127.0.0.1:47821 by default
 loki control open   # reuse a running Control Plane, or start one, and open it
 ```
 
-**Home** opens the Overview. If you can start work, enter a task in the empty Hub or select **Create** to open the task box. With work recorded, use **Focus** to review the next decision and **Metrics** to open the lists behind the counts. In **Workstream**, choose **Recent**, **In progress**, **Needs you** or **Merged**. **Pipeline** shows the distribution by state.
+**Home** opens first. If you can start work, enter a task in the empty Hub or select **Create** to open the task box. With work recorded, use **Focus** to review the next decision and **Metrics** to open the lists behind the counts. In **Workstream**, choose **Recent**, **In progress**, **Needs you** or **Merged**. **Pipeline** shows the distribution by state.
 
 On a wide screen, **Work**, **Repositories**, **Metrics**, **Live** and **Settings** are in the top bar. **More** offers recent work and compact navigation. On a phone, use **More** for repositories, metrics, deployments, settings and theme. Opening the Hub locally does not grant network access.
 
@@ -213,7 +213,7 @@ See [control-plane-migration.md](control-plane-migration.md) and [control-plane-
 | `claude` | Default (Tier 1). Full feature set. |
 | `opencode` | Sequential only. Supported in engine10 (`--provider opencode`); cost estimated from the tokens it reports. Install with `npm install -g opencode-ai`; model via `LOKI_OPENCODE_MODEL=provider/model` or `--model`; OpenRouter models are `openrouter/<vendor>/<model>` with `OPENROUTER_API_KEY` set. |
 
-When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki provider set`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
+When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki config set provider`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
 
 ### Model routes and local models
 
@@ -232,12 +232,12 @@ OpenRouter reads `OPENROUTER_API_KEY`. The route applies to the Claude child pro
 Loki runs with zero configuration. To set options in one place, use a config file:
 
 ```bash
-loki config example > loki.yaml   # annotated starter
+loki config example > loki.yaml   # annotated starter; edit it (it names example repositories)
 loki config validate loki.yaml    # rejects raw secrets and bad keys
 loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 
-A CLI flag beats an environment variable, which beats the config file, which beats the defaults. Reference secrets as `${VAR}`; never write them inline. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.
+A CLI flag beats an environment variable, which beats the config file, which beats the defaults. A credential key in `loki.yaml` holds the name of an environment variable, never the value. A project's provider is saved with `loki provider set <name>`. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.
 
 ---
 

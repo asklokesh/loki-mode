@@ -2,7 +2,7 @@ import "./home-guard.ts";
 // Group verification and private linked merge fixture extracted from verify-pr.sh for isolated post-suite use.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, createPublicKey, randomUUID } from "node:crypto";
@@ -667,6 +667,115 @@ if (process.argv[2] === "--readback") {
     queue_signer_sha256: digest(publicBytes), queue_journal_sha256: digest(queueBytes),
     baseline_artifact: baseline, artifact: merged, ...pair,
   }));
+  process.exit(0);
+}
+
+// verify-pr.sh --rehearsal: real commits, real merges and verify-pr merge-group running each issue check in real containers.
+// Only GitHub's answers (pull requests, issues, the queue ref) are stood in, from a bare repository in this directory.
+if (process.argv[3] === "--rehearsal") {
+  const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
+  const T = dirname(process.argv[2]!), bare = join(T, "shop.git"), work = join(T, "shop"), runs = join(T, "docker-runs"), bump = join(T, "replace-head");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+    { cwd, env: gitEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const put = (files: Record<string, string>, message: string) => {
+    for (const [f, text] of Object.entries(files)) { mkdirSync(dirname(join(work, f)), { recursive: true }); writeFileSync(join(work, f), text); }
+    git(work, "add", "--", ...Object.keys(files));
+    git(work, "commit", "-qm", message);
+    return git(work, "rev-parse", "HEAD");
+  };
+  mkdirSync(work, { recursive: true });
+  git(T, "init", "-q", "--bare", "-b", "main", bare);
+  git(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+  git(work, "init", "-q", "-b", "main");
+  git(work, "remote", "add", "origin", bare);
+  const base = put({ "src/rate.js": "export const rate = () => 10; // percent\n",
+    "src/price.js": 'import { rate } from "./rate.js";\nexport const price = (p) => p; // no discount yet\n' ,
+    // Written before either change, failing until each lands, and entering both functions a group of the two changes.
+    // The issues name them and carry no test of their own.
+    "tests/rate.test.js": 'import { expect, test } from "bun:test";\nimport { rate } from "../src/rate.js";\nimport { price } from "../src/price.js";\ntest("the rate is a fraction", () => { expect(rate()).toBe(0.1); expect(price(1)).toBeGreaterThan(0); });\n',
+    "tests/price.test.js": 'import { expect, test } from "bun:test";\nimport { price } from "../src/price.js";\ntest("ten percent comes off", () => expect(price(200)).toBe(180));\n'}, "base");
+  const branch = (name: string, files: Record<string, string>) => {
+    git(work, "checkout", "-qB", name, base);
+    const sha = put(files, name);
+    git(work, "push", "-qf", "origin", `${sha}:refs/heads/${name}`);
+    return sha;
+  };
+  const discount = (expr: string) => ({ "src/price.js": `import { rate } from "./rate.js";\nexport const price = (p) => ${expr};\n` });
+  const heads = new Map<number, string>([[1, branch("a", { "src/rate.js": "export const rate = () => 0.1; // fraction\n" })],
+    [2, branch("b", discount("p - p * rate() / 100"))]]);
+  git(work, "push", "-q", "origin", `${base}:refs/heads/main`);
+  const issues: Record<number, string> = { 1: "Check: `bun test tests/rate.test.js`\n", 2: "Check: `bun test tests/price.test.js`\n" };
+  const queueRef = "refs/heads/gh-readonly-queue/main/pr-group";
+  /** The merge commits a queue would build: base, then each member on the one ahead. */
+  const group = (numbers: number[]) => {
+    let at = base;
+    git(work, "checkout", "-q", "--detach", at);
+    for (const n of numbers) { git(work, "merge", "-q", "--no-ff", "-m", `queue #${n}`, heads.get(n)!); at = git(work, "rev-parse", "HEAD"); }
+    git(work, "push", "-qf", "origin", `${at}:${queueRef}`);
+    return at;
+  };
+  const wrapper = join(T, "docker-count");
+  writeFileSync(wrapper, `#!/bin/bash\nif [ "$1" = run ]; then printf 'run\\n' >> '${runs}'; if [ -f '${bump}' ]; then mv '${bump}' '${bump}.done'; fi; fi\nexec docker "$@"\n`);
+  chmodSync(wrapper, 0o755);
+  const count = () => existsSync(runs) ? readFileSync(runs, "utf8").split("\n").filter(Boolean).length : 0;
+  const event = process.argv[2]!;
+  const receipts: VerifiedGroupReceipt[] = [];
+  let said = "";
+  const judgeGroup = async (head: string) => {
+    writeFileSync(event, JSON.stringify({ action: "checks_requested", repository: { full_name: "o/r", default_branch: "main" },
+      merge_group: { head_sha: head, head_ref: queueRef, base_sha: base, base_ref: "refs/heads/main" } }));
+    const env = { ...process.env, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "merge_group", GITHUB_REPOSITORY: "o/r",
+      GITHUB_REF: queueRef, GITHUB_SHA: head, LOKI_VPR_DOCKER: wrapper };
+    const number = (ref: { number: number }) => ref.number, live = (n: number) => existsSync(bump + ".done") && n === 1 ? heads.get(2)! : heads.get(n)!;
+    const before = count(), kept = receipts.length;
+    said = "";
+    const exit = await vp.verifyGroup("github.com", { env, out: (s: string) => { said += s; }, err: (s: string) => { said += s; },
+      prMeta: (ref: { number: number }) => ({ headSha: heads.get(number(ref))!, baseSha: base, targetSha: base, cloneUrl: bare, issueRefs: [`o/r#1${ref.number}`],
+        files: [], author: "dev", change: { logins: ["dev"], firstCommitAt: "2026-02-01T00:00:00.000Z" } }),
+      pinnedCurrent: (ref: { number: number }) => ({ repo: "o/r", number: ref.number, state: "open", merged: false, head: live(ref.number), target: base, branch: "main", defaultBranch: "main" }),
+      issue: (ref: string) => { const body = issues[Number(ref.split("#")[1]) - 10]!; return { body, repo: "o/r", author: "o", authorAssociation: "OWNER",
+        versions: [{ at: "2026-01-01T00:00:00Z", author: "o", bot: false, text: body }] }; },
+      findings: () => null, workflows: async () => null },
+      (path: string) => {
+        if (path.includes("/git/ref/")) return { sha: git(bare, "rev-parse", "refs/" + path.split("/git/ref/")[1]) };
+        if (path.includes("/git/commits/")) return git(bare, "rev-list", "--parents", "-n1", path.split("/git/commits/")[1]!).split(" ").slice(1);
+        const sha = path.split("/commits/")[1]!.split("/")[0]!;
+        return [...heads].filter(([, h]) => h === sha).map(([n, h]) => ({ number: n, state: "open", head: h, base: "main" }));
+      }, undefined, (receipt: VerifiedGroupReceipt) => { receipts.push(receipt); });
+    return { exit, runs: count() - before, receipts: receipts.length - kept };
+  };
+  const row = (what: string, value: string, sample: string) => console.log(`REHEARSAL\t${what}\t${value}\t${sample}`);
+  const passed = (r: Awaited<ReturnType<typeof judgeGroup>>) => { assert.deepEqual([r.exit, r.receipts], [0, 1], said); assert.ok(r.runs > 0, said); };
+
+  const alone = [await judgeGroup(group([1])), await judgeGroup(group([2]))];
+  alone.forEach(passed);
+  row("each change alone in the queue", "passed", `2 of 2 group checks, ${alone[0]!.runs + alone[1]!.runs} containers`);
+
+  const both = group([1, 2]), failed = await judgeGroup(both);
+  assert.deepEqual([failed.exit, failed.receipts], [1, 0], said);
+  assert.match(said, /#1 on [0-9a-f]{40}: VERIFIED/);
+  assert.match(said, /#2 lacks independent proof on the combined revision: check still fails on head \(exit 1\): bun test tests\/price\.test\.js/);
+  row("both changes together", "group check failed, no receipt", `1 of 1 group, ${failed.runs} containers`);
+
+  heads.set(2, branch("b", discount("p - p * rate()")));
+  const rebuilt = group([1, 2]);
+  assert.notEqual(rebuilt, both);
+  const stale = await judgeGroup(both); // the queue ref now holds the rebuilt group
+  assert.deepEqual([stale.exit, stale.runs, stale.receipts], [1, 0, 0], said);
+  assert.match(said, /queue or base moved/);
+  row("an event for the group since rebuilt", "refused before any check ran", "1 of 1, 0 containers");
+  const fresh = await judgeGroup(rebuilt);
+  passed(fresh);
+  assert.equal(receipts.at(-1)!.head, rebuilt);
+  assert.ok(receipts.every(r => r.head !== both), "no receipt names the group that failed");
+  row("the rebuilt group", "passed on new evidence naming the new revision", `1 of 1, ${fresh.runs} new containers`);
+
+  writeFileSync(bump, "");
+  const replaced = await judgeGroup(rebuilt);
+  assert.deepEqual([replaced.exit, replaced.receipts], [1, 0], said);
+  assert.ok(replaced.runs > 0 && existsSync(bump + ".done"), "the head was replaced while a check ran");
+  assert.match(said, /member or queue moved/);
+  row("a member's head replaced while its check ran", "group check failed, no receipt", `1 of 1, ${replaced.runs} containers`);
   process.exit(0);
 }
 

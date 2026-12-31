@@ -232,7 +232,7 @@ export function inputSchemaOf(params: readonly Param[]): Record<string, unknown>
 }
 
 function coerce(p: Param, v: unknown): unknown {
-  const bad = (): never => { throw new ToolArgError(`${p.name} must be ${p.type === "string[]" ? "a list of strings" : "a " + p.type}`); };
+  const bad = (): never => { throw new ToolArgError(`${p.name} must be ${p.type === "string[]" ? "a list of strings" : p.type === "integer" ? "an integer" : "a " + p.type}`); };
   switch (p.type) {
     case "string": return typeof v === "string" ? v : bad();
     case "boolean":

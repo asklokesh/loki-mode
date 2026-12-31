@@ -690,7 +690,7 @@ _loki_control_ui() {
     local -a open_args=()
     for arg in "$@"; do [ "$arg" = "--no-open" ] && open_args=(--no-open); done
     if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_args=(--no-open); fi
-    command -v python3 >/dev/null 2>&1 || return 1
+    command -v python3 >/dev/null 2>&1 || { echo "loki: the dashboard (the Control Plane) needs python3, which is not on PATH. Install it, then check with: loki doctor" >&2; return 1; }
     # LOKI_CONTROL=0 is the test off switch (supervisor, run-all-tests, local-ci);
     # it must never start a detached `control serve` that writes ~/.loki/control.
     # With it, or with no bun, only a Control Plane that is already running is used,
@@ -701,7 +701,7 @@ _loki_control_ui() {
             if [ "${LOKI_CONTROL:-}" = "0" ]; then
                 echo "loki: the Control Plane is off (LOKI_CONTROL=0) and none is running. Unset LOKI_CONTROL to start it." >&2
             else
-                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh)." >&2
+                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh). Fix: npm install -g bun, or reinstall loki-mode without --omit=optional. Check: loki doctor" >&2
             fi
             return 1
         fi
@@ -751,7 +751,7 @@ show_landing() {
     echo -e "  ${CYAN}loki start ./prd.md${NC}   Build from a spec (PRD file, GitHub/GitLab/Jira/Azure issue, or no arg)"
     echo ""
     echo -e "Need help? ${CYAN}loki help${NC} lists every command."
-    echo "Tip: preview cost and scope before building: loki plan <your-prd.md>"
+    echo "Tip: check a spec before building: loki start <your-prd.md> --dry-run"
 }
 
 
@@ -900,7 +900,8 @@ cmd_start() {
                 echo "                        openrouter/<id>); a route can also be set with LOKI_MODEL_ROUTE"
                 echo "  --no-pr               Keep the result local (a run opens a pull request by default)"
                 echo "  --attempts N          Run N (1-5, default 1) independent attempts in separate git worktrees;"
-                echo "                        the most executed passing checks wins, losers are recorded on the receipt"
+                echo "                        the most executed passing checks wins and is applied to your working tree;"
+                echo "                        each attempt is recorded and its change kept as a patch in .loki/attempts/"
                 echo "  --spec FILE           Run against an edited .loki/specs/<slug>.md (from 'loki plan <task> --spec')"
                 echo "  --spec-first          Write .loki/specs/<slug>.md for you to edit, then stop"
                 echo "  --budget USD          Per-run cost cap (alias --max-cost; default: none, the run stops when done or making no progress)"
@@ -963,9 +964,6 @@ cmd_start() {
                 echo "Preview without spending (any input mode):"
                 echo "  loki start <input> --dry-run"
                 echo "                        Check the flags and the preflight, print the provider, model and cap."
-                echo "  loki plan <PRD>       Analyze a spec WITHOUT executing: complexity,"
-                echo "                        estimated iterations, tokens, and cost. Add --json"
-                echo "                        for machine-readable output."
                 echo ""
                 echo "Environment Variables:"
                 echo "  LOKI_PRD_FILE         Path to PRD file (alternative to positional arg)"
@@ -3868,22 +3866,17 @@ cmd_config() {
             echo "  path            Show config file paths"
             echo "  set KEY VALUE   Set a configuration value"
             echo "  get KEY         Get a configuration value"
-            echo "  example         Print an annotated config template (for --config)"
+            echo "  example         Print an annotated loki.yaml to start from"
             echo "  schema          Print the key -> env-var mapping table"
-            echo "  validate [FILE] Validate loki.yaml (no FILE: repo root, then ~/.loki) or a --config file"
+            echo "  validate [FILE] Validate loki.yaml (no FILE: repo root, then ~/.loki) or another config file"
             echo ""
             echo "Settable keys:"
-            echo "  maxTier              Cost ceiling: opus, sonnet, haiku (default: opus)"
-            echo "  model.planning       Model for planning tier"
-            echo "  model.development    Model for development tier"
-            echo "  model.fast           Model for fast tier"
-            echo "  provider             Default AI provider: $(loki_supported_providers_joined)"
-            echo "  issue.provider       Default issue provider: github, gitlab, jira, azure_devops"
-            echo "  blind_validation     [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
-            echo "  adversarial_testing  [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
-            echo "  spawn_timeout        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
-            echo "  spawn_retries        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
-            echo "  budget               Cost budget limit in USD"
+            echo "  provider             This project's provider, same as loki provider set: $(loki_supported_providers_joined)"
+            echo "  session.keep_env     (--global only) secret names passed on to agent sessions"
+            echo "  blind_validation, adversarial_testing, spawn_timeout, spawn_retries"
+            echo "                       [DEPRECATED] No effect (nothing reads them); accepted for back-compat"
+            echo ""
+            echo "Not saved, because no run reads them (set prints what to use): budget, maxTier, model.*, issue.provider"
             ;;
         *)
             echo "loki config: unknown subcommand '${subcommand}' (see 'loki config help')" >&2
@@ -3917,6 +3910,19 @@ cmd_config_set() {
         return 2
     fi
 
+    # These were saved to a file no run reads: answer with the line that does work and save nothing.
+    case "$key" in
+        budget) echo "loki: no run reads a saved budget; nothing was saved. Use: loki start --max-cost $value (or budgets.per_run: $value in loki.yaml)" >&2; return 2 ;;
+        maxTier) echo "loki: no run reads a saved maxTier; nothing was saved. Use: export LOKI_MAX_TIER=$value" >&2; return 2 ;;
+        model.planning|model.development|model.fast)
+            echo "loki: no run reads a saved $key; nothing was saved. Use: export LOKI_MODEL_$(printf '%s' "${key#model.}" | tr '[:lower:]' '[:upper:]')=$value" >&2; return 2 ;;
+        issue.provider) echo "loki: no run reads a saved issue.provider; nothing was saved. Use: loki start owner/repo#N, an issue URL, jira:KEY-N or linear:KEY-N" >&2; return 2 ;;
+    esac
+    if [[ "$key" == "provider" ]] && $use_global; then
+        echo "loki: no run reads a global provider; nothing was saved. Use: loki provider set $value (in the project), or export LOKI_PROVIDER=$value" >&2
+        return 2
+    fi
+
     # Determine config directory: --global writes to ~/.config/loki-mode/
     local config_dir
     if $use_global; then
@@ -3931,6 +3937,11 @@ cmd_config_set() {
         printf '%s\n' "Run loki config set from a project folder. For personal settings use loki config set --global <key> <value>." >&2
         return 1
     fi
+    # One setting, one writer: the same function as `loki provider set`.
+    if [[ "$key" == "provider" ]]; then
+        cmd_provider_set "$value"
+        return
+    fi
     local config_store="$config_dir/settings.json"
     if [[ -L "$config_dir" || ( -e "$config_dir" && ! -d "$config_dir" ) ]] || ! mkdir -p "$config_dir"; then
         printf 'Cannot use %s as a settings directory. Check the path and permissions.\n' "$config_dir" >&2
@@ -3943,24 +3954,6 @@ cmd_config_set() {
 
     # Validate known keys and values
     case "$key" in
-        maxTier)
-            case "$value" in
-                opus|sonnet|haiku) ;;
-                *) echo -e "${RED}Invalid maxTier: $value (expected: opus, sonnet, haiku)${NC}"; return 1 ;;
-            esac
-            ;;
-        provider)
-            if loki_is_removed_provider "$value"; then loki_removed_provider_message "$value" >&2; return 2; fi
-            if ! validate_provider "$value"; then
-                echo -e "${RED}Invalid provider: $value (expected: $(loki_supported_providers_joined))${NC}"; return 1
-            fi
-            ;;
-        issue.provider)
-            case "$value" in
-                github|gitlab|jira|azure_devops) ;;
-                *) echo -e "${RED}Invalid issue.provider: $value${NC}"; return 1 ;;
-            esac
-            ;;
         blind_validation|adversarial_testing)
             case "$value" in
                 true|false) ;;
@@ -3974,21 +3967,6 @@ cmd_config_set() {
             fi
             echo -e "${YELLOW}Note: '$key' is deprecated and has no effect since WAVE9 (no consumer in the runtime). Accepted for back-compat only.${NC}" >&2
             ;;
-        budget)
-            if ! echo "$value" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
-                echo -e "${RED}Invalid budget: $value (expected: positive numeric USD amount)${NC}"; return 1
-            fi
-            # Reject zero and negative values (#68)
-            if echo "$value" | grep -qE '^0+(\.0+)?$'; then
-                echo -e "${RED}Invalid budget: $value (must be greater than 0)${NC}"; return 1
-            fi
-            ;;
-        model.planning|model.development|model.fast)
-            # Validate model names: alphanumeric, dots, hyphens, underscores only
-            if ! echo "$value" | grep -qE '^[a-zA-Z0-9._-]+$'; then
-                echo -e "${RED}Invalid model name: $value (only alphanumeric, dots, hyphens, underscores)${NC}"; return 1
-            fi
-            ;;
         session.keep_env)
             # Comma-separated exact names or prefixes ending in * (PG*); read by loki-ts/src/util/credential_env.ts userSessionKeepList
             if ! grep -qE '^[A-Za-z_][A-Za-z0-9_]*\*?(,[A-Za-z_][A-Za-z0-9_]*\*?)*$' <<<"$value"; then
@@ -3998,10 +3976,8 @@ cmd_config_set() {
         *)
             echo -e "${RED}Unknown configuration key: '$key'${NC}"
             echo ""
-            echo "Valid keys: maxTier, provider, issue.provider, blind_validation,"
-            echo "  adversarial_testing, spawn_timeout, spawn_retries, budget,"
-            echo "  model.planning, model.development, model.fast,"
-            echo "  session.keep_env (--global only)"
+            echo "Valid keys: provider, session.keep_env (--global only), blind_validation,"
+            echo "  adversarial_testing, spawn_timeout, spawn_retries"
             echo ""
             echo "Run 'loki config' for details on each key."
             return 1
@@ -4063,28 +4039,17 @@ SET_CONFIG
     fi
 
     echo -e "${GREEN}Set $key = $value${NC}"
-
-    # Also set env var for immediate effect in current session
-    case "$key" in
-        maxTier)          export LOKI_MAX_TIER="$value" ;;
-        provider)         export LOKI_PROVIDER="$value" ;;
-        # blind_validation, adversarial_testing, spawn_timeout, spawn_retries:
-        # deprecated, no runtime consumer; intentionally not exported.
-        budget)           export LOKI_BUDGET_LIMIT="$value" ;;
-    esac
 }
 
-# #691: print an annotated config template generated from LOKI_CONFIG_MAP, so it
-# can never drift from the parsers. Suitable for `loki start --config <path>`.
+# The annotated loki.yaml to start from: the one file `loki config validate` checks and runs read.
 cmd_config_example() {
-    if ! declare -f loki_config_generate_example >/dev/null 2>&1; then
-        echo -e "${RED}config example: config-map.sh helper not loaded${NC}" >&2
+    if ! cat "$SKILL_DIR/docs/loki.yaml.example" 2>/dev/null; then
+        echo -e "${RED}config example: $SKILL_DIR/docs/loki.yaml.example is missing from this install${NC}" >&2
         return 1
     fi
-    loki_config_generate_example
 }
 
-# #691: print the machine-readable key -> LOKI_ENV_VAR mapping table.
+# #691: print the machine-readable key -> environment variable mapping table.
 cmd_config_schema() {
     if ! declare -f loki_config_generate_schema >/dev/null 2>&1; then
         echo -e "${RED}config schema: config-map.sh helper not loaded${NC}" >&2
@@ -4155,6 +4120,14 @@ cmd_config_get() {
         return 2
     fi
 
+    if [[ "$key" == "provider" ]]; then
+        local _cp _cs
+        { IFS= read -r _cp; IFS= read -r _cs; } < <(_loki_config_provider)
+        echo "$_cp"
+        echo "source: $_cs" >&2
+        return 0
+    fi
+
     local config_store="$LOKI_DIR/config/settings.json"
     if [ ! -f "$config_store" ]; then
         echo -e "${YELLOW}No config found (using defaults)${NC}"
@@ -4187,6 +4160,21 @@ GET_CONFIG
         return 1
     }
     echo "$result"
+    case "$key" in
+        budget|maxTier|model|model.*|issue|issue.provider)
+            [ -z "$result" ] || echo "loki: no run reads this saved value (loki config set $key <value> says what to use)" >&2 ;;
+    esac
+}
+
+# Two lines: the provider a run here would use, and where that comes from (same order as a run: LOKI_PROVIDER, saved, claude).
+_loki_config_provider() {
+    local p="${LOKI_PROVIDER:-}" src="LOKI_PROVIDER"
+    if [ -z "$p" ] && [ -f "$LOKI_DIR/state/provider" ]; then
+        p="$(sed -n '1p' "$LOKI_DIR/state/provider" 2>/dev/null || true)"; p="${p%"${p##*[![:space:]]}"}"
+        src="saved by loki provider set in $LOKI_DIR/state/provider"
+    fi
+    [ -n "$p" ] || { p="claude"; src="default"; }
+    printf '%s\n%s\n' "$p" "$src"
 }
 
 cmd_config_show() {
@@ -4217,15 +4205,17 @@ cmd_config_show() {
 
     echo -e "${CYAN}Current Settings:${NC}"
     echo ""
-    echo "  provider:         ${LOKI_PROVIDER:-claude}"
+    local _cp _cs
+    { IFS= read -r _cp; IFS= read -r _cs; } < <(_loki_config_provider)
+    echo "  provider:         $_cp ($_cs)"
     echo "  complexity:       ${LOKI_COMPLEXITY:-auto}"
     echo "  maxTier:          ${LOKI_MAX_TIER:-(unlimited)}"
-    echo "  budget:           ${LOKI_BUDGET_LIMIT:-(no limit)}"
+    echo "  budget:           ${LOKI_BUDGET_LIMIT:-(LOKI_BUDGET_LIMIT unset; budgets.per_run in loki.yaml also caps a run)}"
     echo "  dashboard port:   ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
     echo "Supported settings: docs/environment-variables.md"
     echo -e "Run ${CYAN}loki config path${NC} to see all config file locations"
-    echo -e "Run ${CYAN}loki config set <key> <value>${NC} to change a setting"
+    echo -e "Run ${CYAN}loki provider set <name>${NC} to change the provider"
 }
 
 cmd_config_init() {
@@ -8638,8 +8628,6 @@ main() {
             _loki_needs_bun metrics "$@"
             ;;
         cost)
-            # CLI consolidation (Phase A): 'cost' -> 'report cost'.
-            _deprecated_alias cost "report cost" "$@"
             cmd_report cost "$@"
             ;;
         estimate)
@@ -8701,6 +8689,9 @@ main() {
             ;;
         practice)
             _loki_needs_bun practice "$@"
+            ;;
+        compare-fixes)
+            _loki_needs_bun compare-fixes "$@"
             ;;
         verify-pr)
             # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.

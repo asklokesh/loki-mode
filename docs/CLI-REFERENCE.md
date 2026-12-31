@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.127.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.129.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -67,9 +67,9 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
 | `loki control holes` | Known holes in the dependency files: scan this folder, list what is kept, ask the Hub for a fix, record a person's decision, set the rule, make the report |
-| `loki control chat` | Who in chat is which person, how the chat door is connected, and whether it answers |
+| `loki control chat` | Who in chat is which person (`people`, `match`, `unmatch`), how the chat door is connected, and whether it answers |
 | `loki control playbooks` | Saved ways of doing a piece of work: list, save from a run, write, run, remove, restore |
-| `loki control tools` | The company tools runs may call: list, add, allow or refuse, test, call, past calls, remove |
+| `loki control tools` | The company tools runs may call: list, add, allow or refuse, turn writes on or off, test, call, past calls, remove or forget the sign-in |
 | `loki control signals` | Signals from other systems and the proposals made from them |
 | `loki control book` | The book of a repository: make (the cost first, then --yes), show, save, edit a paragraph, start or drop an edit |
 | `loki control a2a` | Work other agents ask this Hub for: the card, the tasks, cancel one, and the services that may start work inside a limit |

@@ -29,10 +29,11 @@ export async function a2aCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
       ...(send ? { body: JSON.stringify(send) } : {}),
     });
     status = r.status;
-    body = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  } catch (e) { body = { error: e instanceof Error ? e.message : String(e) }; }
+    const got = (await r.json().catch(() => null)) as unknown;
+    body = got && typeof got === "object" ? (got as Record<string, unknown>) : { error: `what answered at ${o.url} is not a Loki Hub (HTTP ${status})` };
+  } catch (e) { body = { error: `nothing answered at ${o.url} (${e instanceof Error ? e.message : String(e)})` }; }
   const err = body["error"] as string | { message?: string } | undefined;
-  if (status !== 200 || err) { process.stderr.write(`loki control a2a: ${typeof err === "string" ? err : err?.message ?? (status ? `HTTP ${status}` : `nothing answered at ${o.url}`)}\n`); return 1; }
+  if (status !== 200 || err) { process.stderr.write(`loki control a2a: ${typeof err === "string" ? err : err?.message ?? `HTTP ${status}`}\n`); return 1; }
   if (cancel) process.stdout.write(`Cancelled ${id}.\n`);
   else if (verb === "card") process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
   else if (add || remove || verb === "callers") {

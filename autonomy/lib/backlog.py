@@ -84,6 +84,17 @@ ITEM_KEY_RE = r"^%s-\d+$"  # %s: the validated, uppercased project key
 TRACKER_SECRETS = {"jira": ("JIRA_API_TOKEN", "JIRA_TOKEN", "LOKI_JIRA_TOKEN"), "linear": ("LINEAR_API_KEY", "LOKI_LINEAR_TOKEN")}  # each tracker's token and its aliases
 
 
+def run_cap(budgets, env):
+    """The per-run cap a child gets from loki.yaml. When both names are set the smaller caps, so neither name raises the other."""
+    cur, old = budgets.get("per_run"), budgets.get("per_run_usd")
+    if cur and old and not env.get("LOKI_BUDGET_PER_RUN_USD"):
+        try:
+            return min(cur, old, key=float)
+        except (TypeError, ValueError):
+            return cur
+    return old or cur
+
+
 def say(msg):
     print(msg, flush=True)
 
@@ -516,9 +527,9 @@ def main(argv):
         child_env["LOKI_PROVIDER"] = a.provider
     elif cfg.get("provider"):
         child_env["LOKI_PROVIDER"] = cfg["provider"]
-    # per-run cap forwarded to each child (budgets.per_run is the TS-side alias); an exported LOKI_BUDGET_LIMIT wins over loki.yaml
+    # per-run cap forwarded to each child; an exported LOKI_BUDGET_LIMIT wins over loki.yaml
     bud = cfg.get("budgets", {})
-    per_run = bud.get("per_run_usd") or bud.get("per_run")
+    per_run = run_cap(bud, env)
     if per_run and not env.get("LOKI_BUDGET_LIMIT"):
         child_env["LOKI_BUDGET_LIMIT"] = str(per_run)
     group_cap = None  # a DAG group shares one total: the run cap bounds the sum of its units, not each unit

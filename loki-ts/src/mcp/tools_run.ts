@@ -235,6 +235,21 @@ const runsRoot = (repo: string, id = ""): { root: string; newest: string | null 
 };
 
 // ---- loki_v10_run ----
+/** Runs this server started: a run has its id before its first event, and a poll in between must not read as an unknown run. */
+const startedRuns = new Map<string, { repo: string; proc: ReturnType<typeof spawn>; log: string }>();
+const startedAs = (id: string, proc: ReturnType<typeof spawn>, repo: string, log: string): Rec => {
+  startedRuns.set(id, { repo, proc, log });
+  return { run_id: id, pid: proc.pid, log_path: log };
+};
+/** What to say about a run with no events yet: still starting, or ended before it wrote one. null: not a run this server started here. */
+const notYet = (id: string, repo: string): Rec | null => {
+  const s = startedRuns.get(id);
+  if (!s || s.repo !== repo)
+    return null;
+  return s.proc.exitCode === null && s.proc.signalCode === null
+    ? { run_id: id, phase: "starting", done: false, verdict: null, cost_usd: null, events: 0, can_tell: null, why_not: "the run has not written its first event yet" }
+    : { ok: false, error: `run ${id} ended before it wrote an event. Log tail:\n${maskForModel(logTail(s.log))}`, hint: `The full log is ${s.log}` };
+};
 export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   if (typeof ref !== "string" || !ref.trim() || ref.startsWith("-") || ref.includes("\0"))
     return { error: "invalid ref: must be a non-empty task or issue reference that does not start with '-'" };
@@ -274,10 +289,10 @@ export async function v10Run(ref: string, repoPath: string): Promise<Rec> {
   for (;;) {
     const fresh = runIds(repo).filter((r) => !before.has(r));
     if (fresh.length)
-      return { run_id: fresh[fresh.length - 1], pid: proc.pid, log_path: logPath };
+      return startedAs(fresh[fresh.length - 1]!, proc, repo, logPath);
     const elsewhere = runInWorktree(logPath);
     if (elsewhere)
-      return { run_id: elsewhere, pid: proc.pid, log_path: logPath };
+      return startedAs(elsewhere, proc, repo, logPath);
     if (spawnError)
       return { error: `could not start loki: ${spawnError}` };
     if (typeof proc.exitCode === "number")
@@ -344,8 +359,10 @@ export async function v10Tell(runId: string, repoPath: string, text: string): Pr
   if (!id)
     return { error: "no v10 runs found under .loki/runs" };
   const runDir = join(at.root, id);
-  if (!existsSync(join(runDir, "events.jsonl")))
-    return { error: `no events.jsonl for run ${id}` };
+  if (!existsSync(join(runDir, "events.jsonl"))) {
+    const early = notYet(id, repo);
+    return early ? { error: early["error"] ?? `${early["why_not"]}; try again in a few seconds` } : { error: `no events.jsonl for run ${id}` };
+  }
   const told = tellWay(at.root, id);
   if (told.way === null)
     return { error: told.why };
@@ -450,7 +467,7 @@ export function v10Status(runId: string, repoPath: string): Rec {
     return { error: "no v10 runs found under .loki/runs" };
   const eventsPath = join(at.root, id, "events.jsonl");
   if (!existsSync(eventsPath) || !statSync(eventsPath).isFile())
-    return { error: `no events.jsonl for run ${id}` };
+    return notYet(id, repo) ?? { error: `no events.jsonl for run ${id}` };
   const events = readEvents(eventsPath);
   const open = new Set<string>();
   let verdict: string | null = null;
@@ -648,6 +665,12 @@ export async function sealDiff(repoPath: string, intent: string): Promise<Rec> {
     const c = git(work, ["clone", "--quiet", "--no-hardlinks", repo, clone]);
     if (c.status !== 0)
       return { error: `could not clone the repository: ${tail(c.stderr, 300)}` };
+    // an identity set only in this repository's config does not come with a clone, and the run refuses to commit without one
+    for (const key of ["user.name", "user.email"]) {
+      const v = git(repo, ["config", "--get", key]);
+      if (v.status === 0)
+        git(clone, ["config", key, v.stdout.toString("utf8").replace(/\n$/, "")]);
+    }
     const rules = await companyRules(repo, "clone"); // asked of the person's repository: the clone's origin is a folder
     if (rules.refusal !== null)
       return notStarted(rules.refusal);
@@ -726,7 +749,7 @@ const v10Status_: ToolDef = {
     { name: "repo_path", type: "string", required: true, description: "Repository directory containing .loki/runs" },
     { name: "run_id", type: "string", default: "", description: "Run id (e10-...); defaults to the newest run" },
   ],
-  untrusted: ["run_id", "phase", "verdict", "blocked_question", "outcome", "blockers", "label", "left", "next", "command", "directions"],
+  untrusted: ["error", "run_id", "phase", "verdict", "blocked_question", "outcome", "blockers", "label", "left", "next", "command", "directions"],
   readOnly: true,
   log: ["repo_path", "run_id"],
   run: (a) => v10Status(String(a["run_id"]), String(a["repo_path"])),

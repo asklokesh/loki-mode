@@ -3,6 +3,7 @@ import "./home-guard.ts";
 // From a source checkout with Bun, Git and the local dependencies, run: bash tests/min/workspace.sh --cancellation
 // The script freezes local and joint checks on the base commits, then runs real code in disposable repositories.
 // Default SQLite queue, or --broker for isolated Redis Streams. Both use separate SQLite order and billing files. No external services.
+// --containers instead rehearses checkout, billing and shipping on Postgres and Redis containers of its own.
 // The real program seal binds measured local test records, not receipts for model runs. All files and the signing key are temporary.
 import assert from "node:assert/strict";
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
@@ -1268,6 +1269,285 @@ const create = (repo: string, source: string, unit: string, extra: Record<string
   const base = commit(dir, "Freeze assertions and original behavior", { "service.mjs": source, "test.mjs": unit, ...extra });
   return { id: "example/" + repo, dir, base };
 };
+// --containers: checkout, billing and shipping against a real Postgres and a real Redis Streams broker that workspace.sh
+// starts and removes. Messages are duplicated, delayed and reordered and workers are killed. Each required change is left out once.
+if (process.argv[3] === "--containers") {
+  const pg = process.env.REHEARSAL_PG, queue = process.env.REHEARSAL_REDIS;
+  assert(pg && queue, "use bash tests/min/workspace.sh --cancellation --containers");
+  const RUNS = Number(process.env.REHEARSAL_RUNS || 10);
+  assert(Number.isInteger(RUNS) && RUNS > 0, "REHEARSAL_RUNS must be a positive whole number");
+  const q = JSON.stringify;
+  // racy: the same rule written as a read followed by a write, which is right one request at a time and wrong under two.
+  const checkoutService = (fixed: boolean, racy: "cancel" | "claim" | null = null) => `
+export const migrate = sql => sql.unsafe("create table orders(id text primary key, status text not null, cancelled_by text)");
+export async function place(sql, id) {
+  await sql.unsafe("insert into orders(id,status) values($1,'placed')", [id]);
+  return { id, kind: "placed" };
+}
+const placed = async (sql, id) => (await sql.unsafe("select status from orders where id=$1", [id]))[0].status === "placed";
+export async function cancel(sql, id, by) {
+  ${racy === "cancel" ? "if (!await placed(sql, id)) return null;" : ""}
+  const rows = await sql.unsafe(${q(!fixed
+    ? "update orders set cancelled_by=$2 where id=$1 returning id"
+    : "update orders set status='cancelled', cancelled_by=$2 where id=$1 and status='placed' returning id")
+    .replace(racy === "cancel" ? " and status='placed'" : "\u0000", "")}, [id, by]);
+  return rows.length ? { id, kind: "cancelled" } : null;
+}
+export async function claim(sql, id) {
+  ${racy === "claim" ? "if (!await placed(sql, id)) return false;" : ""}
+  return (await sql.unsafe(${q("update orders set status='shipped' where id=$1" + (racy === "claim" ? "" : " and status='placed'") + " returning id")}, [id])).length === 1;
+}
+`;
+  const billingService = (fixed: boolean) => `
+export const migrate = sql => sql.unsafe(${q("create table refunds(order_id text" + (fixed ? " primary key" : "") + ")")});
+export async function consume(sql, message) {
+  if (message.kind !== "cancelled") return;
+  await sql.unsafe(${q("insert into refunds(order_id) values($1)" + (fixed ? " on conflict do nothing" : ""))}, [message.id]);
+}
+`;
+  const shippingService = (claimed: boolean, atomic: boolean) => `
+export const migrate = sql => sql.unsafe("create table shipments(order_id text)");
+export async function consume(sql, message, claim, midway) {
+  if (message.kind !== "placed") return;
+  const ship = async db => {
+    ${claimed ? "if (!await claim(db, message.id)) return;" : ""}
+    await midway();
+    await db.unsafe("insert into shipments(order_id) values($1)", [message.id]);
+  };
+  await ${atomic ? "sql.begin(ship)" : "ship(sql)"};
+}
+`;
+  // One OS process per worker. CRASH names the order whose first delivery kills it: billing after its write and before the
+  // acknowledgement, shipping in the middle of its handler.
+  const worker = `
+import { SQL, RedisClient } from "bun";
+const { ROLE, NAME, CRASH, RECOVER, SCHEMA } = process.env;
+const sql = new SQL(process.env.REHEARSAL_PG, { max: 1 }), queue = new RedisClient(process.env.REHEARSAL_REDIS);
+await sql.unsafe("set search_path to " + SCHEMA);
+const service = await import(process.env["LOKI_WS_DIR_EXAMPLE_" + ROLE.toUpperCase()] + "/service.mjs");
+const { claim } = await import(process.env.LOKI_WS_DIR_EXAMPLE_CHECKOUT + "/service.mjs");
+for (;;) {
+  let entry = RECOVER === "1" ? (await queue.send("XAUTOCLAIM", ["events", ROLE, NAME, "0", "0-0", "COUNT", "1"]))[1][0] : null;
+  if (!entry) {
+    const read = await queue.send("XREADGROUP", ["GROUP", ROLE, NAME, "COUNT", "1", "STREAMS", "events", ">"]);
+    entry = read && (Array.isArray(read) ? read[0][1][0] : Object.values(read)[0][0]);
+  }
+  if (!entry) break;
+  const [seq, fields] = entry, message = JSON.parse(fields[1]);
+  const attempt = Number((await queue.send("XPENDING", ["events", ROLE, seq, seq, "1"]))[0][3]);
+  await sql.unsafe("insert into deliveries values($1,$2,$3)", [ROLE, seq, attempt]);
+  const die = async () => { if (CRASH === message.id && attempt === 1) { process.kill(process.pid, "SIGKILL"); await Bun.sleep(5000); } };
+  if (ROLE === "shipping") await service.consume(sql, message, claim, die);
+  else { await service.consume(sql, message); await die(); }
+  if (Number(await queue.send("XACK", ["events", ROLE, seq])) !== 1) throw Error("delivery not acknowledged");
+}
+queue.close();
+await sql.close();
+`;
+  const rule = "A cancelled order gets one refund and no shipment and a normal order ships once";
+  const scenario = `set -eu
+exec bun --no-install --no-env-file - <<'SCENARIO'
+${known(rule, `
+const { SQL, RedisClient } = await import("bun");
+const sql = new SQL(process.env.REHEARSAL_PG, { max: 1 }), queue = new RedisClient(process.env.REHEARSAL_REDIS);
+const SCHEMA = "rehearsal";
+await sql.unsafe("drop schema if exists " + SCHEMA + " cascade");
+await sql.unsafe("create schema " + SCHEMA);
+await sql.unsafe("set search_path to " + SCHEMA);
+await queue.send("FLUSHDB", []);
+const load = name => import(process.env["LOKI_WS_DIR_EXAMPLE_" + name] + "/service.mjs");
+const checkout = await load("CHECKOUT"), billing = await load("BILLING"), shipping = await load("SHIPPING");
+for (const service of [checkout, billing, shipping]) await service.migrate(sql);
+await sql.unsafe("create table deliveries(role text, seq text, attempt integer)");
+for (const role of ["billing", "shipping"]) await queue.send("XGROUP", ["CREATE", "events", role, "0", "MKSTREAM"]);
+let published = 0, killed = 0, started = 0;
+const publish = async message => { if (message) { await queue.send("XADD", ["events", "*", "message", JSON.stringify(message)]); published++; } };
+const start = (role, crash = "", recover = "0") => Bun.spawn([process.execPath, "--no-install", "--no-env-file", "-e", ${q(worker)}],
+  { env: { ...process.env, ROLE: role, NAME: role + "-" + (++started), CRASH: crash, RECOVER: recover, SCHEMA }, stdout: "pipe", stderr: "pipe", timeout: 20000 });
+const finished = async (child, dies = false) => {
+  const [code, error] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  if (dies) { if (child.signalCode !== "SIGKILL") throw Error("the worker was not killed: " + code + " " + error); killed++; }
+  else if (code !== 0) throw Error("worker failed: " + error);
+};
+const placed = {};
+for (const id of ["A", "B", "C", "D", "E", "F"]) placed[id] = await checkout.place(sql, id);
+// A is cancelled and the broker carries the cancellation twice. C's cancellation is ahead of its order message.
+const cancelledA = await checkout.cancel(sql, "A", "Lee"), cancelledC = await checkout.cancel(sql, "C", "Dana");
+for (const message of [cancelledA, cancelledA, cancelledC]) await publish(message);
+await finished(start("billing", "A"), true);
+await finished(start("billing", "", "1"));
+await finished(start("shipping"));
+// A's order message is delayed until after both consumers saw the cancellation. B's arrives twice.
+for (const message of [placed.A, placed.C, placed.B, placed.B]) await publish(message);
+await finished(start("shipping", "B"), true);
+await finished(start("shipping", "", "1"));
+await finished(start("billing"));
+// Contention is forced, not left to timing: the order's row is held, both contenders are started in a known order and
+// seen waiting on it (or finishing without it), then it is released.
+const connect = async () => {
+  const client = new SQL(process.env.REHEARSAL_PG, { max: 1 });
+  await client.unsafe("set search_path to " + SCHEMA);
+  return client;
+};
+const holder = await connect(), canceller = await connect();
+const contend = async (id, contenders) => {
+  await holder.unsafe("begin");
+  await holder.unsafe("select 1 from orders where id=$1 for update", [id]);
+  const running = [];
+  let over = 0;
+  for (const contender of contenders) {
+    let done = false;
+    running.push(contender().finally(() => { done = true; over++; }));
+    for (let i = 0; ; i++) {
+      const [{ n }] = await sql.unsafe("select count(*)::int as n from pg_stat_activity where datname=current_database() and wait_event_type='Lock'");
+      // One that never touches the row (no claim) finishes instead of waiting.
+      if (done || n + over >= running.length) break;
+      if (i === 1000) throw Error("no contender reached the held order " + id);
+      await Bun.sleep(10);
+    }
+  }
+  await holder.unsafe("commit");
+  await Promise.all(running);
+};
+const cancels = id => async () => publish(await checkout.cancel(canceller, id, "Lee"));
+const ships = () => finished(start("shipping"));
+// D: the cancellation is first in line. E: shipping is first. F: two shipping workers take two copies of one order.
+await publish(placed.D);
+await contend("D", [cancels("D"), ships]);
+await publish(placed.E);
+await contend("E", [ships, cancels("E")]);
+await publish(placed.F);
+await publish(placed.F);
+await contend("F", [ships, ships]);
+await finished(start("billing"));
+await finished(start("shipping"));
+await holder.close();
+await canceller.close();
+// Late copies of messages already handled, taken by two shipping workers at once.
+for (const message of [cancelledA, placed.A, placed.B, placed.B]) await publish(message);
+await Promise.all([finished(start("shipping")), finished(start("shipping"))]);
+await finished(start("billing"));
+const count = async (table, id) => (await sql.unsafe("select count(*)::int as n from " + table + " where order_id=$1", [id]))[0].n;
+const orders = {};
+for (const id of ["A", "B", "C", "D", "E", "F"]) orders[id] = [await count("refunds", id), await count("shipments", id)];
+const delivered = (await sql.unsafe("select count(*)::int as n, count(*) filter (where attempt > 1)::int as again from deliveries"))[0];
+let pending = 0;
+for (const role of ["billing", "shipping"]) pending += Number((await queue.send("XPENDING", ["events", role]))[0]);
+await Bun.write(process.env.CANCELLATION_TRACE + ".observed", JSON.stringify({ orders, published, deliveries: delivered.n, redelivered: delivered.again, killed, pending }));
+queue.close();
+await sql.close();
+assert.deepEqual({ ...orders, redelivered: delivered.again, pending },
+  { A: [1, 0], B: [0, 1], C: [1, 0], D: [1, 0], E: [0, 1], F: [0, 1], redelivered: 2, pending: 0 });
+`)}
+SCENARIO
+`;
+  const yaml = `workspaces:
+  checkout:
+    repos:
+      - {repo: example/checkout, path: .}
+      - {repo: example/billing, path: ../billing, after: [example/checkout]}
+      - {repo: example/shipping, path: ../shipping, after: [example/checkout]}
+    integration:
+      proof:
+        script: rehearse.sh
+        assertion: "${rule}"
+`;
+  const make = (name: string, source: string, extra: Record<string, string> = {}) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    git(dir, "init", "-q", "-b", "main");
+    return { id: "example/" + name, dir, base: commit(dir, "Original behavior", { "service.mjs": source, ...extra }) };
+  };
+  const checkout = make("checkout", checkoutService(false), { "loki.yaml": yaml, "rehearse.sh": scenario });
+  const billing = make("billing", billingService(false));
+  const shipping = make("shipping", shippingService(false, false));
+  const head = {
+    checkout: commit(checkout.dir, "Cancel an order in one conditional write", { "service.mjs": checkoutService(true) }),
+    billing: commit(billing.dir, "Refund an order once", { "service.mjs": billingService(true) }),
+    claim: commit(shipping.dir, "Claim the order before shipping it", { "service.mjs": shippingService(true, false) }),
+    shipping: commit(shipping.dir, "Claim and record the shipment in one transaction", { "service.mjs": shippingService(true, true) }),
+  };
+  // The claim left out: shipping has the transaction and still trusts the message.
+  git(shipping.dir, "switch", "-q", "-c", "no-claim", shipping.base);
+  const noClaim = commit(shipping.dir, "One transaction without the claim", { "service.mjs": shippingService(false, true) });
+  git(shipping.dir, "switch", "-q", "main");
+  git(checkout.dir, "switch", "-q", "-c", "read-then-write", checkout.base);
+  const racyCancel = commit(checkout.dir, "Cancel after reading the status", { "service.mjs": checkoutService(true, "cancel") });
+  const racyClaim = commit(checkout.dir, "Claim after reading the status", { "service.mjs": checkoutService(true, "claim") });
+  git(checkout.dir, "switch", "-q", "main");
+  const space = workspaceOf(checkout.dir, process.env, "checkout");
+  assert(space && !space.missing.length && !space.outside.length);
+
+  let traces = 0, lastTrace = "", lastFailure: unknown;
+  const rehearse: RunCheck = async (cwd, cmd) => {
+    lastTrace = join(root, "rehearsal-" + ++traces + ".json");
+    lastFailure = undefined;
+    const child = Bun.spawn(["sh", "-c", cmd], { cwd, stdout: "pipe", stderr: "pipe", timeout: 90_000,
+      env: { ...checkEnv(process.env), CANCELLATION_TRACE: lastTrace, REHEARSAL_PG: pg, REHEARSAL_REDIS: queue } });
+    const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if (stderr) console.error(stderr);
+    if (exitCode === 1 && existsSync(lastTrace)) lastFailure = JSON.parse(readFileSync(lastTrace, "utf8"));
+    return { exitCode, stdout, stderr };
+  };
+
+  type Seen = { orders: Record<string, [number, number]>; published: number; deliveries: number; redelivered: number; killed: number; pending: number };
+  const all = { checkout: head.checkout, billing: head.billing, shipping: head.shipping };
+  // The last column is the harm each configuration must show in every run, so a red for another reason does not count.
+  const configs: [string, typeof all, ((o: Seen["orders"]) => boolean) | null][] = [
+    ["all changes", all, null],
+    ["no change", { checkout: checkout.base, billing: billing.base, shipping: shipping.base }, o => o.A![0] > 1 && o.A![1] > 0],
+    ["without checkout cancel", { ...all, checkout: checkout.base }, o => o.A![1] > 0 && o.C![1] > 0],
+    ["without billing refund once", { ...all, billing: billing.base }, o => o.A![0] > 1],
+    ["without shipping claim", { ...all, shipping: noClaim }, o => o.A![1] > 0],
+    ["without shipping transaction", { ...all, shipping: head.claim }, o => o.B![1] === 0],
+    ["cancel reads then writes", { ...all, checkout: racyCancel }, o => o.E![0] === 1 && o.E![1] === 1],
+    ["claim reads then writes", { ...all, checkout: racyClaim }, o => o.D![1] === 1 && o.F![1] === 2],
+  ];
+  const table: string[][] = [["changes present", "runs", "check", "A refund/ship", "C refund/ship", "B refund/ship", "D cancel first", "E ship first", "F two shippers", "killed", "redelivered", "deliveries/published", "s per run"]];
+  const unexpected: string[] = [];
+  const span = (values: (number | string)[]) => [...new Set(values)].sort().join(",");
+  for (const [name, commits, harm] of configs) {
+    const passes = !harm;
+    const trees: Record<string, string> = {};
+    for (const repo of [checkout, billing, shipping]) {
+      const tree = trees[repo.id] = join(root, "trees", name, repo.id.split("/")[1]!);
+      git(repo.dir, "worktree", "add", "-q", "--detach", tree, commits[repo.id.split("/")[1] as keyof typeof all]);
+    }
+    const seen: Seen[] = [];
+    let good = 0;
+    const began = performance.now();
+    for (let i = 0; i < RUNS; i++) {
+      const result = await runWorkspaceCheck({ repos: space.config.repos, integration: { command: "sh ./rehearse.sh" } }, trees, rehearse);
+      // A crash is neither a pass nor the named assertion.
+      if (result?.exitCode === (passes ? 0 : 1) && result.marker === (passes ? "PASS " : "FAIL ") + rule) good++;
+      else unexpected.push(name + " run " + (i + 1) + ": " + result?.exitCode + " " + (result?.marker ?? result?.tail) + " " + JSON.stringify(lastFailure));
+      if (!existsSync(lastTrace + ".observed")) { unexpected.push(name + " run " + (i + 1) + ": nothing was measured"); continue; }
+      const row = JSON.parse(readFileSync(lastTrace + ".observed", "utf8")) as Seen;
+      seen.push(row);
+      if (harm && !harm(row.orders)) unexpected.push(name + " run " + (i + 1) + ": the expected harm is missing " + JSON.stringify(row.orders));
+    }
+    table.push([name, seen.length + "/" + RUNS, (passes ? "passed " : "failed ") + good + "/" + RUNS,
+      ...["A", "C", "B", "D", "E", "F"].map(id => span(seen.map(row => row.orders[id]!.join("/")))),
+      span(seen.map(row => row.killed)), span(seen.map(row => row.redelivered)), span(seen.map(row => row.deliveries + "/" + row.published)),
+      ((performance.now() - began) / RUNS / 1000).toFixed(1)]);
+    for (const repo of [checkout, billing, shipping]) git(repo.dir, "worktree", "remove", "--force", trees[repo.id]!);
+  }
+
+  // The product's own joint check: red on the base, green on the final commits, red again without each repository.
+  const members = [checkout, billing, shipping].map(repo => ({ ...repo, head: head[repo.id.split("/")[1] as keyof typeof all],
+    key: repo === checkout ? "." : space.repos.find(r => r.id === repo.id)!.name }));
+  const product = await verifyWorkspace(space, members, join(root, "rehearsal-checks"), rehearse);
+  const rows = product.evidence.observations.map(o => (o.without ? "without " + o.without.split("/")[1] : o.phase) + "=" + o.result);
+
+  console.log("\n  Our own rehearsal on synthetic orders, not a customer's. Orders: A cancelled, C cancelled with messages out of order, B normal; D, E and F forced to contend for one row.");
+  const widths = table[0]!.map((_, i) => Math.max(...table.map(row => row[i]!.length)));
+  for (const row of table) console.log("  " + row.map((cell, i) => cell.padEnd(widths[i]!)).join(" | "));
+  console.log("  Product joint check (verifyWorkspace, 1 run): " + rows.join(", ") + "; " + (product.evidence.held ?? "no hold"));
+  assert.deepEqual(unexpected, []);
+  assert.equal(workspaceHold(product.evidence), null, product.evidence.held);
+  assert.deepEqual(rows, ["base=assertion", "final=pass", "without checkout=assertion", "without billing=assertion", "without shipping=assertion"]);
+  process.exit(0);
+}
 const orders = create("orders", api("old"), apiTest, { "loki.yaml": config, "cancel.sh": joint, "compat.sh": compatibility, "twin.sh": compatibility, "retire.mjs": retireTest });
 const ui = create("store", store(false), storeTest);
 const fulfillment = create("fulfillment", worker("old"), workerTest);

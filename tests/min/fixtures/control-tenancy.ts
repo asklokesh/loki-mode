@@ -2594,6 +2594,9 @@ await leg("routes declared for the owner alone open nothing to a token, and the 
   eq(rows.map(([m, p]) => auth.requiredScope(m, p)), Array(rows.length).fill("machine"), "scopes");
   const v = mk({ token: OWNER, tenancy: true }), k = tenants(v.db);
   for (const who of [k.ada, k.alice, k.vic]) for (const [m, p] of rows) eq((await call(v, m, p, { tok: who.token, body: m === "GET" ? undefined : {} })).status, 403, `${m} ${p}`);
+  // Plant: routes/targets.ts offering can.set to whoever administers the organisation, while the write is the owner's alone.
+  for (const who of [k.ada, k.alice, k.vic]) eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: who.token })).json.can?.set ?? false, false, "nobody is offered a limit the Hub refuses");
+  eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: OWNER })).json.can.set, true, "the owner is offered it");
   eq((await call(v, "GET", "/v1/journey-links", { tok: OWNER })).json.code, "repo_required", "journey links are mounted");
   const effect = await call(v, "GET", "/v1/customer-effect", { tok: OWNER });
   eq([effect.status, effect.json.lines, effect.json.total], [200, [], 0], "customer effect is mounted");
