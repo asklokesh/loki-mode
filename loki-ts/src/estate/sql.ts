@@ -5,8 +5,8 @@
 // Ids: dotted names; unquoted parts upper-cased, quoted parts kept as written when case matters.
 // A column link is "TABLE.COLUMN". Trigger ids start "trigger:". A table change is a unit
 // "TABLE#after-insert": table runs change, change runs trigger. A synonym "includes" its target.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type { EstateFacts, EstateLink, EstateReader, EstateUnit } from "./types.ts";
 
 type Dialect = "oracle" | "tsql" | "postgres" | "db2" | "mysql" | "unknown";
@@ -65,12 +65,16 @@ const NOT_COLUMN = words(
   "SELECT FROM WHERE AND OR NOT NULL IS IN AS ON BY ASC DESC CASE WHEN THEN ELSE END DISTINCT ALL ANY SOME EXISTS BETWEEN LIKE ILIKE UNION GROUP ORDER HAVING JOIN INNER LEFT RIGHT FULL OUTER CROSS VALUES SET INTO UPDATE INSERT DELETE MERGE USING MATCHED TRUE FALSE SYSDATE SYSTIMESTAMP CURRENT_DATE CURRENT_TIMESTAMP USER ROWNUM LEVEL",
 );
 const NOT_CALL = words(
-  "IF ELSIF ELSEIF WHILE FOR IN AND OR NOT ON AS IS BY VALUES SELECT FROM WHERE CASE WHEN THEN ELSE END EXISTS ANY ALL SOME OVER WITHIN INTO INSERT UPDATE DELETE MERGE SET RETURN RETURNS USING TABLE INDEX KEY PRIMARY FOREIGN UNIQUE CHECK REFERENCES PIVOT UNPIVOT APPLY JOIN UNION INTERSECT EXCEPT MINUS LOOP BEGIN DECLARE EXCEPTION RAISE NULL COMMIT ROLLBACK SAVEPOINT EXIT CONTINUE GOTO OPEN CLOSE FETCH FORALL PIPE LOCK PRAGMA CURSOR TYPE SUBTYPE PROCEDURE FUNCTION PACKAGE TRIGGER VIEW RAISE_APPLICATION_ERROR EXECUTE IMMEDIATE CALL PERFORM PRINT THROW RAISERROR WAITFOR BREAK LEAVE ITERATE SIGNAL RESIGNAL GET REPEAT UNTIL DO VARCHAR VARCHAR2 NVARCHAR CHAR NCHAR NUMBER DECIMAL NUMERIC FLOAT INT INTEGER BIGINT RAW TIMESTAMP",
+  "IF ELSIF ELSEIF WHILE FOR IN AND OR NOT ON AS IS BY VALUES SELECT FROM WHERE CASE WHEN THEN ELSE END EXISTS ANY ALL SOME OVER WITHIN INTO INSERT UPDATE DELETE MERGE SET RETURN RETURNS USING TABLE INDEX KEY PRIMARY FOREIGN UNIQUE CHECK REFERENCES PIVOT UNPIVOT APPLY JOIN UNION INTERSECT EXCEPT MINUS LOOP BEGIN DECLARE EXCEPTION RAISE NULL COMMIT ROLLBACK SAVEPOINT EXIT CONTINUE GOTO OPEN CLOSE FETCH FORALL PIPE LOCK PRAGMA CURSOR TYPE SUBTYPE PROCEDURE FUNCTION PACKAGE TRIGGER VIEW RAISE_APPLICATION_ERROR EXECUTE IMMEDIATE CALL PERFORM PRINT THROW RAISERROR WAITFOR BREAK LEAVE ITERATE SIGNAL RESIGNAL GET REPEAT UNTIL DO VARCHAR VARCHAR2 NVARCHAR CHAR NCHAR NUMBER DECIMAL NUMERIC FLOAT INT INTEGER BIGINT RAW TIMESTAMP MATERIALIZED",
 );
 // Top-level first words that are understood, or are safe to pass over.
 const KNOWN = words(
-  "CREATE ALTER DROP SELECT INSERT UPDATE DELETE MERGE WITH TRUNCATE GRANT REVOKE DENY COMMENT LABEL SET USE COMMIT ROLLBACK SAVEPOINT DECLARE BEGIN END IF ELSE WHILE PRINT RAISERROR THROW RETURN EXEC EXECUTE CALL PRAGMA LOCK ANALYZE VACUUM CONNECT DISCONNECT EXIT QUIT FOR FETCH OPEN CLOSE DO NULL PERFORM RAISE EXCEPTION CASE PREPARE VALUES",
+  "CREATE ALTER DROP SELECT INSERT UPDATE DELETE MERGE WITH TRUNCATE GRANT REVOKE DENY COMMENT LABEL SET USE COMMIT ROLLBACK SAVEPOINT DECLARE BEGIN END IF ELSE WHILE PRINT RAISERROR THROW RETURN EXEC EXECUTE CALL PRAGMA LOCK ANALYZE VACUUM CONNECT DISCONNECT EXIT QUIT FOR FETCH OPEN CLOSE DEALLOCATE DO NULL PERFORM RAISE EXCEPTION CASE PREPARE VALUES",
 );
+// T-SQL needs no semicolons, so one of these opening a line ends a skipped statement,
+// unless the word before shows it belongs to a clause (ON DELETE, FOR UPDATE, GRANT SELECT).
+const TSQL_VERBS = words("SELECT INSERT UPDATE DELETE MERGE EXEC EXECUTE TRUNCATE BEGIN IF WHILE DECLARE SET PRINT ALTER DROP");
+const CLAUSE_LEAD = words(", ON FOR AFTER OF GRANT DENY REVOKE");
 const SILENT_OBJECTS = words("INDEX SEQUENCE SCHEMA ROLE USER TABLESPACE EXTENSION DATABASE TYPE DOMAIN STATISTICS VARIABLE");
 
 // ---------------------------------------------------------------- lexer
@@ -514,10 +518,15 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
 
   const skipStatement = (i: number): number => {
     let j = i + 1;
+    let depth = 0;
     for (; j < toks.length; j++) {
       const t = at(j);
       if (t.k === "t" || t.u === ";") break;
-      if ((t.u === "CREATE" || t.u === "GRANT") && t.line !== at(j - 1).line) break;
+      if (t.u === "(") depth++;
+      else if (t.u === ")") depth--;
+      if (t.line === at(j - 1).line) continue;
+      if (t.u === "CREATE" || t.u === "GRANT") break;
+      if (dialect === "tsql" && depth <= 0 && t.k === "w" && TSQL_VERBS.has(t.u) && !CLAUSE_LEAD.has(U(j - 1))) break;
     }
     return j;
   };
@@ -787,6 +796,34 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
     return U(U(nm.end) === "(" ? after(nm.end) : nm.end) === ";" && blocks.includes("b");
   };
 
+  // OPEN, CLOSE, DEALLOCATE and FETCH name a cursor: its FROM is never a table source.
+  // Returns i when the word is something else (a column called open, a FETCH FIRST n ROWS clause).
+  const cursorStatement = (i: number): number => {
+    const verb = U(i);
+    let j = i + 1;
+    if (verb === "FETCH") {
+      if (/^(SELECT|DISTINCT|,|\.)$/.test(U(i - 1))) return i;
+      while (/^(NEXT|PRIOR|FIRST|LAST|FORWARD|BACKWARD|ALL|ABSOLUTE|RELATIVE)$/.test(U(j))) {
+        j++;
+        if (/^(ABSOLUTE|RELATIVE)$/.test(U(j - 1))) {
+          if (U(j) === "-") j++;
+          if (at(j).k === "n" || at(j).k === "v") j++;
+        }
+      }
+      if (U(j) === "FROM" || U(j) === "IN") j++;
+      else if (U(j + 1) !== "INTO" && U(j + 1) !== "BULK") return i;
+    } else {
+      const fresh = statementStart(i) || /^(BEGIN|THEN|ELSE|LOOP)$/.test(U(i - 1)) ||
+        (at(i).line !== at(i - 1).line && !/^(SELECT|DISTINCT|WHERE|ON|BY|AND|OR|WHEN|CASE|,|\.|=|\+|-|\*|\/)$/.test(U(i - 1)));
+      if (parens.length > 0 || !fresh) return i;
+    }
+    if (U(j) === "GLOBAL") j++;
+    const nm = readName(j);
+    if (nm ? NOT_COLUMN.has(U(j)) : at(j).k !== "v") return i;
+    if (parens.length === 0) endQuery();
+    return nm ? nm.end : j + 1;
+  };
+
   for (let i = 0; i < toks.length; ) {
     const t = at(i);
     const u = t.u;
@@ -807,7 +844,9 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
         const query = q as Query | null;
         const expecting = query?.expect === "reads" && query.depth === parens.length;
         const derived = expecting && (U(i + 1) === "SELECT" || U(i + 1) === "WITH");
-        const cte = U(i - 1) === "AS" && ctes.size > 0 && U(i - 3) !== "CAST";
+        // "AS (", "AS MATERIALIZED (" or "AS NOT MATERIALIZED (".
+        const as = U(i - 1) === "MATERIALIZED" ? (U(i - 2) === "NOT" ? i - 3 : i - 2) : i - 1;
+        const cte = U(as) === "AS" && ctes.size > 0 && U(as - 2) !== "CAST";
         parens.push({ derived, cte, raised: expecting && !derived ? query : null });
         if (expecting && !derived) query.depth = parens.length;
         if (derived) query.opaque = true;
@@ -970,10 +1009,13 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
           const nm = readName(j);
           if (nm) {
             const k = U(nm.end) === "(" ? after(nm.end) : nm.end;
-            if (U(k) === "AS" && U(k + 1) === "(") {
+            let p = k + 1;
+            if (U(p) === "NOT") p++;
+            if (U(p) === "MATERIALIZED") p++;
+            if (U(k) === "AS" && U(p) === "(") {
               if (parens.length === 0 && !(query?.verb === "INSERT")) endQuery();
               ctes.add(nm.id);
-              i = k;
+              i = p;
               continue;
             }
           }
@@ -1114,7 +1156,9 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
         case "DO": {
           const code = U(i + 1) === "LANGUAGE" ? at(i + 3) : at(i + 1);
           if (dialect === "postgres" && code.k === "s" && ctx.nested < 3) {
-            walk(st, lex(code.v, dialect, code.line, unread), file, dialect, { owner: owner(), certain: ctx.certain, nested: ctx.nested + 1 });
+            // A DO body is PL/pgSQL: with a frame, INTO names a variable, not a table.
+            const block: Frame = { id: owner(), base: 0, began: false, ends: "batch", pkg: "", table: "", rows: noRows };
+            walk(st, lex(code.v, dialect, code.line, unread), file, dialect, { owner: block.id, certain: ctx.certain, nested: ctx.nested + 1, frame: block });
             i = U(i + 1) === "LANGUAGE" ? i + 4 : i + 2;
             continue;
           }
@@ -1131,6 +1175,21 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
           const nm = readName(i + 1);
           if (nm && U(nm.end) === "FOR" && U(nm.end + 1) !== "SELECT" && U(nm.end + 1) !== "WITH") {
             i = dynamic(nm.end + 1, t.line);
+            continue;
+          }
+          const next = cursorStatement(i);
+          if (next > i) {
+            i = next;
+            continue;
+          }
+          break;
+        }
+        case "CLOSE":
+        case "DEALLOCATE":
+        case "FETCH": {
+          const next = cursorStatement(i);
+          if (next > i) {
+            i = next;
             continue;
           }
           break;
@@ -1270,7 +1329,13 @@ export const reader: EstateReader = {
     for (const file of files) {
       if (!EXTENSIONS.test(file)) continue;
       try {
-        const src = decode(readFileSync(join(root, file)));
+        const path = realpathSync(join(root, file));
+        const inside = relative(realpathSync(root), path);
+        if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+          facts.unread.push({ file, line: null, why: "a symbolic link that leads outside the repository: not read" });
+          continue;
+        }
+        const src = decode(readFileSync(path));
         if (src.includes("\0")) {
           facts.unread.push({ file, line: null, why: "not a text file" });
           continue;
