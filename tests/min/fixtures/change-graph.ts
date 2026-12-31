@@ -633,6 +633,31 @@ await leg("after a restart: cut is told only for a run older than the computer's
   } finally { b.close(); }
 });
 
+// A run whose process ended before it did waits on a person with why, and can be started again. Red when: waitingOf files it under History as a stopped run, or a standing stop is not asked.
+await leg("a run whose process died waits in Needs you with why; one a standing stop covers does not", async () => {
+  const path = join(TMP, "died.db");
+  const b = quiet(() => createApp({ dbPath: path }));
+  try {
+    const r = new Run(rid(35), 23).started({ origin_repo: "acme/api", change_id: "died-1" }).cost(0.1);
+    await quiet(() => ingest(b.app, r.id, r.evs));
+    const { sqlite, db } = openDb(path);
+    ensureOwnerTenant(db, "owner");
+    try {
+      db.insert(localRepos).values({ sourceId: "cg-src", realpath: cwd, name: "cg", discoveredAt: "2026-11-20T10:00:00.000Z" }).run();
+      quiet(() => reconcileDeadRuns(db, { now: Date.parse("2030-01-01T00:00:00Z"), bootAt: 0, verify: () => ({ ok: false }) as never }));
+      const { listWork } = await import(join(ROOT, "packages/control-plane/src/server/routes/work.ts"));
+      const piece = () => listWork(db, { include_hidden: true }).work.find((w: any) => w.latest.run_id === r.id);
+      eq([piece().bucket, piece().waiting?.on, piece().waiting?.died, /nothing says why/.test(piece().waiting?.why)], ["needs", "start_again", true, true], "it waits, with why");
+      const { audit } = await import(join(ROOT, "packages/control-plane/src/server/audit.ts"));
+      audit(db, { kind: "run.stop", target: `cg-src/${r.id}`, result: "ok" });
+      eq([piece().bucket, piece().waiting], ["history", null], "a person pressed Stop before the process died");
+      sqlite.query("delete from actions where kind = 'run.stop'").run();
+      sqlite.query("insert into stops (id, kind, target, stopped_by, stopped_at) values ('died-stop', 'all', '', 'test', '2029-01-01T00:00:00Z')").run();
+      eq([piece().bucket, piece().waiting], ["history", null], "a person stopped it");
+    } finally { sqlite.close(); }
+  } finally { b.close(); }
+});
+
 // A run that was last alive while this Hub was off is not called cut by the restart. Red when: hubWasOff is not asked, or it reads the last event only and not the sign of life.
 await leg("after a restart: a run that died while the Hub was off asks a person and starts nothing", async () => {
   const path = join(TMP, "off.db");

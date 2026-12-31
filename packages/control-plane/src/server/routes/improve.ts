@@ -23,7 +23,7 @@ import type { Db } from "../../db/migrate.ts";
 import { startRight, tenantOf, tokenScopesNow, viewNow } from "../../db/tenancy.ts";
 import { heldTo } from "../../db/company.ts";
 import { actorLabel, currentActor } from "../actor.ts";
-import { browserEnded } from "../auth.ts";
+import { browserEnded, ROUTE_SCOPES } from "../auth.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { decide, loopView, type LoopAct } from "../../../../../loki-ts/src/metrics/improve_loop.ts";
@@ -186,9 +186,12 @@ function waitingIn(dir: string, repo: string | null): (ReviewNote & { repo: stri
 export function notesWaiting(db: Db): { org: string; repo: string; notes: ReviewNote[] }[] {
   if (!approvalOn()) return [];
   const out = new Map<string, { org: string; repo: string; notes: ReviewNote[] }>();
+  // one lookup reads every checkout's git config, so a repository with many notes is looked up once
+  const acting = new Map<string, string | undefined>();
+  const actsOn = (repo: string): string | undefined => { if (!acting.has(repo)) acting.set(repo, repoDirsOf(db, repo)[0]); return acting.get(repo); };
   for (const dir of new Set(listedRepos(db).map((r) => r.realpath))) {
     for (const { repo, ...note } of waitingIn(dir, null)) {
-      if (!REPO_NAME.test(repo) || repoDirsOf(db, repo)[0] !== dir) continue;
+      if (!REPO_NAME.test(repo) || actsOn(repo) !== dir) continue;
       const held = out.get(repo.toLowerCase()) ?? { org: tenantOf(db, repo) ?? "", repo, notes: [] };
       held.notes.push(note);
       out.set(repo.toLowerCase(), held);
@@ -657,6 +660,11 @@ function mountLearning(ctx: RouteCtx): void {
     if (!can_act) {
       if (loop) loop = { ...loop, candidates: loop.candidates.map((x) => ({ ...x, can: [] })) };
       if (alone) alone = { ...alone, kinds: alone.kinds.map((x) => ({ ...x, can: [] })) };
+    }
+    // nobody is offered a button its route refuses: these two are declared "machine" (ROUTE_SCOPES), which no role holds
+    if (a && a.kind !== "owner" && loop) {
+      const listed = (w: string): boolean => (w !== "replay" && w !== "keep") || ROUTE_SCOPES.some(([m, p, s]) => m === "POST" && p === `/v1/learning/lessons/:id/${w}` && a.scopes.includes(s));
+      loop = { ...loop, candidates: loop.candidates.map((x) => ({ ...x, can: x.can.filter(listed) })) };
     }
     // letting a kind merge without a reviewer is an administrator's; taking it back is not
     const admin = !a || a.kind === "owner" || a.scopes.includes("org:admin");

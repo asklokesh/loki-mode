@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
 import { useRoute } from "../lib/router";
-import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
+import { chooseStatusTool, forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
 import { DataTable, FilterBar } from "./Table";
@@ -23,6 +23,13 @@ const sentence = (s: ToolServerRow): string => (s.removed || s.state === "workin
 
 interface Ask { say: string; go: () => void }
 
+const UNSURE = "Sent, no answer came back. It may or may not have happened. It is not sent again until a person says.";
+/** A call with no answer time may still be on its way, so it is not said to have come back empty. */
+const NO_ANSWER_YET = "No answer is recorded yet. It may or may not have happened. It is not sent again until a person says.";
+export const answeredWords = (ms: number | null): string => (ms === null ? "Recorded as done. No answer was recorded." : "Answered");
+/** An unsure call is decided in one place, Needs you (server/tool_needs.ts draws a card for each operation id). */
+export const unsureCell = (id: string, ms: number | null): ReactNode => <>{ms === null ? NO_ANSWER_YET : UNSURE}{id.startsWith("op_") ? <> <a className="lk-link" href={`#needs?open=${encodeURIComponent(`tool:${id}`)}`}>An administrator says which in Needs you.</a></> : null}</>;
+
 export function ToolDoor() {
   const [data, setData] = useState<ToolsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +41,13 @@ export function ToolDoor() {
   const back = useRoute().query;
   const run = useCallback(async (f: () => Promise<ToolsAnswer>): Promise<boolean> => {
     setBusy(true);
-    try { setData(await f()); setError(null); return true; } catch (e) { setError(words(e)); return false; } finally { setBusy(false); }
+    try { setData(await f()); setError(null); return true; }
+    catch (e) {
+      setError(words(e));
+      // a refused action can still have changed a state (a test that found the sign-in gone), so the list is read again
+      await getTools().then(setData, () => undefined);
+      return false;
+    } finally { setBusy(false); }
   }, []);
   useEffect(() => { void run(getTools); }, [run]);
   // a sign-in finishes in another tab: read again when this one is looked at
@@ -174,6 +187,11 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
 
 function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServerRow; change: boolean; busy: boolean; act: ReactNode; said: ReactNode; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean>; onClose: () => void }) {
   const writes = s.writes === true, state = stateOf(s), edit = change && !s.removed;
+  const [noStatus, setNoStatus] = useState(false);
+  const askWith = (t: ToolRow, status: string | null): void => void run(() => chooseStatusTool(s.id, t.name, status).catch((e: unknown) => {
+    if (e instanceof HttpError && e.code === "not_available") { setNoStatus(true); throw new Error("Not available on this Hub yet"); }
+    throw e;
+  }));
   const tool = (t: ToolRow): ReactNode => {
     const blocked = t.read_only !== true && !writes;
     return (
@@ -186,6 +204,10 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
             </fieldset>
           ) : <span className="lk-f3">{t.rule === "allow" && !blocked ? "Allowed" : "Refused"}</span>}
         </div>
+        {edit && t.read_only !== true && t.status_tool !== undefined ? (
+          <Field label="Ask this tool what happened" help={noStatus ? "Not available on this Hub yet" : undefined}>{(f) => <Select id={f.id} label={`Ask this tool what happened to ${t.name}`} value={t.status_tool ?? ""} disabled={noStatus || busy || blocked || (t.held !== null && t.held !== undefined)}
+            options={[{ value: "", label: "None" }, ...s.tools.filter((o) => o.name !== t.name).map((o) => ({ value: o.name, label: o.name }))]} onChange={(x) => askWith(t, x || null)} />}</Field>
+        ) : null}
         {t.held !== null && t.held !== undefined ? (
           <Note tone="warn" icon="alert">
             This tool's description changed. Before: {t.description || "none"}. Now: {t.held || "none"}.
@@ -209,13 +231,13 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
       <p className="lk-line">{edit ? <Switch label="Writes" checked={writes} disabled={busy} onChange={(v) => void run(() => setToolRule(s.id, { writes: v }))} /> : null}<span className="lk-f2">{writes ? "Writes are on." : "Writes are off. No write tool is allowed."}</span></p>
       {others.map(tool)}
       {edit ? <ToolUsesForm s={s} writes={writes} busy={busy} run={run} /> : null}
-      {change && !s.removed && (s.key_kept || s.signed_in) ? <p className="lk-f3 lk-sm">Forget deletes what the Hub keeps to sign in. Runs then stop using this tool, and no note is written to it, until someone signs in or adds a key again.</p> : null}
+      {change && !s.removed && (s.key_kept || s.signed_in || s.key_ref) ? <p className="lk-f3 lk-sm">Forget deletes what the Hub keeps to sign in. Runs then stop using this tool, and no note is written to it, until someone signs in or adds a key again.</p> : null}
       {change ? (
         <div className="lk-acts">
           {act}
           {/* the row offers Sign in there, and a server with a corrected key still has to be tested */}
           {!s.removed && s.state === "not_signed_in" && s.catalog ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
-          {s.removed ? null : <>{s.key_kept || s.signed_in ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
+          {s.removed ? null : <>{s.key_kept || s.signed_in || s.key_ref ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept || s.key_ref ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
         </div>
       ) : null}
     </SidePanel>
@@ -223,6 +245,9 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
 }
 
 function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: boolean; busy: boolean; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean> }) {
+  // what the Hub said about the last save, such as a tool that still has to be allowed
+  const [told, setTold] = useState<string | null>(null);
+  const save = (next: ToolUses | null): Promise<boolean> => { setTold(null); return run(async () => { const a = await setToolUses(s.id, next); setTold(a.said ?? null); return a; }); };
   // the Hub keeps the uses as JSON text and may answer it as it is
   const u = typeof s.uses === "string" ? (JSON.parse(s.uses) as ToolUses) : s.uses;
   const [v, setV] = useState({ prefix: u?.prefix ?? "", read: u?.read.tool ?? "", arg: u?.read.arg ?? "", write: u?.write?.tool ?? "", link: u?.write?.link_arg ?? "", text: u?.write?.text_arg ?? "" });
@@ -232,7 +257,7 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
   );
   const whole = !!v.prefix && !!v.read && !!v.arg && (!v.write || (!!v.link && !!v.text));
   return (
-    <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void run(() => setToolUses(s.id, { prefix: v.prefix, read: { tool: v.read, arg: v.arg }, write: v.write ? { tool: v.write, link_arg: v.link, text_arg: v.text } : null })); }}>
+    <form className="lk-blocks" onSubmit={(e) => { e.preventDefault(); void save({ prefix: v.prefix, read: { tool: v.read, arg: v.arg }, write: v.write ? { tool: v.write, link_arg: v.link, text_arg: v.text } : null }); }}>
       <h3>Use for goals and notes</h3>
       {box("prefix", "Link prefix")}
       {choose("read", "Read tool", s.tools.filter((t) => t.read_only === true))}
@@ -242,11 +267,17 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
       {box("link", "Write argument for the link", !writes || !v.write)}
       {box("text", "Write argument for the text", !writes || !v.write)}
       <Button type="submit" busy={busy} disabled={!whole}>Save</Button>
+      {u ? <Button busy={busy} onClick={() => void save(null).then((ok) => { if (ok) setV({ prefix: "", read: "", arg: "", write: "", link: "", text: "" }); })}>Stop using for links</Button> : null}
+      {told ? <p className="lk-f2" role="status">{told}</p> : null}
     </form>
   );
 }
 
 export function ToolCalls({ runId }: { runId: string }) {
+  return <RunCalls key={runId} runId={runId} />; // an answer for the run before never lands on this one
+}
+
+function RunCalls({ runId }: { runId: string }) {
   const [data, setData] = useState<ToolCallsAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -263,8 +294,9 @@ export function ToolCalls({ runId }: { runId: string }) {
   return (
     <section className="lk-sect"><h2>Tool calls</h2><DataTable label="Tool calls" rows={data.calls} rowId={(r) => r.id} columns={[
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
-      { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? "Answered"
+      { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? answeredWords(r.ms)
         : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
+          : r.outcome === "unsure" ? unsureCell(r.id, r.ms)
           : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."
             : r.outcome === "failed" ? "The tool call failed." : "Outcome unknown" },
       { key: "ms", label: "Time taken", w: 100, num: true, cell: (r) => (r.ms === null ? "" : `${r.ms} ms`) },

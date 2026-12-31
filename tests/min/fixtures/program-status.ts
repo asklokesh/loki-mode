@@ -188,4 +188,10 @@ const [A, , C] = rg.addAcceptance(p, 1, [{ text: "invoices match" }, { text: "ta
 const s5 = (await st.programStatus(R)).status.acceptance, t5 = await print(R, []), rOk = rg.findPart(p.rec, "ok").result.receipt;
 check(j([s5.proven, s5.open, s5.lines]) === j([1, 1, [{ id: "L1", text: "invoices match", state: "proven", proven_by: { part: "ok", receipt: rOk }, reason: null }, { id: "L2", text: "taxes match", state: "open", proven_by: null, reason: null }, { id: "L3", text: "fax export works", state: "dropped", proven_by: null, reason: "no customer uses fax" }]])
     && t5.includes(`\n    proven L1: invoices match (by part ok, receipt ${rOk})\n    open L2: taxes match\n    dropped L3: fax export works (reason: no customer uses fax)\n`), "program status S5: every goal line is listed with its words: proven with the part and receipt that proved it, open, or dropped with its reason", j(s5.lines));
+
+// S6: the agreement the goal was started under is shown with where it stands; a record without one has no section
+p.rec.agreement = { goal_sha256: p.rec.spec_sha256, requester: "Dana\n  Next: x\u001b[31m", deadline: "2020-01-01" }; rg.writeProgram(p.path, p.rec);
+const s6 = (await st.programStatus(R)).status.agreement, t6 = await print(R, []);
+check(s1.agreement === undefined && !before.includes("Agreement:") && s6?.terms.deadline === "2020-01-01" && s6.standing.state === "passed" && t6.includes("\n  Agreement:\n    Requester: Dana Next: x?[31m\n") && t6.includes("\n    Deadline: 2020-01-01\n") && t6.includes("\n    Standing: passed. The deadline 2020-01-01 has passed. "),
+  "program status S6: the recorded agreement is printed one cleaned line per term, a passed deadline says so, --json carries it, and no record means no section", j([s6, t6]));
 process.exit(0);

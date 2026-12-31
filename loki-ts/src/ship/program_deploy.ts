@@ -1273,7 +1273,9 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
     const observation = { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash,
       ...(!feedbackBinding ? { payment_expectation } : {}) };
     const admitted = admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current: stillCurrent }, observation,
-      record, { state, totals, ...(feedbackBinding ? { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash } : {}) },
+      record, { state, totals, ...(feedbackBinding ? { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash } : {}),
+        // Only the receiver may differ, so counts alone would leave the reader no order to reconcile. Never recorded.
+        ...(!feedbackBinding && affected.length ? { outstanding_orders: affected.map(id => id.slice(0, 12)).sort() } : {}) },
       feedbackBinding ? undefined : paymentFinding(boundary_sha256, team, affected), incidentScope);
     if (record && !feedbackBinding && admitted && team && state === "observed_clear") {
       // A cleared payment report is not itself a successful customer check. Resolve only the

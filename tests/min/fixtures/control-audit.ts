@@ -528,6 +528,62 @@ await leg("an access statement for an unknown organisation is refused", async ()
     eq(statementRows(t), [], "no statement was recorded");
   } finally { t.close(); }
 });
+await leg("the export and a request's timeline say a run's result as the run page does, not the stored word", async () => {
+  const t = mk(), at = "2026-12-01T00:00:00.000Z", tl = await import(join(CP, "server/timeline.ts"));
+  try {
+    orgs(t); // an unsigned VERIFIED: the store holds the word, every reader says it was not verified
+    eq((await call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: "u1", events: [ev("u1", 0, "run.started", at, { origin_repo: "acme/api", change_id: "c-unsigned" }), ev("u1", 1, "receipt.sealed", at, { verdict: "VERIFIED", signed: false, receipt_sha256: "a".repeat(64) }), ev("u1", 2, "run.completed", at, { verdict: "VERIFIED" })] } })).status, 200, "run");
+    const rows = lines((await call(t, "GET", "/v1/audit/export")).text).filter((r) => r.action === "run.end");
+    eq(rows.map((r) => r.result), ["UNVERIFIED"], "export");
+    const line = tl.timelineOf({ db: t.db, sqlite: t.db.$client, org: "acme", reader: undefined, records: () => [] }, "c-unsigned")?.rows.find((r: { kind: string }) => r.kind === "run");
+    eq(line?.say, "A run ended: UNVERIFIED.", "timeline");
+  } finally { t.close(); }
+});
+await leg("a store a newer version changed is refused by the commands that read it, the ask tools and the drill", async () => {
+  const t = mk();
+  orgs(t);
+  t.db.$client.query("insert into __drizzle_migrations (hash, created_at) select 'newer', max(created_at) + 1 from __drizzle_migrations").run();
+  t.close();
+  const { runControl } = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
+  const map = (globalThis as { lokiTestStore?: (s: string) => string }).lokiTestStore;
+  const store = map ? map(t.file) : t.file;
+  // --outbound takes a file only; the other two take the store's own address
+  const ways = [["audit", "export", "--db", store], ["prune", "--before", "2030-01-01", "--dry-run", "--db", store],
+    ...(map ? [] : [["audit", "export", "--outbound", "--org", "acme", "--db", store]])];
+  for (const args of ways) {
+    let said = "", wrote = "";
+    const [o, e] = [process.stdout.write, process.stderr.write];
+    process.stdout.write = ((x: unknown) => { wrote += String(x); return true; }) as typeof o;
+    process.stderr.write = ((x: unknown) => { said += String(x); return true; }) as typeof e;
+    let rc: number;
+    try { rc = await runControl(args, { HOME: t.dir }); } finally { process.stdout.write = o; process.stderr.write = e; }
+    ok(rc !== 0 && wrote === "" && said.includes("changed by a newer version of Loki"), `${args.slice(0, 3).join(" ")}: rc ${rc}, out ${wrote.slice(0, 80)}, err ${said.slice(0, 160)}`);
+  }
+  const where = map ? { LOKI_CONTROL_DB_URL: store } : { LOKI_CONTROL_DB: store };
+  let copied = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((x: unknown) => { copied += String(x); return true; }) as typeof write;
+  let code: number;
+  try { code = await runControl(["backup", join(t.dir, "files-only"), "--org", "acme", "--files-only"], { HOME: t.dir, LOKI_CONTROL_DB: store }); } finally { process.stderr.write = write; }
+  ok(code !== 0 && copied.includes("changed by a newer version of Loki"), `backup --files-only: rc ${code}, ${copied.slice(0, 160)}`);
+  const tools = Bun.spawnSync(["bun", join(CP, "ask/tools_server.ts")], { env: { PATH: process.env.PATH!, HOME: t.dir, ...where }, stdin: "ignore", timeout: 30_000 });
+  const told = tools.stderr.toString();
+  ok(tools.exitCode !== 0 && told.startsWith("The record could not be opened read only:") && told.includes("changed by a newer version of Loki"), `ask tools: rc ${tools.exitCode}, ${told.slice(0, 200)}`);
+  const { drillCmd } = await import(join(ROOT, "loki-ts/src/commands/control_drill.ts"));
+  let drilled = "";
+  const rc = await drillCmd(["--db", store], {}, { store, interactive: true, ask: async () => "drill", out: () => {}, err: (s: string) => { drilled += s; } });
+  ok(rc !== 0 && drilled.includes("changed by a newer version of Loki"), `drill: rc ${rc}, ${drilled.slice(0, 200)}`);
+  if (!map) {
+    const { recordFair, withAnswers } = await import(join(ROOT, "loki-ts/src/features/blocked_answer.ts"));
+    const kept = join(t.dir, "kept-run");
+    mkdirSync(kept, { recursive: true });
+    writeFileSync(join(kept, "review-accept.json"), JSON.stringify({ items: ["x"] }));
+    const open = await withAnswers([{ run_id: "r", id: "x", kind: "review", what: "q", cause: "person" as const, raw: "q" }], () => kept, t.file);
+    eq(open.map((i: { id: string }) => i.id), ["x"], "an accepted item stays open while the Hub's later answers cannot be read");
+    const said = await recordFair(t.file, join(t.dir, "repo"), { runId: "r", receipt: "0".repeat(64), items: [] });
+    ok(typeof said === "string" && said.includes("changed by a newer version of Loki"), `It is fair: ${JSON.stringify(said)}`);
+  }
+});
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

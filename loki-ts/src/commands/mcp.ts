@@ -1,5 +1,5 @@
 // `loki mcp`: serve Loki's tools to an MCP client, and register that server in a client's config.
-//   loki mcp [--transport stdio|http] [--port N] [--read-only]     the 43-tool server (src/mcp/server.ts)
+//   loki mcp [--transport stdio|http] [--port N] [--read-only]     the 46-tool server (src/mcp/server.ts)
 //   loki mcp lsp [--transport stdio|http] [--port N]               the language-server proxy (src/mcp/lsp_server.ts)
 //   loki mcp install --client claude|cursor|vscode|windsurf [--project|--global] [--print]
 // stdout is the protocol on stdio: every message to a person goes to stderr.

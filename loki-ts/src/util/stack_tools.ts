@@ -32,6 +32,8 @@ const LINT_INSTALL: Record<string, string> = { tsc: "npm install --save-dev type
 export function rustupFix(out: string): string | null {
   const tc = /toolchain '([A-Za-z0-9][\w.+-]*)' is not installed/.exec(out); if (tc) return `rustup toolchain install ${tc[1]}`;
   const part = /'cargo' is not installed for the toolchain(?: '([A-Za-z0-9][\w.+-]*)')?/.exec(out); if (part) return `rustup component add cargo${part[1] ? ` --toolchain ${part[1]}` : ""}`;
+  const own = /custom toolchain '([A-Za-z0-9][\w.+-]*)' specified in override file/.exec(out); if (own) return `rustup toolchain link ${own[1]} <the folder that holds it>`;
+  const fetch = /^info: syncing channel updates for ([A-Za-z0-9][\w.+-]*)\s*$/m.exec(out); if (fetch && /^error: (?:could not download |no release found for )/m.test(out)) return `rustup toolchain install ${fetch[1]}`;
   return /rustup could not choose a version of cargo|no override and no default toolchain/.test(out) ? "rustup default stable" : null;
 }
 /** " (<how to install>)" for a command that did not start, else "" (a tool Loki has no install note for). `out` is what the failed start printed. */

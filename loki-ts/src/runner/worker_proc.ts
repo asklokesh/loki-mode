@@ -46,6 +46,7 @@ export interface HungInfo { waiting_on: string | null; idle_s: number }
 export interface TreeSample { at: number; pids: number[]; cpuS: number; running: boolean; bytes: number }
 interface HangKit {
   sampleTree(pgid: number, bytes: number): TreeSample | null;
+  descendants(pid: number): number[];
   namedWaits(pids: readonly number[]): string[] | null;
   judgeHang(samples: readonly (TreeSample | null)[], waits: readonly string[] | null, stretchS: number): HangVerdict;
   guard(o: { pgid: number | undefined; bytes: () => number; stretchS: number; sampleS: number; onHung: (v: { waiting_on: string | null; idle_s: number }) => void; onUnsure?: (waiting_on: string) => void; onWatchUnsure?: (waiting_on: string) => void }): () => void;
@@ -87,6 +88,12 @@ function hangKit(req: (m: string) => any): HangKit { // eslint-disable-line @typ
     for (let grew = true; grew;) { grew = false; for (const r of t) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
     const rows = t.filter((r) => mine.has(r.pid));
     return { at: Date.now(), pids: rows.map((r) => r.pid).sort((a, b) => a - b), cpuS: rows.reduce((a, r) => a + r.cpu, 0), running: rows.some((r) => "RDU".includes(r.state[0] ?? "")), bytes };
+  };
+  const descendants = (pid: number): number[] => {
+    const t = table(); if (!t) return [];
+    const mine = new Set<number>([pid]);
+    for (let grew = true; grew;) { grew = false; for (const r of t) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
+    mine.delete(pid); return [...mine];
   };
   const durS = (w: string): number => { // sleep and timeout arguments: a number, with s m h d on GNU; infinity and the rest give no cover
     const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(w); if (!m) return NaN; return Number(m[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 } as Record<string, number>)[m[2]!]!;
@@ -223,13 +230,21 @@ function hangKit(req: (m: string) => any): HangKit { // eslint-disable-line @typ
     step();
     return stop;
   };
-  return { sampleTree, namedWaits, judgeHang, guard };
+  return { sampleTree, descendants, namedWaits, judgeHang, guard };
 }
 const hangRules = hangKit(require);
 /** The text of hangKit, for the one process that cannot import this file (the sync launcher in util/check_result.ts): it runs `(HANG_KIT_SRC)(require)`. */
 export const HANG_KIT_SRC = `(${hangKit.toString()})`;
 /** One reading of the process group `pgid` and what hangs from it. null: the process table could not be read (the verdict is then "unsure"). */
 export const sampleTree: (pgid: number, bytes: number) => TreeSample | null = hangRules.sampleTree;
+/** Every process now hanging from `pid`, without `pid` itself; empty when the process table could not be read. */
+export const descendantsOf: (pid: number) => number[] = hangRules.descendants;
+/** SIGKILL for a command with no group of its own and everything hanging from it: a child left alive holds the pipes, and the caller would wait for it. */
+export function killWithChildren(proc: { pid: number; exitCode: number | null; kill(sig: NodeJS.Signals): void }): void {
+  const under = proc.exitCode === null ? descendantsOf(proc.pid) : []; // read before the parent dies; signalled after it, so it starts nothing new
+  try { proc.kill("SIGKILL"); } catch { /* already exited */ }
+  for (const pid of under) { try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ } }
+}
 /** What the processes wait on, named (prefix cover: leave it alone, unsure:, hung:); null: it could not be read. */
 export const namedWaits: (pids: readonly number[]) => string[] | null = hangRules.namedWaits;
 /** Pure: the verdict over the samples of one stretch of `stretchS` seconds. */
@@ -500,6 +515,17 @@ export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.j
 /** TASK MEMORY: the read-only subdirectory of an implement scratch an older Loki wrote; the cleanup still removes one it finds. */
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
+/** Now, in the clock `ps -o lstart=` reads. On linux that is /proc/stat's btime (whole seconds) plus the time since boot, which can be a second behind
+ *  Date.now(): a process started right after a Date.now() reading then listed as older than it, and was left running. Elsewhere, Date.now(). */
+function startClockNow(): number {
+  try {
+    const boot = /^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8")), up = parseFloat(readFileSync("/proc/uptime", "utf8"));
+    // a container may show its own uptime beside the host's btime: a value far from the wall clock is not used
+    const t = boot && up > 0 ? Number(boot[1]) + Math.floor(up) : 0;
+    if (Math.abs(t - Math.floor(Date.now() / 1000)) <= 5) return t;
+  } catch { /* no /proc: macOS records each start in wall time */ }
+  return Math.floor(Date.now() / 1000) - (process.platform === "linux" ? 1 : 0);
+}
 export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {
   // Keep local review work under its private run marker. An ordinary session still needs a short path for Unix sockets.
   let base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
@@ -514,7 +540,7 @@ export function createSessionScratch(runDir?: string, record: string = SCRATCH_R
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
-  const s = { dir, since: Math.floor(Date.now() / 1000), nonce: `o${randomBytes(9).toString("hex")}` };
+  const s = { dir, since: startClockNow(), nonce: `o${randomBytes(9).toString("hex")}` };
   if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, record), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
   return s;
 }

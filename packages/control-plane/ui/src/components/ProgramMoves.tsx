@@ -192,7 +192,7 @@ export function StandWord({ p }: { p: ShipProgram }) {
 function Steps({ steps, rehearsal, history }: { steps: readonly StepEnd[]; rehearsal: boolean; history?: boolean }) {
   return (
     <div role="list" className="lk-sect" aria-label="Steps of the change">
-      {steps.map((x, i) => { const [w, weight] = history && !rehearsal && x.end === "accepted" ? ["Accepted"] as const : endOf(x.end, rehearsal); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-cut">{x.name}</b><StateWord word={w} weight={weight} />{x.then ? <><span className="lk-f3">then</span><StateWord word={endOf(x.then, rehearsal)[0]} weight={endOf(x.then, rehearsal)[1]} /></> : null}{x.since ? <StateWord word={SINCE[x.since]?.[0] ?? x.since} weight={SINCE[x.since]?.[1]} /> : null}</div>; })}
+      {steps.map((x, i) => { const [w, weight] = history && !rehearsal && x.end === "accepted" ? ["Accepted"] as const : endOf(x.end, rehearsal); return <div role="listitem" key={`${x.step}-${i}`} className="lk-line"><span className="lk-f3">{i + 1}</span><b className="lk-name lk-long">{x.name}</b><StateWord word={w} weight={weight} />{x.then ? <><span className="lk-f3">then</span><StateWord word={endOf(x.then, rehearsal)[0]} weight={endOf(x.then, rehearsal)[1]} /></> : null}{x.since ? <StateWord word={SINCE[x.since]?.[0] ?? x.since} weight={SINCE[x.since]?.[1]} /> : null}</div>; })}
     </div>
   );
 }
@@ -243,7 +243,7 @@ export function Answer({ a, titles }: { a: ProgramAnswer; titles?: Record<string
     <div ref={me} tabIndex={-1} className="lk-sect">
       <Note tone={a.ok ? "ok" : "bad"}>{a.ok ? (a.move.rehearsal ? "The rehearsal passed. It does not confirm a deployment." : a.move.rolled_back.length && !a.move.moved.length ? `Rollback complete. ${ROLLBACK_LIMITS}` : "It went through.") : a.error}</Note>
       {rows.length ? <div role="list" className="lk-sect">{rows.map((r, i) => <div role="listitem" key={`${r.step}-${i}`}><b className="lk-name">{titles?.[r.step] ?? r.step}</b>: {endOf(r.end === "held" && !move?.rolled_back.includes(r) && move?.waits !== r.step ? "not passed" : r.end, move?.rehearsal)[0].toLowerCase()}{r.say.length ? `. ${r.say.slice(0, 2).map((t) => dot(cap(t))).join(" ")}` : ""}</div>)}</div> : null}
-      {!a.ok && a.command ? <p className="lk-f2 lk-sm">In a terminal: <Say text={`\`${a.command}\``} /></p> : null}
+      {!a.ok && a.command ? <p className="lk-f2 lk-sm">Run this command: <Say text={`\`${a.command}\``} /></p> : null}
     </div>
   );
 }

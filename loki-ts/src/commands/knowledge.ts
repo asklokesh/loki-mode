@@ -26,7 +26,7 @@ export const LAYER_USAGE = `Across repositories, trackers and documents:
        loki knowledge sources                  what is connected, how fresh it is, who owns it, which repository calls which
        loki knowledge find <${FIND.join("|")}> <words> [--source <name>] [--limit <n>] [--all] [--as <account>] [--run-as <account>]
        loki knowledge fact <text> --at <path>#<symbol> [--source <name>] [--check <command>]   write down a fact, or a rule with a command that shows it holds
-                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it (refused until the store has these columns)
+                   [--owner <name>] [--review-by <YYYY-MM-DD>] [--expires <YYYY-MM-DD>]   who answers for it, and the last day a run is given it
        loki knowledge confirm <id>             say that a stale fact is still true of the code as it is now
        loki knowledge drift                    documents that no longer match the code
        loki knowledge report [<name>]          what the last sync found different in who can read what
@@ -251,7 +251,11 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     const chosen = word ? pick(k, word) : null;
     if (word && !chosen) return fail(`no source named ${word}; see: loki knowledge sources`);
     const results: SyncResult[] = [];
-    for (const s of chosen ? [chosen] : k.store.sources()) results.push(await k.sync(s, { full: p.flags.has("--full") }));
+    for (const s of chosen ? [chosen] : k.store.sources()) {
+      // one host that refuses the sign-in does not leave the other sources unread
+      try { results.push(await k.sync(s, { full: p.flags.has("--full") })); }
+      catch (e) { results.push({ source: k.store.source(s.id) ?? s, ok: false, note: (e as Error).message, items: k.store.items(s.id).length, differences: [] }); }
+    }
     if (json) out(JSON.stringify(results));
     else results.flatMap(syncLines).forEach(out);
     if (!word && !json) {

@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.126.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.130.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -67,9 +67,9 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control runners` | Experimental: the receipt keys Hub runners reported (keys), and the owner's trust or revocation of one (trust, revoke <runner-id> <kid>); a loki start --program --hub part counts only under a trusted key |
 | `loki control grants` | What a goal may do without asking again: list the grants, give one, take one back (a person only) |
 | `loki control holes` | Known holes in the dependency files: scan this folder, list what is kept, ask the Hub for a fix, record a person's decision, set the rule, make the report |
-| `loki control chat` | Who in chat is which person, how the chat door is connected, and whether it answers |
+| `loki control chat` | Who in chat is which person (`people`, `match`, `unmatch`), how the chat door is connected, and whether it answers |
 | `loki control playbooks` | Saved ways of doing a piece of work: list, save from a run, write, run, remove, restore |
-| `loki control tools` | The company tools runs may call: list, add, allow or refuse, test, call, past calls, remove |
+| `loki control tools` | The company tools runs may call: list, add, allow or refuse, turn writes on or off, test, call, past calls, remove or forget the sign-in |
 | `loki control signals` | Signals from other systems and the proposals made from them |
 | `loki control book` | The book of a repository: make (the cost first, then --yes), show, save, edit a paragraph, start or drop an edit |
 | `loki control a2a` | Work other agents ask this Hub for: the card, the tasks, cancel one, and the services that may start work inside a limit |
@@ -81,8 +81,11 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control teams` | Monthly money pools per team: show, set, remove |
 | `loki control numbers` | A number read before and after a change: add a source, watch, read, list |
 | `loki control events` | Send this Hub's events to another system: set, test, tail, off; and your own steps asked about each open change (stations list, add, test, remove) |
-| `loki control backup` | Copy the Hub's store to a file, without kept keys unless --with-keys |
+| `loki control backup` | Copy the Hub's store and its files, without kept keys unless --with-keys |
 | `loki control restore` | Put a copy of the Hub's store back, with the Hub stopped |
+| `loki control drill` | Rehearse a lost worker and a stale approval on throwaway work; asks a person first |
+| `loki control upgrade-preview` | List the store migrations this version would apply, and the backup step; changes nothing |
+| `loki control leave` | Check each step of leaving (export, verify, delete, uninstall); deletes nothing |
 | `loki control setup` | Turn on the parts that fit one person, a team or a company after one yes to the list and what each uses; --undo puts the last set-up back |
 | `loki control share` | Open this Hub to your network (a sign-in page at a second address), close it again, or show where it is open |
 | `loki control service` | Keep the Hub running all the time: install or remove a LaunchAgent (macOS) or a systemd user service (Linux), and print the set-up link |

@@ -505,7 +505,6 @@ emit_event() {
 #   _deprecated_alias <old> <new> "$@"   # emit pointer + telemetry (suppressed
 #                                        # under --json/-q/--quiet); then the
 #                                        # caller forwards to the canonical cmd.
-# Reference implementation: the run->start deprecation (cmd_run / v6.84.0).
 _deprecated_alias_should_suppress() {
     # Returns 0 (suppress) when a machine-output flag is present anywhere in
     # "$@", OR when the FIRST arg is a positional machine-output format
@@ -536,7 +535,7 @@ _deprecated_alias() {
     # IMPORTANT: a forwarding alias must add no side effect the canonical command
     # lacks. events/emit.sh creates "$LOKI_DIR/events/pending" as a side effect,
     # which would make a no-session directory suddenly contain .loki and flip the
-    # exit code of downstream guards (e.g. cmd_share's "No .loki/ directory"
+    # exit code of downstream guards (a "No .loki/ directory"
     # check). So we only emit telemetry when .loki already exists; the stderr
     # pointer line is always printed (modulo the machine-output suppression above).
     if [ -d "${LOKI_DIR:-.loki}" ]; then
@@ -597,7 +596,8 @@ _help_verify_pr() {
     echo "                                        how many good ones the check would have held, and how many it"
     echo "                                        could not prove (--history status shows how far it is)"
     echo "       loki verify-pr respond <o/r#N> [--post]   same as loki address: answer review comments on a"
-    echo "                                        Loki PR, one verified run per comment; --post pushes and replies"
+    echo "                                        Loki PR, one verified run per comment; --post pushes and replies."
+    echo "                                        On another PR, each fix is proposed as its own pull request"
     echo "       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]"
     echo "                                        turn a saved result into the check; --post posts it"
     echo ""
@@ -690,7 +690,7 @@ _loki_control_ui() {
     local -a open_args=()
     for arg in "$@"; do [ "$arg" = "--no-open" ] && open_args=(--no-open); done
     if [ "${LOKI_HEADLESS:-0}" = "1" ] || [ "${LOKI_NO_BROWSER:-0}" = "1" ]; then open_args=(--no-open); fi
-    command -v python3 >/dev/null 2>&1 || return 1
+    command -v python3 >/dev/null 2>&1 || { echo "loki: the dashboard (the Control Plane) needs python3, which is not on PATH. Install it, then check with: loki doctor" >&2; return 1; }
     # LOKI_CONTROL=0 is the test off switch (supervisor, run-all-tests, local-ci);
     # it must never start a detached `control serve` that writes ~/.loki/control.
     # With it, or with no bun, only a Control Plane that is already running is used,
@@ -701,7 +701,7 @@ _loki_control_ui() {
             if [ "${LOKI_CONTROL:-}" = "0" ]; then
                 echo "loki: the Control Plane is off (LOKI_CONTROL=0) and none is running. Unset LOKI_CONTROL to start it." >&2
             else
-                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh)." >&2
+                echo "loki: the dashboard (the Control Plane) needs bun (https://bun.sh). Fix: npm install -g bun, or reinstall loki-mode without --omit=optional. Check: loki doctor" >&2
             fi
             return 1
         fi
@@ -751,7 +751,7 @@ show_landing() {
     echo -e "  ${CYAN}loki start ./prd.md${NC}   Build from a spec (PRD file, GitHub/GitLab/Jira/Azure issue, or no arg)"
     echo ""
     echo -e "Need help? ${CYAN}loki help${NC} lists every command."
-    echo "Tip: preview cost and scope before building: loki plan <your-prd.md>"
+    echo "Tip: check a spec before building: loki start <your-prd.md> --dry-run"
 }
 
 
@@ -793,7 +793,7 @@ _loki_start_unknown_flag() { echo -e "${RED}Unknown option: $1${NC}"; exit 64; }
 # see the shim. An explicit 0 or 1 wins. --help does not set it.
 loki_trim_default() {
     case "${1:-}" in
-        start|run|quick) ;;
+        start|quick) ;;
         *) return 0 ;;
     esac
     local _a
@@ -900,7 +900,8 @@ cmd_start() {
                 echo "                        openrouter/<id>); a route can also be set with LOKI_MODEL_ROUTE"
                 echo "  --no-pr               Keep the result local (a run opens a pull request by default)"
                 echo "  --attempts N          Run N (1-5, default 1) independent attempts in separate git worktrees;"
-                echo "                        the most executed passing checks wins, losers are recorded on the receipt"
+                echo "                        the most executed passing checks wins and is applied to your working tree;"
+                echo "                        each attempt is recorded and its change kept as a patch in .loki/attempts/"
                 echo "  --spec FILE           Run against an edited .loki/specs/<slug>.md (from 'loki plan <task> --spec')"
                 echo "  --spec-first          Write .loki/specs/<slug>.md for you to edit, then stop"
                 echo "  --budget USD          Per-run cost cap (alias --max-cost; default: none, the run stops when done or making no progress)"
@@ -963,12 +964,6 @@ cmd_start() {
                 echo "Preview without spending (any input mode):"
                 echo "  loki start <input> --dry-run"
                 echo "                        Check the flags and the preflight, print the provider, model and cap."
-                echo "  loki plan <PRD>       Analyze a spec WITHOUT executing: complexity,"
-                echo "                        estimated iterations, tokens, and cost. Add --json"
-                echo "                        for machine-readable output."
-                echo "  LOKI_CONFIG_DUMP=1 loki start"
-                echo "                        Print the resolved LOKI_* configuration and exit"
-                echo "                        without starting a run or spending anything."
                 echo ""
                 echo "Environment Variables:"
                 echo "  LOKI_PRD_FILE         Path to PRD file (alternative to positional arg)"
@@ -1008,8 +1003,6 @@ cmd_start() {
                 echo "                         the run resumes from the durable volume"
                 echo "  Both the bash and Bun runners implement this identically."
                 echo "  Full table, including loki verify and loki ci: docs/exit-codes.md"
-                echo ""
-                echo "Note: 'loki run' is a deprecated alias for 'loki start' with an issue ref."
                 exit 0
                 ;;
             --)
@@ -2179,8 +2172,7 @@ _loki_classic_dashboard_refused() {
     return 0
 }
 
-# Shared flags of `loki dashboard start`, `loki api start` and `loki serve`,
-# mapped onto the Control Plane. Sets _LOKI_CP_ARGS (passed to _loki_control_ui)
+# Flags of `loki dashboard start`, mapped onto the Control Plane. Sets _LOKI_CP_ARGS (passed to _loki_control_ui)
 # and exports LOKI_CONTROL_PORT for --port. A non-loopback --host and the TLS
 # flags were classic-server features; they refuse (rc 2) and name the Control
 # Plane route instead of quietly serving something else.
@@ -3004,15 +2996,6 @@ cmd_github() {
                 echo -e "  Repository:   ${YELLOW}not detected${NC}"
             fi
 
-            # Config flags
-            echo ""
-            echo -e "${BOLD}Configuration${NC}"
-            echo -e "  LOKI_GITHUB_IMPORT:  ${LOKI_GITHUB_IMPORT:-false}"
-            echo -e "  LOKI_GITHUB_SYNC:    ${LOKI_GITHUB_SYNC:-false}"
-            echo -e "  LOKI_GITHUB_PR:      ${LOKI_GITHUB_PR:-false}"
-            echo -e "  LOKI_GITHUB_LABELS:  ${LOKI_GITHUB_LABELS:-(all)}"
-            echo -e "  LOKI_GITHUB_LIMIT:   ${LOKI_GITHUB_LIMIT:-100}"
-
             # Sync log
             if [ -f "$LOKI_DIR/github/synced.log" ]; then
                 echo ""
@@ -3468,49 +3451,14 @@ print("true" if v is True else "false" if v is False else "")' 2>/dev/null || tr
             echo "  protect [--dry-run] [--off]  Require loki/receipt on the default branch (--off restores)"
             echo "  setup [--dry-run] [--repo o/r] [--label L]  Label an issue, get a pull request: write the workflow, create the label, set the key and the Actions setting"
             echo ""
-            echo "Environment Variables:"
-            echo "  LOKI_GITHUB_IMPORT=true    Import open issues as tasks on start"
-            echo "  LOKI_GITHUB_SYNC=true      Sync status back to issues during session"
-            echo "  LOKI_GITHUB_PR=true        Create PR when session completes successfully"
-            echo "  LOKI_GITHUB_LABELS=bug     Filter issues by label (comma-separated)"
-            echo "  LOKI_GITHUB_MILESTONE=v2   Filter by milestone"
-            echo "  LOKI_GITHUB_ASSIGNEE=me    Filter by assignee"
-            echo "  LOKI_GITHUB_LIMIT=50       Max issues to import (default: 100)"
-            echo "  LOKI_GITHUB_PR_LABEL=loki  Label to add to created PRs"
-            echo ""
             echo "Examples:"
             echo "  loki github status"
             echo "  loki github setup --dry-run"
             echo "  loki github sync"
             echo "  loki github export"
             echo "  loki github pr \"Add user authentication\""
-            echo "  LOKI_GITHUB_SYNC=true loki start --github ./prd.md"
             ;;
     esac
-}
-
-#===============================================================================
-# loki run - the old name of `loki start <issue-ref>`
-#===============================================================================
-
-# loki run <issue-ref> [flags]: hands the same arguments to `loki start`, which builds the issue on the Loki 10 engine (bin/loki ->
-# autonomy/route.sh). The issue-to-PRD flow this used to run ended in a refusal once the legacy engine was removed.
-cmd_run() {
-    case "${1:-}" in
-        --help|-h|help)
-            echo -e "${BOLD}loki run${NC} - the old name of loki start <issue-ref>"
-            echo ""
-            echo "Usage: loki run <owner/repo#N | issue URL | N> [start flags]"
-            echo ""
-            echo "Runs exactly 'loki start <issue-ref> [flags]': the issue is built on the Loki 10 engine and"
-            echo "a pull request is opened (--no-pr turns it off). See 'loki start --help' for the flags."
-            return 0
-            ;;
-    esac
-    if ! _deprecated_alias_should_suppress "$@"; then
-        echo "note: 'loki run' is now 'loki start <issue-ref>' (run is deprecated). The old form still works." >&2
-    fi
-    LOKI_USAGE_REPORTED=1 exec "$SKILL_DIR/bin/loki" start "$@"
 }
 
 # Show configuration
@@ -3918,22 +3866,17 @@ cmd_config() {
             echo "  path            Show config file paths"
             echo "  set KEY VALUE   Set a configuration value"
             echo "  get KEY         Get a configuration value"
-            echo "  example         Print an annotated config template (for --config)"
+            echo "  example         Print an annotated loki.yaml to start from"
             echo "  schema          Print the key -> env-var mapping table"
-            echo "  validate [FILE] Validate loki.yaml (no FILE: repo root, then ~/.loki) or a --config file"
+            echo "  validate [FILE] Validate loki.yaml (no FILE: repo root, then ~/.loki) or another config file"
             echo ""
             echo "Settable keys:"
-            echo "  maxTier              Cost ceiling: opus, sonnet, haiku (default: opus)"
-            echo "  model.planning       Model for planning tier"
-            echo "  model.development    Model for development tier"
-            echo "  model.fast           Model for fast tier"
-            echo "  provider             Default AI provider: $(loki_supported_providers_joined)"
-            echo "  issue.provider       Default issue provider: github, gitlab, jira, azure_devops"
-            echo "  blind_validation     [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
-            echo "  adversarial_testing  [DEPRECATED] No effect (nothing reads it); accepted for back-compat"
-            echo "  spawn_timeout        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
-            echo "  spawn_retries        [DEPRECATED] No effect since WAVE9 (no consumer); accepted for back-compat"
-            echo "  budget               Cost budget limit in USD"
+            echo "  provider             This project's provider, same as loki provider set: $(loki_supported_providers_joined)"
+            echo "  session.keep_env     (--global only) secret names passed on to agent sessions"
+            echo "  blind_validation, adversarial_testing, spawn_timeout, spawn_retries"
+            echo "                       [DEPRECATED] No effect (nothing reads them); accepted for back-compat"
+            echo ""
+            echo "Not saved, because no run reads them (set prints what to use): budget, maxTier, model.*, issue.provider"
             ;;
         *)
             echo "loki config: unknown subcommand '${subcommand}' (see 'loki config help')" >&2
@@ -3967,6 +3910,19 @@ cmd_config_set() {
         return 2
     fi
 
+    # These were saved to a file no run reads: answer with the line that does work and save nothing.
+    case "$key" in
+        budget) echo "loki: no run reads a saved budget; nothing was saved. Use: loki start --max-cost $value (or budgets.per_run: $value in loki.yaml)" >&2; return 2 ;;
+        maxTier) echo "loki: no run reads a saved maxTier; nothing was saved. Use: export LOKI_MAX_TIER=$value" >&2; return 2 ;;
+        model.planning|model.development|model.fast)
+            echo "loki: no run reads a saved $key; nothing was saved. Use: export LOKI_MODEL_$(printf '%s' "${key#model.}" | tr '[:lower:]' '[:upper:]')=$value" >&2; return 2 ;;
+        issue.provider) echo "loki: no run reads a saved issue.provider; nothing was saved. Use: loki start owner/repo#N, an issue URL, jira:KEY-N or linear:KEY-N" >&2; return 2 ;;
+    esac
+    if [[ "$key" == "provider" ]] && $use_global; then
+        echo "loki: no run reads a global provider; nothing was saved. Use: loki provider set $value (in the project), or export LOKI_PROVIDER=$value" >&2
+        return 2
+    fi
+
     # Determine config directory: --global writes to ~/.config/loki-mode/
     local config_dir
     if $use_global; then
@@ -3981,6 +3937,11 @@ cmd_config_set() {
         printf '%s\n' "Run loki config set from a project folder. For personal settings use loki config set --global <key> <value>." >&2
         return 1
     fi
+    # One setting, one writer: the same function as `loki provider set`.
+    if [[ "$key" == "provider" ]]; then
+        cmd_provider_set "$value"
+        return
+    fi
     local config_store="$config_dir/settings.json"
     if [[ -L "$config_dir" || ( -e "$config_dir" && ! -d "$config_dir" ) ]] || ! mkdir -p "$config_dir"; then
         printf 'Cannot use %s as a settings directory. Check the path and permissions.\n' "$config_dir" >&2
@@ -3993,24 +3954,6 @@ cmd_config_set() {
 
     # Validate known keys and values
     case "$key" in
-        maxTier)
-            case "$value" in
-                opus|sonnet|haiku) ;;
-                *) echo -e "${RED}Invalid maxTier: $value (expected: opus, sonnet, haiku)${NC}"; return 1 ;;
-            esac
-            ;;
-        provider)
-            if loki_is_removed_provider "$value"; then loki_removed_provider_message "$value" >&2; return 2; fi
-            if ! validate_provider "$value"; then
-                echo -e "${RED}Invalid provider: $value (expected: $(loki_supported_providers_joined))${NC}"; return 1
-            fi
-            ;;
-        issue.provider)
-            case "$value" in
-                github|gitlab|jira|azure_devops) ;;
-                *) echo -e "${RED}Invalid issue.provider: $value${NC}"; return 1 ;;
-            esac
-            ;;
         blind_validation|adversarial_testing)
             case "$value" in
                 true|false) ;;
@@ -4024,21 +3967,6 @@ cmd_config_set() {
             fi
             echo -e "${YELLOW}Note: '$key' is deprecated and has no effect since WAVE9 (no consumer in the runtime). Accepted for back-compat only.${NC}" >&2
             ;;
-        budget)
-            if ! echo "$value" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
-                echo -e "${RED}Invalid budget: $value (expected: positive numeric USD amount)${NC}"; return 1
-            fi
-            # Reject zero and negative values (#68)
-            if echo "$value" | grep -qE '^0+(\.0+)?$'; then
-                echo -e "${RED}Invalid budget: $value (must be greater than 0)${NC}"; return 1
-            fi
-            ;;
-        model.planning|model.development|model.fast)
-            # Validate model names: alphanumeric, dots, hyphens, underscores only
-            if ! echo "$value" | grep -qE '^[a-zA-Z0-9._-]+$'; then
-                echo -e "${RED}Invalid model name: $value (only alphanumeric, dots, hyphens, underscores)${NC}"; return 1
-            fi
-            ;;
         session.keep_env)
             # Comma-separated exact names or prefixes ending in * (PG*); read by loki-ts/src/util/credential_env.ts userSessionKeepList
             if ! grep -qE '^[A-Za-z_][A-Za-z0-9_]*\*?(,[A-Za-z_][A-Za-z0-9_]*\*?)*$' <<<"$value"; then
@@ -4048,10 +3976,8 @@ cmd_config_set() {
         *)
             echo -e "${RED}Unknown configuration key: '$key'${NC}"
             echo ""
-            echo "Valid keys: maxTier, provider, issue.provider, blind_validation,"
-            echo "  adversarial_testing, spawn_timeout, spawn_retries, budget,"
-            echo "  model.planning, model.development, model.fast,"
-            echo "  session.keep_env (--global only)"
+            echo "Valid keys: provider, session.keep_env (--global only), blind_validation,"
+            echo "  adversarial_testing, spawn_timeout, spawn_retries"
             echo ""
             echo "Run 'loki config' for details on each key."
             return 1
@@ -4113,28 +4039,17 @@ SET_CONFIG
     fi
 
     echo -e "${GREEN}Set $key = $value${NC}"
-
-    # Also set env var for immediate effect in current session
-    case "$key" in
-        maxTier)          export LOKI_MAX_TIER="$value" ;;
-        provider)         export LOKI_PROVIDER="$value" ;;
-        # blind_validation, adversarial_testing, spawn_timeout, spawn_retries:
-        # deprecated, no runtime consumer; intentionally not exported.
-        budget)           export LOKI_BUDGET_LIMIT="$value" ;;
-    esac
 }
 
-# #691: print an annotated config template generated from LOKI_CONFIG_MAP, so it
-# can never drift from the parsers. Suitable for `loki start --config <path>`.
+# The annotated loki.yaml to start from: the one file `loki config validate` checks and runs read.
 cmd_config_example() {
-    if ! declare -f loki_config_generate_example >/dev/null 2>&1; then
-        echo -e "${RED}config example: config-map.sh helper not loaded${NC}" >&2
+    if ! cat "$SKILL_DIR/docs/loki.yaml.example" 2>/dev/null; then
+        echo -e "${RED}config example: $SKILL_DIR/docs/loki.yaml.example is missing from this install${NC}" >&2
         return 1
     fi
-    loki_config_generate_example
 }
 
-# #691: print the machine-readable key -> LOKI_ENV_VAR mapping table.
+# #691: print the machine-readable key -> environment variable mapping table.
 cmd_config_schema() {
     if ! declare -f loki_config_generate_schema >/dev/null 2>&1; then
         echo -e "${RED}config schema: config-map.sh helper not loaded${NC}" >&2
@@ -4205,6 +4120,14 @@ cmd_config_get() {
         return 2
     fi
 
+    if [[ "$key" == "provider" ]]; then
+        local _cp _cs
+        { IFS= read -r _cp; IFS= read -r _cs; } < <(_loki_config_provider)
+        echo "$_cp"
+        echo "source: $_cs" >&2
+        return 0
+    fi
+
     local config_store="$LOKI_DIR/config/settings.json"
     if [ ! -f "$config_store" ]; then
         echo -e "${YELLOW}No config found (using defaults)${NC}"
@@ -4237,6 +4160,21 @@ GET_CONFIG
         return 1
     }
     echo "$result"
+    case "$key" in
+        budget|maxTier|model|model.*|issue|issue.provider)
+            [ -z "$result" ] || echo "loki: no run reads this saved value (loki config set $key <value> says what to use)" >&2 ;;
+    esac
+}
+
+# Two lines: the provider a run here would use, and where that comes from (same order as a run: LOKI_PROVIDER, saved, claude).
+_loki_config_provider() {
+    local p="${LOKI_PROVIDER:-}" src="LOKI_PROVIDER"
+    if [ -z "$p" ] && [ -f "$LOKI_DIR/state/provider" ]; then
+        p="$(sed -n '1p' "$LOKI_DIR/state/provider" 2>/dev/null || true)"; p="${p%"${p##*[![:space:]]}"}"
+        src="saved by loki provider set in $LOKI_DIR/state/provider"
+    fi
+    [ -n "$p" ] || { p="claude"; src="default"; }
+    printf '%s\n%s\n' "$p" "$src"
 }
 
 cmd_config_show() {
@@ -4267,15 +4205,17 @@ cmd_config_show() {
 
     echo -e "${CYAN}Current Settings:${NC}"
     echo ""
-    echo "  provider:         ${LOKI_PROVIDER:-claude}"
+    local _cp _cs
+    { IFS= read -r _cp; IFS= read -r _cs; } < <(_loki_config_provider)
+    echo "  provider:         $_cp ($_cs)"
     echo "  complexity:       ${LOKI_COMPLEXITY:-auto}"
     echo "  maxTier:          ${LOKI_MAX_TIER:-(unlimited)}"
-    echo "  budget:           ${LOKI_BUDGET_LIMIT:-(no limit)}"
+    echo "  budget:           ${LOKI_BUDGET_LIMIT:-(LOKI_BUDGET_LIMIT unset; budgets.per_run in loki.yaml also caps a run)}"
     echo "  dashboard port:   ${LOKI_CONTROL_PORT:-47821} (Control Plane)"
     echo ""
     echo "Supported settings: docs/environment-variables.md"
     echo -e "Run ${CYAN}loki config path${NC} to see all config file locations"
-    echo -e "Run ${CYAN}loki config set <key> <value>${NC} to change a setting"
+    echo -e "Run ${CYAN}loki provider set <name>${NC} to change the provider"
 }
 
 cmd_config_init() {
@@ -5683,65 +5623,6 @@ cmd_logs() {
     fi
 }
 
-# `loki api`: the HTTP API is the Control Plane's /v1 routes, served by the
-# same process as the dashboard. start/stop/status are the dashboard's own.
-cmd_api() {
-    local subcommand="${1:-help}"
-    shift || true
-    case "${1:-}" in --help|-h) subcommand="help" ;; esac
-    _loki_classic_dashboard_refused && return 2
-
-    case "$subcommand" in
-        start)
-            _loki_control_server_flags "$@" || return $?
-            _loki_control_ui --no-open && return 0
-            return 1
-            ;;
-        stop)
-            if [ "${LOKI_CONTROL:-}" != "0" ]; then
-                _loki_control_cli stop || true
-            fi
-            _loki_stop_classic_dashboard
-            ;;
-        status)
-            _loki_control_cli status
-            ;;
-        help|--help|-h)
-            echo -e "${BOLD}Loki Mode API${NC}"
-            echo ""
-            echo "Usage: loki api <command> [options]"
-            echo ""
-            echo "The API is served by the Control Plane (the same server as 'loki dashboard'):"
-            echo "REST under /v1/*, plus /health and /ready. See docs/control-plane-migration.md."
-            echo ""
-            echo "Commands:"
-            echo "  start    Start the Control Plane when none is running and print its URL (no browser)"
-            echo "  stop     Stop the Control Plane"
-            echo "  status   Show whether the Control Plane is up, and its URL"
-            echo ""
-            echo "Options for 'start':"
-            echo "  --port PORT    Port for a Control Plane this command starts (or LOKI_CONTROL_PORT)"
-            echo ""
-            echo "Environment:"
-            echo "  LOKI_CONTROL_PORT   Listen port (default 47821)"
-            echo "  LOKI_CONTROL_TOKEN  Bearer token for /v1/* (without it the Hub makes and keeps its own in ~/.loki/control/token)"
-            echo ""
-            echo "Endpoints (selection):"
-            echo "  GET  /health                          - Liveness"
-            echo "  GET  /v1/runs                         - Runs (filters: verdict, repo, since, until)"
-            echo "  GET  /v1/runs/<source>/<run>/events   - Run events"
-            echo "  POST /v1/start                        - Start a run"
-            echo "  POST /v1/runs/<source>/<run>/stop     - Stop a run"
-            echo "  GET  /v1/stats/cost                   - Cost"
-            echo "  GET  /v1/metrics                      - Prometheus metrics"
-            ;;
-        *)
-            echo "loki api: unknown subcommand '${subcommand}' (see 'loki api help')" >&2
-            return 2
-            ;;
-    esac
-}
-
 # Sandbox management (delegates to sandbox.sh)
 # sandbox.sh handles detection: Docker Desktop Sandbox > Docker Container > Worktree
 cmd_sandbox() {
@@ -6020,29 +5901,6 @@ tour_live() {
     return "$rc"
 }
 
-cmd_factory() {
-    if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-        echo "loki factory \"<task|prd|issue>\" - same as loki start"
-        echo ""
-        echo "loki start prints the autonomy policy and runs. factory does not change that."
-        echo "It does not write a policy file."
-        echo ""
-        echo "Autonomy levels (unchanged):"
-        echo "  propose   plan and ask before changing the tree"
-        echo "  execute   build, verify, seal a receipt, open a PR (default when no policy file)"
-        echo "  operate   execute, and deploy only when you pass --deploy"
-        echo ""
-        echo "A .loki/policies.json or policies.yaml (repo, or LOKI_DATA_DIR, or ~/.loki) still decides"
-        echo "allow, approval (draft PR) or deny."
-        echo "When the contract cannot be satisfied the run stops with one question (BLOCKED)."
-        echo "The summary still prints outcome, receipt, cost and the next command."
-        echo ""
-        echo "loki start runs Claude on Sonnet by default. Pass --session-model haiku to choose Haiku."
-        return 0
-    fi
-    LOKI_USAGE_REPORTED=1 exec "$SKILL_DIR/bin/loki" start "$@"
-}
-
 # loki tour: the bundled sealed receipt, checked offline.
 tour_offline() {
     while [ $# -gt 0 ]; do
@@ -6142,7 +6000,7 @@ cmd_quick() {
             echo "  --help, -h       Show this help and exit"
             echo "  --verbose, -v    Show setup and progress output"
             echo ""
-            echo "See also: loki start (full RARV cycle), loki run (alias for start)"
+            echo "See also: loki start (full RARV cycle)"
             return 0
             ;;
     esac
@@ -6322,6 +6180,10 @@ cmd_modernize() {
             echo "  cutover <slice>         Switch a proven slice over on one deploy target (--target T)"
             echo "  rollback <slice>        The old code runs again on that target (--target T)"
             echo "  unit --repo <owner/name> --ref <ref> --unit <slice>   One slice of a GitHub repository"
+            echo "  <repo> --assess         What is there, what stands in the way and a rough order (read only)"
+            echo "  edge                    Record what an old service answers and compare the new one"
+            echo "  region                  Compare recorded cases on the old and new code of a test region"
+            echo "  retire                  Plan and record retiring an old system; nothing is torn down"
             echo ""
             echo "Run 'loki modernize <subcommand> --help' for each."
             return 0
@@ -7343,7 +7205,7 @@ for line in sys.stdin:
 }
 
 # Reusable PRD plan analysis (v6.81.1)
-# Shared by `loki plan`, `loki start` (auto-plan), and `loki run` (auto-plan).
+# Shared by `loki plan` and `loki start` (auto-plan).
 # Arguments:
 #   $1 - absolute PRD path
 #   $2 - show_json (true|false)
@@ -8254,7 +8116,7 @@ print()
 
 # Dry-run PRD analysis and cost estimation (v6.18.0; refactored v6.81.1)
 # Thin wrapper around show_prd_plan() so the same analysis is reusable from
-# `loki start`, `loki run`, and other commands without duplicated code.
+# `loki start` and other commands without duplicated code.
 # Read-only view of .loki/state/requirements-map.json (REQTRACE; contract: docs/spec-first-intent.md).
 _plan_show_requirements() {
     local as_json="${1:-false}" map="${LOKI_DIR:-.loki}/state/requirements-map.json"
@@ -8302,9 +8164,10 @@ _plan_fast() {
     local p1="PLAN-FAST. $common Write a plan for this task in at most 30 short lines: numbered steps, then a line 'Acceptance:' followed by one clause per line, each a checkable statement.
 Task: $task"
     provider_invoke_argv fast "$p1"
+    local rc=0
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt"
-    if [ ! -s "$tmp/plan1.txt" ]; then
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan1.txt" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan1.txt" ]; then
         echo "loki plan --fast: the small-tier model returned no plan" >&2
         rm -rf -- "$tmp"; return 1
     fi
@@ -8315,10 +8178,10 @@ Plan:
 $(cat "$tmp/plan1.txt")"
     provider_invoke_argv development "$p2"
     "${tcmd[@]+"${tcmd[@]}"}" env CAVEMAN_DEFAULT_MODE=off "${_LOKI_INVOKE_ARGV[@]}" 2>/dev/null </dev/null \
-        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt"
+        | sed '/^[[:space:]]*$/d' | sed -n '1,40p' > "$tmp/plan2.txt" || rc=$?
     echo ""
     echo "Refined:"
-    if [ ! -s "$tmp/plan2.txt" ]; then
+    if [ "$rc" -ne 0 ] || [ ! -s "$tmp/plan2.txt" ]; then
         echo "refine unavailable (kept the plan above)"
     elif diff "$tmp/plan1.txt" "$tmp/plan2.txt" >/dev/null 2>&1; then
         echo "unchanged"
@@ -8493,12 +8356,12 @@ main() {
     # before the command runs, and the subsequent CLI arg loop still overrides them
     # (CLI > config). The pre-pass SCANS without consuming; the per-command
     # loops carry consume-and-ignore arms for the three aliases. Gated to
-    # start/run/quick so status/config/stop never trigger a config load.
+    # start/quick so status/config/stop never trigger a config load.
     # T5-D2 (FC-38 sweep): the bash entries have no attempts engine. --attempts (any value) is refused
-    # here, before cmd_start / cmd_run / cmd_quick / tour, none of which runs an attempts engine. bin/loki sends
+    # here, before cmd_start / cmd_quick / tour, none of which runs an attempts engine. bin/loki sends
     # `start --attempts N` to the Bun start command and never gets here with it.
     case "$command" in
-        start|run|quick|tour)
+        start|quick|tour)
             local _att_a
             for _att_a in "$@"; do
                 case "$_att_a" in
@@ -8512,7 +8375,7 @@ main() {
     esac
 
     case "$command" in
-        start|run|quick)
+        start|quick)
             if declare -f loki_maybe_apply_config_file >/dev/null 2>&1; then
                 loki_maybe_apply_config_file "$@"
             fi
@@ -8532,9 +8395,6 @@ main() {
     esac
 
     case "$command" in
-        run)
-            cmd_run "$@"
-            ;;
         start)
             cmd_start "$@"
             ;;
@@ -8567,13 +8427,10 @@ main() {
                 git diff "$@" HEAD
             fi
             ;;
-        init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state|migrate|docs|checkpoint|cp|welcome|setup|quickstart|demo|wow)
+        run|factory|serve|api|share|init|template|ship|import|issue|assets|try|remote|rc|code|context|ctx|voice|secure|council|compound|cluster|optimize|ultracode|monitor|watch|watchdog|cleanup|reset|dogfood|worktree|wt|trust-metrics|open|trust|legacy|bench|syslog|state|migrate|docs|checkpoint|cp|welcome|setup|quickstart|demo|wow)
             # Removed commands. bin/loki refuses them first, one line each with the replacement (_loki_removed_suffix); this covers a direct call.
             echo "loki: 'loki $command' was removed. Run 'loki help' for the commands that replace it." >&2
             exit 2
-            ;;
-        factory)
-            cmd_factory "$@"
             ;;
         tour)
             # Keep the offline tour distinct from the live template builder.
@@ -8632,38 +8489,6 @@ main() {
             ;;
         logs)
             cmd_logs "$@"
-            ;;
-        serve)
-            # CLI consolidation (Phase A): 'serve' is a deprecated alias of
-            # 'api start'. Emit the pointer BEFORE the --help short-circuit so it
-            # fires on every form (including 'serve --help'), consistent with the
-            # other short aliases and testable without binding a TCP port.
-            # Suppressed under --json/-q/--quiet by the helper.
-            _deprecated_alias serve "api start" "$@"
-            # v7.6.2 B-12 fix: 'serve --help' previously routed to 'cmd_api start --help'
-            # which started the dashboard as a side effect instead of printing help.
-            case "${1:-}" in
-                --help|-h|help)
-                    echo -e "${BOLD}Loki Mode -- start the dashboard and its API (Control Plane)${NC}"
-                    echo ""
-                    echo "Usage: loki serve [options]"
-                    echo ""
-                    echo "Alias for 'loki api start'. Starts the Control Plane when none is running"
-                    echo "and prints its URL; it does not open a browser."
-                    echo ""
-                    echo "Options:"
-                    echo "  --port PORT    Port for a Control Plane this command starts (or LOKI_CONTROL_PORT)"
-                    echo "  --help, -h     Show this help and exit"
-                    echo ""
-                    echo "Side effects: starts a long-running HTTP server on 127.0.0.1."
-                    echo "Stop with: loki dashboard stop"
-                    return 0
-                    ;;
-            esac
-            cmd_api start "$@"
-            ;;
-        api)
-            cmd_api "$@"
             ;;
         sandbox)
             cmd_sandbox "$@"
@@ -8803,8 +8628,6 @@ main() {
             _loki_needs_bun metrics "$@"
             ;;
         cost)
-            # CLI consolidation (Phase A): 'cost' -> 'report cost'.
-            _deprecated_alias cost "report cost" "$@"
             cmd_report cost "$@"
             ;;
         estimate)
@@ -8844,10 +8667,6 @@ main() {
         crash)
             _loki_needs_bun crash "$@"
             ;;
-        share)
-            # The session report it shared is gone; cmd_share points at loki receipt share.
-            cmd_share "$@"
-            ;;
         proof|receipt)
             # `loki receipt` is a friendly alias for `loki proof` (the Evidence
             # Receipt surface): same subcommands (list/show/verify/open/share).
@@ -8870,6 +8689,9 @@ main() {
             ;;
         practice)
             _loki_needs_bun practice "$@"
+            ;;
+        compare-fixes)
+            _loki_needs_bun compare-fixes "$@"
             ;;
         verify-pr)
             # Bun-only (loki-ts). bin/loki routes it to Bun when Bun is on PATH; this arm is the no-Bun path.
@@ -9610,7 +9432,7 @@ process.exit(0);
 cmd_audit() {
     local subcommand="${1:-help}"
     case "$subcommand" in
-        export|stream)
+        export|stream|check)
             _loki_control_cli audit "$@"
             return $?
             ;;
@@ -9749,6 +9571,7 @@ cmd_audit() {
             echo "                     [--since ISO_DATE] [--format jsonl|csv] [--org ID]"
             echo "  stream             Send the same records to a webhook or a syslog collector as they"
             echo "                     come: stream add NAME --to URL, stream list, stream remove NAME"
+            echo "  check FILE         Check the signature of a saved access statement [--pubkey PEM]"
             echo "  help               Show this help"
             echo ""
             echo "A run's record is .loki/runs/<run id>/events.jsonl and its sealed receipt"
@@ -12180,6 +12003,7 @@ _magic_generate() {
         # #747: file paths reach python through the environment, never the
         # -c source (a quote in a path would otherwise run as code).
         LOKI_MAGIC_FROM_SPEC="$from_spec" LOKI_MAGIC_FROM_SCREENSHOT="$from_screenshot" \
+        LOKI_MAGIC_DESC="$description" \
         PYTHONPATH="$(_magic_pypath)" "$py" -c "
 import os, sys
 try:
@@ -12192,6 +12016,7 @@ generate_spec(
     out_path='$spec_path',
     from_spec=os.environ.get('LOKI_MAGIC_FROM_SPEC', '') or None,
     from_screenshot=os.environ.get('LOKI_MAGIC_FROM_SCREENSHOT', '') or None,
+    description=os.environ.get('LOKI_MAGIC_DESC', '').strip(),
 )
 " || {
             log_error "Spec generation failed (module magic.core.spec missing or errored)"
@@ -12467,18 +12292,10 @@ _magic_remove() {
 
     local py
     py=$(_magic_python)
-    PYTHONPATH="$(_magic_pypath)" "$py" -c "
-import json, sys
-try:
-    with open('.loki/magic/registry.json') as fh:
-        data = json.load(fh)
-except Exception:
-    data = {'components': {}, 'version': 1}
-components = data.setdefault('components', {})
-if '$name' in components:
-    del components['$name']
-with open('.loki/magic/registry.json', 'w') as fh:
-    json.dump(data, fh, indent=2, sort_keys=True)
+    LOKI_MAGIC_NAME="$name" PYTHONPATH="$(_magic_pypath)" "$py" -c "
+import os
+from magic.core.registry import ComponentRegistry
+ComponentRegistry('.').remove(os.environ['LOKI_MAGIC_NAME'])
 " || log_warn "Could not update registry.json"
 
     log_info "Removed component '$name'"
@@ -12835,7 +12652,7 @@ _wiki_ask() {
         log_error "python3 is required for 'loki wiki ask'"
         return 1
     fi
-    python3 "$lib_dir/wiki-ask.py" --question "$question" "${extra[@]}"
+    python3 "$lib_dir/wiki-ask.py" --question "$question" ${extra[@]+"${extra[@]}"}
 }
 
 cmd_magic() {
@@ -13574,10 +13391,8 @@ for t in tests:
 # CLI consolidation (Phase A): `report` noun dispatcher.
 # Groups the read-only reporting cluster under one noun:
 #   report scorecard -> loki-ts/src/metrics/scorecard.ts, routed by bin/loki
-#   report metrics  -> loki metrics    (loki-ts/src/commands/metrics.ts)
 #   report cost     -> cmd_cost        (cost + budget view)
 #   report export   -> cmd_export      (session data export)
-#   report share    -> cmd_share       (share report as Gist)
 # Any other first token (including a flag like --format, or no token) falls
 # through to the legacy session-report generator (cmd_report_legacy) so that the
 # pre-existing `loki report [--format ...]` surface is byte-for-byte unchanged.
@@ -13590,10 +13405,10 @@ cmd_report() {
     case "${1:-}" in
         scorecard) echo "loki report scorecard needs the Bun engine (https://bun.sh)." >&2; return 1 ;;
         session|kpis) echo "loki report $1 was removed: it read files Loki no longer writes. Use: loki report scorecard" >&2; return 2 ;;
-        metrics)  shift; _loki_needs_bun metrics "$@" ;;
+        metrics)  echo "loki report metrics was removed in this version. Use: loki metrics." >&2; return 2 ;;
         cost)     shift; cmd_cost "$@";    return $? ;;
         export)   shift; cmd_export "$@";  return $? ;;
-        share)    shift; cmd_share "$@";   return $? ;;
+        share)    echo "loki report share was removed in this version. Use: loki receipt share <run id>." >&2; return 2 ;;
         dogfood)  echo "loki: 'loki report dogfood' was removed with the legacy loop it drove. Use: loki start \"<goal>\"" >&2; return 2 ;;
         release-notes)
             shift
@@ -13664,18 +13479,7 @@ cmd_report_legacy() {
         *) echo "loki report: the session report read the removed legacy loop's state files, which Loki 10 does not write." >&2 ;;
     esac
     echo "For one run: loki status, loki receipt show <run id>. Across runs: loki receipt list, loki report scorecard." >&2
-    echo "Subcommands: scorecard, metrics, cost, export, release-notes." >&2
-    return 2
-}
-
-# `loki share` (also `loki report share`) uploaded the session report, which read the removed legacy loop's state files and
-# now exits 2, so a share could only fail. A run's proof is its receipt.
-cmd_share() {
-    case "${1:-}" in
-        --help|-h|help) ;;
-        *) echo "loki share: the session report it uploaded read the removed legacy loop's state files, which Loki 10 does not write." >&2 ;;
-    esac
-    echo "Share a run's signed receipt instead: loki receipt share <run id> (list them with: loki receipt list)." >&2
+    echo "Subcommands: scorecard, cost, export, release-notes." >&2
     return 2
 }
 

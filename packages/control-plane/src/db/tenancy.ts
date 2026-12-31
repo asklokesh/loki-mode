@@ -341,6 +341,10 @@ export function assignedTenant(db: Db, repo: string | null | undefined): string 
 export function tenantOf(db: Db, repo: string | null | undefined): string | null {
   try { return assignedTenant(db, repo); } catch { return null; }
 }
+/** Whether the repository is this organisation's. A Hub with no organisations (LOKI_TENANCY=0) calls its one tenant "", and every repository is in it. */
+export const inOrg = (db: Db, repo: string | null | undefined, org: string): boolean => {
+  try { return (assignedTenant(db, repo) ?? "") === org; } catch { return false; } // a lookup that failed is nobody's, never the organisation ""
+};
 /** True when a record of this tenant is not one the run token of this queue item (mintRunToken) speaks for: the item is of another organisation. An item
  *  that is gone, or a tenant nobody knows, says nothing. */
 export function outsideItem(db: Db, item: string, tenant: string | null): boolean {
@@ -430,7 +434,7 @@ function leftTakenLine(db: Db, org: string): string | null {
 function giveBack(db: Db, owner: string, gone?: string): string[] {
   const touched: string[] = [];
   for (const row of db.select({ id: actions.id, org: actions.target, detail: actions.detail }).from(actions)
-    .where(and(eq(actions.kind, HISTORY_MOVED), eq(actions.result, "recorded"), gone === undefined ? undefined : eq(actions.target, gone))).all()) {
+    .where(and(eq(actions.kind, HISTORY_MOVED), eq(actions.result, "recorded"), gone === undefined ? undefined : eq(actions.target, gone))).orderBy(actions.id).all()) {
     const org = row.org!, d = readTaken(row.detail);
     if (d === null) {
       const why = `record ${row.id} of what moved to ${org} cannot be read, so that history was not returned to its owner`;
@@ -842,6 +846,24 @@ const BELONGS: Readonly<Record<string, string>> = {
 /** The Hub's own: they name no organisation and stay. queue_operation_keys keeps its keys, so no request is ever sent a second time; its values are
  *  cleared by receiptsOf. */
 const HUBS = new Set(["__drizzle_migrations", "companies", "connections", "hub_browsers", "local_repos", "machine_repos", "montrics_checks", "orgs", "queue_operation_keys", "sources", "work_meta"]);
+/** How each table of the store is read for one organisation, for the delete and for what a copy of one organisation leaves behind. */
+function orgScope(client: Db["$client"], org: string) {
+  const all = tableNames(client), column = new Map<string, string>();
+  for (const t of all) {
+    const c = ["org_id", "tenant"].find((x) => hasColumn(client, t, x));
+    if (c) column.set(t, c);
+  }
+  const unknown = all.filter((t) => !column.has(t) && !(t in BELONGS) && !HUBS.has(t));
+  const where = new Map<string, string>([...Object.entries(BELONGS).filter(([t]) => all.includes(t)), ...[...column].map(([t, c]) => [t, `${c} = ?`] as [string, string]), ["orgs", "id = ?"]]);
+  const args = (sqlText: string): string[] => Array<string>(sqlText.split("?").length - 1).fill(org);
+  const count = (t: string, w: string): number => Number((client.query(`select count(*) as n from "${t}" where ${w}`).get(...args(w)) as { n: number }).n);
+  return { all, unknown, where, args, count };
+}
+/** The rows the store holds for one organisation, table by table. Reads only. A table this cannot attribute has rows null. */
+export function orgRowCounts(client: Db["$client"], org: string): { table: string; rows: number | null }[] {
+  const { all, where, count } = orgScope(client, org);
+  return all.filter((t) => !HUBS.has(t) || t === "orgs").map((t) => ({ table: t, rows: where.has(t) ? count(t, where.get(t)!) : null }));
+}
 /** Work that is running, or an act outside the Hub whose result nobody confirmed. */
 const UNSETTLED: readonly (readonly [string, string, string])[] = [
   ["queue_items", "state = 'leased'", "work item(s) leased to a worker"],
@@ -910,16 +932,8 @@ export function deleteOrg(db: Db, o: { org: string; confirm?: string; by: string
       if (lost) throw new Error(`record ${lost.id} of what moved there cannot be read; see it with loki control tenancy org history ${o.org}`);
       return giveBack(db, owner, o.org);
     });
-    const all = tableNames(client), column = new Map<string, string>();
-    for (const t of all) {
-      const c = ["org_id", "tenant"].find((x) => hasColumn(client, t, x));
-      if (c) column.set(t, c);
-    }
-    const unknown = all.filter((t) => !column.has(t) && !(t in BELONGS) && !HUBS.has(t));
+    const { all, unknown, where, args, count } = orgScope(client, o.org);
     if (unknown.length) fail(`this command does not know how to delete from ${unknown.join(", ")}: nothing was deleted`);
-    const where = new Map<string, string>([...Object.entries(BELONGS).filter(([t]) => all.includes(t)), ...[...column].map(([t, c]) => [t, `${c} = ?`] as [string, string]), ["orgs", "id = ?"]]);
-    const args = (sqlText: string): string[] => Array<string>(sqlText.split("?").length - 1).fill(o.org);
-    const count = (t: string, w: string): number => Number((client.query(`select count(*) as n from "${t}" where ${w}`).get(...args(w)) as { n: number }).n);
     const tables = all.map((t) => ({ table: t, rows: where.has(t) ? count(t, where.get(t)!) : null }));
     const blocked = UNSETTLED.flatMap(([t, w, what]) => { const n = count(t, `org_id = ? and ${w}`); return n ? [`${n} ${what}`] : []; });
     const saved = receiptsOf(db, o.org), receipts = { cleared: saved.mine.length, untied: saved.untied, shared: saved.shared };

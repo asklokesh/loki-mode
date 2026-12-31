@@ -265,6 +265,23 @@ writeFileSync(join(records, "deliver", "9.json"), JSON.stringify({ v: 1, change:
 const damaged = await press("9");
 say("K11 a successful command with an unreadable record sends no notice", damaged.status === 200 && readRecords(records).unreadable === 1 &&
   got.length === 4 && JSON.stringify(toolRows()) === JSON.stringify(sent), [damaged.status, got.slice(3), toolRows()]);
+
+// K12 the same owner/name on a second code host. plant: noticeName answering owner/name for every host, or repairSaid read for a named host
+const { noticeName } = await import(`${cp}/server/notices.ts`);
+const { recordAction } = await import(`${cp}/server/audit.ts`);
+const elsewhere = "ghe.example.test/red/api";
+say("K12 github.com and the GH_HOST server stay owner/name, another server is named with its host",
+  noticeName("github.com/red/api", env) === "red/api" && noticeName(elsewhere, env) === elsewhere && noticeName(elsewhere, { ...env, GH_HOST: "ghe.example.test" }) === "red/api",
+  [noticeName("github.com/red/api", env), noticeName(elsewhere, env)]);
+recordAction(a.db.$client, { actor: "loki", kind: "delivery.repair", target: "red/api#40", result: "ok", org: own, detail: JSON.stringify({ say: "A repair was started for this one." }) });
+const toldBefore = got.length, both = { ...step, change: "40" };
+await tellDelivery(a.db, own, { ...both, name: noticeName("github.com/red/api", env) }, env);
+await tellDelivery(a.db, own, { ...both, name: noticeName(elsewhere, env) }, env);
+const keys = a.db.$client.query("select question_key from notice_record where question_key like '%red/api:40:%' order by question_key").all().map((r: any) => String(r.question_key).split(":40:")[0]);
+say("K12 both are told, each under its own key, and the second says its host in the Repository line", got.length === toldBefore + 2 &&
+  JSON.stringify(keys) === JSON.stringify([`delivery:taken:${elsewhere}`, "delivery:taken:red/api"]) && got[toldBefore + 1]?.includes(`"Repository":"${elsewhere}"`), [keys, got.slice(toldBefore)]);
+say("K12 the repair recorded under owner/name is said for github.com, and not claimed for the other server", got[toldBefore]?.includes("A repair was started for this one.") &&
+  got[toldBefore + 1]?.includes("repairs are recorded without the code host") && !got[toldBefore + 1].includes("A repair was started for this one."), got.slice(toldBefore));
 for (const k of Object.keys(env)) delete process.env[k];
 hook.stop(true);
 

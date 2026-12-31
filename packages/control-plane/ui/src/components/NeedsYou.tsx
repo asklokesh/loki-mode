@@ -31,8 +31,11 @@ const keyOf = (n: Need): string => `${n.id} ${n.goal?.repo ?? ""}`.trim();
 const repoName = (r: string | null): string => (r ?? "").replace(/^github\.com\//, "");
 const Said = ({ said }: { said: { t: string; bad: boolean } | null }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
 
+/** A small form that closes gives the focus back to the button that opened it, which stays on the page. */
+const backToOpener = (e?: React.MouseEvent): void => e?.currentTarget?.closest("form")?.parentElement?.querySelector<HTMLElement>("[aria-expanded=true]")?.focus();
+
 /** Items of a finished run that wait for a yes. The same yes as "approve 1" in chat; a no is given on the work's own page, where the edit can be read. */
-function Items({ n, onDone }: { n: Need; onDone: () => void }) {
+function Items({ n, onDone }: { n: Need; onDone: (say?: string) => void }) {
   const [given, setGiven] = useState<ReadonlySet<string>>(new Set());
   const { busy, said: msg, act } = useAct();
   const left = n.items.filter((i) => !given.has(i.id)), touch = useTouch();
@@ -43,7 +46,7 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
       setGiven((had) => new Set([...had, i.id]));
     }
     return left.length === items.length ? "Recorded. Everything that held it is approved." : "Recorded.";
-  }).then((ok) => { if (ok && left.length === items.length) onDone(); });
+  }).then((ok) => { if (ok && left.length === items.length) onDone("Recorded. Everything that held it is approved."); });
   return (
     <div className="lk-field" data-testid="items">
       <ul className="lk-left">
@@ -62,15 +65,16 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
 }
 
 /** A line Loki proposes to leave out of a goal: agreed or kept with the words the goal's record takes from anyone (loki-ts plan/ledger.ts lineChanges). */
-function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
-  const { busy, said: msg, act } = useAct(onDone);
+function Drop({ n, onDone }: { n: Need; onDone: (say?: string) => void }) {
+  const { busy, said: msg, act } = useAct();
   const [sent, setSent] = useState(false);
   const goal = n.goal!;
+  let told = "";
   const tell = (text: string): void => void act(async () => {
     const r = await actOnGoal(goal.program_id, "steer", goal.repo, { text });
     setSent(true);
-    return `Sent. ${r.applies ?? ""}`.trim();
-  });
+    return (told = `Sent. ${r.applies ?? ""}`.trim());
+  }).then((ok) => { if (ok) onDone(told); });
   return (
     <div className="lk-field">
       <div className="lk-line">
@@ -103,11 +107,11 @@ function askAgain(kind: unknown, link: string | undefined): ReactNode {
   return kind === "work" ? <Button kind="main" onClick={() => dispatchEvent(new Event("loki-new-work"))}>Ask for it again</Button> : null;
 }
 
-export function ActionButtons({ actions, onDone, main = false, need }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean; need?: Pick<Need, "id" | "repo"> & Partial<Pick<Need, "why" | "link">> }) {
+export function ActionButtons({ actions, onDone, main = false, need }: { actions: readonly NeedAction[]; onDone: (say?: string) => void; main?: boolean; need?: Pick<Need, "id" | "repo"> & Partial<Pick<Need, "why" | "link">> }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
-  const { busy, said: msg, act } = useAct(onDone);
+  const { busy, said: msg, act } = useAct();
   // a yes to merge leaves the panel open: it says the Hub's answer and offers to take it back, so this act does not finish the card
   const merge = useAct();
   const [armed, setArmed] = useState<NeedAction | null>(null);
@@ -124,15 +128,16 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
     const { repo, change, head, receipt } = offer;
     void merge.act(() => doAction({ ...a, body: { repo, change, head, receipt } }, {})).then((ok) => { if (ok) { setArmed(a); setOpen(null); } });
   };
+  let told = "";
   const go = (a: NeedAction): void => merges(a) ? confirmMerge(a) : void act(async () => {
     setWithdrawn(false);
-    try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {
+    try { const r = await doAction(a, asked); setWait(null); told = r; return r; } catch (e) {
       if (e instanceof HttpError && e.code === "request_again") setRefused(e.message);
       if (a.id === "start_again" && e instanceof HttpError && e.code === "start_busy") { setGaveUp(false); setWait((w) => ({ a, since: w?.since ?? Date.now(), n: (w?.n ?? 0) + 1 })); throw new Error(BUSY_SAY); }
       setWait(null);
       throw e;
     }
-  }).then((ok) => { if (ok) setOpen(null); });
+  }).then((ok) => { if (ok) { setOpen(null); onDone(told); } });
   useEffect(() => {
     if (!wait) return;
     if (Date.now() - wait.since > BUSY_FOR_MS) { setWait(null); setGaveUp(true); return; }
@@ -179,7 +184,7 @@ export function ActionButtons({ actions, onDone, main = false, need }: { actions
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (!busy && !merge.busy && ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
           {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
-          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={(e) => { backToOpener(e); setOpen(null); }}>Cancel</Button></div>
         </form>
       ) : null}
       <Said said={merge.said} />
@@ -255,7 +260,7 @@ function WrongCall({ a, mine, onDone }: { a: NeedAction; mine: RiskView["mine"];
         <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (said) void act(() => doAction(a, { said, ...(note.trim() ? { note: note.trim() } : {}) })).then((ok) => { if (ok) setOpen(false); }); }}>
           <Field label="Too high or too low">{(f) => <Select id={f.id} label="Too high or too low" value={said || null} placeholder="Choose one" options={[{ value: "too_high", label: "Too high" }, { value: "too_low", label: "Too low" }]} onChange={(v) => setSaid(v as "too_high" | "too_low")} />}</Field>
           <TextField label="Why (optional)" kind="text" maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} autoComplete="off" />
-          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={() => setOpen(false)}>Cancel</Button></div>
+          <div className="lk-line"><Button kind="main" type="submit" disabled={busy || !said}>Send</Button><Button kind="plain" onClick={(e) => { backToOpener(e); setOpen(false); }}>Cancel</Button></div>
         </form>
       ) : null}
       <Said said={msg} />
@@ -332,7 +337,7 @@ function whoOf(n: Need, me: string | null): string | null {
 }
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
-function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
+function Panel({ n, finish, again, onClose }: { n: Need; finish: (say?: string) => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
   // words from the pull request (routes/needs.ts withWritten): drawn as text only
   const g = groupOf(n), more = proofFor(n)?.more, goal = n.goal, actions = (n.actions ?? []).filter((a) => a.id !== "seen" || !n.stand_in?.actions.some((x) => x.id === "no_host")) /* No is that press here */, l = n.lines ?? null;
   // a goal's own question goes into the goal's record, as an answer in chat or `loki answer` does; its run is never started again by hand
@@ -477,15 +482,20 @@ export interface NeedsViewProps { denied?: boolean; /** when the answer shown wa
 export function NeedsView({ readAt = null, denied = false, a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale: cached = false }: NeedsViewProps) {
   const stale = cached || !!error;
   const route = useRoute(), q = route.query ?? {}, openKey = q["open"] ?? null, person = q["person"] ?? null, repo = q["repo"] ?? null, kind = q["kind"] ?? null;
-  const [oldOpen, setOldOpen] = useState(false);
+  // in the address, so Back and a reload keep the group as it was left
+  const oldOpen = q["old"] === "1";
+  /** what the last thing done in the panel came to: the row often leaves the list, and its words with it */
+  const [done, setDone] = useState<{ key: string; say: string; link: string; scope: string } | null>(null);
+  const scope = JSON.stringify([repo, person, kind]);
   const rows: Need[] = a ? (a.queue ?? [...a.items, ...(a.changes ?? []).filter((c) => !a.items.some((i) => i.id === c.id)), ...(a.odd ?? []).filter((c) => !a.items.some((i) => i.id === c.id))]) : [];
   const byKey = new Map(rows.map((n) => [keyOf(n), n]));
   const asked = questionOf(route), named = asked ? rows.find((n) => n.run?.source_id === asked.source && n.run?.run_id === asked.run) : undefined;
   const open = stale ? null : byKey.get(openKey ?? "") ?? named ?? null;
   useFrame({ ownMain: !!open });
-  const shut = (): void => setQuery({ open: null });
+  // every other part of the address stays: the tab and the filters are where the person was
+  const shut = (): void => setQuery({ ...q, open: null, run: null });
   const touch = useTouch();
-  const look = (n: Need): void => setQuery({ open: keyOf(n) });
+  const look = (n: Need): void => setQuery({ ...q, open: keyOf(n) });
   const shown = rows.filter((n) => !kind || groupOf(n) === kind);
   const counts = a?.groups;
   const seen = (ids: ReturnType<typeof seenRows>): void => {
@@ -510,7 +520,7 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
     const clear = mine.filter(canSee).flatMap(seenRows);
     return {
       id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine,
-      ...(g === "old" && !stale ? { fold: { open: oldOpen, onToggle: () => setOldOpen(!oldOpen) } } : {}),
+      ...(g === "old" && !stale ? { fold: { open: oldOpen, onToggle: () => setQuery({ ...q, old: oldOpen ? null : "1" }) } } : {}),
       ...(!stale && clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear)}>Mark {clear.length} as seen</Button> } : {}),
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
@@ -526,6 +536,9 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
     stoppedRows.set(step, [...(stoppedRows.get(step) ?? []), n]);
   }
   const list = !!a && (rows.length > 0 || (a.count ?? a.total) > 0), filtered = !!(person || repo || kind);
+  // a viewer who may not answer is given the count of other people's items: none of them is theirs
+  const theirs = a?.can.answer !== false;
+  const recorded = done && done.scope === scope && !stale && !byKey.has(done.key) ? done : null;
   const elsewhere = a && !a.can.answer && a.others > 0 ? ` ${a.others} thing${s(a.others)} wait${a.others === 1 ? "s" : ""} on other people.` : "";
   const gone = told && told.state !== "waiting" ? told.say : null;
   return (
@@ -533,17 +546,19 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
       <section className="lk-list" aria-label="Needs you">
         {!a || list || filtered ? (
           <div className="lk-list-head">
-            <h2>Needs you{list ? <> <span className="lk-f3">{a.count ?? a.total}</span></> : null}</h2>
+            <h2>Needs you{list && theirs ? <> <span className="lk-f3">{a.count ?? a.total}</span></> : null}</h2>
             {top}
-            {me && !stale ? <Chip label="Mine" on={!!person} onClick={() => setQuery({ person: person ? null : me, open: null })} /> : null}
-            {(repo || kind) && !stale ? <Button small kind="plain" onClick={() => setQuery({ repo: null, kind: null, open: null })}>Clear filters</Button> : null}
+            {me && !stale ? <Chip label="Mine" on={!!person} onClick={() => setQuery({ ...q, person: person ? null : me, open: null, run: null })} /> : null}
+            {(repo || kind) && !stale ? <Button small kind="plain" onClick={() => setQuery({ ...q, repo: null, kind: null, open: null, run: null })}>Clear filters</Button> : null}
           </div>
         ) : null}
         {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>{denied ? `This sign-in may not read these decisions. Ask an admin of your organisation for access. The Hub said: ${error}` : a ? `Could not refresh: ${error}` : `Decisions could not be read: ${error}`}{a && readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</Quiet> : null}
         {!a && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
         {gone ? <p className="lk-f2">{gone}</p> : null}
-        {openKey && a && !stale && !byKey.has(openKey) && !named ? <Quiet action={<Button small kind="plain" href={href.view("all")}>Look in All work</Button>}>The item you had open is no longer in this list. It may be resolved.</Quiet> : null}
-        {a && shown.length === 0 ? <p className="lk-f2" role="status">{a.next_cursor && (kind ? !counts || counts[kind as NeedGroup] > 0 : list) ? "No matching decisions are loaded yet. Show more to keep looking." : stale ? "No decisions in the last available list." : filtered ? "No decisions match these filters." : `Nothing needs you.${elsewhere}`}</p> : null}
+        {recorded ? <Quiet action={<>{recorded.link.startsWith("#") ? <Button small kind="plain" href={recorded.link}>Open the work</Button> : null}<Button small kind="plain" onClick={() => { setDone(null); shut(); }}>Close</Button></>}>{recorded.say} It no longer waits in this list.</Quiet> : null}
+        {openKey && stale && a ? <p className="lk-f2" role="status">The item you had open is shown again once the list can be read.</p> : null}
+        {openKey && a && !stale && !byKey.has(openKey) && !named && recorded?.key !== openKey ? <Quiet action={<Button small kind="plain" href={href.view("all")}>Look in All work</Button>}>The item you had open is no longer in this list. It may be resolved.</Quiet> : null}
+        {a && shown.length === 0 ? <p className="lk-f2" role="status">{a.next_cursor && (kind ? !counts || counts[kind as NeedGroup] > 0 : list) ? "No matching decisions are loaded yet. Show more to keep looking." : stale ? "No decisions in the last available list." : filtered && theirs ? "No decisions match these filters." : `Nothing needs you.${elsewhere}`}</p> : null}
         {a && !stale ? <MergeGroup cards={mergeCards(shown)} onDone={onDone} /> : null}
         {groups.length > 0 ? <ListRows label="Needs you">{groups.map((g) => <Fragment key={g.id}>
           <ListGroup label={g.label} count={g.count} action={g.action} fold={g.fold} />
@@ -554,7 +569,7 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
         {list && !stale && a.next_cursor && onMore ? <div className="lk-pad"><Button disabled={loading} busy={loading} onClick={onMore}>Show more</Button></div> : null}
       </section>
       <Proposals />
-      {open ? <Panel key={keyOf(open)} n={open} finish={() => { onDone(); }} again={onDone} onClose={shut} /> : null}
+      {open ? <Panel key={keyOf(open)} n={open} finish={(say) => { if (say) setDone({ key: keyOf(open), say, link: open.link, scope }); onDone(); }} again={onDone} onClose={shut} /> : null}
     </>
   );
 }

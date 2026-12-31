@@ -3,7 +3,7 @@
 // GET /v1/stats/outcomes?since=<ISO>&repo=<origin>: L002 outcome metrics (sessions, fix rounds, escalations, cache-read share, cost per VERIFIED run,
 // first-pass rate, wall time percentiles), for the window and per repo. `loki stats --outcomes` computes the same numbers from local runs through computeOutcomes.
 import { runFilterQuery, runKeysMatching } from "../runs.ts";
-import { eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { WHY_UNREADABLE } from "../../db/unreadable.ts";
 import { changes, events, prOutcomes, prState, runs } from "../../db/schema.ts";
@@ -90,7 +90,12 @@ export function outcomeClass(r: VerdictFields): OutcomeClass | null {
 const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 /** Rows with the label definition version their run recorded at its start (#939). */
 export function labelVersions<R extends { sourceId: string; runId: string }>(db: Db, rows: readonly R[]): (R & { labelVersion: number })[] {
-  const at = new Map(db.select({ s: events.sourceId, r: events.runId, data: events.data }).from(events).where(eq(events.type, "run.started")).all().map((e) => [`${e.s}/${e.r}`, labelVersionOf(e.data)]));
+  // only the runs asked about, 400 ids a query: a page of the work list never parses the start of every run in the store. Ordered by run first, so the
+  // run index is the one read, then oldest first, so the newest start of a run speaks.
+  const at = new Map<string, number>(), ids = [...new Set(rows.map((r) => r.runId))];
+  for (let i = 0; i < ids.length; i += 400)
+    for (const e of db.select({ s: events.sourceId, r: events.runId, data: events.data }).from(events).where(and(inArray(events.runId, ids.slice(i, i + 400)), eq(events.type, "run.started"))).orderBy(asc(events.runId), asc(events.ts), asc(events.seq)).all())
+      at.set(`${e.s}/${e.r}`, labelVersionOf(e.data));
   return rows.map((r) => ({ ...r, labelVersion: at.get(`${r.sourceId}/${r.runId}`) ?? 0 }));
 }
 /** The rows a number about labels is read from: those of the newest label definition among them. A number is never carried from one version to another. */
@@ -284,7 +289,7 @@ export function computeOutcomes(rows: readonly OutcomeRow[]): Outcomes {
 /** The whole set plus one block per repo (origin_repo; "(unknown)" when the run recorded none, as /v1/cost/repos keys it) and the field definitions. */
 export function outcomesReport(rows: readonly OutcomeRow[]) {
   const byRepo = new Map<string, OutcomeRow[]>();
-  for (const r of rows) { const k = r.originRepo ?? "(unknown)"; byRepo.set(k, [...(byRepo.get(k) ?? []), r]); }
+  for (const r of rows) { const k = r.originRepo ?? "(unknown)"; (byRepo.get(k) ?? byRepo.set(k, []).get(k)!).push(r); }
   const versions = byLabelVersion(rows, (r) => r.labelVersion ?? 0);
   const by_label_version = versions.length > 1 ? { by_label_version: Object.fromEntries(versions.map((g) => {
     const o = computeOutcomes(g.rows);
@@ -378,7 +383,7 @@ export function ledgerBucket(rows: readonly LedgerRow[], ctx: { minAgeDays: numb
 }
 const byLabel = (rows: readonly LedgerRow[], ctx: { minAgeDays: number; lastChecked: string | null }): Record<string, LedgerBucket> => {
   const m = new Map<string, LedgerRow[]>();
-  for (const r of rows) m.set(r.label, [...(m.get(r.label) ?? []), r]);
+  for (const r of rows) (m.get(r.label) ?? m.set(r.label, []).get(r.label)!).push(r);
   return Object.fromEntries([...m.keys()].sort().map((k) => [k, ledgerBucket(m.get(k)!, ctx)]));
 };
 
@@ -399,7 +404,7 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
   type R0 = Pick<Run, "changeId" | "prUrl" | "endedAt" | "runId" | "verdict" | "tampered" | "attested" | "sigChecked" | "reread">;
   const want = new Set(ch.map((c) => c.id)), byChange = new Map<string, R0[]>();
   for (const r of db.select({ changeId: runs.changeId, orgId: runs.orgId, originRepo: runs.originRepo, prUrl: runs.prUrl, endedAt: runs.endedAt, runId: runs.runId, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).all()) {
-    if (r.changeId && want.has(r.changeId) && (!view || covers(view, r.orgId, r.originRepo))) byChange.set(r.changeId, [...(byChange.get(r.changeId) ?? []), r]);
+    if (r.changeId && want.has(r.changeId) && (!view || covers(view, r.orgId, r.originRepo))) (byChange.get(r.changeId) ?? byChange.set(r.changeId, []).get(r.changeId)!).push(r);
   }
   const latestOf = (rs: R0[]): R0 | undefined => rs.filter((r) => r.endedAt).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!) || b.runId.localeCompare(a.runId))[0];
   const outs = new Map(db.select().from(prOutcomes).all().map((r) => [r.prUrl, r]));
@@ -456,7 +461,7 @@ export function ledgerRows(db: Db, since: string | null, repo: string | null, no
 export function accuracyReport(db: Db, since: string | null, repo: string | null, now: number = Date.now(), minAgeDays: number = ledgerMinAgeDays(), view?: View) {
   const rows = ledgerRows(db, since, repo, now, minAgeDays, view);
   const repos = new Map<string, LedgerRow[]>();
-  for (const r of rows) repos.set(r.repo, [...(repos.get(r.repo) ?? []), r]);
+  for (const r of rows) (repos.get(r.repo) ?? repos.set(r.repo, []).get(r.repo)!).push(r);
   const mine = view ? new Set(rows.map((r) => r.pr_key)) : null; // how fresh the caller's own pull requests are, not everybody's
   const fresh = db.select({ n: prOutcomes.prUrl, t: prOutcomes.checkedAt, s: prOutcomes.state }).from(prOutcomes).all().filter((x) => mine === null || mine.has(prKeyOf(x.n)?.key ?? null));
   const ctx = { minAgeDays, lastChecked: fresh.filter((x) => x.s !== null).map((x) => x.t).sort().pop() ?? null }; // an owner override alone is no check of GitHub

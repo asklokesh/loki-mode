@@ -343,7 +343,7 @@ export function understandOf(v: unknown, task?: string): Understanding | null {
   const contradictions = items("contradictions").flatMap((c) => (S(c["detail"]) || S(c["between"]) ? [{ between: S(c["between"]), detail: S(c["detail"]) }] : []));
   const questions = items("questions").flatMap((q) => {
     if (!S(q["question"]) || typeof q["blocks"] !== "boolean") return [];
-    const choices = Array.isArray(q["choices"]) ? (q["choices"] as unknown[]).map(S).filter(Boolean) : [];
+    const choices = Array.isArray(q["choices"]) ? (q["choices"] as unknown[]).map(S).filter((c, i, all) => c && all.indexOf(c) === i) : []; // two equal choices lead to one result
     return choices.length >= 2 && choices.length <= 4 ? [{ question: S(q["question"]), choices, default: S(q["default"]), default_reason: S(q["default_reason"]), blocks: q["blocks"] as boolean }] : [];
   }).slice(0, 3);
   const nh = o["not_here"] as Record<string, unknown> | null | undefined;
@@ -478,19 +478,33 @@ export const CHECKED = /^\s*(?:[-*+]|\d+[.)])\s+\[[xX]\]/;
 export const normAsk = (t: string): string => t.replace(MARK, "").replace(/\s+/g, " ").trim();
 const LIST_HEAD = /^\s*(?:#{1,6}\s*|\*\*|__)?\s*(?:acceptance criteria|acceptance|requirements|definition of done|specifications|things to cover)\s*(?:\*\*|__)?\s*:?\s*(?:\*\*|__)?\s*$/i;
 const ANY_HEAD = /^\s*(?:#{1,6}\s|(?:\*\*|__)[^*_]+(?:\*\*|__)\s*:?\s*$)/, LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+\S/, OPEN_BOX = /^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s*\S/;
+const NOT_ASKED_HEAD = /out[ -]of[ -]scope|non[ -]?goals?|\bnotes?\b|not (in scope|required|needed)|\bfuture\b|won[’']?t (do|fix|have)/i;
 /** The issue's acceptance list: the list items under every heading named Acceptance criteria, Acceptance, Requirements, Definition of done,
  *  Specifications or Things to cover (markdown, bold or "Name:" line), in order; with no such heading holding items, every open "- [ ] " line.
  *  Each line is the issue's text without its list or checkbox marker. Checked boxes and template attestations are left out (as the prove listing
  *  does). [] when the issue has no list, so such a run keeps today's behavior. NO-LIMITS (#827): every line is kept, however many (the 50-line cut is gone:
  *  a cut line was never proved, reviewed or shown, and nothing recorded that it was dropped). */
 export function issueAcceptance(issue: string): string[] {
-  const lines = stripTemplate(issue.split("\n").map((l) => l.replace(/\s+$/, "")).filter((l) => l.trim() !== ""));
+  // A wrapped item's indented lines are part of that item; a blank line, a heading, a fence or another item ends it.
+  const joined: string[] = []; let item = false;
+  for (const l of issue.split("\n").map((x) => x.replace(/\s+$/, ""))) {
+    if (item && /^\s+\S/.test(l) && !LIST_ITEM.test(l) && !ANY_HEAD.test(l) && !/^\s*(```|~~~)/.test(l)) { joined[joined.length - 1] += ` ${l.trim()}`; continue; }
+    item = LIST_ITEM.test(l); if (l !== "") joined.push(l);
+  }
+  const lines = stripTemplate(joined);
   const keep = (l: string): boolean => !CHECKED.test(l) && !ATTEST.test(l);
-  const under: string[] = []; let inList = false;
+  // A "#" heading deeper than the list's own "#" heading is part of the list, unless it names what was not asked (that subsection is skipped).
+  const under: string[] = []; let inList = false, level = 7, skip = 0;
+  const depth = (l: string): number => /^\s*(#{1,6})/.exec(l)?.[1]!.length ?? 7;
   for (const l of lines) {
-    if (LIST_HEAD.test(l)) { inList = true; continue; }
-    if (ANY_HEAD.test(l)) { inList = false; continue; }
-    if (inList && LIST_ITEM.test(l) && keep(l)) under.push(normAsk(l));
+    if (LIST_HEAD.test(l)) { level = inList ? Math.min(level, depth(l)) : depth(l); inList = true; skip = 0; continue; }
+    if (ANY_HEAD.test(l)) {
+      const d = depth(l);
+      if (!inList || d === 7 || d <= level) inList = false;
+      else if (!skip || d <= skip) skip = NOT_ASKED_HEAD.test(l) ? d : 0;
+      continue;
+    }
+    if (inList && !skip && LIST_ITEM.test(l) && keep(l)) under.push(normAsk(l));
   }
   const picked = under.length > 0 ? under : lines.filter((l) => OPEN_BOX.test(l) && keep(l)).map(normAsk);
   return [...new Set(picked.filter(Boolean))];
