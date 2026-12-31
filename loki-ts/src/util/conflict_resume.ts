@@ -90,15 +90,15 @@ export function pendingDecide(events: readonly EventEnvelope[]): { summary: stri
 export function decideSnapshot(repoDir: string, baseSha: string): { head: string; blockedFiles: string[] } | null {
   try {
     const head = safeGitSpawn(repoDir, ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-    const blockedFiles = (safeGitSpawn(repoDir, ["diff", "--name-only", baseSha, "--", ".", ":(exclude).loki"], { encoding: "utf8" }).stdout ?? "").split("\n").filter(Boolean);
+    const blockedFiles = (safeGitSpawn(repoDir, ["diff", "--name-only", "-z", baseSha, "--", ".", ":(exclude).loki"], { encoding: "utf8" }).stdout ?? "").split("\0").filter(Boolean);
     return head ? { head, blockedFiles } : null;
   } catch { return null; }
 }
 /** What a decide attempt changed, measured from git (never from what the session says): files outside the plan scope, files deleted, and files of the
  *  blocked attempt now back at base. Listed on the decided record, the receipt note and the pull request; not refused. */
 export function decideChanges(repoDir: string, runDir: string, baseSha: string, snap: { head: string; blockedFiles: string[] }): { out_of_scope: string[]; removed: string[] } {
-  const g = (a: string[]): string[] => (safeGitSpawn(repoDir, a, { encoding: "utf8" }).stdout ?? "").split("\n").filter(Boolean);
-  const rows = g(["diff", "--name-status", "--no-renames", snap.head, "--", ".", ":(exclude).loki"]).map((l) => l.split("\t")), untracked = g(["ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).loki"]);
+  const g = (a: string[]): string[] => (safeGitSpawn(repoDir, a, { encoding: "utf8" }).stdout ?? "").split("\0").filter(Boolean); // -z: a non-ASCII name is otherwise quoted and escaped
+  const ns = g(["diff", "--name-status", "-z", "--no-renames", snap.head, "--", ".", ":(exclude).loki"]), rows = ns.flatMap((s, i) => (i % 2 ? [] : [[s, ns[i + 1]!]])), untracked = g(["ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).loki"]);
   const changed = [...new Set([...rows.map((r) => r[1]!).filter(Boolean), ...untracked])], scope = readPlanScope(runDir);
   const deleted = rows.filter((r) => r[0] === "D").map((r) => r[1]!), reverted = snap.blockedFiles.filter((f) => !deleted.includes(f) && safeGitSpawn(repoDir, ["diff", "--quiet", baseSha, "--", f]).status === 0);
   return { out_of_scope: scope.length ? changed.filter((f) => !scope.includes(f)) : [], removed: [...deleted, ...reverted.map((f) => `${f} (back to base)`)] };
@@ -159,7 +159,7 @@ export function pinnedTestCite(repoDir: string, baseSha: string, reason: string,
   for (const m of reason.matchAll(CITE_RE)) {
     const cited = m[1]!, from = Number(m[2]), to = Math.min(m[3] ? Number(m[3]) : from + 5, from + 40);
     if (/(^|\/)loki_wall_/.test(cited) || cited.split("/").includes("..")) continue; // a Wall file goes to the referee
-    tracked ??= (safeGitSpawn(repoDir, ["ls-tree", "-r", "--name-only", baseSha], { encoding: "utf8" }).stdout ?? "").split("\n").filter(Boolean);
+    tracked ??= (safeGitSpawn(repoDir, ["ls-tree", "-r", "-z", "--name-only", baseSha], { encoding: "utf8" }).stdout ?? "").split("\0").filter(Boolean);
     const hits = tracked.filter((f) => f === cited || f.endsWith(`/${cited}`));
     if (hits.length !== 1 || !isTestFile(hits[0]!)) continue;
     const blob = safeGitSpawn(repoDir, ["show", `${baseSha}:${hits[0]}`], { encoding: "utf8" });
@@ -452,9 +452,9 @@ export function unchangedReasons(text: string): Record<string, string> {
 /** Named sites whose file the tree's diff against base leaves alone, each with the reply's reason for it (null: unaccounted). */
 export function namedUnchanged(repoDir: string, baseSha: string, sites: NamedSite[], reasons: Record<string, string>): (NamedSite & { why: string | null })[] {
   if (!sites.length) return [];
-  const g = safeGitSpawn(repoDir, ["diff", "--name-only", "--no-renames", baseSha, "--", ".", ":(exclude).loki", ":(exclude).loki/**"], { encoding: "utf8" });
+  const g = safeGitSpawn(repoDir, ["diff", "--name-only", "-z", "--no-renames", baseSha, "--", ".", ":(exclude).loki", ":(exclude).loki/**"], { encoding: "utf8" });
   if (g.status !== 0) return [];
-  const changed = new Set(g.stdout.split("\n").filter(Boolean)), why = (p: string): string | null => reasons[p] ?? Object.entries(reasons).find(([k]) => p.endsWith(`/${k}`) || k.endsWith(`/${p}`))?.[1] ?? null;
+  const changed = new Set(g.stdout.split("\0").filter(Boolean)), why = (p: string): string | null => reasons[p] ?? Object.entries(reasons).find(([k]) => p.endsWith(`/${k}`) || k.endsWith(`/${p}`))?.[1] ?? null;
   const seen = new Set<string>();
   return sites.filter((s) => !changed.has(s.path) && !seen.has(s.symbol) && (seen.add(s.symbol), true)).map((s) => ({ ...s, why: why(s.path) }));
 }
