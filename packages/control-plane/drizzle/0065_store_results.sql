@@ -13,3 +13,6 @@ ALTER TABLE `knowledge_items` ADD `owner` text;
 ALTER TABLE `knowledge_items` ADD `review_by` text;
 --> statement-breakpoint
 ALTER TABLE `knowledge_items` ADD `expires_on` text;
+--> statement-breakpoint
+-- a fact marked expired before there was a column for its last day keeps that day, so it is not confirmed as current again
+UPDATE `knowledge_items` SET `expires_on` = substr(`state_note`, 12, 10) WHERE `state` = 'stale' AND `state_note` LIKE 'expired on ____-__-__';
