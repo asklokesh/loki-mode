@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { filesAtRef, instructionRef, readKnowledge } from "../e10ext/knowledge_facts.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
-import { hubHeaders } from "../util/credential_env.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
 import { maskForModel, redactSecrets, stripInvisible } from "../util/redact.ts";
 import { taskKeywords } from "../util/relevance.ts";
@@ -84,23 +83,16 @@ function linkedTickets(runDir: string, env: NodeJS.ProcessEnv): { key: string; r
   }
 }
 
-/** The items the request links to, as the Hub's connected tools give them; text is null when a link was to be read and was not. No Hub, no run token,
- *  or an answer that no connected tool reads the link or that tools are off: nothing. */
+/** The items the request links to, as the Hub's connected tools give them through this run's tool door (mcp/door_proxy.ts), which holds the run's token;
+ *  text is null when a link was to be read and was not. No door, or an answer that no connected tool reads the link or that tools are off: nothing. */
 async function linkedItems(request: string, env: NodeJS.ProcessEnv): Promise<{ link: string; text: string | null }[]> {
   const links = new Set((request.match(/https:\/\/[^\s<>()"'`\[\]]+/g) ?? []).map((l) => l.replace(/[.,;:!?]+$/, "")));
-  if (!links.size) return [];
-  // in the engine worker of a walled run the token is held, not in the environment; a worker without a wall is never handed one
-  const held = (await import("../runner/container_network.ts")).withHubToken(env);
-  if (!held["LOKI_CONTROL_TOKEN"]) return [];
-  let hub: string | null = null;
-  try {
-    hub = await (await import("../../../packages/control-plane/src/shipper/discover.ts")).discoverControlUrl(held);
-  } catch { /* no Hub */ }
-  if (!hub) return [];
+  const door = env["LOKI_TOOL_DOOR_URL"];
+  if (!links.size || !door) return [];
   const out: { link: string; text: string | null }[] = [];
   for (const link of links) {
     try {
-      const r = await fetch(`${hub.replace(/\/+$/, "")}/v1/tools/read`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json", ...hubHeaders(held, hub) }, body: JSON.stringify({ link }) });
+      const r = await fetch(`${door}/linked`, { method: "POST", redirect: "manual", headers: { "content-type": "application/json" }, body: JSON.stringify({ link }) });
       if (r.status !== 200) continue;
       const j = (await r.json()) as { outcome?: unknown; text?: unknown };
       out.push({ link, text: j.outcome === "allowed" && typeof j.text === "string" ? j.text : null });

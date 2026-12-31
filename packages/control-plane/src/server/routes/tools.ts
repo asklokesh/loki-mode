@@ -23,7 +23,7 @@ import { mcpClient, toolMark, type ServerTool, type ToolRule } from "../../../..
 import { STAND_IN_NAME } from "../../../../../loki-ts/src/integrations/tool_stand_in.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { readSecret, secretPlaceRefusal } from "../../db/people.ts";
-import { dropToken, writeToken } from "../../db/tool_tokens.ts";
+import { dropToken, readToken, writeToken } from "../../db/tool_tokens.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -218,6 +218,8 @@ export function mount(ctx: RouteCtx): void {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
     try { const v: unknown = JSON.parse(await c.req.text()); return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null; } catch { return null; }
   };
+  /** Whether a token is kept for this server; one that cannot be opened counts, so that it can be forgotten. */
+  const signedIn = (org: string, id: string): boolean => { try { return !!readToken(sqlite(), org, id)?.doc["access"]; } catch { return true; } };
   const serverOf = (org: string, id: string): Server | null => sqlite().query("select * from tool_servers where org_id = ? and id = ?").get(org, id) as Server | null;
   const record = (kind: string, target: string, result: string, org: string, more: Record<string, unknown> = {}): void => {
     audit(db, { kind, target, result, org, detail: JSON.stringify({ goal: null, work: null, run: null, session: null, trace_id: traceOfAct(null, `${kind}:${target}:${Date.now()}`), ...more }) });
@@ -233,7 +235,7 @@ export function mount(ctx: RouteCtx): void {
       const t = testOf(s.last_test), rules = rulesOf(sqlite(), s), listed = listedOf(s);
       const state = s.state ?? "not_tested";
       return {
-        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, key_kept: !!s.key_ref && (MADE.test(s.key_ref) || keyKept(s.key_ref.slice(4))), removed: s.removed_at !== null, last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
+        id: s.id, name: s.name, address: s.address, key_ref: s.key_ref, key_kept: !!s.key_ref && (MADE.test(s.key_ref) || keyKept(s.key_ref.slice(4))), removed: s.removed_at !== null, signed_in: signedIn(org, s.id), last_test: t?.say ?? null, mark: s.real_at ? `real, tested ${s.real_at.slice(0, 10)}` : "not connected yet",
         catalog: s.catalog ?? null, state, do: state === "not_approved" ? rowOf(s.catalog)?.approve || "Ask the service's administrator to approve this connection." : (TODO[state] ?? null), writes: !!s.writes, uses: s.uses ?? null,
         tools: [...new Set([...listed.keys(), ...rules.keys()])].map((name) => {
           const x = listed.get(name), r = rules.get(name);
@@ -285,7 +287,10 @@ export function mount(ctx: RouteCtx): void {
     const row = typeof b["catalog"] === "string" ? rowOf(b["catalog"]) : undefined;
     if (b["catalog"] !== undefined && !row) return no(c, "no such service in the catalog", "bad_body", 400);
     const fields = b["fields"] && typeof b["fields"] === "object" && !Array.isArray(b["fields"]) ? (b["fields"] as Record<string, string>) : {};
-    const said = b["name"] ?? row?.id;
+    // a catalog tool added again is another connection, with a name of its own: only a name that is sent updates one
+    const org = orgNow(), taken = (n: string): boolean => !!sqlite().query("select id from tool_servers where org_id = ? and name = ?").get(org, n);
+    let said = b["name"] ?? row?.id;
+    if (row && b["name"] === undefined) for (let n = 2; taken(said as string); n++) said = `${row.id}-${n}`;
     const name = typeof said === "string" && NAME.test(said) ? said : null;
     if (!name) return no(c, "name is 1 to 64 letters, digits, dots, dashes or underscores", "bad_body", 400);
     let address = String(b["address"] ?? "");
@@ -303,7 +308,6 @@ export function mount(ctx: RouteCtx): void {
     if (linkLocal(url.host)) return no(c, "this address is not one a tool server can have", "bad_address", 400);
     // a key or client pasted here is sealed on the Hub; else the name of an environment variable is given
     const given = (k: string): boolean => b[k] !== undefined && b[k] !== "";
-    const org = orgNow();
     let doc: Parameters<typeof writeToken>[3] | null = null;
     if (given("key") || given("client_id") || given("client_secret")) {
       const g = keyGate(ctx, c);
@@ -325,7 +329,11 @@ export function mount(ctx: RouteCtx): void {
     if ("no" in named) return no(c, named.no, "bad_key_ref", 400);
     const have = sqlite().query("select * from tool_servers where org_id = ? and name = ?").get(org, name) as Server | null;
     // rules, the kept test, writes and a sealed sign-in belong to the address they were made for
-    const moved = !!have && have.address !== url.href;
+    // a field can be part of the sign-in address alone (a tenant), so a changed field moves the connection too
+    const filled = (f: Record<string, unknown>): string => JSON.stringify(row?.fields.map((x) => f[x.name] ?? "") ?? []);
+    let before: Record<string, unknown> = {};
+    try { before = JSON.parse(have?.fields ?? "{}") as Record<string, unknown>; } catch { /* unreadable: it counts as changed */ }
+    const moved = !!have && (have.address !== url.href || (!!row && (have.catalog !== row.id || filled(before) !== filled(fields))));
     const made = `env:TOOL_${createHash("sha256").update(JSON.stringify([org, name])).digest("hex").slice(0, 12).toUpperCase()}_KEY`;
     const ref = doc ? made : (named.ref ?? (!moved && have?.key_ref && MADE.test(have.key_ref) ? have.key_ref : null));
     if ((ref || loopback(url.hostname)) && !hubOwner(sqlite())) return no(c, "Only the owner of this Hub names one of its secrets or a server on this machine.", "owner_only", 403);
@@ -337,6 +345,7 @@ export function mount(ctx: RouteCtx): void {
     const service = row?.id ?? (moved ? null : (have?.catalog ?? null)), kept = row ? JSON.stringify(fields) : moved ? null : (have?.fields ?? null);
     const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, d, null); return true; } catch { return false; } };
     const notKept = () => no(c, "The key could not be kept. Save the server again with its key.", "not_kept", 409);
+    const lost = !!have && moved && !doc && signedIn(org, sid);
     // the old sealed sign-in goes before the row names another address
     if (have && replaced) { try { dropToken(sqlite(), org, sid); } catch { return notKept(); } }
     if (have) {
@@ -346,7 +355,8 @@ export function mount(ctx: RouteCtx): void {
     } else sqlite().query("insert into tool_servers (id, org_id, name, address, key_ref, added_by, at, removed_at, last_test, catalog, fields, writes) values (?, ?, ?, ?, ?, ?, ?, null, null, ?, ?, 0)").run(sid, org, name, url.href, ref, actorLabel(), at, service, kept);
     if (doc && !(await keep(doc))) return notKept();
     record("tool.add", name, "ok", org);
-    return answer(c, `Saved ${name} at ${url.host}. ${ref ? `The key stays on the Hub.` : "No key is sent."}`);
+    if (lost) setState(sqlite(), sid, "not_signed_in");
+    return answer(c, `Saved ${name} at ${url.host}. ${ref ? `The key stays on the Hub.` : "No key is sent."}${lost ? " Its sign-in was made for the earlier settings and is dropped: sign in again." : ""}`);
   });
 
   app.delete("/v1/tools/:id", async (c) => {
@@ -355,14 +365,16 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), s = serverOf(org, c.req.param("id"));
     if (!s) return no(c, "no such tool server", "not_found", 404);
     if (c.req.query("forget") === "1") {
-      const g = keyGate(ctx, c), why = g ? null : keepKey((s.key_ref ?? "").slice(4), null);
+      const g = keyGate(ctx, c), why = g || !s.key_ref ? null : keepKey(s.key_ref.slice(4), null);
       if (g) return g;
       if (why) return no(c, why, "not_kept", 409);
-      try { dropToken(sqlite(), org, s.id); }
-      catch { return no(c, "The key could not be forgotten.", "not_kept", 409); }
-      sqlite().query("update tool_servers set key_ref = ?, state = null where id = ?").run(s.key_ref && MADE.test(s.key_ref) ? null : s.key_ref, s.id);
+      const had = signedIn(org, s.id);
+      // a sign-in still waiting for its answer goes too, so it cannot put a token back
+      try { dropToken(sqlite(), org, s.id); sqlite().query("delete from tool_sign_ins where org_id = ? and server_id = ?").run(org, s.id); }
+      catch { return no(c, "The sign-in could not be forgotten.", "not_kept", 409); }
+      sqlite().query("update tool_servers set key_ref = ?, state = ? where id = ?").run(s.key_ref && MADE.test(s.key_ref) ? null : s.key_ref, had ? "not_signed_in" : null, s.id);
       record("tool.key.forget", s.name, "ok", org);
-      return answer(c, `The key of ${s.name} is forgotten.`);
+      return answer(c, `What the Hub kept to sign in to ${s.name} is deleted. Runs cannot use its tools and no note is written to it until someone signs in or adds a key again. The service itself may still list Loki as allowed.`);
     }
     sqlite().query("update tool_servers set removed_at = ? where id = ?").run(new Date().toISOString(), s.id);
     record("tool.remove", s.name, "ok", org);

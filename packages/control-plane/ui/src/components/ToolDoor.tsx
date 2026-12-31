@@ -63,9 +63,7 @@ export function ToolDoor() {
       const d = await saveTool(b);
       setData(d); setError(null); done();
       if (!sign) return;
-      // an update makes no new row: with two of the same tool, which one was meant is not known, and each row has its own Sign in
-      const same = d.servers.filter((s) => "catalog" in b && s.catalog === b.catalog && !s.removed);
-      const made = d.servers.find((s) => !before.has(s.id)) ?? (same.length === 1 ? same[0] : undefined);
+      const made = d.servers.find((s) => !before.has(s.id));
       if (made) await signIn(made.id, w); else w?.close();
     } catch (e) {
       w?.close();
@@ -211,12 +209,13 @@ function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServer
       <p className="lk-line">{edit ? <Switch label="Writes" checked={writes} disabled={busy} onChange={(v) => void run(() => setToolRule(s.id, { writes: v }))} /> : null}<span className="lk-f2">{writes ? "Writes are on." : "Writes are off. No write tool is allowed."}</span></p>
       {others.map(tool)}
       {edit ? <ToolUsesForm s={s} writes={writes} busy={busy} run={run} /> : null}
+      {change && !s.removed && (s.key_kept || s.signed_in) ? <p className="lk-f3 lk-sm">Forget deletes what the Hub keeps to sign in. Runs then stop using this tool, and no note is written to it, until someone signs in or adds a key again.</p> : null}
       {change ? (
         <div className="lk-acts">
           {act}
           {/* the row offers Sign in there, and a server with a corrected key still has to be tested */}
           {!s.removed && s.state === "not_signed_in" ? <Button busy={busy} aria-label={`Test ${s.name}`} onClick={() => void run(() => testTool(s.id))}>Test</Button> : null}
-          {s.removed ? null : <>{s.key_kept ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>Forget the key</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
+          {s.removed ? null : <>{s.key_kept || s.signed_in ? <Button busy={busy} onClick={() => void run(() => forgetToolKey(s.id))}>{s.key_kept ? "Forget the key" : "Forget the sign-in"}</Button> : null}<Button kind="harm" busy={busy} onClick={() => void run(() => removeTool(s.id))}>Remove</Button></>}
         </div>
       ) : null}
     </SidePanel>

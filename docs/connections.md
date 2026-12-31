@@ -11,6 +11,8 @@ None of the rows has been checked against the vendor's own service.
 3. Ask the vendor's administrator to do what the row's `approve` line says.
 4. Sign in. Where a tool accepts a service key, you can paste one in place of signing in.
 
+Adding a tool again makes a second connection with its own sign-in. To change a tenant or another field, add the tool again and remove the old connection. Forget, on a connection, deletes what the Hub keeps to sign in to it.
+
 A row's `client` list says how a sign-in client is obtained, in the order to try:
 
 - `document`: the vendor reads a client ID metadata document. There is no client ID or secret to paste, but the vendor's administrator may still have to register or install the client first.

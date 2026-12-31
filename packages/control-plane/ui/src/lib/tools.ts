@@ -6,7 +6,7 @@ export interface ToolRow { name: string; description: string; rule: "allow" | "r
 export interface ToolUses { prefix: string; read: { tool: string; arg: string }; write: { tool: string; link_arg: string; text_arg: string } | null }
 export type ToolState = "working" | "not_signed_in" | "not_approved" | "not_reachable" | "not_tested";
 export interface ToolServerRow {
-  id: string; name: string; address: string; catalog: string | null; state: ToolState; do: string; writes: boolean; key_kept: boolean; removed: boolean; calls_7d: number; uses: ToolUses | string | null; tools: ToolRow[];
+  id: string; name: string; address: string; catalog: string | null; state: ToolState; do: string; writes: boolean; key_kept: boolean; signed_in: boolean; removed: boolean; calls_7d: number; uses: ToolUses | string | null; tools: ToolRow[];
   key_ref?: string | null; last_test?: string | null; mark?: string;
 }
 export interface CatalogRow { id: string; title: string; fields: { name: string; label: string }[]; client: string[]; key: string | null; unattended: { say: string }; approve: string | null; notes: string[] }

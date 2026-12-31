@@ -35,7 +35,7 @@ import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
 import { runnerIdentity, runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 import * as work from "../util/runner_work.ts";
-import { toolDoorFor } from "../mcp/door_proxy.ts";
+import { TOOL_DOOR_ENV, toolDoorFor } from "../mcp/door_proxy.ts";
 import { ENDING_PLAIN, endingOf, spreadMs } from "../runner/endings.ts";
 import { providerCause, sdkAuthCause } from "../runner/retry_class.ts";
 import { openIntents } from "../engine10/publisher.ts";
@@ -1727,7 +1727,11 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       try {
         const hubEnv = runHubEnv(o.task ? o.ci.env ?? process.env : work.runEnvOf(o.ci.env ?? process.env, authEnv), item.id);
         if (!o.task && !given && !itemArgv) Object.assign(hubEnv, feedbackTestEnv(item, lr.body.prior_test_request));
-        door = await toolDoorFor(hubEnv, cp.url, item.id);
+        // a worker that signs in from the token file has no token in its env: the door still gets a run token, and the run's env is not changed
+        const env = o.ci.env ?? process.env, doorEnv = runHubEnv({ ...env, LOKI_CONTROL_TOKEN: hubToken }, item.id);
+        door = await toolDoorFor(doorEnv, cp.url, item.id);
+        delete hubEnv[TOOL_DOOR_ENV];
+        if (doorEnv[TOOL_DOOR_ENV]) hubEnv[TOOL_DOOR_ENV] = doorEnv[TOOL_DOOR_ENV];
         const itemPr = part ? false : typeof item.request?.pr === "boolean" ? item.request.pr : pr; // a part never opens a pull request: the driver's program does
         res = ended ?? await d.runner(runRef, { pr: itemPr, ...((d.draft || item.request?.draft === true) && !part ? { draft: true } : {}), ...(taskRun ?? {}), ...(brief !== null && !taskRun ? { logName: `brief-${item.id}` } : {}), ...(itemArgv ? { argv: itemArgv, logName: given ? `run-${given.run_id}` : `${item.kind === "answer" ? "answer" : "item"}-${item.id}` } : itemFlags.flags.length ? { startFlags: itemFlags.flags } : {}), signal: runAbort.signal,
           ...(o.task ? {} : { started: (pid: number) => work.writeHeld(d.lokiDir, { item, lease_token: token, lease_epoch: epoch, group: pid }) }),

@@ -1086,4 +1086,12 @@ fi
 # The shipper's loop: a Hub down then up, no re-read with nothing new, and an append made after the read.
 if fx="$(HOME="$T/home" LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/control-ship.ts" "$T/ship" 2>&1)"; then ok "shipper: an unchanged log is not read again and no line is lost"; else bad "shipper: $fx"; fi
 
+# Company tools in the Hub: guard cases of the browser sign-in (tool-connect.ts) and of the note written to a linked item (tool-items.ts).
+echo "TEST: company tools sign-in and linked items"
+mkdir -p "$T/tool-connect/home" "$T/tool-items/home"
+res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts" "$T/tool-connect" 2>&1)" || bad "tool-connect failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
+res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
+
 finish

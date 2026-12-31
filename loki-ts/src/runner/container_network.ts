@@ -123,8 +123,6 @@ export function holdHubToken(env: NodeJS.ProcessEnv = process.env): void {
   runToken = env["LOKI_CONTROL_TOKEN"];
   delete env["LOKI_CONTROL_TOKEN"];
 }
-/** `env` with the held token, for one call this process makes to the Hub itself; the env a session is given stays without it. */
-export const withHubToken = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => (runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env);
 /** Asks the Hub what is allowed now. No Hub, no remote, or any failure: nothing, so a take-back is never outlived by a Hub that does not answer. */
 export async function readAllowedHosts(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<AllowedHost[]> {
   let next: AllowedHost[] = [];
@@ -132,7 +130,7 @@ export async function readAllowedHosts(repoDir: string, env: NodeJS.ProcessEnv =
     const repo = githubRepoFromUrl(readOriginUrl(repoDir)), base = repo ? await hubBase(env) : null;
     if (base) hubSeen = true;
     if (repo && base) {
-      const r = await fetch(`${base}/v1/grants/hosts`, { method: "POST", headers: { ...hubHeaders(withHubToken(env), base), "content-type": "application/json" }, body: JSON.stringify({ repo }), signal: AbortSignal.timeout(8000) });
+      const r = await fetch(`${base}/v1/grants/hosts`, { method: "POST", headers: { ...hubHeaders(runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env, base), "content-type": "application/json" }, body: JSON.stringify({ repo }), signal: AbortSignal.timeout(8000) });
       const rows = r.ok ? ((await r.json()) as { hosts?: unknown }).hosts : null;
       if (Array.isArray(rows)) next = (rows as Partial<AllowedHost>[]).filter((h): h is AllowedHost => typeof h?.host === "string" && hostRefusal(h.host) === null && typeof h.until === "string" && !Number.isNaN(Date.parse(h.until)) && typeof h.by === "string" && typeof h.grant === "string");
     }
@@ -165,7 +163,7 @@ export function closedPlan(p: EgressPlan): EgressPlan {
 export async function packageAsk(a: { goal: string; repo: string; manager: string; name: string; run?: string; agent?: string }, env: NodeJS.ProcessEnv = process.env): Promise<GrantAnswer> {
   const target = `${a.manager}:${a.name}`;
   if (!PACKAGE_TARGET_RE.test(target)) return { allowed: false, why: "not a package name", ask: "" };
-  return askGrant({ goal: a.goal, action: "package.add", repo: a.repo, target, run: a.run, agent: a.agent }, withHubToken(env));
+  return askGrant({ goal: a.goal, action: "package.add", repo: a.repo, target, run: a.run, agent: a.agent }, runToken ? { ...env, LOKI_CONTROL_TOKEN: runToken } : env);
 }
 
 /** What closes the npm registry for a session by name: its goal, its repository and the names that pass without a question. */

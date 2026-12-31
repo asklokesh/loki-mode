@@ -1,7 +1,8 @@
 // The door a run's sessions reach a company's allowed tools through: a loopback MCP server the queue worker starts for one run. New file: a per
 // run server that holds a run token; mcp/server.ts and mcp/registry.ts own Loki's own published tools and this registers nothing there. The token
 // lives in this process only: a session gets the address (random path) and never the token or a server's key. It lists what
-// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again in the background) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded.
+// GET /v1/tools/allowed answers (with ?fresh=1 once per run, so the Hub lists each server again in the background) and forwards each call to POST /v1/tools/:id/call, where the rule decides and the call is recorded. `<address>/linked` reads
+// one linked item for the brief the same way (POST /v1/tools/read).
 //   https://modelcontextprotocol.io/specification/2025-11-25/basic/transports (streamable HTTP, Origin check)
 //   https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 import { randomBytes } from "node:crypto";
@@ -56,9 +57,12 @@ export async function startToolDoor(o: { hubUrl: string; runToken: string; itemI
     port: 0,
     idleTimeout: 0,
     async fetch(req) {
-      if (new URL(req.url).pathname !== path) return new Response("not found", { status: 404 });
+      const asked = new URL(req.url).pathname, linked = asked === `${path}/linked`;
+      if (asked !== path && !linked) return new Response("not found", { status: 404 });
       if (req.headers.get("origin")) return new Response("not from a browser", { status: 403 });
       if (req.method !== "POST") return new Response("POST only", { status: 405 });
+      // the brief's linked item (brief/sources.ts): read here with the run's token, so the worker is handed the text and never a token
+      if (linked) return fetch(`${o.hubUrl}/v1/tools/read`, { method: "POST", headers: { authorization: `Bearer ${o.runToken}`, "content-type": "application/json" }, body: await req.text(), redirect: "manual" });
       const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
       await mcp().connect(transport);
       return transport.handleRequest(req);

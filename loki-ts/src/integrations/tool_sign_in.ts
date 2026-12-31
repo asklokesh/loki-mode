@@ -58,12 +58,13 @@ export async function beginSignIn(x: { address: string; client: readonly ClientW
   if (!safe(x.address, local)) return { no: "The tool server's address is not https." };
   let server: string, found: AuthorizationServerMetadata | undefined, scope: string | undefined;
   // read from the answer itself: the library drops this field from metadata of the OpenID kind
-  let acceptsDocument = false;
+  let acceptsDocument = false, sendsIss = false;
   const net = guard(local);
   const read = async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const r = await net.fetch(url, init);
     const j = r.ok ? ((await r.clone().json().catch(() => null)) as Record<string, unknown> | null) : null;
     if (j?.["token_endpoint"] && j["client_id_metadata_document_supported"] === true) acceptsDocument = true;
+    if (j?.["token_endpoint"] && j["authorization_response_iss_parameter_supported"] === true) sendsIss = true;
     return r;
   };
   try {
@@ -81,6 +82,9 @@ export async function beginSignIn(x: { address: string; client: readonly ClientW
   const u = usable(found, local);
   if ("no" in u) return u;
   const { metadata } = u;
+  // RFC 8414: discovered metadata speaks only for the address it was read from
+  const bare = (v: string): string => v.replace(/\/+$/, "");
+  if (!x.issuer && bare(String(metadata.issuer)) !== bare(server)) return { no: "The sign-in server's metadata names another issuer than the address it was read from." };
 
   let client: Client | null = null;
   const missing: string[] = [];
@@ -107,7 +111,7 @@ export async function beginSignIn(x: { address: string; client: readonly ClientW
   try {
     const state = randomBytes(32).toString("base64url");
     const s = await startAuthorization(server, { metadata, clientInformation: information(client), redirectUrl: x.redirect, state, scope, resource: resourceOf(x.address) });
-    return { open: s.authorizationUrl.href, state, keep: { server, metadata, client, state, verifier: s.codeVerifier, redirect: x.redirect, address: x.address } };
+    return { open: s.authorizationUrl.href, state, keep: { server, metadata: sendsIss ? { ...metadata, authorization_response_iss_parameter_supported: true } : metadata, client, state, verifier: s.codeVerifier, redirect: x.redirect, address: x.address } };
   } catch { return { no: "The sign-in server does not support the code sign-in Loki uses." }; }
 }
 
