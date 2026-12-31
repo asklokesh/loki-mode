@@ -2224,7 +2224,9 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         {g.ledger || sections.length > 3 ? <GoalEvidence sections={sections} /> : null}
         <CustomerOutcome goal={g} current={outcomeCurrent} now={outcomeNow} refresh={acts.onActed} assignmentOwner={assignmentOwner} canReviewLocal={!!rehearsal && outcomeCurrent} />
         {g.outcome_finish?.last ? <p className="lk-f2 lk-long" data-testid="goal-last-reading">{outcomeReading(g.outcome_finish)}</p> : null}
-        <GoalChallenges key={`${g.repo} ${g.program_id}`} id={g.program_id} repo={g.repo} />
+        <ActionHold.Provider value={actionHold}>
+        <GoalChallenges key={`${g.repo} ${g.program_id}`} id={g.program_id} repo={g.repo} stamp={JSON.stringify([g.ledger?.outcome?.measurement?.sha256, g.ledger?.outcome?.measurement?.incident?.miss_sha256, g.ledger?.outcome?.replacement?.first_window?.sha256])} />
+        </ActionHold.Provider>
         {g.outcome_breach ? <p className="lk-long" data-testid="goal-open-miss">The {g.outcome_breach.environment} target was missed on {timeOfOutcome(g.outcome_breach.opened_at)}. This stays open until a later window passes.
           {typeof g.outcome_breach.miss === "string" ? <> Original miss <code>{g.outcome_breach.miss}</code></> : null}</p> : null}
         {assignmentOwner && g.ledger?.outcome?.observer?.environment === "production" ? <ProductionLearning key={`${g.repo} ${g.program_id}`} program={g.program_id} repo={g.repo} />

@@ -106,18 +106,22 @@ export function ChallengeRecord({ data, say, denied, busy, act }: { data: Challe
   );
 }
 
-export function GoalChallenges({ id, repo }: { id: string; repo: string }) {
+/** `stamp` names the readings the page shows: when it changes the record is read again, so a form never points at an older window. */
+export function GoalChallenges({ id, repo, stamp }: { id: string; repo: string; stamp: string }) {
   const [data, setData] = useState<Challenges | null>(null), [say, setSay] = useState<string | null>(null);
   const [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), writing = useRef(false);
-  const load = useCallback(async (): Promise<void> => {
-    try { setData(await getChallenges(id, repo)); }
-    catch (e) { const no = refusalOf(e); if (no.denied) { setData(null); setDenied(true); } setSay(no.say); }
-  }, [id, repo]);
-  useEffect(() => { void load(); }, [load]);
+  const asked = useRef(0);
+  /** Null when read. A failed read draws no record: an older one is not shown as current. */
+  const load = useCallback(async (): Promise<string | null> => {
+    const turn = ++asked.current;
+    try { const read = await getChallenges(id, repo); if (turn === asked.current) setData(read); return null; }
+    catch (e) { const no = refusalOf(e); if (turn === asked.current) { setData(null); if (no.denied) setDenied(true); setSay(no.say); } return no.say; }
+  }, [id, repo, stamp]);
+  useEffect(() => { setSay(null); void load(); }, [load]);
   const write = async (call: () => Promise<unknown>): Promise<void> => {
     if (writing.current) return;
     writing.current = true; setBusy(true); setSay(null);
-    try { await call(); await load(); }
+    try { await call(); const unread = await load(); if (unread) setSay(`Recorded, but the record could not be read again: ${unread}`); }
     catch (e) { const no = refusalOf(e); setSay(no.say); if (no.denied) setDenied(true); if (no.reread) await load(); }
     finally { writing.current = false; setBusy(false); }
   };
