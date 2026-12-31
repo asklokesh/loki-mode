@@ -270,6 +270,8 @@ export function leaseGithubEnv(base: NodeJS.ProcessEnv, host: string, token: str
 export interface LeaseCredentialUse {
   /** What to say about this lease's credentials; never holds one. */
   note: string;
+  /** The Hub did not say whether it has one: the lease is to be handed back, not worked. */
+  unknown: boolean;
   /** The environment for the item's work. */
   apply(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
   /** Asks again, for work of this worker that starts late (the code host's token lasts an hour at most). */
@@ -287,10 +289,13 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
   const own = "this work uses the worker's own code host credential";
   const none = (reason: string): Got => ({ hubToken: null, host: { host: GITHUB, token: null }, note: `no code host credential for this lease: ${reason}` });
   const ask = async (): Promise<Got> => {
-    let r: { status: number; body: Record<string, unknown> };
-    try { r = await call("POST", `/v1/queue/items/${encodeURIComponent(itemId)}/credential`, lease); } catch { return { ...none("the Hub did not answer"), unreached: true }; }
+    let r: { status: number; body: Record<string, unknown> } = { status: 0, body: {} };
+    for (let k = 0; k < 3 && (r.status === 0 || r.status === 429 || r.status >= 500); k++) {
+      if (k) await Bun.sleep(1000);
+      try { r = await call("POST", `/v1/queue/items/${encodeURIComponent(itemId)}/credential`, lease); } catch { r = { status: 0, body: {} }; }
+    }
     if ((r.status === 404 && r.body["code"] !== "item_not_found") || r.status === 401 || r.status === 403) return { hubToken: null, host: null, note: `this Hub issues no lease credentials; ${own}` };
-    if (r.status !== 200) return { ...none(`the Hub answered HTTP ${r.status}`), ...(r.status >= 500 ? { unreached: true } : {}) };
+    if (r.status !== 200) return { ...none(r.status === 0 ? "the Hub did not answer" : `the Hub answered HTTP ${r.status}`), unreached: true };
     const hubToken = typeof r.body["hub_token"] === "string" ? r.body["hub_token"] : null;
     const c = (r.body["code_host"] ?? {}) as { status?: unknown; host?: unknown; token?: unknown; repo?: unknown; expires_at?: unknown; reason?: unknown };
     if (c.status === "not_configured") return { hubToken, host: null, note: `the Hub is not set up to issue code host tokens; ${own}` };
@@ -305,6 +310,7 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
   };
   const use: LeaseCredentialUse = {
     note: now.note,
+    unknown: now.unreached === true,
     apply: (env) => {
       const out = now.host ? leaseGithubEnv(env, now.host.host, now.host.token) : { ...env };
       if (now.hubToken) out["LOKI_CONTROL_TOKEN"] = now.hubToken;
@@ -312,7 +318,7 @@ export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: 
     },
     refresh: async () => {
       const next = await ask(), before = now;
-        if (next.unreached) return; // a Hub that did not answer ended nothing: the token in hand stays until the lease ends
+      if (next.unreached) return; // a Hub that did not answer ended nothing: the token in hand stays until the lease ends
       now = next;
       use.note = next.note;
       if (before.host?.token !== next.host?.token) await revoke(before);

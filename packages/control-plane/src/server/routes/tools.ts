@@ -297,8 +297,8 @@ export function mount(ctx: RouteCtx): void {
       return reply("failed", "", k.no);
     }
     const clean = (v: string): string => maskForModel(k.key ? v.split(k.key).join("[hidden]") : v);
-    // a tool the server does not mark as read only is taken to write
-    const writes = testOf(s.last_test)?.tools.find((t) => t.name === tool)?.readOnly !== true;
+    // sent once only where the last test recorded annotations that do not say read only, or a person named its status read
+    const writes = testOf(s.last_test)?.tools.find((t) => t.name === tool)?.readOnly === false || statusTool(sqlite(), s.id, tool) !== null;
     const id = writes ? operationId(org, s.id, tool, item, args) : randomBytes(8).toString("hex");
 
     let had: Effect | null = writes ? effectOf(sqlite(), org, id) : null;
@@ -338,10 +338,10 @@ export function mount(ctx: RouteCtx): void {
       const ms = Date.now() - t0;
       const why = r.ok ? "" : clean(r.reason).slice(0, 500);
       const outcome = r.ok ? "allowed" : writes && r.unsure ? "unsure" : "failed";
-      if (!writes || r.ok || r.settled || r.unsure) {
+      if (!writes || r.ok || r.unsure) {
         settle(sqlite(), row, outcome, ms);
         if (writes && outcome !== "unsure") keepResult(sqlite(), org, id, r.ok ? clean(r.value.text) : why);
-      } else release(sqlite(), row, ms); // it did not reach the tool: the same call may be sent again
+      } else release(sqlite(), row, ms); // an error answer, or it did not reach the tool: the same call may be sent again
       note(outcome, writes ? { operation: id } : {});
       if (r.ok) return reply(outcome, clean(r.value.text), `${tool} on ${s.name} answered.`);
       return reply(outcome, "", outcome === "unsure"

@@ -201,8 +201,8 @@ worker:
   #   deployment -- NOT isolated job from job: a pod runs item after item and
   #                 they share its filesystem, processes and network.
   # In every mode the sessions of a job are processes in the worker pod: the
-  # chart mounts no container daemon, so a runner's container box default does
-  # not apply here, and boxes.enabled does not yet move sessions out of the pod.
+  # chart mounts no container daemon, so there is no container box per job here,
+  # and boxes.enabled does not yet move sessions out of the pod.
   # worker.runtimeClassName sets what walls the whole pod.
   #
   # Worker execution model. Pick ONE. Tradeoffs are stated honestly: none of the

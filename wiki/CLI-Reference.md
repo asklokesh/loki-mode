@@ -166,7 +166,7 @@ loki demo --offline   # replay a bundled sample receipt: no provider, no spend
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (up to 41 tools) over stdio from any project
+Launch the Loki Mode MCP server (up to 45 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.

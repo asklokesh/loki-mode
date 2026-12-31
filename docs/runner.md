@@ -56,7 +56,8 @@ The run keeps its id, its place in the Hub and its whole record. Its checks are 
 The two folders `/workspace` and `~/.loki` hold everything a restart needs.
 
 - Killed, or the machine loses power: when the runner starts again it goes on with the piece of work it held, under the same run. Files the session had already written count as the run's work and are checked like any other. If only the runner died and its build lived on, the build is ended in order first, so nothing is worked on twice.
-- Stopped in order (`docker stop`): the build stops, its work so far is on its branch, and the next start goes on with it.
+- Asked to leave (one SIGTERM, as `docker stop` sends): the runner finishes the piece of work it holds, takes no more and exits. If the stop timeout ends first, it is killed, as above.
+- Stopped in order (a second SIGTERM, or SIGINT): the build stops, its work so far is on its branch, and the next start goes on with it.
 - The Hub is away for a while: the build goes on for as long as its lease lasts (5 minutes by default), and every event the Hub missed is sent when it is back.
 - Gone for good: its work returns to the queue when the lease ends, and another runner starts it again. When the Hub has received the record that the lost run
   started a push or a pull request, and the item is not a GitHub issue, the item is held for a person to check the repository first. A record that never
