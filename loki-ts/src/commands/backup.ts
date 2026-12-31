@@ -2,17 +2,19 @@
 // New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { hashOf, isPgUrl, openCurrentReadOnly, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
+import { dbOf, hashOf, isPgUrl, openCurrentReadOnly, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
-import { orgRowCounts, pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { orgRowCounts, ownerOrg, pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { audit } from "../../../packages/control-plane/src/server/audit.ts";
 import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
-import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
+import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, writeCopy, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
+import { traceOfAct } from "../trace/ids.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
@@ -265,6 +267,10 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   try {
     res = await fetch(`${o.url}/v1/backup`, { method: "POST", headers: { ...hubHeaders(env, o.url), "content-type": "application/json" }, body: JSON.stringify({ to, with_keys: flags.length > 0, files_only: filesOnly }) });
   } catch (e) { return fail("backup", `the Hub did not answer (${(e as Error).message})`); }
+  if (res.status === 404 && ((await res.clone().json().catch(() => null)) as { code?: string } | null)?.code === "route_not_served") {
+    const made = await copyHere(to, flags.length > 0, filesOnly, o.url, env);
+    if (made !== null) return made;
+  }
   const a = (await res.json().catch(() => ({}))) as { error?: string; files?: BackupFiles; last?: { file: string; size_bytes: number | null; with_keys: boolean } | null };
   if (!res.ok || (!filesOnly && !a.last)) return fail("backup", a.error ?? `the Hub answered HTTP ${res.status}`);
   if (filesOnly) {
@@ -279,6 +285,57 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   else out("This Hub put no receipts, logs, pictures or proof pages beside the copy.");
   out(NOT_COPIED);
   return 0;
+}
+
+/** Whether the process with this number on this computer has the file open (Linux /proc). The same path names another store in another container. */
+function holdsOpen(pid: unknown, file: string): boolean {
+  if (!Number.isInteger(pid)) return false;
+  try {
+    const want = realpathSync(file);
+    return readdirSync(`/proc/${pid}/fd`).some((f) => { try { return readlinkSync(`/proc/${pid}/fd/${f}`) === want; } catch { return false; } });
+  } catch { return false; }
+}
+
+const BY_HAND = "loki control backup on the Hub's computer";
+/** A Hub open to other computers (every container install) serves no route that writes files on its machine. On that machine the same copy is taken from
+ *  the store file, which whoever runs this must be able to read and write. The Hub at the loopback address has to name the same file as its store, and its
+ *  process has to hold that file open here: a forwarded port to another Hub, or one that cannot be checked, gets no copy. The store is not migrated: a newer command leaves an older running Hub's tables as they are.
+ *  null: not this computer's Hub, so its answer stands. */
+async function copyHere(to: string, withKeys: boolean, filesOnly: boolean, url: string, env: NodeJS.ProcessEnv): Promise<number | null> {
+  const store = storeAt(env);
+  if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.test(url) || isPgUrl(store) || !existsSync(store)) return null;
+  const health = await fetch(`${url.replace(/\/$/, "")}/health`, { headers: hubHeaders(env, url) }).then((r) => r.json()).catch(() => null) as { db?: unknown; pid?: unknown } | null;
+  if (typeof health?.db !== "string" || resolve(health.db) !== resolve(store) || !holdsOpen(health.pid, store)) return null;
+  const taken = [`${to}.files`, ...(filesOnly ? [] : [to, `${to}.sha256`, `${to}.keys`])].find((f) => existsSync(f));
+  if (taken) return fail("backup", `${taken} exists already; a copy is never written over a file`);
+  // nothing is copied out of, or written into, a store a newer Loki changed
+  try { openCurrentReadOnly(store).close(); } catch (e) { return fail("backup", redactSecrets((e as Error).message.split("\n")[0]!)); }
+  const sqlite = new Database(store, { readwrite: true, create: false }), id = randomBytes(8).toString("hex");
+  try {
+    sqlite.exec("pragma busy_timeout = 5000"); // the Hub is writing beside us
+    const org = ownerOrg(dbOf(sqlite)) ?? "", trace_id = traceOfAct(null, id);
+    const record = (result: "intent" | "ok" | "failed"): void => {
+      audit(dbOf(sqlite), { kind: "backup.copy", target: to, result, detail: JSON.stringify({ by: BY_HAND, with_keys: withKeys, work: null, run: null, trace_id }), org: org || undefined });
+    };
+    record("intent");
+    try {
+      const files = writeCopy({ sqlite, to, withKeys, filesOnly, org, id, by: BY_HAND, requestsDir: requestsOf(store) });
+      record("ok");
+      if (filesOnly) out("The database is not in this copy.");
+      else {
+        out(`Copied this Hub to ${to} (${statSync(to).size} bytes).`);
+        out(withKeys ? `The kept keys are in ${to}.keys: keep it as safe as the keys themselves.` : `No key is in this copy; ${to}.keys names the ones handed over in Settings, to paste again.`);
+      }
+      said(files);
+      out(NOT_COPIED);
+      return 0;
+    } catch (e) {
+      record("failed");
+      // a parse error quotes the text it read, and that text is the kept keys
+      const why = e instanceof SyntaxError ? "the file of kept keys cannot be read" : redactSecrets((e as Error).message).slice(0, 200);
+      return fail("backup", `The copy could not be made: ${why}`);
+    }
+  } finally { sqlite.close(); }
 }
 
 /** Puts back what the Hub itself keeps beside its store. A file that is there already stays, and run folders stay in the copy: they belong to repositories. */
