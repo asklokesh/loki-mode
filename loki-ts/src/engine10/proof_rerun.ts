@@ -1724,13 +1724,29 @@ function inputChecks(repo: string, base: string, task: string, files: Outside["m
 /** `files`: the changed files with the change's own calls suppressed; `at`: every such call in them, for the limits that guard one. */
 type Effect = { source: string; action: string; negative: boolean; bounded: boolean; files: { path: string; text: string; lines: number[] }[]; at: { path: string; lines: number[] }[] };
 export type BoundaryCheck = Pick<Neighbour, "path" | "line" | "name"> & { observation: string | null };
-/** Whether the change wrote or edited this call: one of its lines is changed, or the condition right above it is. A call the change left alone is not what the request asks the change to add. */
+/** Whether this call is the change's own work: it wrote or edited a line of it or of the condition around it, the call prints a value a changed line sets, or a changed line calls
+ *  the function it stands in. A call the change left alone is not what the request asks the change to add. */
 function ownCall(code: string, open: number, first: number, changed: ReadonlySet<number>): boolean {
   let depth = 0, end = open;
   for (; end < code.length; end++) { if (code[end] === "(") depth++; else if (code[end] === ")" && --depth === 0) break; }
-  const last = code.slice(0, end).split("\n").length;
+  const rows = code.split("\n"), last = code.slice(0, end).split("\n").length, indent = (t: string): number => t.length - t.trimStart().length, at = indent(rows[first - 1] ?? "");
   for (let l = first; l <= last; l++) if (changed.has(l)) return true;
-  return changed.has(first - 1) && /^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(code.split("\n")[first - 2] ?? "");
+  for (let l = first - 1, touched = false; l > 0; l--) {
+    const t = rows[l - 1]!; touched ||= changed.has(l);
+    if (!t.trim() || t.trim() === "{" || indent(t) >= at) continue;
+    if (touched && /^\W*(?:(?:else\s+)?(?:el)?if|else)\b/.test(t)) return true;
+    break;
+  }
+  const set = new Set([...changed].flatMap((n) => [...(rows[n - 1] ?? "").matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\s*(?::\s*[\w$]+\s*)?(?:[-+*/]|\*\*|\/\/)?=(?![=>])/g)].map((m) => m[1]!)));
+  if ((code.slice(open, end).match(/(?<![\w$.])[A-Za-z_$][\w$]*/g) ?? []).some((name) => set.has(name))) return true;
+  const def = /\b(?:function|def|func|fn)\s+([A-Za-z_$][\w$]*)|\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[\w$]+)\s*=>/;
+  for (let l = first; l > 0; l--) {
+    const t = rows[l - 1]!, m = l === first || indent(t) < at ? def.exec(t) : null;
+    if (!m) continue;
+    const called = new RegExp(`(?<![\\w$.])${(m[1] ?? m[2]!).replace(/\$/g, "\\$")}\\s*\\(`);
+    return [...changed].some((n) => !def.test(rows[n - 1] ?? "") && called.test(rows[n - 1] ?? ""));
+  }
+  return false;
 }
 /** Suppress an observable call while still evaluating its arguments. A missing or unsupported call
  * remains open. Merely finding a matching name in code or in a check description proves nothing. */
@@ -1807,7 +1823,7 @@ function requestedAlternative(out: Outside, name: string): string | undefined {
     const words = s.toLowerCase().match(/\b(?:round(?:s|ing|ed)?(?: (?:up|down))?|truncat(?:e|es|ing|ed)|floor(?:s|ing|ed)?|ceil(?:s|ing|ed)?)\b/g) ?? [];
     const unique = new Set(words.map((w) => /down|floor/.test(w) ? "floor" : /up|ceil/.test(w) ? "ceil" : w.startsWith("trunc") ? "trunc" : "round"));
     // "to the nearest cent" asks for rounding without the word; a direction beside it makes it something else, so nothing is read then
-    if (!unique.size && /\bto the nearest\b/i.test(s) && !/\b(?:up|down|below|above|under|over|lower|higher|next|previous|toward|towards|smaller|larger|greater|less|least|most)\b/i.test(s)) return "round";
+    if (!unique.size && /\bto the nearest (?:whole|integer|number|cent|penny|pence|dollar|pound|euro|tenth|ten|hundred\w*|thousand\w*|million\w*|decimal|multiple|even|\d)/i.test(s) && !/\b(?:up|down|below|above|under|over|lower|higher|next|previous|toward|towards|smaller|larger|greater|less|least|most)\b/i.test(s)) return "round";
     return unique.size === 1 ? [...unique][0] : undefined;
   };
   const next = operation(alternative);
