@@ -119,10 +119,12 @@ EFS volume, the token from Secrets Manager).
 
 - Copy the Hub before an upgrade: `loki control backup <file>`. Add `--with-keys` to copy the keys handed over in Settings too; the copy does not hold receipts, logs or pictures that runners sent. For a Hub on a database server, take the copy with that server's own dump tool. A Hub of this
   version or later refuses to start on a store whose layout a later version has migrated. Earlier versions do not check, so to go back, restore the copy; do not start an older version on the upgraded store.
-- A Hub in a container (deploy/helm/control-plane or deploy/hub/compose.yaml) listens beyond loopback, so `loki control backup` does not reach it. Stop it and copy
-  what it keeps. With Docker Compose: `docker compose -f deploy/hub/compose.yaml stop hub`, then `docker compose -f deploy/hub/compose.yaml cp hub:/data ./hub-copy`, then
-  `docker compose -f deploy/hub/compose.yaml start hub`. The copy can hold keys, so keep it as safe as the keys themselves. On Kubernetes, scale the Deployment to 0 and
-  take your cluster's volume snapshot of the claim. For a Hub on a database server, use that server's own dump tool.
+- A Hub in a container (deploy/helm/control-plane or deploy/hub/compose.yaml) listens beyond loopback, so `loki control backup` does not reach it. Copy what
+  it keeps instead. With Docker Compose, in a shell that has `LOKI_CONTROL_TOKEN` set: `docker compose -f deploy/hub/compose.yaml stop hub`, then
+  `docker compose -f deploy/hub/compose.yaml cp hub:/data ./hub-copy-<date>` (a folder that does not exist yet), then `docker compose -f deploy/hub/compose.yaml start hub`.
+  The copy can hold keys, so keep it as safe as the keys themselves. On Kubernetes, when the pod mounts a claim (persistence on, one replica), scale the Deployment to 0
+  and take your cluster's volume snapshot of it, and of the `secretHome` claim when set. When it mounts none, do not scale to 0: the files go with the pod, so copy
+  all of `/data` out of each pod first. For a Hub on a database server, dump the database too; keys, secrets, receipts and logs are on disk and are not in the dump.
 - `loki control restore <file>` puts a copy back with the Hub stopped. For a Hub on a database server, load the dump with that server's own tool, then run
   `loki control restore --loaded` with every Hub stopped, before any of them starts. It ends the loaded sign-ins and tokens and holds the queue until a person
   lifts the stop.

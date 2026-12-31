@@ -18,20 +18,40 @@ First visit: print the one-time set-up link from a computer that has loki. It le
 
 Then each person connects a computer with:  loki dashboard connect {{ $public | default "<the address above>" }}
 
-Before an upgrade, copy what the Hub keeps. `loki control backup` does not reach a Hub in a cluster: scale the Deployment to 0 and snapshot its claim, or dump
-its database when it uses one. See "Copies, restores and upgrades" in docs/control-plane-container.md.
-{{- if and (gt (int .Values.replicas) 1) (not .Values.secretHome.existingClaim) }}
+{{- $claim := and .Values.persistence.enabled (le (int .Values.replicas) 1) }}
+{{- $db := .Values.database.existingSecret }}
+{{- $keys := .Values.secretHome.existingClaim }}
+
+Before an upgrade, copy what the Hub keeps. `loki control backup` does not reach a Hub in a cluster.
+{{- if $claim }}
+Scale the Deployment to 0, then snapshot the claim {{ .Values.persistence.existingClaim | default (include "lcp.fullname" .) }}{{ if $keys }} and the claim {{ $keys }}{{ end }}.
+{{- else }}
+This Hub keeps files inside each pod, and they go with the pod: do not scale it to 0. Copy all of /data out of each pod first
+(kubectl exec <pod> -- tar -C /data -cf - . > <pod>.tar){{ if $keys }}, and snapshot the claim {{ $keys }}{{ end }}.
+{{- if not $db }} A copy of the database file taken while the Hub runs may be incomplete.{{ end }}
+{{- end }}
+{{- if $db }}
+Dump its database too. The dump holds no keys, secrets, receipts or logs: those are the files above.
+{{- end }}
+See "Copies, restores and upgrades" in docs/control-plane-container.md.
+{{- if and (gt (int .Values.replicas) 1) (not $keys) }}
 
 WARNING: replicas is {{ .Values.replicas }} and secretHome.existingClaim is empty. Each pod makes its own secrets key, so a connection saved through one pod cannot be opened by
-another, or after that pod is replaced. Set secretHome.existingClaim to a ReadWriteMany claim that uid 10001 can write to. To keep what was saved so far, first copy the
-keys and secrets folders from /data/.loki on the old claim to the top of that one.
+another, or after that pod is replaced. Set secretHome.existingClaim to a ReadWriteMany claim that uid 10001 can write to. An upgrade replaces the pods: first copy
+the keys and secrets folders out of each one (kubectl exec <pod> -- tar -C /data/.loki -cf - secrets keys > <pod>-keys.tar). The copies cannot be merged: put one at
+the top of the new claim and paste the keys it lacks again in Settings.
 {{- end }}
 {{- if not .Values.persistence.enabled }}
 
 WARNING: persistence.enabled is false. What the Hub keeps on its own disk is lost when the pod is replaced.
-{{- else if and .Values.persistence.retainOnUninstall (not .Values.persistence.existingClaim) (le (int .Values.replicas) 1) }}
+{{- else if and (ne (toString .Values.persistence.retainOnUninstall) "false") (not .Values.persistence.existingClaim) }}
+{{- if $db }}
 
-helm uninstall keeps the claim {{ include "lcp.fullname" . }} with the Hub's record. Install again under the same release name to get this Hub back; another name starts an empty one.
+helm uninstall keeps the claim {{ include "lcp.fullname" . }} with the Hub's files. Its record is in the database: install again under the same release name and namespace, on the same database, to get this Hub back.
+{{- else }}
+
+helm uninstall keeps the claim {{ include "lcp.fullname" . }} with the Hub's record. Install again under the same release name and namespace to get this Hub back; another name starts an empty one.
+{{- end }}
 {{- end }}
 {{ if not .Values.tls.existingSecret }}
 {{- if not .Values.ingress.tls }}
