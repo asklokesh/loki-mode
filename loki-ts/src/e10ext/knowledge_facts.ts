@@ -164,6 +164,10 @@ export function renderKnowFile(h: { run: string; base: string; visibility?: stri
 
 /** `expired`: facts that would be kept but for their last day. They are also in `dropped`, never in `kept`, and stay in their files. */
 export interface Read { ref: string | null; files: string[]; kept: (Fact & { file: string })[]; expired: (Fact & { file: string })[]; dropped: Dropped[] }
+/** Whether any knowledge file at `ref` holds a fact with a last day: the files are parsed and no citation is read. */
+export function hasExpiry(repoDir: string, ref: string): boolean {
+  return knowEntries(repoDir, ref).some((e) => e.size <= MAX_FILE_BYTES && parseKnowFile(gitOut(repoDir, ["cat-file", "blob", e.blob]) ?? "").facts.some((f) => !!f.expires));
+}
 /** Every knowledge file at `ref`; each fact kept only if its shape is valid, it is not superseded, its citation holds at `ref`, and it fits the budget. */
 export function readKnowledge(repoDir: string, ref: string | null, budget = READ_BUDGET_CHARS, env: NodeJS.ProcessEnv = process.env): Read {
   const r: Read = { ref, files: [], kept: [], expired: [], dropped: [] };
@@ -290,8 +294,9 @@ function splitHead(text: string): { keys: Map<string, string[]>; body: string } 
   let i = 0;
   for (; i < lines.length && lines[i]!.trim() !== ""; i++) {
     const m = HEAD_LINE.exec(lines[i]!);
-    // "expires: after the migration" in an older note is its text, not a date
-    if (!m || ((m[1] === "expires" || m[1] === "review by") && m[2]!.trim() !== "" && !/^\d{4}-/.test(m[2]!.trim()))) return { keys: new Map(), body: lines.join("\n").trim() };
+    // "expires: after the migration" or "owner: the payments team runs this" in an older note is its text, not a header
+    const v = m?.[2]!.trim() ?? "";
+    if (!m || (v !== "" && (((m[1] === "expires" || m[1] === "review by") && !/^\d{4}-/.test(v)) || (m[1] === "owner" && !OWNER_NAME.test(v))))) return { keys: new Map(), body: lines.join("\n").trim() };
     keys.set(m[1]!, [...(keys.get(m[1]!) ?? []), m[2]!.trim()]);
   }
   return { keys, body: lines.slice(i).join("\n").trim() };

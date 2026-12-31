@@ -1,5 +1,6 @@
 // Tables from the committed migration and schema files of each repository, and the names of the settings it connects with.
 // Only names are kept: no setting value, row or line of a file reaches a node or an unread entry. Nothing is connected to or run.
+import { DOCUMENT_SCHEMA, ENGINE } from "../ship/adapters/database_names.ts";
 import { MIGRATION_FILE } from "../ship/change.ts";
 import { sectionsOf } from "../ship/migrations.ts";
 import { redactSecrets } from "../util/redact.ts";
@@ -14,7 +15,6 @@ const REVERSAL = /(^|[/._-])down\.sql$|(^|\/)(?:down|rollback|revert)\/|(^|\/)U\
 
 const SETTING_FILE = /(^|\/)\.env(?:\.[\w.-]+)?$|\.(?:env|ya?ml|properties|toml|ini)$/i;
 const CODE_FILE = /\.(?:[cm]?[jt]sx?|py|rb|go|java|kt|php|cs|rs|prisma)$/i;
-const ENGINE = "DATABASE|DB|POSTGRES|POSTGRESQL|PG|MYSQL|MARIADB|MONGO|MONGODB|REDIS|MSSQL|SQLSERVER|ORACLE|SQLITE|JDBC|CLICKHOUSE|CASSANDRA|SNOWFLAKE";
 const CONNECTION = new RegExp(`^(?:PG(?:HOST|PORT|USER|DATABASE|PASSWORD)|(?:[A-Z0-9]+_)*(?:${ENGINE})(?:_[A-Z0-9]+)*_(?:URL|URI|DSN|HOST|PORT|USER|USERNAME|PASSWORD|PASS|NAME|DATABASE|DB|CONNECTION|CONNECTION_STRING|CONN_STR))$`, "i");
 /** A name read from the environment in code, or a ${NAME} reference. */
 const ENV_READ = /(?:process\.env\.|process\.env\[\s*["'`]|import\.meta\.env\.|os\.environ(?:\.get\(|\[)\s*["']|\b(?:os\.getenv|os\.Getenv|os\.LookupEnv|System\.getenv|Environment\.GetEnvironmentVariable|getenv|env)\(\s*["']|\bENV(?:\[|\.fetch\()\s*["']|\$\{)([A-Za-z_]\w*)/g;
@@ -146,7 +146,7 @@ function upOps(path: string, text: string, note: Note): Op[] {
 
 function prismaOps(path: string, text: string, note: Note): Op[] {
   const code = text.replace(/\/\/.*$/gm, "");
-  if (/\bprovider\s*=\s*"mongodb"/.test(code)) { note(path, "a document database schema, which has no tables"); return []; }
+  if (DOCUMENT_SCHEMA.test(code)) { note(path, "a document database schema, which has no tables"); return []; }
   return [...code.matchAll(/^[ \t]*model[ \t]+(\w+)[ \t]*\{([\s\S]*?)^[ \t]*\}/gm)].flatMap((m): Op[] => {
     const mapped = /@@map\(\s*(?:name\s*:\s*)?"([^"\n]+)"/.exec(m[2]!)?.[1] ?? m[1]!;
     const schema = /@@schema\(\s*"(\w+)"/.exec(m[2]!)?.[1];

@@ -83,13 +83,13 @@ export function lineOf(content: string, needle: string): number {
 
 /** Read by object id. Do not follow links or let a staged deletion hide a caller of the current commit. */
 type Blob = { path: string; id: string; bytes: number };
-function trackedFiles(dir: string, rev = "HEAD"): Blob[] | null {
+function trackedFiles(dir: string, rev = "HEAD", keep?: string): Blob[] | null {
   try {
     const records = safeGit(dir, ["--no-replace-objects", "ls-tree", "-rlz", rev], { timeout: 10000 });
     return records.split("\0").flatMap((r) => {
       const m = /^100(?:644|755) blob ([a-f0-9]{40,64}) +(\d+)\t(.+)$/s.exec(r);
       // A step may name an action in a folder such as build/ or dist/, so those are read too.
-      return m && (!SKIP.test(m[3]!) || (isActionFile(m[3]!) && !/(^|\/)(node_modules|\.loki)\//.test(m[3]!))) ? [{ path: m[3]!, id: m[1]!, bytes: Number(m[2]) }] : [];
+      return m && (m[3] === keep || !SKIP.test(m[3]!) || (isActionFile(m[3]!) && !/(^|\/)(node_modules|\.loki)\//.test(m[3]!))) ? [{ path: m[3]!, id: m[1]!, bytes: Number(m[2]) }] : [];
     });
   } catch { return null; }
 }
@@ -878,7 +878,8 @@ export function knownMapPart(part: MapPart): MapPart {
 /** The committed files of a checkout at HEAD, read by object id: no links followed, nothing run. Null when there is no readable commit. */
 export interface Committed { paths: string[]; date: string | null; read(path: string): string | null; /** Read many at once, so a large checkout is not one process per file. */ load(paths: readonly string[]): void }
 export function committedFiles(dir: string): Committed | null {
-  const files = trackedFiles(dir);
+  // The one file under .loki/ a repository commits for the system map: the capability list a person declares.
+  const files = trackedFiles(dir, "HEAD", ".loki/capabilities.json");
   if (!files) return null;
   const byPath = new Map(files.map((f) => [f.path, f]));
   let date: string | null = null;

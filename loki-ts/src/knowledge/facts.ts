@@ -7,7 +7,7 @@
 // A fact reaches a brief only while it is current, fenced as data with its source (factsBlock).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { expired, readKnowledge, termsProblem, type Terms } from "../e10ext/knowledge_facts.ts";
+import { expired, hasExpiry, readKnowledge, termsProblem, type Terms } from "../e10ext/knowledge_facts.ts";
 import { fence } from "../util/pr_lessons.ts";
 import { redactSecrets, stripInvisible } from "../util/redact.ts";
 import { sessionProblem } from "../ship/ledger.ts";
@@ -116,12 +116,13 @@ const blockOf = (anchor: string | null): string => (anchor ?? "").split(":")[1] 
 /** The ids of a checkout's committed facts that are past their last day now, read from the files themselves: it needs no column and no new reading. */
 export function expiredCommitted(store: KnowledgeStore, source: SourceRow): Set<string> {
   const commit = headOf(source.location);
-  if (commit === null) return new Set();
+  if (commit === null || !hasExpiry(source.location, commit)) return new Set();
   return new Set(readKnowledge(source.location, commit, 200_000).expired.map((f) => `${source.id}/${COMMITTED}${f.id}`));
 }
 
 /** Marks every current fact whose cited file is not the one it was read from, and every rule whose check has not run at this commit: its check may read
- *  any file, so nothing else says it still holds. Cheap enough to run before each answer: two git calls per repository. */
+ *  any file, so nothing else says it still holds. Cheap enough to run before each answer: a few git calls per repository and one
+ *  per committed knowledge file; the citations of those files are read only where a fact has a last day. */
 export function markStale(store: KnowledgeStore, source: SourceRow): string[] {
   const current = store.items(source.id).filter((i) => i.state === "current");
   const past = current.some((i) => i.id.startsWith(`${source.id}/${COMMITTED}`)) ? expiredCommitted(store, source) : new Set<string>();
