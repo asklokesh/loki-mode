@@ -22,7 +22,7 @@ export const githubSignals: SignalSource = {
     if (!b) return { error: "the body is not a JSON object" };
     const issue = obj(b["issue"]) ? b["issue"] : null, repository = obj(b["repository"]) ? b["repository"] : {};
     // A comment event carries an issue too; a ping carries none.
-    if (!issue || obj(b["comment"]) || !ASKS.has(str(b["action"]))) return [];
+    if (!issue || obj(b["comment"]) || !ASKS.has(str(b["action"])) || str(issue["state"]) === "closed") return []; // a closed issue asks for nothing
     const repo = str(repository["full_name"]), number = str(issue["number"]), title = str(issue["title"]);
     if (!repo || !number || !title) return { error: "the issue has no repository, number or title" };
     const user = obj(issue["user"]) ? issue["user"] : {};

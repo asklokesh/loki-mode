@@ -1107,6 +1107,18 @@ console.log(JSON.stringify([out.map((x) => x[0]), out[4][1], l.find((x) => x.sou
 want='[[0,0,0,1,0,1],true,"rejected","by its author; no lesson.","and names a newer pull request; no lesson.","by a bot; no lesson.","asked_and_met",true,1,false]'
 [ "$(printf '%s' "$RL" | tail -n 1)" = "$want" ] && ok "reviewed learning: closed in silence or as a duplicate teaches no rejection, an unread merge teaches nothing, a met ask says so" || bad "reviewed learning: $(printf '%s' "$RL" | tail -n 3 | cut -c1-400)"
 
+# memory learn --recent: the pull request list is read but the calls for each one fail, so the command fails.
+LR="$T/learn-unread"; mkdir -p "$LR/bin" "$LR/home" "$LR/repo"; git -C "$LR/repo" init -q
+cat > "$LR/bin/gh" <<'EOF'
+#!/bin/sh
+case "$*" in *"?state=closed"*) echo '[{"number":1,"merged_at":"2026-02-01T00:00:00Z","user":{"login":"author"}}]' ;; *) echo "HTTP 502" >&2; exit 1 ;; esac
+EOF
+chmod +x "$LR/bin/gh"
+out="$(cd "$LR/repo" && HOME="$LR/home" PATH="$LR/bin:$PATH" LOKI_PROMOTED_DIR="$LR/promoted" SRC="$ROOT/loki-ts/src" bun -e '
+const m = await import(process.env.SRC + "/commands/memory.ts");
+process.exit(await m.runMemory(["learn", "--recent", "1", "--repo", "o/r"]));' 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -qF "o/r#1: error:" <<< "$out" && ok "memory learn --recent: a pull request that could not be read exits 1" || bad "memory learn --recent with unreadable pull requests gave $rc: $out"
+
 # Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
 mkdir -p "$T/update-head/home"
 res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" "$ROOT" "$T/update-head" 2>&1)"

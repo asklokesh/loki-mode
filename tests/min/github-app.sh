@@ -364,7 +364,7 @@ res="$(cd "$APP" && bun -e '
 import { InstallQueue } from "./src/queue.ts";
 const ran: string[] = [];
 const q = new InstallQueue(async (_i, it) => { ran.push(it.name); await new Promise((r) => setTimeout(r, 40)); }, { max: 10, parallel: 1, log: () => {} });
-q.push(1, [{ name: "a", info: null }, { name: "b", info: null }, { name: "c", info: null }]);
+q.push(1, [{ name: "a" }, { name: "b" }, { name: "c" }]);
 await new Promise((r) => setTimeout(r, 10));
 q.drop(1); await q.idle();
 let woke = false; void q.whenStopped.then(() => { woke = true; });
@@ -408,6 +408,16 @@ print("OK" if not bad else "; ".join(bad))
 [ "$res" = OK ] && ok "W5 the startup pass opened only the missing pull request" || bad "W5 $res"
 [ "$(grep -c '"m":"PUT"' "$T/req.log")" -le "$((puts + 2))" ] && ok "W5 no other file was written (late, plus the always-failing one)" || bad "W5 too many file writes"
 grep -q '/app/installations/33/access_tokens' "$T/req.log" && bad "W5 a token was requested for the suspended installation" || ok "W5 the suspended installation was left alone"
+
+# W6 the suspension ends: without a handler for it the repositories of that installation get no pull request until the next restart
+hook installation '{"action":"unsuspend","installation":{"id":33},"sender":{"login":"someone"}}' >/dev/null
+wait_for idle_ge "$T/svc2.log" 2 || bad "W6 nothing was queued after unsuspend"
+res="$(state | pyj '
+import json,sys
+r=[r for r in json.load(sys.stdin) if r["name"]=="never"][0]
+print("OK" if len([p for p in r["prs"] if p["number"]>=100])==1 and r["created"]==1 else str(r["prs"]))
+')"
+[ "$res" = OK ] && ok "W6 an unsuspended installation gets its pull request without a restart" || bad "W6 $res"
 _min_signal_job "$SVC_PID" 2>/dev/null
 
 # L1 logs

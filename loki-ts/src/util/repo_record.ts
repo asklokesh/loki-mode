@@ -754,7 +754,7 @@ export function keptRun(sourceId: string, runId: string, env: NodeJS.ProcessEnv 
 // ---------- issues and leases ----------
 
 export interface IssueRecord { v: 1; number: number; attempts: { run_id: string; host_id: string; started_at: string; ended_at: string | null; verdict: string | null; pr_url: string | null }[]; status: "open" | "running" | "pr_open" | "done" | "failed"; branch: string | null; pr_url: string | null; last_run: string | null }
-export interface Lease { v: 1; host_id: string; pid: number; pid_start: string; run_id: string; run_dir: string; heartbeat_at: string; expires_at: string }
+export interface Lease { v: 1; host_id: string; pid: number; pid_start: string; run_id: string; run_dir: string; heartbeat_at: string; expires_at: string; batch?: true /* held by a run of several issues for one child run: nothing to stop by itself */ }
 
 const STATUSES = new Set(["open", "running", "pr_open", "done", "failed"]);
 export const LEASE_TTL_MS = 10 * 60_000;
@@ -826,7 +826,7 @@ function asLease(j: unknown): Lease | null {
   if (!isObj(j) || j["v"] !== 1 || typeof j["host_id"] !== "string" || !Number.isInteger(j["pid"]) || (j["pid"] as number) <= 1 || typeof j["pid_start"] !== "string") return null;
   if (typeof j["run_id"] !== "string" || typeof j["run_dir"] !== "string" || typeof j["heartbeat_at"] !== "string" || typeof j["expires_at"] !== "string") return null;
   if (!Number.isFinite(Date.parse(j["expires_at"])) || !Number.isFinite(Date.parse(j["heartbeat_at"]))) return null;
-  return { v: 1, host_id: j["host_id"], pid: j["pid"] as number, pid_start: j["pid_start"], run_id: j["run_id"], run_dir: j["run_dir"], heartbeat_at: j["heartbeat_at"], expires_at: j["expires_at"] };
+  return { v: 1, host_id: j["host_id"], pid: j["pid"] as number, pid_start: j["pid_start"], run_id: j["run_id"], run_dir: j["run_dir"], heartbeat_at: j["heartbeat_at"], expires_at: j["expires_at"], ...(j["batch"] === true ? { batch: true as const } : {}) };
 }
 /** pid_start when the start time could not be read twice (ps failed or timed out): such a lease or lock is live until it expires (lead ruling 8). */
 export const START_UNKNOWN = "unknown";
@@ -865,10 +865,10 @@ export function readLease(dir: string, n: number, now: Date = new Date()): { lea
 
 /** Exclusive create; a live holder is refused and named; a dead one (same host and its process gone or reused, or any host past expiry) is replaced
  *  under the <n>.lease.take gate file, so two takers of one dead lease cannot both win. A corrupt lease reads as dead. */
-export function takeLease(dir: string, n: number, runId: string, runDir: string, now: Date = new Date()): { ok: true; lease: Lease } | { ok: false; holder: Lease } {
+export function takeLease(dir: string, n: number, runId: string, runDir: string, now: Date = new Date(), batch = false): { ok: true; lease: Lease } | { ok: false; holder: Lease } {
   if (!issueNum(n)) throw new Error(`repo_record: invalid issue number: ${n}`);
   const path = join(ensureSub(dir, "issues"), `${n}.lease`);
-  const lease: Lease = { v: 1, host_id: rawHostId(), pid: process.pid, pid_start: startOf(process.pid), run_id: runId, run_dir: resolve(runDir), heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() };
+  const lease: Lease = { v: 1, host_id: rawHostId(), pid: process.pid, pid_start: startOf(process.pid), run_id: runId, run_dir: resolve(runDir), heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString(), ...(batch ? { batch: true as const } : {}) };
   let holder: Lease | null = null;
   for (let i = 0; i < 40; i++) {
     if (createExclusive(path, JSON.stringify(lease) + "\n")) return { ok: true, lease };

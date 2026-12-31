@@ -1383,6 +1383,18 @@ try {
         await page.setViewportSize(SIZES.phone); if (shots) await page.screenshot({ path: join(shots, "phone-light-new-work.png") });
       } finally { await close(); programs = []; }
     });
+    await leg("G9b Tab and Shift+Tab out of an open Select go where they go from the closed one: focus is not lost", async () => {
+      const { page, close } = await open("desktop", "light", "running", 'button[aria-label="New work"]');
+      const pick = 'dialog [data-testid=select][aria-label="Where"]', at = (): Promise<unknown> => page.evaluate("document.activeElement.outerHTML.slice(0, 200)");
+      try {
+        await page.click('button[aria-label="New work"]');
+        for (const key of ["Tab", "Shift+Tab"]) {
+          await page.focus(pick); await page.keyboard.press(key); const closed = await at();
+          await page.focus(pick); await page.keyboard.press("Enter"); await page.waitForFunction("(document.activeElement.getAttribute('role') || '').startsWith('menuitem')");
+          await page.keyboard.press(key); await page.waitForSelector(".lk-menu", { state: "detached" }); eq(await at(), closed, `${key} from the open menu`);
+        }
+      } finally { await close(); }
+    });
     await leg("G10 axe-core finds nothing on the list with goals in it and on a goal, at desktop width and at 375 px, light and dark, Details closed and open; nothing scrolls sideways", async () => {
       const bad: string[] = [];
       for (const size of ["desktop", "phone"] as const) for (const scheme of ["light", "dark"] as const) for (const [name, hash, ps] of [["list", "all", ALL], ["working", `goal/${idOf(G.working)}`, ALL], ["asking", `goal/${idOf(G.asking)}`, ALL], ["finished", `goal/${idOf(G.finished)}`, ALL], ["stopped", `goal/${idOf(G.stopped)}`, ALL], ["limit", `goal/${idOf(G.capped)}`, [...ALL, G.capped]], ["stopping", `goal/${idOf(G.stopping)}`, [...ALL, G.stopping]], ["none", "home", []]] as const) {

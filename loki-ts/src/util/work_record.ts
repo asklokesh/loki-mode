@@ -40,7 +40,7 @@ export interface WorkAttempt {
 }
 /** state null: nobody has read it from the forge yet, so it is treated as open (a second pull request is never opened on a guess). */
 export interface WorkPr { url: string; state: "open" | "draft" | "merged" | "closed" | null; head: string | null; run_id: string | null; merged_at: string | null; read_at: string | null }
-export interface WorkClaim { run_id: string; host_id: string; where: string; heartbeat_at: string; live: boolean /* judged when it was read, never stored */ }
+export interface WorkClaim { run_id: string; host_id: string; where: string; heartbeat_at: string; live: boolean /* judged when it was read, never stored */; batch?: true }
 export interface WorkRecord extends WorkRef {
   v: 1; title: string; attempts: WorkAttempt[]; // oldest first
   branch: string | null; pr: WorkPr | null;
@@ -135,7 +135,7 @@ function leftBeside(items: WorkRecord["items"]): string {
 }
 /** What to do next on this change. Pure: the same record and request always give the same step. */
 export function nextStep(r: WorkRecord, q: WorkRequest = {}): NextStep {
-  if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started` };
+  if (r.claim?.live && r.claim.run_id !== q.run_id) return { kind: "refuse", holder: r.claim, say: `Run ${r.claim.run_id} is working on this now (${r.claim.where}, last seen ${r.claim.heartbeat_at}), so nothing was started${r.claim.batch ? ". It is free when that issue's run ends" : ""}` };
   const open = r.pr && r.pr.state !== "merged" && r.pr.state !== "closed" && !q.no_pr ? r.pr : null, merged = r.pr?.state === "merged" ? r.pr : null;
   const edited = editedSince(r, q.asked_sha256), last = r.attempts.findLast((a) => a.ended === "finished");
   if (q.fresh) return { kind: "start", closes: open, items: [], say: open ? `Starting over; this replaces ${open.url}, which will be closed` : "Starting over" };
@@ -206,7 +206,7 @@ const stored = (dir: string, ref: WorkRef): WorkRecord | null => { try { const j
 /** The claim on an issue as this machine knows it: its lease. Another machine's claim is a ref on origin, read by a start (commands/issues_run.ts readClaimRef). */
 export function leaseClaim(dir: string, issue: number, now: Date = new Date()): WorkClaim | null {
   const l = readLease(dir, issue, now);
-  return l ? { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: l.live } : null;
+  return l ? { run_id: l.lease.run_id, host_id: l.lease.host_id, where: l.lease.batch ? `a run over several issues, process ${l.lease.pid}` : l.lease.run_dir, heartbeat_at: l.lease.heartbeat_at, live: l.live, ...(l.lease.batch ? { batch: true as const } : {}) } : null;
 }
 /** The record of a change in a repository's record folder (repo_record.ts repoRecord().dir): the stored one, else built from the runs. A run that wrote
  *  to its log or got its result or its pull request after it was stored means it is built again, so a run that crashed or was answered is in it. Never null: work nobody began has no attempts. */

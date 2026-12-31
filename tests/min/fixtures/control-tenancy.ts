@@ -2458,6 +2458,9 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   for (const org of ["acme", "beta"]) { act(ago(30), org); act(ago(30, 1000), org); act(ago(300), org, "hub.queue_settings"); act(ago(300), org, "switch.repair_by"); }
   // Plant: prune.ts without LIVE_LEAVE: who allowed a host is gone after 30 days, and an allowance that stands for 60 more ends without a word.
   act(ago(40), "acme", "grant.by"); sq.query("insert into grants (id, org_id, goal, actions, repos, targets, until, limit_count, limit_usd, used_count, used_usd, given_by, given_at) values (?, 'acme', '', '[\"host.reach\"]', '[\"acme/api\"]', '[\"api.example.com\"]', ?, 0, null, 0, 0, 'ada', ?)").run(ago(40), ago(-40), ago(40));
+  // Plant: prune.ts without these: a live allowance forgets what it was used for, two switches forget who turned them on, a waiting repair never starts.
+  const stands: [string, string, string][] = [["grant.used", ago(40), "ok"], ["switch.after_restart_by", "after", "ok"], ["switch.estate_by", "estate", "ok"], ["delivery.repair", "acme/api#c1", "waiting"]];
+  for (const [kind, target, result] of stands) sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', ?, ?, ?, 'acme')").run(ago(40), kind, target, result);
   const left = () => [sq.query("select run_id from runs order by run_id").all().map((r: { run_id: string }) => r.run_id), sq.query("select count(*) n from actions where kind = 'run.answer'").get().n, sq.query("select count(*) n from actions where kind in ('hub.queue_settings', 'switch.repair_by')").get().n];
   const all = left(); eq([applyRetention(sq, NOW), left()], [[], all], "nothing set: nothing goes");
   eq([(await call(u, "GET", "/v1/org/retention", { tok: k.ada.token })).json, (await call(u, "PUT", "/v1/org/retention", { tok: k.alice.token, body: { runs: 1 } })).json.code], [{ org: "acme", retention: { runs: null, events: null, audit: null, facts: null } }, "scope_missing"], "read by an admin; a member sets nothing");
@@ -2466,9 +2469,21 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
   const done = applyRetention(sq, NOW); eq(done.map((d: { org: string; kind: string; removed: object }) => [d.org, d.kind, d.removed]), [["acme", "audit", { actions: 1, audit: 0 }], ["acme", "runs", { runs: 1, events: 2 }]], "what went");
   eq(left(), [["sa-exact", "sa-going", "sb-exact", "sb-going", "sb-older"], 3, 4], "the exact ones, the run still going, the settings and beta's are all there");
   eq(sq.query("select count(*) n from actions where kind = 'grant.by'").get().n, 1, "who gave an allowance that still stands is kept");
+  eq(stands.map(([kind]) => sq.query("select count(*) n from actions where kind = ?").get(kind).n), [1, 1, 1, 1], "what a live allowance, a switch or a waiting repair still reads is kept");
   const rows = sq.query("select actor, target, detail, org_id from actions where kind = 'retention.prune' order by id").all() as { actor: string; target: string; detail: string; org_id: string }[];
   eq(rows.map((r) => [r.actor, r.target, r.org_id, r.detail]), [["service:retention", "audit", "acme", `removed 1 actions: older than 30 days (before ${ago(30)})`], ["service:retention", "runs", "acme", `removed 1 runs, 2 events: older than 90 days (before ${ago(90)})`]], "one audit row per prune");
   eq([applyRetention(sq, NOW), sq.query("select count(*) n from actions where kind = 'retention.set' and result = 'ok' and actor = 'user:ada@acme'").get().n], [[], 1], "a second pass finds nothing and writes nothing; who set it is known"); u.close();
+});
+await leg("#992 retention passes over a repository under a team's own retention and still prunes the rest", async () => {
+  const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  tenants(u.db); ten.addProjectRepos(u.db, { orgId: "acme", repos: ["acme/held"] });
+  for (const [run, repo] of [["held", "acme/held"], ["plain", "acme/api"]] as const) await call(u, "POST", "/v1/ingest", { tok: OWNER, body: { source: "s", run_id: run, events: [{ ...started(run, repo), ts: old }, { ...ev(run, 1, "run.completed", { verdict: "FAILED" }), ts: old }] } });
+  // as after `org repos --remove` moved an enrolled repository here: the team's mark, and no team application of this organisation
+  sq.query("insert into actions (ts, actor, kind, target, result, org_id) values (?, 'x', 'retention.team_repo', 'acme/held', 'ok', 'beta')").run(old);
+  eq(setRetention(sq, "acme", { events: 10, runs: 10 }, "test"), null, "set");
+  applyRetention(sq);
+  eq(sq.query("select run_id, (select count(*) from events e where e.run_id = runs.run_id) n from runs order by run_id").all(), [{ run_id: "held", n: 2 }], "the enrolled run and its log stay, the other goes");
+  u.close();
 });
 await leg("#992 retention of logs and facts: a finished run's log goes whole while its row and figures stay, a runner that still has it does not bring it back, and facts go by their own date", async () => {
   const { applyRetention } = await import(join(CP, "db/prune.ts")), u = mk({ token: OWNER, tenancy: true }), sq = u.db.$client, old = new Date(Date.now() - 20 * 86_400_000).toISOString(), io = { out: (_: string) => {}, err: (_: string) => {} };
@@ -2574,6 +2589,25 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
   // review 4 item 15: an owner token shaped like an API token is refused at start (tenancy on), on any bind
   for (const host of [undefined, "127.0.0.1", "0.0.0.0"]) ok(/begins with lkt_/.test(String(auth.bindRefusal({ LOKI_CONTROL_HOST: host, LOKI_TENANCY: "1", LOKI_CONTROL_TOKEN: "lkt_abc" }))), `lkt_ owner token refused (host ${host ?? "default"})`);
   eq(auth.bindRefusal({ LOKI_CONTROL_TOKEN: "lkt_abc", LOKI_TENANCY: "0" }), null, "tenancy off: allowed");
+});
+await leg("revoke from the Hub: an admin ends a member's key and it is refused next; owner and service keys, the caller's own, another organisation's and a member are refused", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const worker = ten.createToken(u.db, { orgId: "acme", name: "box-worker", role: "worker" }), boss = ten.createToken(u.db, { orgId: "acme", name: "boss-key", role: "owner" });
+  const revoke = (id: string, tok: string) => call(u, "POST", `/v1/org/tokens/${id}/revoke`, { tok, body: {} });
+  const rows = () => u.db.$client.query("select count(*) n from actions where kind = 'tenancy.token.revoke'").get() as { n: number };
+  eq((await revoke(k.vic.id, k.alice.token)).json.code, "scope_missing", "a member cannot revoke");
+  for (const x of [worker, boss]) eq([(await revoke(x.id, k.ada.token)).status, (await call(u, "GET", "/v1/whoami", { tok: x.token })).status !== 401], [403, true], `${x.name} is the Hub owner's to revoke`);
+  const own = await revoke(k.ada.id, k.ada.token);
+  eq([own.status, own.json.error], [400, "This is the sign-in you are using. Sign out instead."], "the caller's own");
+  eq([(await revoke(k.bob.id, k.ada.token)).status, (await call(u, "GET", "/v1/whoami", { tok: k.bob.token })).status], [404, 200], "another organisation's key is unknown");
+  eq((await call(u, "GET", "/v1/whoami", { tok: k.alice.token })).status, 200, "alice before");
+  const r = await revoke(k.alice.id, k.ada.token);
+  ok(r.status === 200 && r.json.org === "acme" && (r.json.tokens as { id: string; revoked_at: string | null }[]).some((x) => x.id === k.alice.id && x.revoked_at), "the answer holds the revoked row");
+  eq((await call(u, "GET", "/v1/whoami", { tok: k.alice.token })).status, 401, "alice after");
+  const before = rows().n;
+  eq(before, 4, "one row for each revoke that found a key: three refused, one done");
+  eq([(await revoke(k.alice.id, k.ada.token)).status, rows().n - before], [200, 0], "a second revoke writes no row");
+  u.close();
 });
 // The real server (serve.ts) in a home of its own on a free port, as `loki control serve` starts it. Its PID is the only one signalled.
 // Plants (each restored): serve.ts without the keptToken line (a call with no token is 200, the old loopback rule); credential_env.ts hubToken returns the

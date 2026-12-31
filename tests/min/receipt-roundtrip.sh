@@ -1888,6 +1888,38 @@ r="$(cd "$C1/b1" && bash "$ROOT/bin/loki" verify --pubkey pubkey.jwk attestation
 [ "$(ls "$C1/b1" | tr '\n' ' ')" = "VERIFY.md ai-bom.cdx.json attestation.dsse.json events.jsonl pubkey.jwk receipt.json " ] && [ "$r" = "VERIFIED (head drift not checked: no checkout beside this file)" ] && grep -q 'loki verify --pubkey pubkey.jwk attestation.dsse.json' "$C1/b1/VERIFY.md" \
     && ok "C1-8 proof bundle --attest: attestation and AI-BOM in the bundle, VERIFY.md says how, and it verifies offline with the bundled key" || bad "C1-8 attest bundle: $(ls "$C1/b1" 2>&1 | tr '\n' ' ') verify '$r' log $(head -3 "$C1/b1.log" | tr '\n' '|')"
 
+# receipt share: publishing needs a yes. A stub gh records a gist create; no real gh and no network. The --yes row shows the run does reach the gist,
+# so the refusals below are not earned by some earlier failure.
+# Plants: confirm() without its close handler (no answer hangs or exits 0); shareRun without the extra-files refusal; ghReady without its catch.
+SH="$T/share"; mkdir -p "$SH/bin" "$SH/nogh"; ln -s "$(command -v git)" "$SH/nogh/git" # nogh: a PATH with git and no gh
+cat > "$SH/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+    "--version "|"auth status") exit 0 ;;
+    "gist create") : > "$GH_MARK"; echo https://gist.github.invalid/x ;;
+    *) exit 1 ;;
+esac
+GH
+chmod +x "$SH/bin/gh"
+sh_bun="$(bun -e 'process.stdout.write(process.execPath)')"; sh_to="$(command -v timeout)" # absolute: the no-gh row has nothing on PATH
+shr() { # shr <run folder under $C1> <PATH> <share args...>: stdin is the caller's; sets sho and shc; $SH/mark says a gist was made
+    local at="$1" path="$2"; shift 2
+    rm -f -- "$SH/mark"
+    sho="$(cd "$C1/$at" && PATH="$path" GH_MARK="$SH/mark" LOKI_RECEIPT_SIGNING_KEY_FILE="$C1/k.pem" "$sh_to" 60 "$sh_bun" --no-env-file "$ROOT/loki-ts/src/cli.ts" receipt share c1-run "$@" 2>&1)"; shc=$?
+}
+c1copy share
+shr share "$SH/bin:$PATH" --yes </dev/null
+[ "$shc" = 0 ] && [ -e "$SH/mark" ] && ok "receipt share --yes publishes the bundle without a question" || bad "share --yes: rc=$shc $sho"
+shr share "$SH/bin:$PATH" </dev/null
+[ "$shc" = 1 ] && [ ! -e "$SH/mark" ] && grep -q 'pass --yes' <<< "$sho" && ok "receipt share with no answer on the input publishes nothing, exits 1 and names --yes" || bad "share with no input: rc=$shc $sho"
+shr share "$SH/bin:$PATH" < <(echo n)
+[ "$shc" = 0 ] && [ ! -e "$SH/mark" ] && grep -q 'Nothing was published' <<< "$sho" && ok "receipt share answered n publishes nothing and exits 0" || bad "share answered n: rc=$shc $sho"
+c1copy sharegroup; mkdir -p "$(RD sharegroup)/group/unit-1"; echo '{}' > "$(RD sharegroup)/group/unit-1/receipt.json"
+shr sharegroup "$SH/bin:$PATH" --yes </dev/null
+[ "$shc" = 1 ] && [ ! -e "$SH/mark" ] && grep -q 'needs group beside it' <<< "$sho" && ok "receipt share refuses a run whose bundle holds a folder a gist cannot carry" || bad "share of a run with group/: rc=$shc $sho"
+shr share "$SH/nogh" --yes </dev/null
+[ "$shc" = 1 ] && grep -q 'gh CLI not found' <<< "$sho" && ok "receipt share with no gh on PATH says gh is not found" || bad "share with no gh: rc=$shc $sho"
+
 # C1-9 (review M1): verify rebuilds the whole predicate from the files and its own mapping; nothing is taken on the signer's word, even re-signed with the run key.
 m1() { rm -rf "${C1:?}/m1-$1"; cp -R "$C1/on" "$C1/m1-$1"; (cd "$ROOT/loki-ts" && bun "$C1/resign.ts" "$A" "$(RD "m1-$1")/attestation.dsse.json" "$C1/k.pem" "$1"); c1v --pubkey "$C1/k.jwk" "$(RD "m1-$1")/attestation.dsse.json"; }
 r="$(m1 compliant)"; case "$r" in "1 TAMPERED|"*"controls.statement"*) ok "C1-9 a re-signed bundle that flips a framework to mapped, adds a compliance row and a compliance statement: TAMPERED, the field named" ;; *) bad "C1-9 compliance claim gave: $r" ;; esac
@@ -2245,6 +2277,19 @@ seal_first() { head -1 <<< "$1" | sed 's/ (.*//'; }
     && [ "$(cat <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" | grep -c 'labels: definition version 1, ')" = 4 ] && ! grep -qiE 'verified' <<< "$S_TESTED$S_FAILED$S_GONE$S_VAGUE" \
     && ok "loki-seal: TESTED for a fixed and covered request, FAILED for a new failure, NOT PROVEN for a removed test and for a request that names nothing; always grade local, never VERIFIED" \
     || bad "loki-seal labels: [$(head -1 <<< "$S_TESTED")] [$(head -1 <<< "$S_FAILED")] [$(head -1 <<< "$S_GONE")] [$(head -1 <<< "$S_VAGUE")] $(tr '\n' '|' <<< "$S_TESTED" | cut -c1-300)"
+# Four passes that were not earned, each red without its fix in loki-seal.js: an assertion only commented out; a second test newly red under the name of one
+# already red; the test command gone after the session ran tests; and, with no baseline, a repository's subfolder read against files from its top.
+seal_repo quiet 'a + b'; sed -i.bak 's|assert.strictEqual(.*(1, 2), 3); });|/* assert.strictEqual(1, 1); */ });|' "$SL/quiet/test/add.test.js"; rm "$SL/quiet/test/add.test.js.bak"; S_QUIET="$(seal_hook quiet stop "$SL/none.jsonl")"
+mkdir -p "$SL/twin/test"; echo '{"scripts":{"test":"node --test --test-reporter=tap"}}' > "$SL/twin/package.json"; echo 'module.exports = 1;' > "$SL/twin/a.js"; echo 'module.exports = 2;' > "$SL/twin/b.js"
+for t in a b; do printf '%s\n' "const assert = require('node:assert');" "require('node:test')('adds numbers', () => assert.strictEqual(require('../$t.js'), 1));" > "$SL/twin/test/$t.test.js"; done
+seal_hook twin start >/dev/null; echo 'module.exports = 3;' > "$SL/twin/a.js"; S_TWIN="$(seal_hook twin stop "$SL/none.jsonl")"
+seal_repo bare 'a + b'; echo '{}' > "$SL/bare/package.json"; S_BARE="$(seal_hook bare stop "$SL/none.jsonl")"
+mkdir -p "$SL/mono/pkg/test"; printf '%s\n' "test('one', () => { assert.ok(1); });" > "$SL/mono/pkg/test/one.test.js"
+(cd "$SL/mono" && git init -q && git add pkg && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm base)
+printf '%s\n' "test('one', () => {});" > "$SL/mono/pkg/test/one.test.js"; S_MONO="$(seal_hook mono/pkg stop "$SL/none.jsonl")"
+[ "$(tail -1 <<< "$S_QUIET")$(tail -1 <<< "$S_TWIN")$(tail -1 <<< "$S_BARE")" = "rc=2rc=2rc=2" ] && grep -q 'assertion count dropped by 1 in test/one.test.js' <<< "$S_MONO" \
+    && ok "loki-seal: a commented-out assertion, a second failure under one name, a missing test command and a subfolder with no baseline are all caught" \
+    || bad "loki-seal gaps: [$(tail -1 <<< "$S_QUIET")] [$(tail -1 <<< "$S_TWIN")] [$(tail -1 <<< "$S_BARE")] [$(tr '\n' '|' <<< "$S_MONO" | cut -c1-200)]"
 SEAL_CLAIM="checks the suite in your session and refuses done when tests newly fail or were weakened"
 SC=1; for f in README.md skills/loki-seal/SKILL.md; do grep -qF "$SEAL_CLAIM" "$ROOT/packages/loki-seal/$f" && grep -qiF "for Claude Code only" "$ROOT/packages/loki-seal/$f" || SC=0; done
 [ "$SC" = 1 ] && ok "loki-seal: README and SKILL.md state the plugin's claim in those words and say it is for Claude Code only" || bad "loki-seal: README or SKILL.md does not state the plugin's claim, or not that it is for Claude Code only"

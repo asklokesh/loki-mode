@@ -744,8 +744,8 @@ function readRequirements(text: string, path: string, idxPrivate: boolean): Raw 
   for (const { text: line, notes } of logical) {
     const inline = / #\s*via\b(.*)$/.exec(line), t = line.replace(/\s#.*$/, "").trim();
     if (t.startsWith("-")) {
-      if (/^(-r|--requirement|-c|--constraint)\b/.test(t)) incl = true;
-      else if (/^(-e|--editable)\b/.test(t)) loose = true;
+      if (/^(-r|-c|--requirement\b|--constraint\b)/.test(t)) incl = true; // pip also takes the value attached: -rbase.txt
+      else if (/^(-e|--editable\b)/.test(t)) loose = true;
       continue;
     }
     const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([A-Za-z0-9][^\s;,\\]*)/.exec(t);
