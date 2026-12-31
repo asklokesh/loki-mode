@@ -46,7 +46,7 @@ Documentation = "https://github.com/asklokesh/loki-mode/wiki"
 "Bug Tracker" = "https://github.com/asklokesh/loki-mode/issues"
 
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

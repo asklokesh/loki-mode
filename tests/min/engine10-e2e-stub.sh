@@ -314,6 +314,10 @@ const prOut = { seal: { verdict: "VERIFIED", not_proven: [], receipt_path: null,
 await runPr({ runId: "e10-prbody", repoDir: repo, runDir: `${prd}/run`, baseSha: base, branch: "loki/e10-prbody", provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: "https://github.com/acme/calc.git", emit: () => {}, outputs: () => prOut } as never, new AbortController().signal, { pushScriptPath: fakePush, gitlabPushScriptPath: fakePush }).catch(() => null);
 let prBody = ""; try { prBody = rf(`${prd}/run/pr-body.md`, "utf8"); } catch { /* not written */ }
 out.pr_no_model_cmp = [prBody.length > 0, /opus|model tier|top-tier|cost avoided|parity|cheaper|\bvs\.? raw/i.test(prBody)].join(",");
+const { effectSection, hubRunPage } = await import(`${process.env.AWE_SRC}/engine10/stages/stated.ts`);
+const stated = effectSection("add multiply\n\nWho is affected: billing staff\nCustomer effect: totals are right\n\n## Continue the draft pull request\nWho is affected: nobody"), at = { runId: "r", runDir: `${prd}/run`, repoDir: repo };
+const hidden = effectSection("t\n\nWho is affected: billing staff", null, false), img = effectSection("t\n\nWho is affected: ![x](https://h/p)");
+out.pr_effect = [!hidden.includes("billing staff"), !img.includes("!["), prBody.includes("**Who is affected:** not stated in the request\n"), prBody.includes("**After the merge:** this run deploys nothing."), prBody.includes("In the Hub"), stated.includes("**Who is affected:** billing staff\n"), stated.includes("**How they are affected:** totals are right"), hubRunPage({}, at) === null, /^https:\/\/hub\.example\/loki\/#\/runs\/[0-9a-f]{16}\/r$/.test(String(hubRunPage({ LOKI_CONTROL_PUBLIC_URL: "https://u:p@hub.example/loki/?k=1" }, at)))].join(",");
 console.log(JSON.stringify(out));
 TS
 AWR="$T/awe-repo"; mkdir -p "$AWR"; git -C "$AWR" init -q -b main; git -C "$AWR" config user.name e2e; git -C "$AWR" config user.email e2e@example.invalid
@@ -383,6 +387,7 @@ console.log([a.green + " " + a.state + " " + a.before[0].file + " " + (a.before[
 [ "$(awe pr_yes)" = "true,false" ] && ok "awe PR body from the receipt: the test that fails without the change is named once, with no model comparison and no cost" || bad "awe PR body: got $(awe pr_yes)"
 [ "$(awe pr_never_green)" = "false,false,false" ] && ok "awe honesty: a no, inconclusive or absent proof is never written as shown in the PR body" || bad "awe PR body never green: got $(awe pr_never_green)"
 [ "$(awe pr_no_model_cmp)" = "true,false" ] && ok "PR body (runPr, VERIFIED): no model-tier or model-comparison text, no 'opus' (Loki's own cost only)" || bad "PR body model comparison: got $(awe pr_no_model_cmp)"
+[ "$(awe pr_effect)" = "true,true,true,true,false,true,true,true,true" ] && ok "PR body: who is affected and how come from the request's own labelled lines, unstated is said, a merge deploys nothing by itself, and the Hub page only with a public address set" || bad "PR body effect lines: got $(awe pr_effect)"
 # EMPTY-PUSH (FireLater#24 on 11.162.0: an already-done run pushed loki/<id> at the base commit and only gh pr create failed). runPr never spawns the push
 # script for a branch equal to the run's base; a branch with a commit still reaches it. diffAgainstBase is tri-state: changed, unchanged, unknown (a bad ref).
 # The supervisor's P1 gate uses the same helper instead of a bare safeGit call whose throw counted as a diff.
@@ -3625,8 +3630,9 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # server/result_lines.ts (the engine's four lines of a stored run, and whose turn it is).
 # server/work_index.ts (c0f6dd313: the Hub's list word and proof column for a piece of work; it sets no verdict, receipt, exit code or loki/receipt status).
 # mcp/tools_cp.ts and the Python SDK's types.py hand an agent the same list word the Hub shows; neither decides anything.
+# commands/control_drill.ts prints the label in the note of a drill that did not set up; scripts/dev/split-engine.ts only lists symbol names to move.
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')"
-F2_WANT="loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/mcp/tools_cp.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts sdk/python/loki_mode_sdk/types.py "
+F2_WANT="loki-ts/src/commands/acp.ts loki-ts/src/commands/control_drill.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/mcp/tools_cp.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts scripts/dev/split-engine.ts sdk/python/loki_mode_sdk/types.py "
 # Once scripts/dev/split-hub-routes.ts has run, the needs card and the proof words are read from their own modules.
 if [ -f "$ROOT/packages/control-plane/src/server/routes/needs_page.ts" ]; then
     F2_UI=packages/control-plane/ui/src/components
@@ -4919,7 +4925,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock } from "bun:test";
 globalThis.fetch = async () => { throw new Error("offline origin fixture"); };
-mock.module("./loki-ts/src/e10ext/ship_hook.ts", () => ({ startShip: async () => {} }));
+mock.module("./loki-ts/src/e10ext/ship_hook.ts", () => ({ startShip: async () => {}, shipOnce: async () => {} }));
 const control = await import("./loki-ts/src/commands/control.ts");
 mock.module("./loki-ts/src/commands/control.ts", () => ({ ...control, startKeeping: () => () => {} }));
 const { runSupervisor, eventsRelPath } = await import("./loki-ts/src/engine10/supervisor.ts");
@@ -5166,7 +5172,7 @@ url="https://github.com/acme/fixture/pull/9"
 [ "$1 $2" = "auth status" ] && { echo "Logged in to github.com account acme (stub)"; exit 0; }
 [ "$1 $2" = "auth token" ] && { echo "stub-token-not-real"; exit 0; }
 case "$1 $2" in
-  "issue view") printf '{"number":%s,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/%s","state":"OPEN","comments":[]}\n' "$3" "$3"; exit 0 ;;
+  "issue view") printf '{"number":%s,"title":"add a multiply(a, b) function to calc.ts","body":"Add multiply(a, b) to calc.ts.%s","labels":[],"author":{"login":"acme"},"createdAt":"2026-12-01T00:00:00Z","url":"https://github.com/acme/fixture/issues/%s","state":"OPEN","comments":[]}\n' "$3" "$([ "$3" = 8 ] && echo ' It must work for negative numbers too.')" "$3"; exit 0 ;;
   "pr list") case " $* " in *" --head "*) ;; *) echo '[]' ;; esac; exit 0 ;; # a new run's branch has no pull request yet
   "repo view") echo main; exit 0 ;;
   "pr edit"|"pr ready"|"pr create") printf '%s\n' "$url"; exit 0 ;;

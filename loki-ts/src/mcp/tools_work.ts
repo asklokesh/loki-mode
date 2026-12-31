@@ -87,8 +87,10 @@ async function personOf(c: CpClient, env: NodeJS.ProcessEnv): Promise<{ name: st
   if (agentSeated(env) || env["LOKI_E10_STAGE"] || c.token.startsWith(AGENT_TOKEN_PREFIX) || c.token.startsWith("lkr_"))
     return refuse(`An agent or a run never answers for a person. ${WHERE}`, "person_required");
   const me = await c.get("/v1/me");
+  if (typeof me["error"] === "string") // offline or a refused token: the reason, not a claim about who this is
+    return { ...me, error: `The Hub did not say who this sign-in is (${me["error"]}), so nothing was sent. ${WHERE}` };
   if (me["kind"] !== "owner" && me["kind"] !== "user")
-    return refuse(`${typeof me["error"] === "string" ? "The Hub did not say who this sign-in is" : "This sign-in is not a person's"}, so nothing was sent. ${WHERE}`, "person_required");
+    return refuse(`This sign-in is not a person's, so nothing was sent. ${WHERE}`, "person_required");
   return { name: typeof me["name"] === "string" && me["name"] ? me["name"] : String(me["kind"]) };
 }
 

@@ -25,6 +25,13 @@ spec:
     rollingUpdate:
       maxUnavailable: 0
       maxSurge: 1
+  {{- else }}
+  # The cluster's own defaults, stated: a helm that applies on the server side can later move to Recreate only if it set them itself.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 25%
+      maxSurge: 25%
   {{- end }}
   selector:
     matchLabels:

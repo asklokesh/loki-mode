@@ -352,6 +352,11 @@ detect_sandbox_mode() {
     esac
 }
 
+# The worktree sandbox keeps its record as JSON: say so before anything is made, not "jq: command not found" halfway.
+need_jq() {
+    command -v jq >/dev/null 2>&1 || { log_error "The worktree sandbox needs jq. Install jq, then run this again."; return 1; }
+}
+
 # Create a worktree sandbox
 create_worktree_sandbox() {
     local prd_path="${1:-}"
@@ -447,6 +452,7 @@ with open(sys.argv[5], 'w') as f:
 
 # Start loki in worktree sandbox
 start_worktree_sandbox() {
+    need_jq || return 1
     local prd_path="${1:-}"
     local provider="${LOKI_PROVIDER:-claude}"
 
@@ -503,6 +509,7 @@ stop_worktree_sandbox() {
         return 0
     fi
 
+    need_jq || return 1
     local sandbox_path
     sandbox_path=$(jq -r '.sandbox_path' "$WORKTREE_STATE_FILE")
     local sandbox_branch
@@ -544,6 +551,7 @@ worktree_sandbox_status() {
         return 0
     fi
 
+    need_jq || return 1
     local sandbox_path
     sandbox_path=$(jq -r '.sandbox_path' "$WORKTREE_STATE_FILE")
     local sandbox_branch

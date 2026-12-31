@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { isPgUrl, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { isPgUrl, openCurrentReadOnly, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
 import { PgDatabase } from "../../../packages/control-plane/src/db/pg.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { agentSeated } from "../util/agent_identity.ts";
@@ -135,6 +135,7 @@ It does not touch your queue, your workers, your runs, your settings or any code
   let hub: Database | undefined;
   try {
     // Opened first and without migrating: a drill that could not be recorded is not run.
+    openCurrentReadOnly(o.store).close(); // nothing is written to a store a newer Loki changed
     hub = isPgUrl(o.store) ? (new PgDatabase(o.store.trim()) as unknown as Database) : new Database(o.store, { readwrite: true });
     if (!isPgUrl(o.store)) hub.exec("PRAGMA busy_timeout = 5000;"); // the running Hub may hold the write lock
     hub.query("select id from actions limit 1").get();

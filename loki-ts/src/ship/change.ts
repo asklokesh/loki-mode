@@ -1,7 +1,6 @@
 // What one change is, read from git (#1012, #1011, #1015): its files with the lines it adds, and its category. New file: util/check_result.ts grades the
 // risk of a change to choose checks; nothing named the kind of change a team opens to merging without a reviewer or a scorecard counts by.
-import { MANIFEST } from "../e10ext/commit_filter.ts";
-import { LOCKFILE_RE } from "../util/lock_ecosystems.ts";
+import { LOCKFILE_RE, MANIFEST } from "../util/lock_ecosystems.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { isTestFile } from "../util/test_file_text.ts";
 
@@ -54,6 +53,10 @@ export type Category = (typeof CATEGORIES)[number];
 const DOC = /\.(md|mdx|rst|adoc)$|(^|\/)(licen[cs]e|notice|readme|changelog|authors|copying)(\.txt)?$|(^|\/)docs?\/([^/]+\/)*[^/]+\.(txt|png|jpe?g|gif|webp|ico|pdf)$/i;
 const PINS = /(^|\/)(requirements|constraints)[\w.-]*\.(txt|in)$/i;
 const UI = /\.(css|scss|less|html|svg|tsx|jsx|vue|svelte)$|(^|\/)(components|styles|public)\//i;
+/** Where the journeys a person wrote live. Here and not in ship/journeys.ts, which loads the delivery code: util/test_guard.ts reads them and must stay outside that import cycle. */
+export const JOURNEYS_FILE = ".loki/journeys.json";
+export const JOURNEYS_DIR = ".loki/journeys";
+
 export const MIGRATION_FILE = /(^|\/)(migrations?|migrate|alembic\/versions)\/.*\.(sql|py|rb|js|ts)$|(^|\/)schema\.(prisma|sql|rb)$/i;
 
 const kindOf = (path: string): Category => {

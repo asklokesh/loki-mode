@@ -4049,7 +4049,7 @@ cmd_config_example() {
     fi
 }
 
-# #691: print the machine-readable key -> LOKI_ENV_VAR mapping table.
+# #691: print the machine-readable key -> environment variable mapping table.
 cmd_config_schema() {
     if ! declare -f loki_config_generate_schema >/dev/null 2>&1; then
         echo -e "${RED}config schema: config-map.sh helper not loaded${NC}" >&2
@@ -10106,13 +10106,13 @@ cmd_projects() {
     local registry_dir="${HOME}/.loki/dashboard"
     local registry_file="${registry_dir}/projects.json"
 
-    # Ensure directory exists
-    mkdir -p "$registry_dir"
-
-    # Initialize empty registry if needed
-    if [ ! -f "$registry_file" ]; then
-        echo '{"version":"1.0","projects":{}}' > "$registry_file"
-    fi
+    # Ensure the directory and an empty registry, except when only help was asked for.
+    case "$subcommand" in
+        help|--help|-h) ;;
+        *)
+            mkdir -p "$registry_dir"
+            [ -f "$registry_file" ] || echo '{"version":"1.0","projects":{}}' > "$registry_file" ;;
+    esac
 
     case "$subcommand" in
         list|ls)

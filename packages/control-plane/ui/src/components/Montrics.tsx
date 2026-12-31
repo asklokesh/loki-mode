@@ -15,6 +15,7 @@ import { decisionsCsvPath, figureSay, getStages, getTarget, improvedSay, removeT
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns } from "./Chart";
+import { poolSpent } from "./TeamPools";
 import { useFrame } from "./Shell";
 import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Controls";
 import { DriftLine } from "./DriftLine";
@@ -144,7 +145,7 @@ function Split({ q, by, here, people, orgs, open }: { orgs: boolean; q: Record<s
     { key: "time", label: "Time to delivered", num: true, cell: (r) => r.time },
     { key: "waiting", label: "Waiting now", num: true, cell: (r) => link(r.waiting) },
     { key: "not", label: "Not delivered", num: true, cell: (r) => link(r.not_delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (r) => link(r.spent) },
+    { key: "spent", label: "Spent", num: true, cell: (r) => link(floorSpend(r.spent)) },
   ];
   const sorted = splitRows(got?.rows ?? [], by), rows = all ? sorted : sorted.slice(0, TOP);
   const owner = oneOwner((got?.rows ?? []).map((r) => r.name ?? r.key));
@@ -423,7 +424,7 @@ function ByGoal({ company, who, onOpen, changed }: { company: CompanyNumbers; wh
     { key: "source", label: "Source", cell: (n) => n.source },
     { key: "age", label: "Measured", cell: (n) => <span title={n.measured_at}>{n.measured_at.slice(0, 10)}, {ago(n.measured_at) || "just now"}</span> },
     { key: "delivered", label: "Delivered", num: true, cell: (n) => counted(n.loki?.delivered) },
-    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent) },
+    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent && floorSpend(n.loki.spent)) },
     ...(company.can.remove && company.rows.some(removable) ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => !removable(n) ? null : asked === numberKey(n)
       ? <><Button small busy={busy} onClick={() => remove(n)}>Confirm removal</Button> <Button small onClick={() => setAsked(null)}>Keep</Button></>
       : <Button small onClick={() => setAsked(numberKey(n))}>Remove</Button> }] : []),
@@ -501,7 +502,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
           {c.spent_usd === null ? `limit ${money(c.usd)} a month` : `${spentOf(c.spent_usd, c.unpriced_runs)} of ${money(c.usd)}`}
           {c.reached ? <b> (limit reached)</b> : null}
         </p>)}
-        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {t.spent_usd === null ? "spend not measured" : spentOf(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
+        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {poolSpent(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
           {t.spent_usd !== null && t.spent_usd >= (t.pool_usd ?? 0) ? <b> (budget reached)</b> : null}</p>)}
         {!own ? <p className="lk-f2 lk-sm">{!owner && admin ? "Spending limits and team budgets" : "Team budgets"} are shown for your own organisation only.</p> : null}
         {!capRows.length && caps !== "failed" && (own ? !budgets.length && pools !== "failed" : owner && caps)
@@ -543,6 +544,9 @@ function DatePair({ from, to, onFilter }: { from: string; to: string; onFilter: 
   return <>{field("from", "Start date (UTC)")}{field("to", "End date (UTC, inclusive)")}</>;
 }
 
+/** In the cost answer and the tables, a spend with sessions or records left out of it is a floor. With no total at all it stays as it is. */
+const floorSpend = (f: Figure): Figure => (f.unmeasured && f.value !== null ? { ...f, text: f.text.startsWith("under ") ? `not known in full, the known part is ${f.text}` : `at least ${f.text}` } : f);
+
 /** What the Hub says of the work that was asked for. Absent on a server that does not count it. */
 export interface AccountNumbers { asked: Figure; stands: { stand: string; n: number; rows: string }[]; came_back: Figure }
 /** Plain words, or words that open rows (a "#" address is a page of the Hub). */
@@ -561,7 +565,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   const end = (t: string): string => (/[.!?]$/.test(t) ? `${t} ` : `${t}. `);
 
   const asked: WeekRow = account
-    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? end(account.asked.unmeasured) : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
+    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? `Not counted: ${end(account.asked.unmeasured)}` : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
     : { q: "Worked on", lead: lead(a.sessions), more: [`Started on ${a.pieces} ${plural(a.pieces, "piece", "pieces")} of work.`], changes: changes(a.sessions) };
 
   const shipped: Say[] = [];
@@ -573,7 +577,9 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
     shipped.push("Time to delivered: ", { text: say, rows: time.rows }, ` (${moved ? `${moved}; ` : ""}${sample}).`);
   }
 
-  const cost: Say[] = spent?.unmeasured ? [end(spent.unmeasured)] : [];
+  // a total with sessions left out of it is a floor: the note says how many, the definition's own sentence what money is not in it
+  const floor = !!spent?.unmeasured && spent.value !== null;
+  const cost: Say[] = !spent?.unmeasured ? [] : [...(floor && spent.note ? [end(spent.note[0]!.toUpperCase() + spent.note.slice(1))] : []), end(spent.unmeasured)];
   if (spent && delivered) {
     const per = o.cost === undefined ? "reading" : o.cost === null ? "could not be read" : o.cost.per_accepted_usd == null ? "not measured" : dollars(o.cost.per_accepted_usd);
     const sample = !o.cost ? "Counted by merge date" : o.cost.accepted ? `${o.cost.accepted} merged changes, all retained tries` : "No accepted changes";
@@ -597,7 +603,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   return [
     asked,
     { q: "What shipped?", lead: lead(delivered), more: shipped, changes: changes(delivered, kept) },
-    { q: "What did it cost?", lead: lead(spent), more: cost, changes: changes(spent) },
+    { q: "What did it cost?", lead: lead(spent && floorSpend(spent)), more: cost, changes: changes(spent) },
     { q: "What failed or came back?", lead: lead(notDelivered), more: failed, changes: changes(notDelivered, account?.came_back) },
     { q: "What needs a decision?", lead: lead(waiting), more: decide, changes: changes(waiting) },
   ];

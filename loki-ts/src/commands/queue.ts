@@ -10,6 +10,7 @@
 // The runner and the governor are injectable so tests never call claude.
 import { recordJobIsolation } from "../runner/box/open.ts";
 import { inOwnFolder } from "../runner/providers.ts";
+import { killWithChildren } from "../runner/worker_proc.ts";
 import { leaseCredentialsFor, type LeaseCredentialUse } from "../runner/github_token.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -452,7 +453,7 @@ async function governorReport(timeoutMs: number): Promise<unknown> {
     stdin: "ignore",
     env: { ...process.env },
   });
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  const timer = setTimeout(() => killWithChildren(proc), timeoutMs);
   const text = await new Response(proc.stdout).text();
   await proc.exited;
   clearTimeout(timer);
@@ -1708,6 +1709,12 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       if (!itemArgv && item.kind !== "part" && (brief !== null || anyRepo) && item.repo && item.repo !== repo && !isLocalRepo(item.repo)) {
         // GAP-PODS: another repository's item runs from a folder of its own under this worker's .loki
         const place = itemPlace(d.lokiDir, item, brief, gitEnv);
+        // A worker pod has no git identity, so a brief's new clone takes the account its git credential belongs to (the issue path's rule)
+        if (brief !== null && "cwd" in place) (await import("./issues_run.ts")).managedIdentity({ kind: "mirror", git: place.cwd, record: "" },
+          (a) => { // no gh on this machine is no identity, which the run says itself
+            try { const r = Bun.spawnSync(["gh", ...a], { env: gitEnv, stdout: "pipe", stderr: "ignore", timeout: 15_000 }); return { code: r.exitCode, out: String(r.stdout ?? "").trim() }; }
+            catch { return { code: 1, out: "" }; }
+          });
         if ("fail" in place) {
           d.err(`loki queue ${name}: ${item.id} (${item.repo}): ${place.fail}\n`);
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, leased(token, epoch, { error: place.fail })); } catch { /* the lease expires */ }

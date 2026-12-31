@@ -73,15 +73,16 @@ function rowFacts(w: WorkItem, done: boolean): string[] {
   ];
 }
 
-function Short({ title, list, done = false, selected, picked = {} }: { title: string; list: HomeList; done?: boolean; selected?: boolean; picked?: Picked }) {
+function Short({ title, list, done = false, queued = false, selected, picked = {} }: { title: string; list: HomeList; done?: boolean; /** work the server holds as queued, a run that waits to be taken again: nothing is drawn when there is none */ queued?: boolean; selected?: boolean; picked?: Picked }) {
   const filtered = !!(picked.repo || picked.person);
   const { asOf, error, onRetry } = list, readAt = asOf ?? list.readAt ?? null;
   // an empty list this browser kept is no claim that nothing is there now: it reads as still loading
   const rows = list.rows && !list.rows.length && asOf !== null && !error ? null : list.rows;
+  if (queued && !rows?.length && !error) return null;
   if (rows && rows.length === 0 && !error) return selected ? <Quiet action={<Button kind="plain" small href={href.state("all", picked)}>Browse work</Button>}>{filtered ? (done ? "Nothing matching this filter has merged." : "Nothing matching this filter is running.") : done ? "Nothing has merged yet." : "Nothing is running."}</Quiet> : null;
   return (
     <section className="lk-list" aria-label={title}>
-      <div className="lk-list-head"><h2>{title}</h2><AsOf at={asOf} />{done ? <a href={href.state("delivered", picked)}>All merged</a> : null}</div>
+      <div className="lk-list-head"><h2>{title}</h2><AsOf at={asOf} />{done ? <a href={href.state("delivered", picked)}>All merged</a> : queued ? <a href={href.state("queued", picked)}>All queued</a> : null}</div>
       {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}{rows?.length && readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</Quiet> : null}
       {!rows && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
       {rows?.length ? (
@@ -89,10 +90,10 @@ function Short({ title, list, done = false, selected, picked = {} }: { title: st
           {rows.map((w) => {
             // a merged row is dated by its merge: updated_at is the run's last event, which is not when it was merged
             const at = done ? w.pr?.merged_at : w.started_at ?? w.latest.started_at;
-            const stage = STAGES[stageIndex(w.latest.current_stage, -1)];
+            const step = stageIndex(w.latest.current_stage, -1), stage = STAGES[step], after = step >= 0 ? STAGES[step + 1] : undefined;
             return <ListRow key={w.id} href={(done && resultHref(w)) || href.work(w.id)} mark={<Mark state={w.state ?? (done ? "merged" : "running")} label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} />} title={firstSentence(w.title || w.issue_ref || "Untitled work", 160)}
-              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), ...rowFacts(w, done)].filter(Boolean).join(" \u00b7 ")}
-              right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : stage ?? null}{done && !at ? <span className="lk-f3">merge time unknown</span> : <Time at={at} ago={false} />}</>} />;
+              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), ...(queued ? [w.asked_by ? `asked by ${byName(w.asked_by)}` : "", "waiting to run again"] : rowFacts(w, done))].filter(Boolean).join(" \u00b7 ")}
+              right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : stage ? (after ? `${stage}, then ${after}` : stage) : null}{done && !at ? <span className="lk-f3">merge time unknown</span> : <Time at={at} ago={false} />}</>} />;
           })}
         </ListRows>
       ) : null}
@@ -106,7 +107,7 @@ function Focus({ needs, running, done, query, said, quiet, onNew }: Pick<HomeVie
   if (needs.error && !a && !said) return <Quiet action={<Button small kind="plain" onClick={needs.onRetry}>Try again</Button>}>{needs.denied ? "This sign-in may not read the decisions, so what needs you is unknown." : "Decisions could not be read, so what needs you is unknown."}</Quiet>;
   if (needs.error || needs.stale || query.kind || query.open || query.run) return null;
   if (!a) return <section data-focus="" aria-label="Reading priorities" aria-busy="true"><Bar w="s" /><Bar w="l" /><Bar w="m" /><StillReading what="what needs you" on /></section>;
-  const card = (a.queue ?? a.items)[0], waiting = a.count ?? a.total, kind = quiet ? "quiet" : "main";
+  const card = (a.queue ?? a.items)[0], others = a.can?.answer === false ? a.others : 0, waiting = others ? 0 : a.count ?? a.total, kind = quiet ? "quiet" : "main";
   const current = !running.error && running.asOf === null ? running.rows?.[0] : null;
   const merged = !done.error && done.asOf === null ? done.rows?.[0] : null;
   const next = current ?? merged;
@@ -115,7 +116,7 @@ function Focus({ needs, running, done, query, said, quiet, onNew }: Pick<HomeVie
   return (
     <section data-focus="" data-needs-summary="" aria-label="Next action">
       <div className="lk-notes lk-long">
-        <h2>{card ? firstSentence(card.about || card.title || card.why, 115) : waiting ? "Review the decision queue" : next ? firstSentence(next.title || next.issue_ref || "Untitled work", 120) : "No decisions waiting"}</h2>
+        <h2>{card ? firstSentence(card.about || card.title || card.why, 115) : waiting ? "Review the decision queue" : next ? firstSentence(next.title || next.issue_ref || "Untitled work", 120) : others ? `${others} waiting on other people` : "No decisions waiting"}</h2>
         {card ? <p className="lk-text lk-f2">{card.why}</p> : next && !waiting ? <p className="lk-f2">{current ? "In progress" : "Recently merged"}</p> : null}
       </div>
       <footer className="lk-line">
@@ -288,7 +289,7 @@ export interface HomeViewProps {
   stuck?: ReactNode;
   goals?: { rows: GoalRow[]; error: string | null; /** this person or machine is not given the goals */ elsewhere?: boolean };
   index?: WorkIndexResponse | null;
-  needs: NeedsViewProps; running: HomeList; done: HomeList; /** every piece of work the server counts; null: not answered yet */ total: number | null;
+  needs: NeedsViewProps; /** work the server holds as queued */ queued?: HomeList; running: HomeList; done: HomeList; /** every piece of work the server counts; null: not answered yet */ total: number | null;
   canStart: boolean; repos: string[]; repo?: string | null; onStarted: () => void; onMore: () => void;
   missing?: Missing | null; checkFailed?: boolean; onCheck?: () => void; /** the first piece of work the backlog proposes */ first?: FirstWork | null;
   /** GET /v1/me: false only when this person has not asked for work yet; null: it cannot be told */ started?: boolean | null;
@@ -305,7 +306,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ stuck, customers, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
+export function HomeView({ stuck, customers, goals, index, needs, queued, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -332,7 +333,7 @@ export function HomeView({ stuck, customers, goals, index, needs, running, done,
     id, label, count, href: withQuery(href.home(), { layout: query.layout, ...picked, flow: id === first_tab ? null : id }),
   });
   const counts = running.error ? null : index?.states;
-  const owed = a && !needs.error && !needs.stale ? a.count ?? a.total : undefined;
+  const owed = a && !needs.error && !needs.stale ? (a.can?.answer === false ? 0 : a.count ?? a.total) : undefined;
   const tabs = [tab("recent", "Recent"), tab("running", "In progress", counts?.running), tab("needs", "Needs you", owed), tab("merged", "Merged", counts?.merged)];
   const recent = flow === "recent" || !tabs.some((t) => t.id === flow);
   const firstCheck = query["first-check"];
@@ -497,6 +498,7 @@ export function HomeView({ stuck, customers, goals, index, needs, running, done,
                 </div>
                 {recent || flow === "needs" ? <NeedsView {...needs} /> : null}
                 {recent || flow === "running" ? <Short title="Running" list={running} selected={!recent} picked={picked} /> : null}
+                {queued && (recent || flow === "running") ? <Short title="Queued" list={queued} queued picked={picked} /> : null}
                 {recent || flow === "merged" ? <Short title="Just finished" list={done} done selected={!recent} picked={picked} /> : null}
               </section>
             </div>
@@ -512,7 +514,7 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const route = useRoute(), repo = route.query?.["repo"] ?? null, person = route.query?.["person"] ?? null, filtered = !!(repo || person);
   const n = useNeeds(tick, { repo, person });
   const goals = useGoals();
-  const run = useWorkIndex({ state: "running", limit: 5, repo, person }, tick), fin = useWorkIndex({ state: "merged", limit: 5, repo, person }, tick);
+  const run = useWorkIndex({ state: "running", limit: 5, repo, person }, tick), fin = useWorkIndex({ state: "merged", limit: 5, repo, person }, tick), next = useWorkIndex({ state: "queued", limit: 5, repo, person }, tick);
   // a filtered list is never kept as the whole
   const keptNeeds = useKept("home.needs", filtered ? null : n.a);
   const keptRun = useKept("home.running", !filtered && run.data ? run.rows : null), keptFin = useKept("home.done", !filtered && fin.data ? fin.rows : null);
@@ -543,6 +545,7 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   return <HomeView index={run.data}
     stuck={user ? <><HandedGoals key={`handed ${user}`} tick={tick} /><StuckRequests key={user} user={user} tick={tick} /></> : null}
     customers={<CustomerEffect tick={tick} />}
+    queued={{ rows: next.data && !next.denied ? named(next.rows) : null, asOf: null, readAt: next.readAt, error: next.error, onRetry: next.retry }}
     goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(runList.shown), asOf: run.denied ? null : runList.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}

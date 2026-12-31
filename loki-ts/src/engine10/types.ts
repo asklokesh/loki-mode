@@ -6,7 +6,7 @@ export const STAGE_BUDGETS: Readonly<Record<StageName, { targetS: number | null;
   intake: { targetS: 15, limitS: 60 },
   plan: { targetS: 45, limitS: 90 },
   wall: { targetS: 45, limitS: 90 },
-  implement: { targetS: 180, limitS: 480 }, // LOKI_E10_IMPLEMENT_KILL_S; 1800 when deep
+  implement: { targetS: 180, limitS: 480 }, // 1800 when deep
   prove: { targetS: 300, limitS: 3600 }, // Q1 PROVE (stages/prove.ts): issue runs on claude only, never in FLOW; the machine sizes it (LOKI_E10_PROVE_BUDGET_S, default 600, within the run time left)
   verify: { targetS: 60, limitS: 120 },
   fix: { targetS: 90, limitS: 180 },
@@ -379,7 +379,7 @@ export interface Receipt {
   protected_files?: { files: { path: string; class: string; renamed_to?: string; diff?: string }[]; accepted_by: null };
   not_proven: string[]; not_applicable?: string[]; held_by?: ({ kind: string; detail: string; cause: import("./hold_labels.ts").Cause } & Partial<{ rule: string; check: string; question: string }>)[]; // F0: seal's reasons, present only below VERIFIED; // FC-SEAL-NA-AS-UNPROVEN: informational notes (package without tests, no app to boot, not selected by risk tier); never part of any verdict
   verified_by?: import("./closure.ts").VerificationStamp; // VERIFY-PLAN V7: always written by seal; optional so older receipts still type
-  failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with LOKI_E10_INTRODUCED=0 or no failing check
+  failure_classes?: { introduced: string[]; pre_existing: string[]; unknown: { name: string; why: string }[] }; // VERIFY-PLAN V2: absent with no failing check
   unit_spec?: { sha256: string }; // #317b: present only for a unit run; the sha256 of its canonical spec (id, items, acceptance, writeSet, base)
   spec?: { path: string; sha256: string }; triage?: { class: "implement" | "spec" | "human"; reason: string }; intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[]; // P12-02 (omitted when none); SPEC-FIRST-INTENT: present only when a user spec file drove the run
   seeded_corpus?: import("../util/run_outputs.ts").SeededCorpus; /* TEN-GATES-15 */ supply?: import("../supply/supply_guard.ts").SupplyBlock; // T10: present only when the guard found newly added dependencies

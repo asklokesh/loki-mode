@@ -2,7 +2,7 @@
 import { agreementOwner, conditionState, NOT_GIVEN, spanWords, standingOf, type Agreement, type AgreementCondition, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { FactList, Note } from "./Status";
 
-const VIA = { terminal: "the terminal", queue: "the queue", webhook: "a webhook", hub: "the Hub" } as const;
+const VIA = { terminal: "the command line", queue: "the queue", webhook: "a webhook", hub: "the Hub" } as const;
 const STATE = { met: "Met", missed: "Missed", unknown: "Unknown" } as const;
 const many = (v: string[] | undefined): string => (v?.length ? v.join("; ") : NOT_GIVEN);
 
