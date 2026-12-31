@@ -40,6 +40,12 @@ Slices: 30
 Left as it is: 90 unit(s)
 ```
 
+`loki modernize <repo> --assess` gives that first look with a size for each
+part. Loki also reads ABAP (abapGit), mainframe source (COBOL, copybooks, JCL),
+Salesforce (DX source) and database code in SQL files as systems of their own,
+naming what it could not read in them; it reads only and changes nothing. It
+does not size ABAP, Apex or SQL files as parts.
+
 ## The whole move
 
 ```

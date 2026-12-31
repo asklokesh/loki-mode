@@ -224,6 +224,9 @@ runs:
         git config user.name  "${GITHUB_ACTOR:-loki-mode}"
         git config user.email "${GITHUB_ACTOR:-loki-mode}@users.noreply.github.com"
 
+        # The patch and receipt below are read from this checkout, not a worktree; a caller's container or host choice stays.
+        export LOKI_ISOLATION="${LOKI_ISOLATION:-checkout}"
+        export LOKI_ISOLATION="${LOKI_ISOLATION/worktree/checkout}"
         START_SHA="$(git rev-parse HEAD)"
         RC=0
         # Loki 10 engine, routed explicitly: the task is prefixed so it is always

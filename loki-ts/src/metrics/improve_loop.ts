@@ -5,11 +5,10 @@
 // store (loop.json, history.jsonl) and ~/.loki/improve/switch.json. What became of the runs' pull requests is read from the repository record
 // (measures/kept.ts). No model call, no network call; it never changes a label, a check or a verdict.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ruleMode, type RuleMode } from "../engine10/closure.ts";
-import { listRunIds, runsRoot } from "../commands/run_status.ts";
 import { modelRank } from "../runner/model_rank.ts";
 import { policyInForce } from "../runner/router/policy.ts";
 import { atomicWriteJson, withFileLockSync } from "../util/atomic.ts";
@@ -22,7 +21,7 @@ import { deployEnds, isMove, readShipJournal, sessionProblem, settled, type ActI
 import type { BlameLayer } from "./blame.ts";
 import {
   fixPlaceOf, improveDir, improveMaxOpen, improveMinObserve, improveMinTrial, improveWindow, loopMode, readRunDir, recordBlameKey, recordOf,
-  runLessonIdsOf, switchPath, wrongBlameRuns, type AppliedItem, type CandidateKind, type ImproveRecord, type LaneMain, type RunInput,
+  runLessonIdsOf, switchPath, wrongBlameRuns, type AppliedItem, type CandidateKind, type ImproveRecord, type LaneMain, type RunInput, runsHere,
 } from "./improve.ts";
 
 export type CandidateState = "observe" | "ready" | "trial" | "kept" | "rolled_back" | "retired";
@@ -354,14 +353,14 @@ export function stepLedger(l: LoopLedger, repoDir: string, env: NodeJS.ProcessEn
   const at = loopIo.now();
   const ctx: Ctx = { now: at.toISOString(), mode, wrong: new Set(), results: resultsOf(repoDir, env, at.getTime()), blocked: lessonsBlocked(env), minObserve: improveMinObserve(env), minTrial: improveMinTrial(env), maxOpen: improveMaxOpen(env), repoDir };
   const before = new Map(l.candidates.map((c) => [c.id, JSON.stringify([c.observe, c.trial])]));
-  const window = improveWindow(env), dir = runsRoot(env, repoDir), seen = new Set(l.recent.map((r) => r.run_id));
-  let ids: string[] = [];
-  try { ids = listRunIds(dir).slice(-window); } catch { ids = []; }
+  const window = improveWindow(env), seen = new Set(l.recent.map((r) => r.run_id));
+  let runs: { id: string; dir: string }[] = [];
+  try { runs = runsHere(repoDir, env).slice(-window); } catch { runs = []; }
   const fresh: SeenRun[] = [];
-  for (const id of ids.filter((x) => !seen.has(x)).slice(0, Math.max(0, maxRuns))) { // oldest unseen first; the next step catches up on the rest
+  for (const { id, dir } of runs.filter((x) => !seen.has(x.id)).slice(0, Math.max(0, maxRuns))) { // oldest unseen first; the next step catches up on the rest
     let r: SeenRun;
     try {
-      const input = loopIo.readRun(dir, id), rec = recordOf(input);
+      const input = loopIo.readRun(dirname(dir), id), rec = recordOf(input);
       if (rec.skip === "running") continue; // its owner is alive and it has no final record: a later step reads it
       r = seenOf(repoDir, input, rec);
     } catch { r = { run_id: id, task_sha256: null, verdict: null, layer: null, cause: null, subject: null, lesson_ids: [], applied: [], status: "skipped", run_kind: "unknown", key: null, model: null, started_at: null, steps: [] }; } // a folder that cannot be read is kept as skipped, so it never eats the next step's budget

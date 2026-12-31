@@ -47,10 +47,12 @@ export function ownedSuites<T extends { cwd: string }>(specs: T[], changed: read
  *  scope. Suites are told apart by their directory, never by name (opencode has two packages named "opencode"). opencode#63152: verify tried 36 package
  *  suites for a change to one package and ran out of time on the fourth. */
 const WORKSPACE_WIDE = /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|bunfig\.toml|turbo\.json|nx\.json|lerna\.json|tsconfig[^/]*\.json|jsconfig\.json|\.eslintrc[^/]*|eslint\.config\.[cm]?[jt]s|biome\.jsonc?|babel\.config\.[cm]?[jt]s|\.babelrc|(?:vitest|vite|jest)\.(?:config|workspace)\.[cm]?[jt]s|pyproject\.toml|setup\.py|setup\.cfg|requirements[^/]*\.txt|uv\.lock|poetry\.lock|tox\.ini|pytest\.ini|conftest\.py|go\.mod|go\.sum|go\.work|Cargo\.toml|Cargo\.lock|Makefile|\.npmrc|\.nvmrc|\.python-version|\.tool-versions)$/;
+/** The first changed non-doc file no package holds (possible only with no root package): any suite may read it, so none is left out. */
+const unownedSource = (changed: readonly string[], dirs: readonly string[]): string | undefined => (dirs.includes(".") ? undefined : changed.find((f) => !DOC_FILE.test(f) && !dirs.some((d) => f === d || f.startsWith(`${d}/`))));
 export function scopedSuites<T extends { cwd: string }>(specs: T[], changed: readonly string[], dependsOn: (root: string) => readonly string[], roots: readonly string[] = []): { run: T[]; skipped: T[] } {
   const clean = (d: string): string => d.replace(/\/+$/, "") || ".", dirs = [...new Set([...specs.map((s) => clean(s.cwd)), ...roots.map(clean)])], below = dirs.filter((d) => d !== "."); // `roots`: every package dir, so a package with no test command still owns its files and seeds its dependents
   const inPkg = (f: string): boolean => below.some((d) => f === d || f.startsWith(`${d}/`));
-  const wide = changed.some((f) => f.startsWith('"') || (!inPkg(f) && WORKSPACE_WIDE.test(f))); // a quoted (unreadable) path is unknown: everything runs
+  const wide = changed.some((f) => f.startsWith('"') || (!inPkg(f) && WORKSPACE_WIDE.test(f))) || unownedSource(changed, dirs) !== undefined; // a quoted (unreadable) path is unknown: everything runs
   if (wide) return { run: [...specs], skipped: [] };
   const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
   const owned = new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined)), inScope = new Set(owned);
@@ -73,7 +75,8 @@ export function scopeLine(all: readonly { cwd: string }[], run: readonly { cwd: 
   const ww = workspaceWideFiles(all, changed, roots), quoted = changed.find((f) => f.startsWith('"'));
   const ownerOf = (f: string): string | undefined => dirs.filter((d) => d === "." || f === d || f.startsWith(`${d}/`)).sort((a, b) => b.length - a.length)[0];
   const owned = [...new Set(changed.map(ownerOf).filter((d): d is string => d !== undefined))].sort(), inRun = [...new Set(run.map((s) => clean(s.cwd)))], deps = inRun.filter((d) => !owned.includes(d)).sort();
-  const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
+  const loose = unownedSource(changed, dirs);
+  const why = quoted ? `every suite: an unreadable changed path (${quoted.slice(0, 80)})` : loose !== undefined && run.length === all.length && !ww.files.length ? `every suite: a file in no package (${loose.slice(0, 80)})` : ww.files.length && run.length === all.length ? `every suite: workspace-wide file ${ww.files.slice(0, 3).join(", ")}` : `owned: ${owned.slice(0, 8).join(", ") || "none"}${deps.length ? `; dependents of those: ${deps.length} (${deps.slice(0, 5).join(", ")}${deps.length > 5 ? ", ..." : ""})` : ""}`;
   return `${NA_PREFIX}verify scope: ${run.length} of ${all.length} package suites checked; ${why}`;
 }
 /** #805 WHOLE-WORKSPACE SUITES. A JS workspace whose root test script fans out over every package (turbo, nx, lerna, pnpm -r, npm --workspaces) names no one
@@ -169,9 +172,13 @@ export function scopeJudgmentOf(v: unknown, dirs: readonly string[]): ScopeJudgm
 }
 /** The receipt line for a suite scopedSuites left out: an n/a note (disclosed under "not applicable", never a cap), naming the package, its command and why. */
 export const scopedOutNote = (s: { name: string; cmd: string }): string => `n/a: ${s.name} (\`${s.cmd}\`) not run: no changed file is in this package and its manifest does not depend on a package the change touched`;
+/** The check name of a package's suite. Two packages may share a name; their directory then tells the checks apart. No space or bracket: readers cut there. */
+export const suiteName = (packages: readonly { name: string; root: string }[], p: { name: string; root: string }): string => `full suite: ${packages.some((o) => o.root !== p.root && o.name === p.name) ? `${p.name}@${p.root}` : p.name}`;
+/** The suite check name of the package that holds `path`, the name its base record is stored under; undefined with no package test command. */
+export const suiteOfPath = (api: ProjectApi | null | undefined, path: string): string | undefined => { const p = api?.packageOf(path); return p?.commands.test ? suiteName(api!.packages(), p) : undefined; };
 export function packageSuiteSpecs(api: ProjectApi | null | undefined, repoDir?: string): SuiteSpec[] | null {
   if (!isMultiRoot(api)) return null;
-  const specs = api.packages().filter((p) => p.commands.test).map((p): SuiteSpec => { const tc = p.commands.test!, doc = repoDir !== undefined ? guideSuite(join(repoDir, tc.cwd), cmdRunners(tc.cmd), tc.cmd, repoDir) : null /* REPO-GUIDES: a stored model may still hold the discovered command */, g = repoDir !== undefined && !doc ? goMakeSuite(repoDir, tc.cwd, tc.cmd) : null, line = doc?.line ?? g?.run ?? tc.cmd; return { name: `full suite: ${p.name}`, cmd: `(cd ${tc.cwd} && ${line})`, cwd: tc.cwd, run: line, ...(g ? { go: g.go } : {}) }; });
+  const specs = api.packages().filter((p) => p.commands.test).map((p): SuiteSpec => { const tc = p.commands.test!, doc = repoDir !== undefined ? guideSuite(join(repoDir, tc.cwd), cmdRunners(tc.cmd), tc.cmd, repoDir) : null /* REPO-GUIDES: a stored model may still hold the discovered command */, g = repoDir !== undefined && !doc ? goMakeSuite(repoDir, tc.cwd, tc.cmd) : null, line = doc?.line ?? g?.run ?? tc.cmd; return { name: suiteName(api.packages(), p), cmd: `(cd ${tc.cwd} && ${line})`, cwd: tc.cwd, run: line, ...(g ? { go: g.go } : {}) }; });
   return specs.length ? specs : null;
 }
 /** A Go module's (go.mod in `cwd`) full-suite command made countable WITHOUT changing what runs: plain go test output is never counted (GO_EXIT0_REASON), so a model command that is a plain
@@ -281,7 +288,8 @@ export async function runPackageSuites(
   // RELEASE D3: every suite is in scope only because workspace-wide files changed (a lockfile, a root manifest, a shared config): a model reads those hunks
   // once and says whether every package must be checked. "Not every package" scopes to the packages the other changes own, the packages it names, and their
   // dependents; full, no answer, or an empty scope keeps every suite (fail safe). The judgment and what was left out are recorded on the receipt.
-  if (sc && !sc.skipped.length && opts.changed && opts.scopeJudge) {
+  const loose = opts.changed ? unownedSource(opts.changed.filter((f) => !WORKSPACE_WIDE.test(f)), api.packages().map((p) => p.root.replace(/\/+$/, "") || ".")) : undefined; // a source file in no package: nothing narrows
+  if (sc && !sc.skipped.length && opts.changed && opts.scopeJudge && loose === undefined) {
     const roots = api.packages().map((p) => p.root), ww = workspaceWideFiles(all, opts.changed, roots);
     if (ww.judgeable && ww.files.length) {
       const j = await opts.scopeJudge(ww.files, [...new Set(all.map((x) => x.cwd.replace(/\/+$/, "") || "."))]).catch(() => null);
@@ -294,7 +302,7 @@ export async function runPackageSuites(
   // dependent, whether its tests that reach the change already ran per file, or (one judge call) whether any of its tests can be affected; no plan, no
   // answer or cannot tell runs it in full (fail safe). Owned packages always run in full. Each skip is recorded on the receipt with its reason.
   const depSkipped: { name: string; cmd: string; why: string }[] = [];
-  if (sc && opts.changed && opts.dependentPlan) {
+  if (sc && opts.changed && opts.dependentPlan && loose === undefined) {
     const roots = api.packages().map((p) => p.root), sp = splitDependents(sc.run, opts.changed, roots, edges);
     const plan = sp.dependents.length ? await opts.dependentPlan(sp.dependents, sp.owned).catch(() => null) : null;
     const ap = applyDependentPlan(sc.run, sp.dependents, plan); depSkipped.push(...ap.skipped); if (ap.skipped.length) sc = { run: ap.run, skipped: sc.skipped };

@@ -253,7 +253,18 @@ export function mount(ctx: RouteCtx): void {
   // ---- a member held to teams or repositories (#1028) ----
   app.put("/v1/org/members/:user/scope", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-    return b ? change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel(), approve: true }); return { user, held_to: heldTo(db, org, user) }; }) : c.json({ error: "a JSON object is required" }, 400);
+    if (!b) return c.json({ error: "a JSON object is required" }, 400);
+    const save = (): Response => change(c, "member.scope", org, user, () => { ownersOnly(org, user, null); holdTo(db, { org, userId: user, teams: names(b.teams), repos: names(b.repos), by: actorLabel(), approve: true }); return { user, held_to: heldTo(db, org, user) }; });
+    if (b.expected === undefined) return save();
+    // optional `expected` {teams, repos}: the hold the caller read. Checked under the write lock, so a hold changed since is not overwritten.
+    const e = (b.expected ?? {}) as { teams?: unknown; repos?: unknown }, same = (x: string[], y: string[]): boolean => JSON.stringify([...x].sort()) === JSON.stringify([...y].sort());
+    return db.$client.transaction((): Response => {
+      const held = heldTo(db, org, user), current = { teams: held?.teams ?? [], repos: held?.named ?? [] };
+      if (same(names(e.teams), current.teams) && same(names(e.repos).map((r) => r.toLowerCase()), current.repos)) return save();
+      const why = "These teams and repositories changed since you read them, so nothing was saved.";
+      audit(db, { kind: "member.scope", target: user, result: "refused", detail: why, org });
+      return c.json({ error: why, code: "changed", current }, 409);
+    }).immediate();
   });
   // ---- spend caps (#862) ----
   app.get("/v1/org/caps", (c) => { const org = orgAsked(c); return c.json({ org, ...listCaps(db, org) }); });

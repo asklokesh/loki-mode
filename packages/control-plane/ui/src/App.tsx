@@ -81,13 +81,15 @@ function useWarmParts(drawn: boolean): void {
   }, [drawn]);
 }
 
+const notSaved = (what: "theme" | "density"): void => toast({ text: `The ${what} is changed here, but the Hub did not save it.`, error: true });
+
 export function App() {
   const d = useData();
   // the shell's own reads (release, start rights, runners, views, stops) and the warming of parts come after the page's content
   const later = useAfterContent(!d.loading && !d.signedOut && !d.forbidden && !d.accessChanged);
   useWarmParts(later);
   const route = useRoute();
-  const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
+  const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer(notSaved);
   const tenancy = useTenancy();
   // Keep list context within one viewer, but discard stale UI on a change of identity or scope.
   const { who } = tenancy;
@@ -324,7 +326,7 @@ export function App() {
   // Turning the check on needs no earlier run, so its card stays for a repository named owner/name.
   else if (hub === "repo" && !repoKnown) main = <div className="lk-view"><RepoUnknown limited={limited} onHandIn={() => handIn(limited ? "" : route.repo ?? "")}>{!limited && route.repo?.includes("/") ? <VerifySetup repo={route.repo} /> : null}</RepoUnknown></div>;
   else if (hub === "repo") main = <div className="lk-view"><Repo key={route.repo} name={route.repo ?? ""} tab={(route.tab ?? "work") as RepoTab} part={(route.part ?? null) as AboutPart | null} folder={Object.values(d.folders).includes(route.repo ?? "")} onShowWork={showWork} tick={d.tick} onHandIn={handIn} /></div>;
-  else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} folders={d.folders} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error} onRetry={d.reload} /></div>;
+  else if (hub === "repos") main = <div className="lk-view"><Repos repos={repos} folders={d.folders} tick={d.tick} onHandIn={handIn} loading={d.loading} error={d.error ?? d.reposError ?? null} onRetry={d.reload} /></div>;
   else if (hub === "home") main = <div className="lk-view"><Home tick={tick} repos={repos} folders={d.folders} canStart={canStart} me={me?.name ?? null} user={tenancy.who?.kind === "user" && tenancy.who.scopes?.includes("work:start") ? tenancy.who.user ?? null : null} onStarted={d.reload} onMore={openNew} /></div>;
   else if (hub === "connect" && route.code) main = <div className="lk-view"><ConnectComputer code={route.code} asks={asks.asks} ready={asks.ready} denied={asks.denied} onAnswer={asks.answer} /></div>;
   else if (hub === "setup") main = <div className="lk-view">{door.door ? <Setup door={door.door} /> : <div className="lk-scroll"><div className="lk-pad"><Loading what="Reading set-up" /></div></div>}</div>;
@@ -370,7 +372,7 @@ export function App() {
   const browserAsk = asks.asks.find((a) => a.kind === "browser");
   const actions = pal?.paletteActions({ repos, org: tenancy.on && mayAdminister(tenancy.who), onNew: openNew, onToggleTheme: toggleTheme, onStop }).filter((x) => canStart || x.go !== openNew) ?? [];
   return (
-    <Shell key={viewerScope} menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} release={release} down={d.down} needs={unread ? null : needs} harm={(queue?.groups?.harm ?? 0) > 0}
+    <Shell key={viewerScope} menu={menu} title={page} place={place} onSearch={() => setPalOpen(true)} name={me?.name} role={me?.role} org={tenancy.on && me?.org ? { name: me.org_name ?? me.org } : null} recent={recentWork(d.runs)} onStop={onStop} stopped={stops.inForce} stops={stops.stops} stale={d.error && (d.readAt !== null || d.runs.length > 0) ? { at: d.readAt } : null} needsStale={owed.a && owed.error ? owed.readAt : null} onRetry={() => { d.reload(); owed.retry(); }} cut={d.cut} release={release} down={d.down} needs={unread ? null : needs} harm={(queue?.groups?.harm ?? 0) > 0}
       runners={side.runners} canStart={canStart} open={(!!route.run || !!route.work || !!route.goal) && !hub} onStart={() => setNewOpen(true)}
       theme={theme} onTheme={setTheme} density={density} onDensity={setDensity} onKeys={() => setKeysOpen(true)} onSignOut={authToken() ? () => void signOut() : undefined}>
       <Suspense fallback={<div className="lk-scroll"><div className="lk-pad"><Loading what={`Reading ${page}`} /></div></div>}>{main}</Suspense>

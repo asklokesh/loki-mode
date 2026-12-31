@@ -6,7 +6,7 @@ Deploys the Autonomi control plane on AWS using EKS, S3, and ALB.
 
 - VPC with public/private subnets (or bring your own)
 - EKS cluster with managed node group (or use existing)
-- S3 bucket with versioning and encryption for checkpoints/audit
+- S3 bucket with versioning and encryption (provisioned only: the chart does not write to it)
 - IAM Roles for Service Accounts (IRSA) for S3 access
 - AWS ALB Ingress Controller via Helm
 - Helm release of the Autonomi chart with S3-aware values

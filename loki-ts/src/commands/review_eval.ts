@@ -21,7 +21,7 @@ import { byOthers, loadLessons, type Lesson } from "../util/pr_lessons.ts";
 import { STAY_DAYS } from "../measures/kept.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { ghText } from "./verify_pr.ts";
-import { repoRecord, stripUserinfo, writeAtomic } from "../util/repo_record.ts";
+import { recordDir, repoId, repoRecord, stripUserinfo, writeAtomic } from "../util/repo_record.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { run } from "../util/shell.ts";
 
@@ -29,6 +29,8 @@ export const CASE_FORMAT = "loki-review-eval-case/1";
 export const SCORES_FORMAT = "loki-review-eval-scores/1";
 /** Where this repository's cases, results and scores are kept: its own record on this machine, outside the checkout. */
 export const evalHome = (repoDir: string): string => join(repoRecord(repoDir).dir, "review-eval");
+/** The same folder for a reader that writes nothing: the record is not made when it is absent. */
+export const evalHomeRead = (repoDir: string): string => join(recordDir(repoId(repoDir)), "review-eval");
 export type CaseKind = "bug" | "healthy";
 export type Arm = "A" | "B" | "H";
 export const YOUR_REVIEWS = "the reviews your pull requests had";
@@ -412,6 +414,9 @@ const USAGE = `Usage:
       Give one folder per run of loki review eval run: arm A and arm B side by side, or the same arm twice, whose runs
       are numbered on so the spread compares them. With one folder the report is written into it, else into --out.
       Also writes scores.json, which counts confirmed cases only.
+  loki review eval misses [--repo DIR] [--json]
+      For each bug fix: the change that let the bug in and, for each check that change passed, whether it entered the lines
+      the fix later changed. Later commits not known to be fixes are listed and counted apart. Reads the cases and the run record; calls no model and no network, and writes nothing.
 A folder not named is under this repository's own record on this machine: review-eval/cases and review-eval/results.
 Exit: 0 done, 1 nothing to do or a run failed, 2 usage error.
 `;
@@ -470,6 +475,12 @@ export async function runReviewEval(argv: string[], d: EvalDeps = DEPS): Promise
     writeJson(file, { ...c, ...(c.confirmed ? {} : { confirmed_at: new Date().toISOString() }), confirmed: true, ...(bug ? { bug } : {}) });
     d.out(`Confirmed ${id}: ${bug || c.bug || "a healthy change"}\n`);
     return 0;
+  }
+  if (sub === "misses") {
+    const { missRows, renderMisses } = await import("./review_misses.ts"), res = await missRows(repo);
+    if ("error" in res) { d.err(`loki review eval misses: ${res.error}\n`); return 1; }
+    d.out(a.json ? JSON.stringify(res, null, 2) + "\n" : renderMisses(res.rows, res.complete));
+    return res.rows.length ? 0 : 1;
   }
   if (sub === "run") {
     const arm = String(a.arm ?? "").toUpperCase(), runs = int(a.runs, 3);

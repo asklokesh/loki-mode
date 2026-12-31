@@ -16,6 +16,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
+import { shellWord } from "../util/shell.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { baselineCmdS, baselineSuites, rootManifestInstall, suiteBaselineBudgetS } from "../runner/repo_profile.ts";
 import { LOCK_RULES, has, inWorkspace, isYarnBerry, text as fileText, type LockRule } from "../util/lock_ecosystems.ts";
@@ -23,7 +24,7 @@ import { armTimer, cmdSilenceS, defaultBudgetsOn, type RunContext, type RunnerNa
 import { hangGuard, hangReason, watchEnv, type HungInfo } from "../runner/worker_proc.ts";
 import { projectApi, type ProjectApi } from "./api.ts";
 import type { ProjectModel } from "./schema.ts";
-import { fullSuiteSpecs } from "./package_suite.ts";
+import { fullSuiteSpecs, suiteName } from "./package_suite.ts";
 import { loadProjectApi } from "./resolve.ts";
 import { guideNotes, guidesFor } from "./guides.ts";
 
@@ -62,7 +63,6 @@ export interface PrepareResult {
   notProven: string[];
   restored: string[]; // tracked files the install changed and the guard restored
   unrestored: string[]; // tracked files the install changed that were already dirty before (left alone)
-  untracked: string[]; // new untracked files outside ignored-style dirs
   skipped: "opt-out" | null;
   lokiVenv: string[]; // G2 INTAKE-VENV: the repo-relative .venv dirs Loki created at intake and installed into (shown on the receipt; intake's baseline, recorded after them)
   lokiVenvMade: string[]; // every .venv dir Loki made at intake, as "dir/", whatever the install did: always recorded in install_created, so never part of the change
@@ -114,14 +114,13 @@ function snapshot(repoDir: string, env: Record<string, string>): Snap | null {
 
 /** Restores tracked files the install changed (clean before, dirty after); anything already dirty or untracked before is only
  *  listed. Returns false when a snapshot failed, so the caller must say the guard did not run. */
-function guardTree(repoDir: string, env: Record<string, string>, before: Snap | null, out: Pick<PrepareResult, "restored" | "unrestored" | "untracked">): boolean {
+function guardTree(repoDir: string, env: Record<string, string>, before: Snap | null, out: Pick<PrepareResult, "restored" | "unrestored">): boolean {
   const after = before ? snapshot(repoDir, env) : null;
   if (!before || !after) return false;
   const tried: string[] = [];
   for (const [path, xy] of after.status) {
     if (!before.status.has(path)) {
-      if (xy === "??") out.untracked.push(path);
-      else { // literal pathspec: a name such as pages/[id].tsx is a path, never a glob that could match the agent's own file
+      if (xy !== "??") { // literal pathspec: a name such as pages/[id].tsx is a path, never a glob that could match the agent's own file
         try { git(repoDir, env, ["--literal-pathspecs", "checkout", "--", path]); tried.push(path); } catch { out.unrestored.push(path); }
       }
     } else if (before.hash.get(path) !== after.hash.get(path)) out.unrestored.push(path);
@@ -288,7 +287,7 @@ export function pipInVenv(cmd: string, venv: string): string | null {
   const m = PIP_INSTALL.exec(cmd); if (!m) return null;
   const py = join(venv, "bin", "python");
   try { if (spawnSync(py, ["-m", "pip", "--version"], { stdio: "ignore", timeout: 30000 }).status !== 0) return null; } catch { return null; }
-  return `${py} -m pip install${m[1]}`;
+  return `${shellWord(py)} -m pip install${m[1]}`; // runs under bash -c: a spaced checkout path stays one word
 }
 /** Whether a non-pip install is declared (an unlocked pip install never asks: prepareDeps gives it the intake .venv, see pythonEnvAt and makeIntakeVenv). */
 export function installDeclared(repoDir: string, mc: { cmd: string; cwd: string; cite?: readonly string[] }, li: LockedInstall): boolean {
@@ -363,7 +362,7 @@ const clash = (a: readonly string[], b: readonly string[]): boolean => a.some((x
 /** Install dependencies for each package whose selected check hit a harness-owned load error; see the file header.
  *  Packages that write separate folders install side by side (a wave); the others one after the other. Lines keep the order of the roots. */
 export async function prepareDeps(input: PrepareInput): Promise<PrepareResult> {
-  const res: PrepareResult = { checks: [], notProven: [], restored: [], unrestored: [], untracked: [], skipped: null, lokiVenv: [], lokiVenvMade: [] };
+  const res: PrepareResult = { checks: [], notProven: [], restored: [], unrestored: [], skipped: null, lokiVenv: [], lokiVenvMade: [] };
   const env = mergedEnv(input.env);
   const roots = [...new Set(input.failed.filter((f) => f.harnessOwned).map((f) => f.root))];
   if (roots.length === 0) return res;
@@ -495,12 +494,12 @@ const ECO_PREFIX: [RegExp, string][] = [[/^go:/, "go"], [/^(?:pytest|unittest|li
 export function withGuideNotes<T extends { na: string[] }>(notes: T, repoDir: string): T { try { const g = guideNotes(repoDir); return g.length ? { ...notes, na: [...notes.na, ...g] } : notes; } catch { return notes; } }
 export function unusedInstallNotes(lines: readonly string[], model: ProjectApi | null | undefined, changed: readonly string[], checkNames: readonly string[], repoDir?: string, results?: readonly { name: string; result: string }[]): { cap: string[]; na: string[] } {
   const cap: string[] = [], na: string[] = [];
-  const checkEco = (n: string): string | null => { for (const [re, e] of ECO_PREFIX) if (re.test(n)) return e; const pk = n.startsWith("full suite: ") ? model?.packages().find((p) => `full suite: ${p.name}` === n) : undefined; return pk ? ecoOfDir(repoDir, pk.root) ?? (pk.commands.test ? ecoOfCmd(pk.commands.test.cmd) : null) : null; };
+  const checkEco = (n: string): string | null => { for (const [re, e] of ECO_PREFIX) if (re.test(n)) return e; const pk = model?.packages().find((p) => suiteName(model.packages(), p) === n); return pk ? ecoOfDir(repoDir, pk.root) ?? (pk.commands.test ? ecoOfCmd(pk.commands.test.cmd) : null) : null; };
   for (const l of lines) {
     const root = /\(install:([^;()]+); harness-owned\)$/.exec(l)?.[1], pkg = root && root !== "." ? model?.packages().find((p) => p.root === root) : undefined;
     const inRoot = (f: string): boolean => f === root || f.startsWith(`${root}/`), owned = (f: string): boolean => model?.packageOf(f)?.root === root || inRoot(f);
     const eco = pkg ? (model?.installFor(pkg.root)?.cmd ? ecoOfCmd(model.installFor(pkg.root)!.cmd) : null) ?? ecoOfDir(repoDir, pkg.root) : null;
-    const used = !pkg || !eco || !!pkg.commands.test || changed.some(owned) || checkNames.some((n) => n === `full suite: ${pkg.name}` || inRoot(n.slice(n.indexOf(":") + 1).trim()) || (checkEco(n) ?? eco) === eco);
+    const used = !pkg || !eco || !!pkg.commands.test || changed.some(owned) || checkNames.some((n) => n === suiteName(model!.packages(), pkg) || inRoot(n.slice(n.indexOf(":") + 1).trim()) || (checkEco(n) ?? eco) === eco);
     if (l.startsWith(UNDECLARED_INSTALL)) { // G2 (review B4): an install Loki declined to invent is N/A only when nothing depends on it, or every check of its ecosystem passed;
       // a check that failed, even one excused as red on base, may be failing for want of the very dependencies (same ImportError both sides), so it stays NOT PROVEN
       const de = (pkg ? eco : null) ?? ecoOfDir(repoDir, root ?? ".") ?? (model?.installFor(root ?? ".")?.cmd ? ecoOfCmd(model.installFor(root ?? ".")!.cmd) : null);
@@ -522,10 +521,10 @@ export function absentDepRoots(repoDir: string, model: ProjectApi | null | undef
     const mc = model.installFor(p.root), pre = p.root === "." ? "" : `${p.root}/`;
     if (!mc || !(mc.cite ?? []).some((f) => f.startsWith(pre) && existsSync(join(repoDir, f)))) continue;
     let out: string;
-    try { out = git(repoDir, e, ["ls-files", "--others", "--directory", "--", p.root]); } catch { continue; }
+    try { out = git(repoDir, e, ["ls-files", "-z", "--others", "--directory", "--", p.root]); } catch { continue; }
     // git lists an untracked symlink as a file (no trailing slash), so a dependency directory linked in from elsewhere (a shared node_modules) counts when it resolves to a directory
     const linkedDir = (l: string): boolean => { try { return lstatSync(join(repoDir, l)).isSymbolicLink() && statSync(join(repoDir, l)).isDirectory(); } catch { return false; } };
-    const installed = out.split("\n").some((l) => l.startsWith(pre) && l !== ".loki/" && (l.endsWith("/") ? !l.slice(pre.length, -1).includes("/") : !!l.slice(pre.length) && !l.slice(pre.length).includes("/") && linkedDir(l)));
+    const installed = out.split("\0").some((l) => l.startsWith(pre) && l !== ".loki/" && (l.endsWith("/") ? !l.slice(pre.length, -1).includes("/") : !!l.slice(pre.length) && !l.slice(pre.length).includes("/") && linkedDir(l)));
     if (!installed) roots.push(p.root);
   }
   return roots;

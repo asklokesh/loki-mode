@@ -45,6 +45,13 @@ export function buildTime(ctx: RunContext, fromOutputs: Partial<Record<StageName
   stages["setup"] = (ctx.startedAtMs - firstMs) / 1000;
   stages["orchestration"] = (lastEnd - ctx.startedAtMs - busy) / 1000;
   stages["seal"] = (nowMs - lastEnd) / 1000;
+  // A resumed run restores earlier stages with their durations but no interval: that time is theirs, not setup.
+  for (const [k, v] of Object.entries(fromOutputs)) {
+    if ((own[k] ?? 0) > 0 || !(v > 0)) continue;
+    const d = Math.min(v, Math.max(0, stages["setup"]));
+    if (d === 0) continue;
+    stages["setup"] -= d; stages[k] = (stages[k] ?? 0) + d; own[k] = d;
+  }
   for (const k of Object.keys(stages)) stages[k] = r3(stages[k]!);
   for (const k of Object.keys(own)) own[k] = r3(own[k]!);
   return { wall_s: wallOf(stages), total_s: r3((nowMs - firstMs) / 1000), stages, stage_s: own };

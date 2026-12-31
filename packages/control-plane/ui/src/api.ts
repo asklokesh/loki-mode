@@ -1002,7 +1002,11 @@ export interface Runner {
   /** what a runner that takes no work waits for, and since when; absent on an older server */
   waits?: "sign_in" | null; waits_since?: string | null;
 }
-export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number }; hidden_gone?: number }
+export interface RunnersResponse { runners: Runner[]; thresholds: { live_s: number; gone_s: number }; hidden_gone?: number; /** of the runners matching every filter but the state; absent on an older server */ counts?: { live: number; quiet: number; gone: number }; /** the version "behind" is compared with */ newest_version?: string | null }
+export interface RunnerKeyRow { id: string; name: string; kid: string; state: "claimed" | "trusted" | "revoked"; state_at: string | null }
+export const getRunnerKeys = (): Promise<{ keys: RunnerKeyRow[] }> => get("/v1/runners/keys");
+/** GET /v1/queue/stats: the owner gets states, a scoped sign-in gets the two numbers at the top. */
+export const getQueueStats = (): Promise<{ states?: { queued?: number; leased?: number }; queued?: number; leased?: number; halted?: boolean }> => get("/v1/queue/stats");
 /** GET /v1/runners, with the RELEASE C filters (state, repo, kind, where, pool, version, q, include_gone=1); an older server ignores them. */
 export const getRunners = (f: Readonly<Record<string, string | undefined>> = {}): Promise<RunnersResponse> => {
   const q = new URLSearchParams(); for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
@@ -1246,7 +1250,7 @@ export interface WatchCounts { refused_hosts: number; refused_requests: number; 
 export interface RunSafety {
   trace: { id: string | null; link: string | null };
   agents: { agent_id: string; role: string; acts_for: string; stage: string | null; started: string; ended: string | null }[];
-  network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none" };
+  network: { reached: { host: string; count: number; bytes: number }[]; refused: { host: string; count: number }[]; commands: number; denied: number; sessions: number; log_sha256: string | null; source: "proxy" | "none"; /** all hosts, when the lists are cut to the busiest 20; missing on an older Hub */ reached_total?: number; refused_total?: number; refused_requests?: number };
   watch: { at: string; kind: "counts" | "noted" | "paused" | "stopped"; why: string | null; counts: WatchCounts | null; decided_by: "rule" | "model" | null }[];
   trust: { state: "trusted" | "not_trusted"; why: string | null; by: string | null; at: string | null; withdrawn_note?: string | null };
   /** the run's repository as "owner/name", for a host allowance; null when the run recorded none */ repo: string | null;
@@ -1631,7 +1635,7 @@ export interface Figure { id: MeasureId; name: string; value: number | null; n: 
 export interface Row { kind: "work" | "session" | "deploy"; id: string; piece_id: string | null; title: string; org: string | null; repo: string | null; result: string; tries: number; n: number | null; usd: number | null; priced: boolean; at: string | null; source_id: string | null; run_id: string | null; trace_id: string | null; pr_url: string | null; ms: number | null }
 export interface Week { from: string; to: string; delivered: number; not_delivered: number; settled: number; kept: number; /** null: not measured */ spent_usd: number | null; so_far: boolean }
 export interface SplitRow { key: string; name?: string; delivered: Figure; kept: Figure; not_delivered: Figure; waiting: Figure; spent: Figure; per_delivered: string; time: string }
-export interface ReadAt { runs: string; prs: string | null }
+export interface ReadAt { /** the newest run event in the answer */ runs: string; /** when the answer was read; absent on an older server */ now?: string; prs: string | null }
 export interface Late { what: string; last: string }
 export interface Difference { what: string; a: { where: string; value: string }; b: { where: string; value: string }; mend: "counted again from its events" | "send the missing lines" | "none"; mended: boolean; say: string }
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
@@ -1678,7 +1682,7 @@ export type RunWhy =
   | { local: true; can_mark: boolean; blame: { say: string; mark: "right" | "wrong" | null } | null; findings: { n: number; say: string; mark: "right" | "wrong" | null }[]; agreement: { blame: { right: number; n: number }; findings: { right: number; n: number } } };
 export const getRunWhy = (source: string, run: string): Promise<RunWhy> => get<RunWhy>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/why`);
 export const postRunMark = (source: string, run: string, item: "blame" | number, mark: "right" | "wrong"): Promise<RunWhy> => sendJson<RunWhy>("POST", `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/mark`, { item, mark });
-export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }
+export interface MontricsRows { measure: MeasureId | "accepted_cost"; name: string; say: string; /** the period and scope of the rows; absent on an older server */ shown?: { from: string; to: string; now: boolean; scope: string }; total: number; rows: Row[]; next_cursor: string | null }
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
   recording?: {

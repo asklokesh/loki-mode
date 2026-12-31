@@ -12,7 +12,7 @@ import { basename, join, resolve, sep } from "node:path";
 import { coveredIssues, draftHolds, OPEN_PR_LIMIT } from "../../../../loki-ts/src/commands/issues_run.ts";
 import { findRun, keptRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
-import { appsDir, NEW_APP, registryRepos } from "./spawn.ts";
+import { appsDir, childEnv, NEW_APP, registryRepos } from "./spawn.ts";
 import { audit } from "./audit.ts";
 import { safeGitRun } from "../../../../loki-ts/src/util/safe_git.ts";
 import { credArgs } from "../../../../loki-ts/src/util/code_host.ts";
@@ -817,6 +817,34 @@ const CALLER_PATH = ".github/workflows/loki-verify.yml", FIT_FILES_MAX = 20_000;
 type VerifyRes = { status: 200 | 502; body: Record<string, unknown> };
 const execFileP = (bin: string, args: string[], o: { cwd?: string; timeout: number; maxBuffer: number }): Promise<string> => new Promise((ok, no) => { execFile(bin, args, { ...o, encoding: "utf8", shell: false }, (e, out) => (e ? no(e) : ok(String(out)))); });
 const GH_AT_ONCE = 4, MEMO_MAX = 50, FAIL_MS = 5_000, REFRESH_MIN_MS = 2_000;
+// The Hub's planted-versions routes run `loki verify-pr --history planted ...` in the repository's clone. plantedCli is an object so a fixture can
+// replace run. A status that is not zero keeps stderr too (the command's own words); exit null means no status: not run, signalled, or past the buffer.
+const lokiBin = ["../../../bin/loki", "../../../../bin/loki"].map((p) => join(import.meta.dir, p)).find((p) => existsSync(p)) ?? "loki"; // as serve.ts
+export const plantedCli = {
+  run: (argv: string[], cwd: string): Promise<{ exit: number | null; out: string }> => new Promise((done) => {
+    execFile(lokiBin, argv, { cwd, env: { ...childEnv(), GH_HOST: "github.com" }, encoding: "utf8", shell: false, maxBuffer: 64 * 1024 * 1024 }, (e, stdout, stderr) => {
+      if (!e) return done({ exit: 0, out: String(stdout) });
+      const code: unknown = e.code;
+      if (typeof code === "number") return done({ exit: code, out: `${stdout}${stderr}` });
+      done({ exit: null, out: code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "The command printed more than the Hub can hold, so no answer is shown." : "The loki command could not be run, or it was stopped before it finished." });
+    });
+  }),
+};
+const PLANTED_STATES = new Set(["none", "running", "stopping", "stopped", "done"]);
+const PLANTED_KEYS = ["repo", "state", "sentence", "prs", "prs_done", "not_made", "rows", "per_version_s"];
+/** A loki from before the planted command answers with a usage text that does not name it. */
+const noPlanted = (r: { exit: number | null; out: string }): boolean => r.exit !== 0 && /^Usage:|unknown (command|option)/im.test(r.out) && !/\bplanted\b/.test(r.out);
+const UPDATE_LOKI = "This copy of loki cannot plant versions yet. Update Loki on this machine.";
+function plantedStatus(r: { exit: number | null; out: string }): Record<string, unknown> | null {
+  if (r.exit !== 0) return null;
+  try {
+    const j: unknown = JSON.parse(r.out);
+    if (!j || typeof j !== "object" || Array.isArray(j)) return null;
+    const o = j as Record<string, unknown>;
+    return PLANTED_KEYS.every((k) => k in o) && typeof o.repo === "string" && typeof o.sentence === "string" && PLANTED_STATES.has(o.state as string) ? o : null;
+  } catch { return null; }
+}
+
 /** The folder of this machine that is a clone of github.com owner/name, found by its origin (the folder may be named anything). Null without one. */
 async function checkoutOf(db: Db, repo: string): Promise<string | null> {
   const want = repo.toLowerCase();
@@ -944,7 +972,8 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     active++;
     try { return await ghRaw(argv); } finally { active--; waiting.shift()?.(); }
   };
-  const repoArg = (c: Context): string | null => { const r = (c.req.query("repo") ?? "").trim(); return OWNER_NAME.test(r) && r.split("/").length === 2 ? r : null; };
+  const repoName = (v: unknown): string | null => { const r = typeof v === "string" ? v.trim() : ""; return OWNER_NAME.test(r) && r.split("/").length === 2 ? r : null; };
+  const repoArg = (c: Context): string | null => repoName(c.req.query("repo"));
   const BAD = { error: "give repo as owner/name, for example asklokesh/loki-mode" };
   // Plain GETs, so any web page the person has open could start gh here: a browser that says the request came from another site is refused, and the
   // answers are kept (a failure for a few seconds, an answer for CHECKS_TTL_MS) and shared while one is on its way.
@@ -972,6 +1001,45 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
   // One-use selection references live only in this Hub. They confer no access
   // without the same owner check and a fresh read of both revisions.
   const handoffs = new Map<string, { id: string; expires: number; pins: string; retried?: boolean; busy?: boolean }>();
+  const NO_CLONE = { state: "no_checkout", say: "Add this repository to this machine to plant versions in it." };
+  act.get("/v1/verify-pr/planted", async (c) => {
+    const no = refuse(c); if (no) return no;
+    c.header("Cache-Control", "no-store");
+    const repo = repoArg(c);
+    if (!repo) return c.json(BAD, 400);
+    const actor = currentActor();
+    if (actor && actor.kind !== "owner" && actor.repos && !actor.repos.includes(repo.toLowerCase())) return c.json({ error: "Repository access denied." }, 403);
+    const dir = await checkoutOf(db, repo);
+    if (!dir) return c.json(NO_CLONE);
+    const r = await plantedCli.run(["verify-pr", "--history", "planted", "status", repo, "--json"], dir);
+    const status = plantedStatus(r);
+    if (status) return c.json(status);
+    return c.json({ error: noPlanted(r) ? UPDATE_LOKI : r.exit === null ? r.out : "Loki could not report the planted versions of this repository." }, 502);
+  });
+  // Start and stop. Nothing here posts to a code host; every request that reaches the handler leaves one audit row.
+  const plantedPost = (stop: boolean) => async (c: Context): Promise<Response> => {
+    let target = "";
+    const answer = (status: 200 | 400 | 403 | 502, body: Record<string, unknown>, result: string): Response => {
+      audit(db, { kind: "verify.planted", target, result, detail: `${stop ? "stop: " : "start: "}${String(body.said ?? body.say ?? body.error ?? "")}`.slice(0, 500) });
+      return c.json(body, status);
+    };
+    const no = refuse(c);
+    if (no) { answer(403, {}, "refused"); return no; }
+    if (currentActor()?.kind !== "owner") return answer(403, { error: "A local owner must do this on this machine." }, "refused");
+    const body = await c.req.json().catch(() => null) as { repo?: unknown; n?: unknown } | null;
+    const repo = repoName(body?.repo), n = stop ? undefined : body?.n;
+    if (!repo) return answer(400, BAD, "refused");
+    target = repo;
+    if (n !== undefined && !(typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 200)) return answer(400, { error: "give n as a whole number from 1 to 200" }, "refused");
+    const dir = await checkoutOf(db, repo);
+    if (!dir) return answer(200, NO_CLONE, "refused");
+    const r = await plantedCli.run(["verify-pr", "--history", "planted", ...(stop ? ["stop"] : n === undefined ? [] : [String(n)]), repo], dir);
+    if (noPlanted(r)) return answer(502, { error: UPDATE_LOKI }, "failed");
+    if (r.exit === null) return answer(502, { error: r.out }, "failed");
+    return answer(200, { ok: r.exit === 0, said: r.out }, r.exit !== 0 ? "refused" : stop ? "stopped" : "started");
+  };
+  act.post("/v1/verify-pr/planted", plantedPost(false));
+  act.post("/v1/verify-pr/planted/stop", plantedPost(true));
   // Match verify-pr's pinned read. The PR's base.sha is not necessarily the live target tip.
   act.get("/v1/verify-pr/preview", async (c) => {
     const no = refuse(c); if (no) return no;

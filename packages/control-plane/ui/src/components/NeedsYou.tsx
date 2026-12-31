@@ -19,6 +19,7 @@ import { PromiseList } from "./Run";
 import { PausedPlaces } from "./PausedPlaces";
 import { firstSentence, QuestionCard } from "./QuestionCard";
 import { useFrame } from "./Shell";
+import { byName } from "../lib/wide";
 import { Proposals } from "./Proposals";
 import { NewHost } from "./StandIns";
 
@@ -294,6 +295,14 @@ const wordFor = (n: Need) => { const p = (n.repeats ?? 1) > 1 ? null : proofFor(
 /** The server's sentence on a card Loki takes itself. */
 const factsOf = (n: Need): string => [repoName(n.repo), n.id.startsWith("merge-queue:") ? n.owner : null, (n.by_itself ?? n.short ?? firstSentence(n.why, 60)).replace(/^stopped, /, "")].filter(Boolean).join(" \u00b7 "); // its group or its title says that it stopped
 
+/** Who asked for it, or who owns it, when that is not the person looking. */
+function whoOf(n: Need, me: string | null): string | null {
+  const other = (who: string | null | undefined): string | null => (who && byName(who).toLowerCase() !== (me ?? "").toLowerCase() && who.toLowerCase() !== (me ?? "").toLowerCase() ? byName(who) : null);
+  const asked = other(n.asked_by), owner = other(n.owner);
+  if (asked) return `asked by ${asked}`;
+  return owner && !n.id.startsWith("merge-queue:") ? `owner ${owner}` : null; // a merge queue names its owner among the facts already
+}
+
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
   // words from the pull request (routes/needs.ts withWritten): drawn as text only
@@ -343,7 +352,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {!actions.length && n.id.startsWith("deploy:") && n.link.startsWith("#live?") &&
         new URLSearchParams(n.link.slice(6)).has("expected_deploy") ? <Button href={n.link}>Review deployment in Live</Button> : null}
       {l?.left_raw ? <details><summary>{asked ? "What blocked the run" : "Details"}</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
-      <FactList items={[["Repository", repoName(n.repo)], ["Owner", n.id.startsWith("merge-queue:") && n.owner ? <Person key="owner" name={n.owner} /> : null], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
+      <FactList items={[["Repository", repoName(n.repo)], ["Owner", n.owner && (n.id.startsWith("merge-queue:") || n.owner !== n.asked_by) ? <Person key="owner" name={byName(n.owner)} /> : null], ["Asked by", n.asked_by ? <Person key="p" name={byName(n.asked_by)} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
     </SidePanel>
   );
 }
@@ -477,7 +486,7 @@ export function NeedsView({ readAt = null, denied = false, a, error, loading, on
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);
   const row = (n: Need) => {
-    const facts = [factsOf(n), groupOf(n) === "stopped" && (n.repeats ?? 1) < 2 ? firstSentence(n.lines?.next ?? "", 100) : null, n.goal ? "Long goal" : null].filter(Boolean).join(" \u00b7 ");
+    const facts = [factsOf(n), whoOf(n, me), groupOf(n) === "stopped" && (n.repeats ?? 1) < 2 ? firstSentence(n.lines?.next ?? "", 100) : null, n.goal ? "Long goal" : null].filter(Boolean).join(" \u00b7 ");
     const right = <>{wordFor(n)}<Time at={n.at} ago={false} />{stale ? null : <Button small={!touch} onClick={() => look(n)} aria-label={`${groupOf(n) === "stopped" ? "Review" : firstLabel(n)}: ${titleOf(n)}`}>{groupOf(n) === "stopped" ? "Review" : firstLabel(n)}</Button>}</>;
     return <ListRow key={keyOf(n)} href={stale ? n.link : undefined} mark={sealFor(n)} title={titleOf(n)} facts={facts} right={right} />;
   };

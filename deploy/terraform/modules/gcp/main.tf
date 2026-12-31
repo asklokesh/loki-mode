@@ -219,7 +219,7 @@ resource "google_storage_bucket" "autonomi" {
 # =============================================================================
 
 resource "google_service_account" "autonomi" {
-  account_id   = "${var.cluster_name}-autonomi"
+  account_id   = "${substr(var.cluster_name, 0, 21)}-autonomi" # 30 character limit
   display_name = "Autonomi Workload Identity SA"
   project      = var.project_id
 }
@@ -235,6 +235,9 @@ resource "google_service_account_iam_member" "workload_identity" {
   service_account_id = google_service_account.autonomi.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.helm_namespace}/autonomi]"
+
+  # The PROJECT.svc.id.goog pool does not exist until a cluster creates it.
+  depends_on = [google_container_cluster.this]
 }
 
 # =============================================================================
@@ -292,10 +295,6 @@ resource "helm_release" "autonomi" {
             pathType = "Prefix"
           }]
         }] : []
-      }
-      config = {
-        checkpointDir = "gs://${google_storage_bucket.autonomi.name}/checkpoints"
-        auditLogPath  = "gs://${google_storage_bucket.autonomi.name}/audit"
       }
     })
   ]

@@ -1,7 +1,7 @@
 // What was started and where to follow it, kept after the start box has left the page (the first screen turns into Needs you, a dialog closes).
 // Module state, not storage: a reload forgets it, and the work itself is on the Work page. noteStarted also reads the start's poll address until a
 // run is known, so the line can link to the run's own page. startView (model.ts) reads the answer, as every other start click does.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { authToken, base, getStartRequest, newRequestId, probeWhoami, type StartAck, type WhoAmI } from "../api";
 import { startView } from "./model";
 import { href, withQuery } from "./router";
@@ -75,6 +75,57 @@ export function keepDraft(d: Draft): void { draft = { entry: d, sameSession: bro
 export function takeDraft(): Draft | null { const d = draft; draft = null; return d?.sameSession() ? d.entry : null; }
 export function clearStartMemory(): void { draft = null; clearStarted(); }
 
+/** Who is signed in here, as the Hub says; null when it cannot say. */
+async function seatNow(token: string | null): Promise<string[] | null> {
+  const { status, body } = await probeWhoami(), who = body as Partial<WhoAmI> | null;
+  return (status === 404 && !token?.startsWith("lkt_")) || (status === 200 && who?.kind === "owner") ? ["owner"]
+    : status === 200 && who?.kind === "user" && who.org && who.user ? [who.org, who.user] : null;
+}
+
+/** Words that look like a secret are never written to storage. */
+const SECRET = /lk[tbr]_|glpat-|[sr]k_(live|test)_|npm_[A-Za-z0-9]{20}|hf_[A-Za-z0-9]{20}|AccountKey=|gh[pousr]_[A-Za-z0-9]|github_pat_|sk-[A-Za-z0-9_-]{16}|xox[abposr]-|xapp-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30}|eyJ[A-Za-z0-9_-]{10,}\.|PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/@]+@|bearer\s+[A-Za-z0-9._~+/-]{16}|(password|passwd|passphrase|secret|token|api[_ -]?key)["']?\s*(is\s+|[:=]\s*)["']?[^\s"']{6}/i;
+const held = new Map<string, string>(); // also kept in memory, so a remount never waits on storage
+const DRAFT = "loki.draft.v1.";
+
+/** Unsent words that survive a reload, going back and signing in again. Kept in this tab (sessionStorage) under the signed-in person, so nobody else is shown them.
+ *  set("") clears it; forget() drops the stored copy and leaves the words on screen. */
+export function useDraft(name: string): [string, (text: string) => void, () => void] {
+  const [state, setState] = useState<{ name: string; text: string }>({ name, text: "" });
+  const at = useRef<{ name: string; key: string | null; same: () => boolean; typed: string | null }>({ name, key: null, same: () => false, typed: null });
+  if (at.current.name !== name) at.current = { name, key: null, same: () => false, typed: null };
+  const write = (key: string, text: string): void => {
+    if (text) held.set(key, text); else held.delete(key);
+    try {
+      if (text && !SECRET.test(text)) sessionStorage.setItem(key, text);
+      else sessionStorage.removeItem(key);
+    } catch { /* storage blocked: the words stay in memory */ }
+  };
+  useEffect(() => {
+    const mine = at.current, same = browserSession(), token = authToken(), hub = base();
+    void seatNow(token).then((seat) => {
+      if (!seat || !same() || at.current !== mine) return;
+      mine.key = DRAFT + JSON.stringify([hub, seat, name]);
+      mine.same = same;
+      if (mine.typed !== null) { write(mine.key, mine.typed); return; }
+      let kept = held.get(mine.key) ?? "";
+      if (!kept) try { kept = sessionStorage.getItem(mine.key) ?? ""; } catch { /* storage blocked */ }
+      if (kept) setState({ name, text: kept });
+    }, () => undefined);
+  }, [name]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = useCallback((text: string): void => {
+    const mine = at.current;
+    mine.typed = text;
+    setState({ name: mine.name, text });
+    if (mine.key && mine.same()) write(mine.key, text);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const forget = useCallback((): void => {
+    const mine = at.current;
+    mine.typed = "";
+    if (mine.key && mine.same()) write(mine.key, "");
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return [state.name === name ? state.text : "", set, forget];
+}
+
 const REQUEST_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 type OperationKind = "playbook" | "change_update";
 type OperationScope = { key: string; current(): boolean };
@@ -82,9 +133,7 @@ type OperationScope = { key: string; current(): boolean };
 async function operationScope(kind: OperationKind, target: string): Promise<OperationScope> {
   const token = authToken(), hub = base();
   const current = () => authToken() === token && base() === hub;
-  const { status, body } = await probeWhoami(), who = body as Partial<WhoAmI> | null;
-  const seat = (status === 404 && !token?.startsWith("lkt_")) || (status === 200 && who?.kind === "owner") ? ["owner"]
-    : status === 200 && who?.kind === "user" && who.org && who.user ? [who.org, who.user] : null;
+  const seat = await seatNow(token);
   if (!seat || !current() || !globalThis.crypto?.subtle) throw new Error("Hub could not confirm your sign-in for request recovery.");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([hub, seat, kind, target])));
   if (!current()) throw new Error("Your sign-in changed. Reopen this action.");

@@ -2,17 +2,17 @@
 // and an explicit, redacted, deduplicated training file. New file: no module owns marks or a training export. The Mark line shape is in CORE's
 // improve.ts. Local only: no network call, no session or provider import. A mark never changes a label, a blame or a rule: its one effect is that
 // a blame marked wrong leaves that run out of the loop's counts (improve.ts wrongBlameRuns).
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
-import { latestRunId, listRunIds, runsRoot } from "../commands/run_status.ts";
+import { dirname, join, resolve, sep } from "node:path";
+import { listRunIds, runsRoot } from "../commands/run_status.ts";
 import { plainLine } from "../engine10/output.ts";
 import { resolveModelAlias } from "../engine10/sizing.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
 import { maskOutbound, redactDeep, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { BLAME_RULES_V, blameKey, LAYER_PLAIN, type BlameLayer, type Confidence } from "./blame.ts";
-import { improveDir, improveMinLabels, improveWindow, marksPath, readRunDir, recordOf, type ImproveRecord, type LaneMain, type Mark, type RunInput } from "./improve.ts";
+import { improveDir, improveMinLabels, improveWindow, marksPath, readRunDir, recordOf, runsHere, type ImproveRecord, type LaneMain, type Mark, type RunInput } from "./improve.ts";
 
 export interface Agreement { n: number; right: number; wrong: number; out_of_date: number; rate: number | null; enough: boolean }
 export interface AgreementReport { schema: "loki.improve.agreement/1"; min: number; blame: { all: Agreement; by_layer: Partial<Record<BlameLayer, Agreement>>; by_confidence: Partial<Record<Confidence, Agreement>>; most_wrong: { cause: string; wrong: number; n: number }[] }; findings: Agreement }   // most_wrong: at most 5 causes, by wrong marks
@@ -27,8 +27,6 @@ const isObj = (v: unknown): v is Data => !!v && typeof v === "object" && !Array.
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
 /** One printable line with no braces, secrets redacted (the same shape commands/improve.ts prints). */
 const say = (v: unknown, max = 200): string => plainLine(v, max).replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"));
-/** A run id that names one folder under the runs folder and nothing else (the same pattern commands/improve.ts accepts). */
-const RUN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Redaction of anything that leaves this module in a file: the existing redactor (util/redact.ts redactDeep and maskOutbound), plus the user home
@@ -58,11 +56,8 @@ export const cleanDeep = (x: unknown): unknown => {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 // Marks
 
-/** The run folder of a run id, or null when the id is not a plain folder name or the folder is missing. */
-function runDirOf(root: string, id: string): string | null {
-  if (!RUN_ARG.test(id)) return null;
-  try { return statSync(join(root, id)).isDirectory() ? join(root, id) : null; } catch { return null; }
-}
+/** Run id to its folder, for every run of the repository wherever it worked (runsHere), oldest first. */
+const runDirs = (repoDir: string, env: NodeJS.ProcessEnv): Map<string, string> => new Map(runsHere(repoDir, env).map((r) => [r.id, r.dir]));
 /** Every well-formed line of labels.jsonl, oldest first. A torn or malformed line is skipped; a missing file is []. Never throws. */
 export function readMarks(repoDir: string): Mark[] {
   let raw = "";
@@ -100,12 +95,12 @@ export function markIn(repoDir: string, argv: readonly string[], deps: MarkDeps 
   if (pos.length !== 3) return done(2, "", `loki improve mark: name a run, what to mark and right or wrong.\n${usage}`);
   let [run, item, verdict] = pos as [string, string, string];
   if (verdict !== "right" && verdict !== "wrong") return done(2, "", `loki improve mark: the last word must be right or wrong, not ${say(verdict, 40)}.\n${usage}`);
-  const root = runsRoot(env, repoDir);
-  if (run === "latest" || run === "last") { const id = latestRunId(root); if (!id) return done(2, "", "loki improve mark: there are no runs in this repository yet.\n"); run = id; }
-  const dir = runDirOf(root, run);
+  const at = runDirs(repoDir, env);
+  if (run === "latest" || run === "last") { const id = [...at.keys()].at(-1); if (!id) return done(2, "", "loki improve mark: there are no runs in this repository yet.\n"); run = id; }
+  const dir = at.get(run);
   if (!dir) return done(2, "", `loki improve mark: no run named ${say(run, 80)} in this repository.\n`);
   let rec: ImproveRecord;
-  try { rec = recordOf(readRunDir(root, run)); } catch { return done(2, "", `loki improve mark: the records of run ${say(run, 80)} could not be read, so there is nothing to mark.\n`); }
+  try { rec = recordOf(readRunDir(dirname(dir), run)); } catch { return done(2, "", `loki improve mark: the records of run ${say(run, 80)} could not be read, so there is nothing to mark.\n`); }
   let target: Mark["target"], key: string, layer: BlameLayer | null, what: string;
   if (item === "blame") {
     if (!rec.blame) return done(2, "", `loki improve mark: run ${say(run, 80)} has no blame to mark (${rec.status === "ok" ? "nothing held it below VERIFIED" : "it is not blamed: it was skipped"}).\n`);
@@ -138,11 +133,11 @@ export interface AgreementDeps { env?: NodeJS.ProcessEnv; min?: number }
  *  blame mark of a run with the same rules version and key, the newest finding mark whose finding the run still has. Anything else is out of date
  *  and left out of every rate. Each marked run is read from its own folder, so a mark older than the read window still counts. Never throws. */
 export function agreementOf(repoDir: string, deps: AgreementDeps = {}): AgreementReport {
-  const env = deps.env ?? process.env, min = deps.min ?? improveMinLabels(env), root = runsRoot(env, repoDir);
+  const env = deps.env ?? process.env, min = deps.min ?? improveMinLabels(env), at = runDirs(repoDir, env);
   const { blame, finding } = newestMarks(readMarks(repoDir));
   const recs = new Map<string, ImproveRecord | null>();
   const recOf = (id: string): ImproveRecord | null => {
-    if (!recs.has(id)) { let r: ImproveRecord | null = null; try { r = runDirOf(root, id) ? recordOf(readRunDir(root, id)) : null; } catch { r = null; } recs.set(id, r); }
+    if (!recs.has(id)) { let r: ImproveRecord | null = null; try { const dir = at.get(id); r = dir ? recordOf(readRunDir(dirname(dir), id)) : null; } catch { r = null; } recs.set(id, r); }
     return recs.get(id)!;
   };
   const all = emptyTally(), byLayer = new Map<BlameLayer, ReturnType<typeof emptyTally>>(), byConf = new Map<Confidence, ReturnType<typeof emptyTally>>(), byCause = new Map<string, { wrong: number; n: number }>();

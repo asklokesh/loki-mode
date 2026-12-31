@@ -7,7 +7,7 @@ Deploys the Autonomi control plane on GCP using GKE, GCS, and Cloud Load Balance
 - VPC network with subnet and secondary ranges (or bring your own)
 - Cloud Router + NAT for private node egress
 - GKE cluster with autoscaling node pool (or use existing)
-- GCS bucket with versioning for checkpoints/audit
+- GCS bucket with versioning (provisioned only: the chart does not write to it)
 - Workload Identity for GCS access
 - Google-managed SSL certificate
 - Helm release of the Autonomi chart

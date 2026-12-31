@@ -15,10 +15,14 @@ export async function main(args: string[], sessions?: SessionRunner): Promise<nu
   let spec = false, force = false, maxCost: string | null = null, providerFlag: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
-    if (a === "--spec") spec = true;
+    const eq = /^(--max-cost|--provider)=(.*)$/.exec(a);
+    if (a === "--") { words.push(...args.slice(i + 1)); break; }
+    else if (eq) { if (eq[1] === "--max-cost") maxCost = eq[2]!; else providerFlag = eq[2] || providerFlag; }
+    else if (a === "--spec") spec = true;
     else if (a === "--force") force = true;
     else if (a === "--max-cost") maxCost = args[++i] ?? "";
     else if (a === "--provider") providerFlag = args[++i] ?? providerFlag;
+    else if (/^--[a-z][\w-]*(=\S*)?$/.test(a)) { process.stderr.write(`loki: unknown option ${a}\n${PLAN_USAGE}`); return 2; } // never folded into the task text
     else words.push(a);
   }
   const task = words.join(" ").trim();

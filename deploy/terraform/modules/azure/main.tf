@@ -97,7 +97,6 @@ data "azurerm_kubernetes_cluster" "existing" {
 locals {
   cluster_host       = var.create_cluster ? azurerm_kubernetes_cluster.this[0].kube_config[0].host : data.azurerm_kubernetes_cluster.existing[0].kube_config[0].host
   cluster_ca         = var.create_cluster ? azurerm_kubernetes_cluster.this[0].kube_config[0].cluster_ca_certificate : data.azurerm_kubernetes_cluster.existing[0].kube_config[0].cluster_ca_certificate
-  cluster_token      = var.create_cluster ? azurerm_kubernetes_cluster.this[0].kube_config[0].password : data.azurerm_kubernetes_cluster.existing[0].kube_config[0].password
   client_certificate = var.create_cluster ? azurerm_kubernetes_cluster.this[0].kube_config[0].client_certificate : data.azurerm_kubernetes_cluster.existing[0].kube_config[0].client_certificate
   client_key         = var.create_cluster ? azurerm_kubernetes_cluster.this[0].kube_config[0].client_key : data.azurerm_kubernetes_cluster.existing[0].kube_config[0].client_key
 }
@@ -194,10 +193,6 @@ resource "helm_release" "autonomi" {
             pathType = "Prefix"
           }]
         }] : []
-      }
-      config = {
-        checkpointDir = "az://${azurerm_storage_account.autonomi.name}/${azurerm_storage_container.autonomi.name}/checkpoints"
-        auditLogPath  = "az://${azurerm_storage_account.autonomi.name}/${azurerm_storage_container.autonomi.name}/audit"
       }
     })
   ]

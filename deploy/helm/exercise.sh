@@ -1144,7 +1144,7 @@ skip() { echo "SKIP  $*"; }
 fail() { echo "FAIL  $*"; failed=1; }
 finish() {
     [ -z "$forward" ] || kill "$forward" 2>/dev/null
-    if [ "$keep" = 1 ]; then echo "left in place: namespace $ns (kubectl --context $context delete namespace $ns)"; else kubectl --context "$context" delete namespace "$ns" --wait=false >/dev/null 2>&1; fi
+    if [ "$keep" = 1 ]; then echo "left in place: namespace $ns (kubectl --context $context delete namespace $ns)"; else kubectl --context "$context" delete namespace "$ns" --wait=false >/dev/null || echo "exercise: namespace $ns was not deleted: kubectl --context $context delete namespace $ns" >&2; fi
 }
 kubectl --context "$context" create namespace "$ns" >/dev/null || { echo "exercise: no namespace could be made in $context" >&2; exit 1; }
 trap finish EXIT
@@ -1183,7 +1183,11 @@ v = json.load(sys.stdin)
 for k in sys.argv[1].split("."):
     v = v.get(k) if isinstance(v, dict) else None
 print("" if v is None else v)' "$1"; }
-workers() { K get pods -l app.kubernetes.io/component=worker --field-selector=status.phase=Running --no-headers 2>/dev/null | grep -c .; }
+workers() { # "?" when the cluster did not answer: not knowing is not none
+    local out
+    out="$(K get pods -l app.kubernetes.io/component=worker --field-selector=status.phase=Running --no-headers 2>/dev/null)" || { echo '?'; return 1; }
+    grep -c . <<< "$out"
+}
 
 # ---- install, with data written before an upgrade when an earlier chart was given ----
 marker='{"source":"exercise","run_id":"before-upgrade","events":[{"v":1,"seq":0,"ts":"2026-01-01T00:00:00Z","run":"before-upgrade","type":"run.started","stage":null,"data":{"provider":"claude"}}]}'
@@ -1206,8 +1210,8 @@ if [ "$failed" = 0 ] && connect && api POST /v1/ingest "$marker" >/dev/null; the
         after="$(K get pod -l app.kubernetes.io/component=controlplane -o 'jsonpath={.items[0].metadata.uid}')"
         kept="$(api GET /v1/runs/exercise/before-upgrade 2>/dev/null | field run_id)"
         if [ "$kept" != before-upgrade ]; then fail "data: the run recorded before the upgrade is gone"
-        elif [ "$before" = "$after" ]; then fail "data: the Hub's pod was not replaced, so this shows nothing"
-        elif [ "$(workers)" -lt 1 ]; then fail "data: the record was kept and no worker pod runs after the upgrade"
+        elif [ -z "$before" ] || [ -z "$after" ] || [ "$before" = "$after" ]; then fail "data: the Hub's pod was not shown to be replaced, so this shows nothing"
+        elif ! [ "$(workers)" -ge 1 ] 2>/dev/null; then fail "data: the record was kept and no worker pod runs after the upgrade"
         else pass "data: the Hub's pod was replaced by the upgrade${from:+ from $from} and the run recorded before it is still there"; fi
     else
         fail "data: the upgrade failed: $why"
@@ -1229,7 +1233,7 @@ elif [ "$failed" = 0 ] && why="$(put "$chart" --set keda.enabled=true --set keda
         while :; do
             n="$(workers)"
             counts="$counts $n"
-            [ "$n" -le "$most" ] || most="$n"
+            [ "$n" = "?" ] || [ "$n" -le "$most" ] || most="$n"
             [ "$n" != "$1" ] || return 0
             [ "$SECONDS" -lt "$end" ] || return 1
             sleep "${LOKI_EXERCISE_STEP:-5}"
