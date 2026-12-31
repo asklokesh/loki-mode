@@ -4098,6 +4098,9 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     ns="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set createNamespace=true -n own 2>&1)"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc <(printf '%s' "$ns") Namespace own)" && ok "createNamespace: an uninstall leaves the namespace, so the kept claim survives" || bad "createNamespace: an uninstall deletes the namespace and the Hub's record with it"
     helm template rel "$ROOT/deploy/helm/control-plane" --set controlToken.existingSecret=t > "$T/hub.yaml" 2>&1
+    hn="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set replicas=2 --set database.existingSecret=d 2>&1)"; h1="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t 2>&1)"
+    grep -q 'Each pod makes its own secrets key' <<< "$hn" && ! grep -q 'own secrets key' <<< "$h1" && grep -q 'Before an upgrade, copy what the Hub keeps' <<< "$h1" && grep -q 'helm uninstall keeps the claim rel-loki-control-plane' <<< "$h1" \
+        && ok "Hub chart: the install notes say to copy before an upgrade, what an uninstall keeps, and warn of one secrets key per pod" || bad "Hub chart: install notes: $(tail -8 <<< "$hn")"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc "$T/hub.yaml" PersistentVolumeClaim rel-loki-control-plane)" && ok "Hub chart: an uninstall keeps the Hub's record" || bad "Hub chart: an uninstall deletes the Hub's record"
     t="$(helm template rel "$H" --set worker.spec=acme/shop#1 2>&1)"; rc=$?
     [ "$rc" != 0 ] && grep -q 'Set worker.mode=job' <<< "$t" && ok "worker.spec without job mode is refused, naming the setting (0.1.0 ran it by default)" || bad "worker.spec in deployment mode rendered: rc $rc"

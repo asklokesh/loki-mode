@@ -17,6 +17,22 @@ First visit: print the one-time set-up link from a computer that has loki. It le
   loki dashboard link --setup
 
 Then each person connects a computer with:  loki dashboard connect {{ $public | default "<the address above>" }}
+
+Before an upgrade, copy what the Hub keeps. `loki control backup` does not reach a Hub in a cluster: scale the Deployment to 0 and snapshot its claim, or dump
+its database when it uses one. See "Copies, restores and upgrades" in docs/control-plane-container.md.
+{{- if and (gt (int .Values.replicas) 1) (not .Values.secretHome.existingClaim) }}
+
+WARNING: replicas is {{ .Values.replicas }} and secretHome.existingClaim is empty. Each pod makes its own secrets key, so a connection saved through one pod cannot be opened by
+another, or after that pod is replaced. Set secretHome.existingClaim to a ReadWriteMany claim that uid 10001 can write to. To keep what was saved so far, first copy the
+keys and secrets folders from /data/.loki on the old claim to the top of that one.
+{{- end }}
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence.enabled is false. What the Hub keeps on its own disk is lost when the pod is replaced.
+{{- else if and .Values.persistence.retainOnUninstall (not .Values.persistence.existingClaim) (le (int .Values.replicas) 1) }}
+
+helm uninstall keeps the claim {{ include "lcp.fullname" . }} with the Hub's record. Install again under the same release name to get this Hub back; another name starts an empty one.
+{{- end }}
 {{ if not .Values.tls.existingSecret }}
 {{- if not .Values.ingress.tls }}
 Nothing here ends https. Set tls.existingSecret (a certificate Secret), or put an ingress with tls in front, before people sign in over a network.
