@@ -510,6 +510,15 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
   }
 }
 
+/** Why this pull request may not be asked to merge now because of its workspace goal; member false for any other pull request. */
+async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter) {
+  const { workspaceMergeHold } = await import("./program_deploy.ts");
+  return workspaceMergeHold(repoDir, change, head, env, {
+    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : codeHost(originOf(dir), env) }),
+    baseTip: currentBase,
+  });
+}
+
 /** The code host is asked to merge this one change at this one commit when the branch's rules pass. Delivery need not be on; Loki never merges itself. */
 export async function armByPerson(repoDir: string, change: string, head: string, by: string, env: NodeJS.ProcessEnv = process.env, expected?: MergeTarget): Promise<{ ok: boolean; say: string }> {
   const refused = (say: string) => ({ ok: false, say });
@@ -547,6 +556,8 @@ export async function armByPerson(repoDir: string, change: string, head: string,
     return refused(`${rules?.ok ? "This branch requires a merge queue" : "The rules of this branch could not be read"}, so nothing was armed: a pressed merge could not be taken back. Use the signed queue path (delivery on with a signed queue grant), or merge it on the code host yourself.`);
   const other = otherRepository(repoDir, env, rules.value.host_repo_id);
   if (other) return refused(`${other} Nothing was armed.`);
+  const order = await workspaceMerge(repoDir, change, head, env, host);
+  if (order.hold) return refused(order.hold);
   if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force. Nothing was armed.");
   const unchecked = target ? "" : " Loki did not build or check this pull request.";
   if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
@@ -578,6 +589,13 @@ export async function armByPerson(repoDir: string, change: string, head: string,
       now.value.draft || currentBase(repoDir, target.branch) !== target.sha)) {
     const back = await disarmByPerson(repoDir, change, "Loki", env);
     return refused(`${TARGET_CHANGED} ${back.say}`);
+  }
+  if (order.member) { // the order was read before the host was asked; a move during the request takes it back
+    const again = await workspaceMerge(repoDir, change, head, env, host);
+    if (again.hold) {
+      const back = await disarmByPerson(repoDir, change, "Loki", env);
+      return refused(`${again.hold} ${back.say}`);
+    }
   }
   const watched = deliverState(repoDir, env).on && readRecords(record).some((r) => r.change === change && !ended(r));
   return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}${unchecked}` };
@@ -1324,6 +1342,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
       if (!answer.may || answer.receipt_pin !== r.receipt_pin || answer.customer_pin !== r.customer_pin || answer.category !== r.category ||
           !current() || await armAuthority(r)) return changed();
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
+      if (order.hold) return wait(order.hold, true);
       request.github = { pull: pr.pullRequestId, tip, authority, policy_source: grant.policy_source, requested_at: new Date().toISOString() };
       const leave = claimPolicy();
       if (!leave) return uncertain();
@@ -1715,6 +1735,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
+      if (order.hold) return no(order.hold);
       if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || directQueueBlocked(r))
         return suspend(r, "The direct merge permission changed before dispatch.");
       signArm(r, "arm_request");
