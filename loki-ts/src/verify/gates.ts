@@ -1,6 +1,7 @@
 // The checks `loki verify` runs over a change: build, tests, syntax, made-up data, secrets, dependencies, the running app (boot_gate.ts) and the spec
 // lock. Each one adds a row that says what it ran and how it ended, and a finding for what it found. New file: it replaces the gates of
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
+import { estateUnchecked } from "../engine10/testmap.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -208,6 +209,8 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
 // ---- syntax of the changed files ----
 export async function staticGate(c: Change, f: Findings): Promise<void> {
   if (c.names.length === 0) return f.gate("static_analysis", "skipped", "", "no changed files in diff");
+  const estate = estateUnchecked(c.names, c.top); // a SAP, Salesforce or mainframe file is never covered by another file's passing test
+  if (estate.length) f.gate("estate", "inconclusive", "", estate.map((l) => l.replace(/^not checked: /, "")).join("; "));
   const typescript = onPath("tsc") ? "tsc" : "bun";
   // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
   const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);

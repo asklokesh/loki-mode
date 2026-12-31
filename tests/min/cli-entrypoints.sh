@@ -1124,6 +1124,15 @@ printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
 vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
 chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
 if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
+# A SAP, Salesforce or mainframe file in a change is never covered by another file's passing test: it is named, and neither reader says PASS.
+VC_E="$T/vc-estate"; mkdir -p "$VC_E"; git -C "$VC_E" init -q; printf 'export const n = 1;\n' > "$VC_E/a.js"; git -C "$VC_E" add a.js
+git -C "$VC_E" -c user.email=t@example.invalid -c user.name=t commit -qm one; printf 'export const n = 2;\n' > "$VC_E/a.js"; printf 'REPORT z.\n' > "$VC_E/z.abap"; printf 'x\n' > "$VC_E/note.cls"
+vc_estate="$(cd "$ROOT/loki-ts" && LOKI_FAST_VERIFY_CACHE_DIR="$T/vc-estate-cache" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["a.js", "z.abap", "note.cls"] }, f);
+const r = q.verifyFast(d, "HEAD", false), row = f.rows.find((x) => x.gate === "estate");
+console.log(row?.status, /z\.abap/.test(row?.summary ?? ""), /note\.cls/.test(row?.summary ?? ""), r.verdict, (r.not_checked ?? []).length);' "$VC_E" 2>&1 | tail -1)"
+[ "$vc_estate" = "inconclusive true false INCONCLUSIVE 1" ] && ok "VC16 an ABAP file beside a changed JavaScript file is named as not checked, --fast is not PASS, and a .cls outside a Salesforce project is not Apex" || bad "VC16 gave: $vc_estate"
 # a type or import error of a file read without its project is not called a syntax error. Plant: drop `untyped.add(rel)` in gates.ts: it says syntax error.
 mkdir -p "$VC_R/types"; printf '#!/bin/sh\necho "src/ok.ts(1,1): error TS2307: Cannot find module"\nexit 2\n' > "$VC_R/types/tsc"; chmod +x "$VC_R/types/tsc"
 vc_typed="$(cd "$ROOT/loki-ts" && PATH="$VC_R/types:$PATH" bun -e '
