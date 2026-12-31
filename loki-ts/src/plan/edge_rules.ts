@@ -40,6 +40,9 @@ export function edgeText(rec: ProgramRecord): string[] {
 const NAMES = EDGE_CLASSES.map((c) => c.class.replace("_", "[ _-]")).join("|");
 const LINE = new RegExp(`^(rule|not[ -]applicable)\\s+(${NAMES})\\s*:\\s*(\\S.*)$`, "i");
 
+/** Whether any line of what a person wrote answers an edge case. Records nothing. */
+export const edgeAnswer = (written: string): boolean => written.split("\n").some((raw) => LINE.test(raw.replace(/[\x00-\x1f\x7f]+/g, " ").trim()));
+
 /** Takes the edge case lines out of what a person wrote and records them; other lines are left alone. `rules`: a rule was set or changed, so the
  *  plan has to be made again. `changed`: any row changed, so the shown plan has to be written again. "Not applicable" is not taken from the steer
  *  file, which is a file in the repository that other processes can write. */
