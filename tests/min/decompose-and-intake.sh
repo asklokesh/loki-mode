@@ -2755,6 +2755,11 @@ XSPY='false | true | false | .=python3 -m pip install -e .;legacy=python3 -m pip
 [ "$ASPY" = "$XSPY" ] && ok "setup-py: a module that is only named setup.py makes no package and plans no install; a setup.py that imports setuptools still does" \
     || bad "setup-py gave: $ASPY (want: $XSPY)"
 
+# --- build-packages: Maven, Gradle, .NET and Swift packages in the package model (tests/min/fixtures/build-packages.ts) ----------------------------
+BPL="$(ROOT="$ROOT" HOME="$T/bp-home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/build-packages.ts" "$ROOT" "$T/bp" 2>&1)"; BPRC=$?
+[ "$BPRC" = 0 ] || bad "build-packages did not finish: $(printf '%s' "$BPL" | tail -3 | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$BPL"
+
 # --- #751 seal-no-group: a run with --seal-existing never splits into group units ----------------------------------------------------------------
 # A github.com origin and a text task with a list used to send `loki start "<task>" --seal-existing p.patch` down the LOKI_SPEED group route
 # (supervisor.ts maybeRunGroup), whose units start implement sessions that write new code, so the patch under test was never what got sealed.
