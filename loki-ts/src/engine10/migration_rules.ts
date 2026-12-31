@@ -75,14 +75,17 @@ function kindsOf(statement: string): string[] {
   const s = statement.replace(/\s+/g, " ").trim().toUpperCase(), out = new Set<string>();
   if (/\bDROP (FOREIGN |TEMP |TEMPORARY )?TABLE\b/.test(s)) out.add("DROP TABLE");
   if (/\bDROP COLUMN\b/.test(s)) out.add("DROP COLUMN");
+  for (const m of s.matchAll(/\bDROP (SCHEMA|DATABASE)\b/g)) out.add(`DROP ${m[1]}`);
   if (/^(BEGIN )?TRUNCATE\b/.test(s)) out.add("TRUNCATE");
   if (/\bDELETE FROM\b/.test(s) && !/\bWHERE\b/.test(s)) out.add("DELETE with no WHERE");
   if (/\bSET NOT NULL\b/.test(s)) out.add("SET NOT NULL");
   const alter = /\bALTER TABLE (?:IF EXISTS )?(?:ONLY )?\S+ (.*)$/.exec(s);
   for (const a of alter ? actions(alter[1]!).map((x) => x.trim()) : []) {
     // both databases this reads for let the word COLUMN be left out
-    if (/^DROP (?!CONSTRAINT\b|DEFAULT\b|NOT NULL\b|TABLE\b|IDENTITY\b|EXPRESSION\b)/.test(a)) out.add("DROP COLUMN");
+    if (/^DROP (?!CONSTRAINT\b|DEFAULT\b|NOT NULL\b|TABLE\b|IDENTITY\b|EXPRESSION\b|INDEX\b|KEY\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|TRIGGER\b)/.test(a)) out.add("DROP COLUMN");
     if (/^ALTER (?:COLUMN )?\S+ (?:SET DATA )?TYPE\b/.test(a)) out.add("ALTER COLUMN TYPE");
+    // MySQL gives the whole new definition: it can narrow the column
+    if (/^(?:MODIFY|CHANGE) (?!CONSTRAINT\b|PARTITION\b)/.test(a)) out.add("ALTER COLUMN TYPE");
     if (/^ADD (?!CONSTRAINT\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|EXCLUDE\b)/.test(a) && /\bNOT NULL\b/.test(a.replace(/\([^()]*\)/g, "")) && !/\b(DEFAULT|GENERATED|SERIAL|BIGSERIAL)\b/.test(a)) out.add("ADD COLUMN NOT NULL with no DEFAULT");
   }
   return [...out];
@@ -104,6 +107,90 @@ function literals(path: string, text: string): { line: number; sql: string }[] {
     end = m.index + m[0].length;
   }
   return out;
+}
+
+/** A program file with its comments gone and its strings emptied, line for line. A line that starts inside a string starts with \x01. */
+function silent(path: string, text: string): string {
+  const ext = extname(path).toLowerCase(), quoted = `"(?:\\\\.|[^"\\\\\\n])*"|'(?:\\\\.|[^'\\\\\\n])*'`;
+  const re = ext === ".py" ? `"""[\\s\\S]*?"""|'''[\\s\\S]*?'''|${quoted}|#[^\\n]*` : ext === ".rb" ? `${quoted}|#[^\\n]*` : `\`(?:\\\\[\\s\\S]|[^\`\\\\])*\`|${quoted}|\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/`;
+  return text.replace(new RegExp(re, "g"), (m) => (/^["'`]/.test(m) ? "''" : "") + m.replace(/[^\n]/g, "").replace(/\n/g, "\n\x01"));
+}
+
+/** Where a reversal starts in a program file: Alembic, Rails, Knex, Sequelize and TypeORM. */
+const DOWN_START: Record<string, RegExp> = {
+  ".py": /^\s*(async\s+)?def downgrade\b/,
+  ".rb": /^\s*(def (self\.)?down\b|(\w+\.)?down do\b)/,
+  ".js": /^\s*((export\s+)?(default\s+)?(async\s+)?function\s+down\b|(export\s+const\s+|exports\.|module\.exports\.)down\b|(public\s+)?(async\s+)?down\s*[(:])/,
+};
+DOWN_START[".ts"] = DOWN_START[".js"]!;
+
+/** What applying a new migration runs: the reversal is blanked, line numbers kept. */
+function upOnly(path: string, text: string): string {
+  const ext = extname(path).toLowerCase();
+  if (ext === ".sql") {
+    const up = sectionsOf(text)?.up;
+    return up ? "\n".repeat(text.slice(0, text.indexOf(up)).split("\n").length - 1) + up : text;
+  }
+  const start = DOWN_START[ext];
+  if (!start) return text;
+  const lines = text.split("\n");
+  let inside = -1; // the indent of the line that opened the reversal
+  silent(path, text).split("\n").forEach((l, i) => {
+    const indent = l.search(/\S/);
+    if (inside >= 0 && indent >= 0 && !l.startsWith("\x01") && indent <= inside) {
+      // the line that closes it, or that ends a signature written over several lines
+      const closes = indent === inside && /^\s*([)\]}{]|end\b)/.test(l);
+      if (closes) lines[i] = "";
+      if (!closes || !/([:{]|=>)\s*$/.test(l)) inside = -1;
+      if (closes) return;
+    }
+    if (inside < 0 && start.test(l)) inside = indent;
+    if (inside >= 0) lines[i] = "";
+  });
+  return lines.join("\n");
+}
+
+/** The calls of a migration library that drop, remove or empty, by the extension of the file. */
+const JS_CALLS: [RegExp, string][] = [[/\.dropTable(IfExists)?\s*\(/, "DROP TABLE"], [/\.(dropColumns?|removeColumn|dropTimestamps)\s*\(/, "DROP COLUMN"], [/\.truncate\s*\(\s*\)/, "TRUNCATE"]];
+const ORM_CALLS: Record<string, [RegExp, string][]> = {
+  ".py": [[/\b(drop_table\s*\(|DeleteModel\s*\()/, "DROP TABLE"], [/\b(drop_column\s*\(|RemoveField\s*\()/, "DROP COLUMN"]],
+  ".rb": [[/\bdrop_(join_)?table\b/, "DROP TABLE"], [/\bremove_(columns?|reference|belongs_to|timestamps)\b|\bt\.remove(_references|_belongs_to|_timestamps)?\b/, "DROP COLUMN"], [/(?<![.\w])truncate(_tables?)?\b|\.truncate_tables?\b/, "TRUNCATE"]],
+  ".js": JS_CALLS,
+  ".ts": JS_CALLS,
+};
+const ormLosses = (path: string, text: string): string[] => {
+  const calls = ORM_CALLS[extname(path).toLowerCase()];
+  return calls ? silent(path, text).split("\n").flatMap((l, i) => calls.filter(([re]) => re.test(l)).map(([, kind]) => `${path}:${i + 1} ${kind}: needs a person`)) : [];
+};
+
+/** The tables (Prisma: models) of a schema dump, each with its columns. */
+function tablesOf(path: string, text: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  const ext = extname(path).toLowerCase();
+  if (ext === ".prisma") {
+    const models = [...text.matchAll(/^\s*model\s+(\w+)\s*\{([\s\S]*?)^\s*\}/gm)];
+    const names = new Set(models.map((m) => m[1]!));
+    // a field whose type is a model is a relation, not a column
+    for (const m of models) out.set(m[1]!, [...m[2]!.matchAll(/^[ \t]*(\w+)[ \t]+(\w+)/gm)].filter((f) => !names.has(f[2]!)).map((f) => f[1]!));
+  } else if (ext === ".rb") {
+    for (const m of text.matchAll(/^\s*create_table\s+["']([^"']+)["']([\s\S]*?)^\s*end\b/gm)) out.set(m[1]!, [...m[2]!.matchAll(/^\s*t\.(?!index\b|foreign_key\b|\w+_constraint\b)\w+\s+["']([^"']+)["']/gm)].map((c) => c[1]!));
+  } else {
+    const plain = (name: string): string => name.replace(/[`"[\]]/g, "").toLowerCase();
+    for (const statement of text.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'/g, " ").split(";")) {
+      const m = /\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(]+)\s*\(([\s\S]*)\)/i.exec(statement);
+      if (m) out.set(plain(m[1]!), actions(m[2]!).map((c) => c.trim().split(/[\s(]+/)[0]!).filter((c) => c && !/^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|EXCLUDE|KEY|INDEX|FULLTEXT|SPATIAL|LIKE)$/i.test(c)).map(plain));
+    }
+  }
+  return out;
+}
+
+/** What a schema dump no longer holds, compared with the base commit. */
+function dumpLosses(path: string, before: string, after: string): string[] {
+  const now = tablesOf(path, after), table = /\.prisma$/i.test(path) ? "model" : "table";
+  return [...tablesOf(path, before)].flatMap(([name, columns]) => {
+    const kept = now.get(name);
+    return kept ? columns.filter((c) => !kept.includes(c)).map((c) => `${path} removes column ${name}.${c}: needs a person`) : [`${path} removes ${table} ${name}: needs a person`];
+  });
 }
 
 /** "<file>:<line> <kind>: needs a person" for each statement that can lose data. */
@@ -151,6 +238,9 @@ function parentOf(path: string, text: string): Parent {
   return { kind: "django", id: basename(path, ".py"), deps: [...body.matchAll(pair)].map((m) => [m[1]!, m[2]!]), replaces: [...(listed("replaces") ?? "").matchAll(pair)].map((m) => m[2]!) };
 }
 
+/** What tells a numbered program file that is a migration from a numbered lesson or example. */
+const MIGRATES = /\bdef (self\.)?(up|down|upgrade|downgrade)\b|\b(exports\.|export (async )?(function|const) )(up|down)\b|\b(up|down)\s*\(\s*(knex|queryRunner|queryInterface|db|pgm)\b|\bclass Migration\b|ActiveRecord::Migration|\bdown_revision\b|\bknex\.schema\b|\bqueryRunner\.|\bgoose\.AddMigration/;
+
 export function migrationFindings(repoDir: string, baseSha: string, changed: readonly string[]): MigrationFindings {
   const files: string[] = [], problems: string[] = [], notChecked: string[] = [];
   const read = readAt(repoDir, baseSha);
@@ -174,6 +264,11 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
       continue;
     }
     if (!named && there.filter((p) => dirname(p) === dir && numbered(basename(p)) && !isDocument(p)).length < 3) continue;
+    if (!named && !/\.sql$/i.test(path)) {
+      let now = "";
+      try { if (lstatSync(join(repoDir, path)).isFile()) now = readFileSync(join(repoDir, path), "utf8"); } catch { /* a deleted file is read at the base commit */ }
+      if (!MIGRATES.test(now) && !(there.includes(path) && MIGRATES.test(read(path) ?? ""))) continue;
+    }
     files.push(path);
     const existed = there.includes(path);
     const before = existed ? read(path) : null;
@@ -260,7 +355,16 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
     if (all.length > 1) problems.push(`${fresh[0]!.path} leaves ${all.length} heads in ${dir}: ${all.sort().join(", ")}`);
   }
 
-  for (const r of rows) if (r.after !== null) notChecked.push(...losses(r.path, r.after));
+  for (const r of rows) {
+    if (r.after === null) continue;
+    // applying a new migration does not run its reversal
+    const added = r.migration && r.before === null;
+    if (added && r.unit.down) continue;
+    const text = added ? upOnly(r.path, r.after) : r.after;
+    notChecked.push(...losses(r.path, text));
+    if (r.migration) notChecked.push(...ormLosses(r.path, text));
+    else if (SCHEMA_DUMP.test(r.path) && r.before !== null) notChecked.push(...dumpLosses(r.path, r.before, r.after));
+  }
   if (files.length) notChecked.unshift(EFFECT);
   return { files, problems, notChecked };
 }
