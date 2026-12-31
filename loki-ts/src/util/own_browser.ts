@@ -204,8 +204,13 @@ const audit = (where) => {
 // Roles that a screen reader announces by name: with none, a person cannot tell what the thing is.
 const NAMED = new Set(["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "slider", "spinbutton", "menuitem", "tab", "img", "image", "heading"]);
 
-// The browser gets what a program needs to start, never Loki's keys and tokens.
-export const browserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
+// The browser gets what a program needs to start, never Loki's keys and tokens. It also makes a socket under TMPDIR, and a socket's path has a short
+// limit: under a long TMPDIR it closed at once and no page was read, so it is then given /tmp.
+export const browserEnv = (env) => {
+  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
+  if (process.platform !== "win32" && (kept.TMPDIR ?? "").length > 60) kept.TMPDIR = "/tmp";
+  return kept;
+};
 
 export async function open(browserPath, appUrl, o = {}) {
   if (o.signal && o.signal.aborted) throw new Error("aborted");
