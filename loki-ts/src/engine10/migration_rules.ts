@@ -84,7 +84,7 @@ function kindsOf(statement: string): string[] {
     // both databases this reads for let the word COLUMN be left out
     if (/^DROP (?!CONSTRAINT\b|DEFAULT\b|NOT NULL\b|TABLE\b|IDENTITY\b|EXPRESSION\b|INDEX\b|KEY\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|TRIGGER\b)/.test(a)) out.add("DROP COLUMN");
     if (/^ALTER (?:COLUMN )?\S+ (?:SET DATA )?TYPE\b/.test(a)) out.add("ALTER COLUMN TYPE");
-    // MySQL gives the whole new definition: it can narrow the column
+    // MODIFY and CHANGE give the whole new definition: it can narrow the column
     if (/^(?:MODIFY|CHANGE) (?!CONSTRAINT\b|PARTITION\b)/.test(a)) out.add("ALTER COLUMN TYPE");
     if (/^ADD (?!CONSTRAINT\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|EXCLUDE\b)/.test(a) && /\bNOT NULL\b/.test(a.replace(/\([^()]*\)/g, "")) && !/\b(DEFAULT|GENERATED|SERIAL|BIGSERIAL)\b/.test(a)) out.add("ADD COLUMN NOT NULL with no DEFAULT");
   }
