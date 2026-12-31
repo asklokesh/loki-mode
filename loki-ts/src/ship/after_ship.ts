@@ -7,6 +7,8 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
 import { pressable, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { placeOf, targetMonitor } from "./environments.ts";
+import { readTraceFile, readTraces, traceText, type TraceReading } from "./incident_traces.ts";
+import type { TargetSpec } from "./targets.ts";
 import { paymentJournalLines, readJourneyReport, reportAdmissionMatches, type ReportPin } from "./journeys.ts";
 import { isMove, liveBefore, nowOf, paymentDeployScope, paymentIncidentScope, readShip, readShipJournal, settled, standings, type PaymentIncidentScope, type ReadLine } from "./ledger.ts";
 
@@ -382,4 +384,42 @@ export function journeyRecovery(repoDir: string, cause: Cause, incidentAt: strin
     pass.pin.generation > failure.pin.generation && Date.parse(pass.pin.observed_at) > Math.max(at, Date.parse(failure.line.at)) &&
     JSON.stringify(pass.line.data.seen) === JSON.stringify(fresh.rows.get(String(confirmation)));
   return [{ journey, failed_at: failure.line.at, recovered_at: recovered ? pass?.line.at ?? null : null }];
+}
+
+/** The failing request traces of an incident window, for the incident record. null: the target names no trace source, so none are read. */
+export async function incidentTraces(repoDir: string, target: TargetSpec | undefined, from: string | null | undefined, to: string): Promise<TraceReading | null> {
+  return target?.traces ? readTraces(repoDir, target.traces, from, to) : null;
+}
+
+/** For a repair asked from signals, before an incident line exists: from the time the named deployment went live to the last signal. "" without a source. */
+export async function causeTraces(repoDir: string, cause: Pick<Cause, "target" | "live_at">, until: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
+  try {
+    const target = placeOf(repoDir, env).policy.targets.find((t) => t.name === cause.target);
+    const reading = await incidentTraces(repoDir, target, cause.live_at, until);
+    return reading ? traceText(reading, TRACE_ROOM) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The share of a repair brief the traces get; the rest of them stays in the incident record. */
+const TRACE_ROOM = 2000;
+
+/** The traces of the last rollback or incident of this change, for its repair brief: those the incident line holds, else read from the target's export
+ *  file. An address is not read here. "" when the target names no source. Never throws. */
+export function repairTraces(repoDir: string, recordDir: string, change: string | null, env: NodeJS.ProcessEnv = process.env): string {
+  try {
+    const event = afterDeployOf(repoDir, recordDir, { merge_sha: change, final_head: null, delivered_head: null, state: "merged" }).at(-1);
+    if (!event) return "";
+    const lines = readShip(recordDir).filter((l) => l.trusted);
+    const held = lines.find((l) => l.id === event.id && l.kind === "incident")?.data["traces"] as TraceReading | undefined;
+    if (held && typeof held.say === "string" && Array.isArray(held.failures)) return traceText(held, TRACE_ROOM);
+    const source = placeOf(repoDir, env).policy.targets.find((t) => t.name === event.target)?.traces;
+    if (!source) return "";
+    if (source.file === undefined) return "Request traces: No traces read: none were recorded for this incident.";
+    const deploy = lines.find((l) => l.id === event.deploy_id && l.kind === "deploy");
+    return traceText(readTraceFile(repoDir, source.file, deploy?.at, event.at), TRACE_ROOM);
+  } catch {
+    return "";
+  }
 }

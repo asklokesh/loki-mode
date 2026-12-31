@@ -18,7 +18,7 @@ import "../../../../../loki-ts/src/integrations/signal_intercom.ts";
 import "../../../../../loki-ts/src/integrations/signal_posthog.ts";
 import "../../../../../loki-ts/src/integrations/signal_zendesk.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
-import { causeOf, journeyRecovery, paymentIncidents, type Cause } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { causeOf, causeTraces, journeyRecovery, paymentIncidents, type Cause } from "../../../../../loki-ts/src/ship/after_ship.ts";
 import { pressable, readRecords, stateSay, type DeliveryRecord } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -1087,7 +1087,7 @@ export function mount(ctx: RouteCtx): void {
     if (p.kind === "incident" && p.repo && repo.toLowerCase() !== p.repo.toLowerCase()) return c.json({ error: `This incident belongs to ${p.repo}.`, code: "bad_repo" }, 400);
     if (p.kind === "feedback" && p.repo?.toLowerCase() !== repo.toLowerCase()) return wrong("Review this example in its original repository.");
     if (!canStart(sqlite, !!ctx.queue)) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
-    let repair: { dir: string; extra: string; brief: string; live: boolean } | null = null;
+    let repair: { dir: string; extra: string; traces: string; brief: string; live: boolean } | null = null;
     if (one && p.repo) {
       const may = deliveryRole();
       if (!may.person || !may.act) return c.json({ error: "A person who may start work on this Hub can do this.", code: "role_missing" }, 403);
@@ -1098,7 +1098,11 @@ export function mount(ctx: RouteCtx): void {
       if (!dir || !rec) return wrong(NOT_IN_RECORD, "not_started");
       const extra = quotedSignals(db, org, id);
       const live = rec.state !== "taken_back";
-      repair = { dir, extra, live, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }) };
+      // up to the last signal, so the text shown and the text confirmed are the same while nothing new arrives
+      const until = (sqlite.query("select max(at) until from signals where proposal_id = ? and org_id = ?").get(id, org) as { until: string | null }).until;
+      const cause = causeFrom(p);
+      const traces = live && cause && until ? await causeTraces(dir, cause, until) : "";
+      repair = { dir, extra, live, traces, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }, traces) };
     }
     let proposed = repair ? markOf(repair.brief) : briefOf(id, org);
     let feedbackCurrent = () => false;
@@ -1122,7 +1126,7 @@ export function mount(ctx: RouteCtx): void {
     deciding.add(id);
     try {
       if (repair && one && p.repo) {
-        const done = startRepair(db, { dir: repair.dir, org, repo: p.repo, change: one.change, live: repair.live, extra: repair.extra, by: { key: personKey(a), label: actorLabel() }, env: process.env, queue: !!ctx.queue });
+        const done = startRepair(db, { dir: repair.dir, org, repo: p.repo, change: one.change, live: repair.live, extra: repair.extra, traces: repair.traces, by: { key: personKey(a), label: actorLabel() }, env: process.env, queue: !!ctx.queue });
         const late = await done.begun;
         if (!done.ok || late) return wrong(late?.say ?? done.say, "not_started");
         const last = sqlite.query("select detail from actions where kind = 'delivery.repair' and result = 'ok' and lower(target) = lower(?) and org_id = ? order by id desc limit 1").get(`${p.repo}#${one.change}`, org) as { detail: string | null } | null;

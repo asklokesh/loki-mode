@@ -1,6 +1,7 @@
 // The ship journal owns history. This module owns admission of a whole business metric window,
 // which neither a point-in-time health probe nor a per-order payment report can establish.
 import { createHash, createPublicKey, verify } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { outcomeId, outcomeInput, receiverDigest, type OutcomeExpectation } from "../plan/record.ts";
 import { isRecord } from "../util/atomic.ts";
@@ -836,4 +837,139 @@ export function measurementView(root: string, boundary: OutcomeBoundary, goalOpe
       installation_sha256, boundary_sha256, started_at, ended_at, observed_at, generation, samples, value,
       record, sha256, timing, ...(incident ? { incident } : {}), expires_at: new Date(expires).toISOString(), prior_misses: history.slice(0, -1).filter(r => r.state === "missed").length },
   };
+}
+
+/** Guard numbers are what the organisation will not trade for any one change's own target.
+ * They are declared in a JSON file the operator names in LOKI_GUARD_NUMBERS:
+ * {"guards":[{"name","owner","url","field","direction":"max"|"min","limit","unit"?,"token_env"?}]}
+ * Each source is read with GET for the change window (?start=&end=) and answers the number and the same start and end. */
+export interface GuardNumber {
+  name: string; owner: string; url: string; field: string; direction: "max" | "min"; limit: number; unit?: string;
+  token_env?: string;
+}
+export interface GuardReading {
+  name: string; owner: string; direction: "max" | "min"; limit: number; unit?: string; source: string;
+  value: number | null; state: "within" | "breached" | "unknown"; read_at: string; note: string;
+}
+export interface GuardWindow {
+  record: string; started_at: string; ended_at: string;
+  guards: GuardReading[];
+  /** Guards an earlier window of this same installation breached. A later window does not remove them. */
+  earlier_breaches: Array<{ record: string; name: string; owner: string }>;
+  /** Set when guards are declared and could not be read at all, or the readings could not be kept. */
+  problem?: string;
+}
+
+const oneLine = (v: unknown): v is string => typeof v === "string" && v.trim() !== "" && !/[\x00-\x1f\x7f-\x9f]/.test(v);
+const secure = (url: URL, token: boolean) => (url.protocol === "https:" || (!token && url.protocol === "http:")) && !url.username && !url.password;
+
+function declaredGuards(env: NodeJS.ProcessEnv): GuardNumber[] {
+  const file = env["LOKI_GUARD_NUMBERS"];
+  if (!file) return [];
+  const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+  const list = isRecord(raw) ? raw["guards"] : undefined;
+  if (!Array.isArray(list) || !list.length) throw new Error("no guards listed");
+  const names = new Set<string>();
+  return list.map((g: unknown) => {
+    if (!isRecord(g) || Object.keys(g).some(k => !["name", "owner", "url", "field", "direction", "limit", "unit", "token_env"].includes(k)) ||
+        !oneLine(g.name) || !oneLine(g.owner) || !oneLine(g.field) || !oneLine(g.url) || names.has(g.name) ||
+        (g.direction !== "max" && g.direction !== "min") || typeof g.limit !== "number" || !Number.isFinite(g.limit) ||
+        (g.unit !== undefined && !oneLine(g.unit)) || (g.token_env !== undefined && !oneLine(g.token_env)) ||
+        !secure(new URL(g.url), g.token_env !== undefined))
+      throw new Error("invalid guard");
+    names.add(g.name);
+    return g as unknown as GuardNumber;
+  });
+}
+
+async function readGuard(g: GuardNumber, started_at: string, ended_at: string, env: NodeJS.ProcessEnv): Promise<GuardReading> {
+  const url = new URL(g.url);
+  url.searchParams.set("start", started_at);
+  url.searchParams.set("end", ended_at);
+  const base = { name: g.name, owner: g.owner, direction: g.direction, limit: g.limit,
+    ...(g.unit ? { unit: g.unit } : {}), source: url.host };
+  const answer = (value: number | null, state: GuardReading["state"], note: string): GuardReading =>
+    ({ ...base, value, state, read_at: new Date().toISOString(), note });
+  const token = g.token_env ? env[g.token_env] : undefined;
+  if (g.token_env && !token) return answer(null, "unknown", "the named token is not set");
+  try {
+    const r = await fetch(url, { headers: { accept: "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000) });
+    if (!r.ok) return answer(null, "unknown", `the source answered ${r.status}`);
+    const body: unknown = await r.json();
+    let v = body;
+    for (const k of g.field.split(".")) v = isRecord(v) ? v[k] : undefined;
+    if (typeof v !== "number" || !Number.isFinite(v)) return answer(null, "unknown", "the source gave no number");
+    const covers = isRecord(body) && body["start"] === started_at && body["end"] === ended_at;
+    const note = covers ? "" : "the source did not confirm it covers this window";
+    // Over the limit is raised even without that confirmation. Inside it is not accepted without it.
+    if (g.direction === "max" ? v > g.limit : v < g.limit) return answer(v, "breached", note);
+    return answer(v, covers ? "within" : "unknown", note);
+  } catch {
+    return answer(null, "unknown", "the source could not be read");
+  }
+}
+
+/** The guard readings beside one admitted window of a deployment. Recorded readings are kept; only missing or unknown
+ * ones are read again. Null when there is nothing declared and nothing recorded, and for anything that is not a deployment. */
+export async function guardWindow(root: string, boundary: OutcomeBoundary,
+    window: { record: string; started_at: string; ended_at: string }, env: NodeJS.ProcessEnv): Promise<GuardWindow | null> {
+  if (boundary.scope !== "deployment") return null;
+  const { record, started_at, ended_at } = window;
+  const recorded = () => {
+    const kept = new Map<string, GuardReading>(), earlier = new Map<string, GuardWindow["earlier_breaches"][number]>();
+    for (const l of historyLines(root)) {
+      if (l.kind !== "journey" || l.data.act !== "guard_window" || l.data.boundary_sha256 !== boundary.boundary_sha256 ||
+          !Array.isArray(l.data.guards)) continue;
+      for (const g of l.data.guards as GuardReading[]) {
+        if (l.data.window_record !== record) {
+          if (g.state === "breached") earlier.set(`${String(l.data.window_record)}\n${g.name}`,
+            { record: String(l.data.window_record), name: g.name, owner: g.owner });
+        } else if (g.state === "breached" || (l.trusted && kept.get(g.name)?.state !== "breached")) kept.set(g.name, g);
+      }
+    }
+    return { kept, earlier_breaches: [...earlier.values()] };
+  };
+  let { kept, earlier_breaches } = recorded();
+  const view = (problem?: string): GuardWindow | null => kept.size || earlier_breaches.length || problem
+    ? { record, started_at, ended_at, guards: [...kept.values()], earlier_breaches, ...(problem ? { problem } : {}) } : null;
+  let declared: GuardNumber[];
+  try { declared = declaredGuards(env); }
+  catch { return view("Guard numbers are declared in LOKI_GUARD_NUMBERS and could not be read. Their state is unknown."); }
+  const due = declared.filter(g => (kept.get(g.name)?.state ?? "unknown") === "unknown");
+  if (!due.length) return view();
+  const read = await Promise.all(due.map(g => readGuard(g, started_at, ended_at, env)));
+  try {
+    withGate(shipFile(root) + ".gate", () => {
+      const now = new Date();
+      appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: boundary.target,
+        environment: boundary.environment, by: null, commit: null, data: { act: "guard_window",
+          boundary_sha256: boundary.boundary_sha256, move: boundary.move, window_record: record, started_at, ended_at, guards: read } });
+    });
+  } catch {
+    for (const g of read) if (kept.get(g.name)?.state !== "breached") kept.set(g.name, g);
+    return view("The guard readings could not be kept in the deployment record.");
+  }
+  ({ kept, earlier_breaches } = recorded());
+  // A machine that cannot verify its own new record still shows what it just read.
+  for (const g of read) if (!kept.has(g.name)) kept.set(g.name, g);
+  return view();
+}
+
+/** False whenever a guard is breached or unknown: a met local target does not answer for it. */
+export const guardsClear = (w: GuardWindow | null): boolean =>
+  w === null || (!w.problem && !w.earlier_breaches.length && w.guards.every(g => g.state === "within"));
+
+export function guardLines(w: GuardWindow | null): string[] {
+  if (!w) return [];
+  const unit = (g: GuardReading) => g.unit ? ` ${g.unit}` : "";
+  return [
+    `Organisation guard numbers for ${w.started_at} to ${w.ended_at}:`,
+    ...w.guards.map(g => `${g.name}: ${g.value === null ? "unknown" : g.value + unit(g)}, ${g.direction === "max" ? "at most" : "at least"} ${g.limit}${unit(g)}, ${g.state}${g.note ? ` (${g.note})` : ""}. Source ${g.source}, read ${g.read_at}.`),
+    ...w.guards.filter(g => g.state === "breached").map(g => `Raise to ${g.owner}: guard ${g.name} is past its limit. Meeting the change target does not clear it.`),
+    ...w.guards.filter(g => g.state === "unknown").map(g => `Raise to ${g.owner}: guard ${g.name} is unknown for this window.`),
+    ...w.earlier_breaches.map(b => `Raise to ${b.owner}: guard ${b.name} was past its limit in earlier window ${b.record}.`),
+    ...(w.problem ? [w.problem] : []),
+    "Guard readings are from the same period as the change. That does not show the change caused them.",
+  ];
 }
