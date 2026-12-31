@@ -3,15 +3,15 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type AccessPageFinding, type DeployChecks, type KeptAccessibility, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { actionFailure, outcomeUnknown, useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
-import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
+import { Button, CopyButton, Fold, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
 import { LookAfter } from "./LookAfter";
@@ -179,7 +179,41 @@ export function Checks({ c }: { c: DeployChecks }) {
         c.lines ? `App checks: ${ended(c.lines.note)}${missed.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason || x.state.replace(/_/g, " ")}`)}`).join("")}` : "No app checks were recorded for this build.")}
       {row(c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad", `${c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}${c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`).join("")}`)}
       {row(state !== "watched" || new_errors == null || allowed == null ? "idle" : new_errors > allowed ? "bad" : "ok", `Errors after it: ${c.errors.note}`)}
+      {(c.numbers ?? []).map((n, i) => <Fragment key={i}>{row(n.state === "within" ? "ok" : n.state === "over" ? "bad" : "idle",
+        `${n.name}: ${n.value ?? "unknown"}${n.unit ? ` ${n.unit}` : ""}, limit ${n.direction === "max" ? "at most" : "at least"} ${n.limit}${n.state === "unknown" && n.note ? `. ${ended(n.note)}` : ""}`)}</Fragment>)}
+      {c.availability ? row(c.availability.state === "met" ? "ok" : c.availability.state === "not met" ? "bad" : "idle",
+        `${percent(c.availability.ratio)} of ${c.availability.samples} health sample${s(c.availability.samples)} answered over ${c.availability.window_s} seconds, target ${percent(c.availability.target)}`) : null}
     </div>
+  );
+}
+
+/** A share as a percent, cut and never rounded up, so a miss does not read as the target. Not measured is a word, never 0. */
+const percent = (x: number | null): string => (x === null ? "unknown" : `${Math.floor(x * 10_000 + 1e-6) / 100}%`);
+
+/** The kept accessibility reading of one place: what is new since the build before, then the rest, the pages nobody read and what no program can judge. */
+export function Accessibility({ kept, build }: { kept: KeptAccessibility; build: string | null }) {
+  const [open, setOpen] = useState(false);
+  const { last, compared, cannot_judge } = kept;
+  const read = last.pages.filter((p) => p.state === "read").length, unread = last.pages.filter((p) => p.state === "not_read");
+  const key = (f: AccessPageFinding): string => JSON.stringify([f.page, f.rule, f.element]);
+  const added = new Set((compared?.new ?? []).map(key));
+  const fresh = last.findings.filter((f) => added.has(key(f))), rest = last.findings.filter((f) => !added.has(key(f)));
+  const list = (items: AccessPageFinding[], label: string): ReactNode => <ul aria-label={label}>{items.map((f, i) => <li key={i} className="lk-long">{f.page} <code>{f.element}</code>: {f.detail}</li>)}</ul>;
+  const other = build && last.build !== build;
+  return (
+    <section className="lk-field" aria-label="Accessibility" data-testid="accessibility">
+      <h3>Accessibility</h3>
+      {other ? <p>This build was not checked. The last reading was of {last.build ? `build ${short(last.build)}` : "a build that was not recorded"}.</p> : null}
+      {!read ? <p>Accessibility was not checked: no page was read.</p> : <>
+        {compared === null ? <p className="lk-f2">There is no earlier build to compare with.</p> :
+          fresh.length ? <><p>New since the build before:</p>{list(fresh, "New findings")}</> : <p>Nothing new since the build before.</p>}
+        {rest.length ? <><Fold label={compared === null ? "Findings" : "Other findings"} count={rest.length} open={open} onToggle={() => setOpen(!open)} />{open ? list(rest, "Other findings") : null}</> :
+          fresh.length ? null : <p>No findings on the {read} page{s(read)} read.</p>}
+      </>}
+      {unread.length ? <p className="lk-long">Not read: {unread.map((p) => (p.note ? `${p.page} (${p.note})` : p.page)).join(", ")}</p> : null}
+      <p>An automatic check cannot judge:</p>
+      <ul>{cannot_judge.map((x) => <li key={x}>{x}</li>)}</ul>
+    </section>
   );
 }
 
@@ -620,6 +654,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
+      {c.mark === "Live" && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} /> : null}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {typeof image === "string" && image ? <p className="lk-long">Recorded image <code>{image}</code> <CopyButton small text={image} what="image digest" />. The Hub has not read the image that is serving.</p> : null}
