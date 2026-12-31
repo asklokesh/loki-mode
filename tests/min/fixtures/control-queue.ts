@@ -6648,6 +6648,28 @@ await leg("pinned autoscaling needs a distinct stats-only service enrolled with 
   } finally { hub.close(); }
 });
 
+// Team budgets reads these counts (routes/team_pools.ts). A count of unknown is covered in the placement leg below.
+await leg("the team table counts a region's idle enrolled workers, and says 0 once each holds work", async () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" });
+  try {
+    const org = "acme", repos = ["acme/orders", "acme/store"];
+    ten.createOrg(a.db, { id: org }); ten.addProjectRepos(a.db, { orgId: org, repos });
+    ten.createTeam(a.db, { orgId: org, id: "orders" }); ten.addTeamRepos(a.db, { orgId: org, teamId: "orders", repos });
+    const workers = ["one", "two"].map((name) => ten.createToken(a.db, { orgId: org, name, role: "worker" }));
+    eq((await call(a, "POST", "/v1/queue/settings", { tok: "own", body: { org, regions: [{ region: "east", workers: workers.map((w) => w.id), repos }] } })).status, 200, "enrolled");
+    ten.createUser(a.db, { id: "pool-admin" }); ten.setMembership(a.db, { orgId: org, userId: "pool-admin", role: "admin" });
+    const admin = ten.createToken(a.db, { orgId: org, name: "pool-admin", userId: "pool-admin" }).token;
+    const lease = async (i: number) => (await call(a, "POST", "/v1/queue/lease", { tok: workers[i]!.token, body: { owner: `w${i}`, region: "east" } })).body.item;
+    const idle = async () => ((await call(a, "GET", "/v1/teams/pools", { tok: admin })).body.teams as { regional_capacity: { free_slots: number | null }[] }[])[0]!.regional_capacity[0]!.free_slots;
+    eq([await lease(0), await lease(1), await idle()], [null, null, 2], "both asked and hold nothing");
+    add(a.db.$client, "acme/orders#1"); add(a.db.$client, "acme/store#1");
+    ok(await lease(0), "one takes work");
+    eq(await idle(), 1, "one is left idle");
+    ok(await lease(1), "the other takes work");
+    eq(await idle(), 0, "all busy");
+  } finally { a.close(); }
+});
+
 await leg("regional placement binds worker enrollment to authenticated tokens and keeps jobs waiting on pool loss", async () => {
   const dir = join(T, "regional-workers");
   mkdirSync(join(dir, "repo"), { recursive: true });
