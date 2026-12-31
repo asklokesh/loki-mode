@@ -2719,6 +2719,9 @@ for args in "stop --all --reason help" "steer -- help" "steer -- -h"; do
     out="$(cd "$T" && LOKI_CONTROL=0 bash "$ROOT/bin/loki" $args </dev/null 2>&1)"
     [[ "$out" != *"Usage: loki ${args%% *} "*"[options]"* && "$out" != "loki ${args%% *} - "* ]] && ok "loki $args is not read as a request for help" || bad "loki $args printed help: ${out:0:120}"
 done
+# Planted: `help <command> <more>` rewritten to `<command> <more> --help` runs memory forget, which reads no --help.
+out="$(cd "$T" && bash "$ROOT/bin/loki" help memory forget prl-1 </dev/null 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "loki memory forget - "* ]] && ok "loki help with an argument prints a page and runs nothing" || bad "loki help memory forget prl-1: rc=$rc ${out:0:120}"
 for args in "rollback to cp-1 --help" "lessons approve prl-1 --help"; do
     out="$(cd "$T" && bash "$ROOT/bin/loki" $args </dev/null 2>&1)"; rc=$?
     [ "$rc" = 0 ] && [[ "$out" == *"${args%% *}"* ]] && ok "loki $args prints help" || bad "loki $args: rc=$rc ${out:0:120}"

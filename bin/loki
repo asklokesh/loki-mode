@@ -99,13 +99,15 @@ _loki_removed_suffix() {
         *) return 1 ;;
     esac
 }
-# Asking for help never runs the command. `loki help <command> ...` and `loki <command> [<sub>] help` mean `... --help`;
-# the names left alone are help topics, or have a help page of their own in autonomy/loki.
+# Asking for help never runs the command. `loki help <command>` and `loki <command> [<sub>] help` mean `... --help`;
+# the names left alone are help topics, or have a help page of their own in autonomy/loki. `loki help <command> <more>`
+# keeps its words and takes a registry page below: a --help after an argument is not read by every command.
+_loki_help_path=
 case "${1:-}" in
     help)
         case "${2:-}" in
             ''|-*|help|all|aliases|renamed|providers|exit-codes|skill|answer|verify|verify-pr) ;;
-            *) set -- "${@:2}" --help ;;
+            *) if [ "$#" -eq 2 ]; then set -- "$2" --help; else _loki_help_path=1; fi ;;
         esac ;;
     ''|-*|*[!a-z0-9_-]*) ;;
     *)
@@ -371,6 +373,11 @@ elif [ -f "$REPO_ROOT/loki-ts/src/cli.ts" ]; then
 else
     # Neither dist nor src available; fall through to bash silently.
     _loki_bash_or_refuse "$@"
+fi
+
+if [ "${_loki_help_path:-}" = 1 ] && [ "${1:-}" = help ] && ! _loki_removed_suffix "$2" >/dev/null; then
+    _lb="$(_loki_bun)"
+    [ -z "$_lb" ] || exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@" # without bun, autonomy/loki puts --help first
 fi
 
 # Commands whose own code takes no --help (it answered "unknown flag", or did the work): the registry answers for them.
