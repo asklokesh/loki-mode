@@ -5,8 +5,8 @@
 import { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseRunFailure, databaseRunFailure, digest, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type Readback } from "../providers.ts";
+import { POSTGRES_ADMIN_KEY } from "../credentials.ts";
 
-export const POSTGRES_ADMIN_KEY = "POSTGRES_ADMIN_URL";
 
 const COLUMNS = "select c.table_schema || '.' || c.table_name as t, string_agg(concat_ws(' ', c.column_name, c.data_type, c.character_maximum_length::text, c.is_nullable, c.column_default), '|' order by c.column_name) as s from information_schema.columns c join information_schema.tables x on x.table_schema = c.table_schema and x.table_name = c.table_name and x.table_type = 'BASE TABLE' where c.table_schema not in ('pg_catalog', 'information_schema') group by 1";
 const INDEXES = "select schemaname || '.' || tablename as t, string_agg(indexdef, '|' order by indexname) as s from pg_indexes where schemaname not in ('pg_catalog', 'information_schema') group by 1";

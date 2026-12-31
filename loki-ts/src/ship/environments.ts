@@ -40,11 +40,10 @@ import { readPipelineRun } from "./pipeline.ts";
 import { secretsFor, stepSecrets } from "./secrets.ts";
 import { inspectDeployPolicy, loopbackRehearsal, movePolicy, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
-const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
-export const canObserveOwner = (target: TargetSpec): boolean => !!PROVIDERS[target.provider]?.owns;
+export const canObserveOwner = (target: TargetSpec): boolean => !!DEPLOY_ADAPTERS[target.provider]?.owns;
 export const canGuardRollback = (target: TargetSpec): boolean =>
-  target.provider === "rehearsal" || PROVIDERS[target.provider]?.guardedRollback?.(target) === true;
+  target.provider === "rehearsal" || DEPLOY_ADAPTERS[target.provider]?.guardedRollback?.(target) === true;
 const unguarded = (target: TargetSpec) => `${target.name} cannot guard automatic rollback. Review the active installation and roll back manually.`;
 
 type Installation = Pick<Now, "template_sha256" | "image_digest">;
@@ -57,7 +56,7 @@ const templateOf = (s?: Installation): Installation => ({
  * way forward asks canObserveOwner first and says the target was not read back. The deploy credentials stay inside the adapter and
  * are never passed to the customer probes. */
 export async function providerMatches(p: Place, target: TargetSpec, environment: Environment, commit: string, id: string, installation?: Installation): Promise<boolean> {
-  const provider = PROVIDERS[target.provider];
+  const provider = DEPLOY_ADAPTERS[target.provider];
   if (!provider?.owns) return false;
   try {
     const secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "deploy", p.env, p.now());
@@ -67,7 +66,7 @@ export async function providerMatches(p: Place, target: TargetSpec, environment:
 
 /** What the adapter itself reads of what serves real requests. null: this provider cannot tell for this target. */
 export async function servingNow(p: Place, target: TargetSpec, environment: Environment, commit: string, id: string, installation?: Installation): Promise<Served | null> {
-  const provider = PROVIDERS[target.provider];
+  const provider = DEPLOY_ADAPTERS[target.provider];
   if (!provider?.serving) return null;
   try {
     const secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "deploy", p.env, p.now());
@@ -82,7 +81,7 @@ const standing = (lines: readonly ReadLine[], target: string, environment: Envir
 export const linesFor = (lines: readonly ReadLine[], target: TargetSpec): ReadLine[] => lines.filter((l) => {
   if (l.target !== target.name) return true;
   if (l.kind === "database") return l.data["provider"] === target.database?.provider;
-  return !isMove(l) || (l.data["rehearsal"] === true) === (PROVIDERS[target.provider]?.rehearsal === true);
+  return !isMove(l) || (l.data["rehearsal"] === true) === (DEPLOY_ADAPTERS[target.provider]?.rehearsal === true);
 });
 
 /** One build that is, or was, in an environment, with the deploys that put it there. */
@@ -1288,7 +1287,7 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   }
   if (a.environment === "production") {
     const there = standing(lines, target.name, "production");
-    const stage = limitedStage(target, PROVIDERS[target.provider], a.commit, there?.state === "live" ? there.commit : null, p.env);
+    const stage = limitedStage(target, DEPLOY_ADAPTERS[target.provider], a.commit, there?.state === "live" ? there.commit : null, p.env);
     if (stage && "refused" in stage) no(stage.refused);
   }
   if (dataWaits(lines, target, a.environment).length) no(`the last rollback of ${a.environment} still has data to take back: when the earlier build runs there, ${acceptCommand(target.name, a.environment, standing(lines, target.name, a.environment)?.deploy)}`);
@@ -1464,7 +1463,7 @@ const recoveryNames = (policy: ProductionPolicy, target: TargetSpec, environment
   .filter((name) => !reversesProductionData(target, environment) || approversOf(policy, "production-data").includes(name));
 /** On only by the latest signed statement of a person who may still say it, about the target as it is set up now. */
 export function recoveryOn(p: Pick<Place, "recordDir" | "policy">, target: TargetSpec, environment: Environment): boolean {
-  if (!PROVIDERS[target.provider]?.recovers?.(target)) return false;
+  if (!DEPLOY_ADAPTERS[target.provider]?.recovers?.(target)) return false;
   const said = moveJournal(p.recordDir, target.name, true)?.findLast((l) => l.kind === "recovery" && l.target === target.name && l.environment === environment);
   return !!said?.trusted && said.data["on"] === true && said.data["target_sha256"] === yesTo(target).setup && recoveryNames(p.policy, target, environment).includes(said.by ?? "");
 }
@@ -1475,7 +1474,7 @@ export function setRecovery(p: Place, a: { target: string; environment: Environm
   if (session) return refused(session);
   const target = p.policy.targets.find((t) => t.name === a.target);
   if (!target || !target.environments.includes(a.environment)) return refused(`${a.target} in ${a.environment} is not on the allow list in .loki/policies.json`);
-  if (a.on && !PROVIDERS[target.provider]?.recovers?.(target)) return refused(canGuardRollback(target)
+  if (a.on && !DEPLOY_ADAPTERS[target.provider]?.recovers?.(target)) return refused(canGuardRollback(target)
     ? `${target.name} already takes back a failed release through its provider. There is nothing to turn on.`
     : `${target.provider} cannot check what it replaces on this target, so it stays manual.${target.provider === "command" ? " Name a serving command in the target's command block." : ""}`);
   if (!a.by.trim() || personOf(a.by, p.env) !== a.by) return refused("Name the person who decides: --by NAME.");
@@ -1528,7 +1527,7 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   const localOwner = () => bad.owner === "new" ? siteMatches(p, dest, id, bad.commit)
     : rehearsalMatches(p, dest, standing(p.lines, target.name, environment), false);
   const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => localOwner() && permitted() && localOwner() } : {};
-  const provider = PROVIDERS[target.provider]!;
+  const provider = DEPLOY_ADAPTERS[target.provider]!;
   const current = standing(p.lines, target.name, environment);
   const source = bad.owner === "current" ? current?.provider_id ?? current?.deploy : id;
   // A provider failure is not proof that our candidate ever owned the target.
@@ -1742,7 +1741,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       deploy: monitor.request.deploy, commit: a.commit, monitor, current: evidence }, p.env);
     if (why) return refusedMove([why]);
   }
-  const provider = PROVIDERS[target.provider]!;
+  const provider = DEPLOY_ADAPTERS[target.provider]!;
   const id = newShipId(p.now());
   const signedPipeline = target.provider === "pipeline" && !!target.pipeline?.image_signer;
   const pending = pendingPipeline(asked.lines, target.name, a.environment);
@@ -2265,7 +2264,7 @@ function readReversedSteps(root: string, lines: readonly ReadLine[], target: Tar
       typeof deployment !== "string" || !SHIP_ID.test(deployment) ||
       !Number.isSafeInteger(start.data.pid) || Number(start.data.pid) < 1 ||
       start.data.provider !== target.provider || start.data.target_sha256 !== yesTo(target).setup ||
-      start.data.rehearsal !== PROVIDERS[target.provider]?.rehearsal) return null;
+      start.data.rehearsal !== DEPLOY_ADAPTERS[target.provider]?.rehearsal) return null;
   const index = lines.indexOf(start);
   if (index < 0) return null;
   const prior = lines.slice(0, index), original = completed(prior, deployment);
@@ -2442,7 +2441,7 @@ function observeReversal(p: Place, target: TargetSpec, environment: Environment,
   const origin = target.provider === "gitops" ? gitopsSource(p.repoDir) : undefined;
   if (!inputs || origin === null || finish.target !== target.name || finish.environment !== environment ||
       finish.data.provider !== target.provider || finish.data.gitops_source_sha256 !== origin ||
-      finish.data.rehearsal !== PROVIDERS[target.provider]?.rehearsal) return null;
+      finish.data.rehearsal !== DEPLOY_ADAPTERS[target.provider]?.rehearsal) return null;
   if (pins.acceptance === null) {
     const current = standing(lines, target.name, environment);
     if (!current || current.deploy !== finish.id || current.state !== "held" || nowOf(finish)?.commit !== current.commit ||
@@ -2677,7 +2676,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   const heldFor = why?.decision?.reason ?? why?.rolled_back?.data?.note ?? why?.data?.note ?? "no reason was recorded";
   const id = newShipId(asked.now());
   const at = stamp(asked.now());
-  const provider = PROVIDERS[target.provider]!;
+  const provider = DEPLOY_ADAPTERS[target.provider]!;
   const said = { accepts: cur.deploy, held_for: heldFor, reason: a.reason, target_sha256: yesTo(target).setup,
     ...(reportedConfiguration ? { operator_reported_configuration: reportedConfiguration, gitops_source_sha256: gitopsOrigin,
       ...(reviewed?.data.image_receipt_sha256 ? { image_receipt_sha256: reviewed.data.image_receipt_sha256 } : {}) } : {}) };
@@ -2929,7 +2928,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     ...(rollbackOrigin ? { gitops_source_sha256: rollbackOrigin } : {}),
     ...(destinationImageReceipt ? { image_receipt_sha256: destinationImageReceipt } : {}),
     ...(asked.phaseBuild ? { phased: true } : {}), ...(target.phase_effects ? { phase_effects: true } : {}) };
-  const provider = PROVIDERS[target.provider]!;
+  const provider = DEPLOY_ADAPTERS[target.provider]!;
   if (a.deliveryOn && !canGuardRollback(target)) return refusedMove([unguarded(target)]);
   const disabled = "Review delivery status. This target is no longer enabled for automatic rollback.";
   if (a.deliveryOn && target.provider === "kubernetes") {

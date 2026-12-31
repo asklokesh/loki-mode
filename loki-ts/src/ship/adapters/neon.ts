@@ -4,9 +4,8 @@ import { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseRunFailure, type DatabasePlace } from "../providers.ts";
 import { connectPostgres, holdsSnapshot, postgresCatalog, postgresFacts, postgresRun, type Connect, type ReadbackProvider } from "./postgres.ts";
+import { NEON_KEY } from "../credentials.ts";
 
-export const NEON_KEY = "NEON_API_KEY";
-export const NEON_CREDENTIAL_NAMES: readonly string[] = [NEON_KEY];
 const NEON_API = "https://console.neon.tech/api/v2";
 const READY_TRIES = 30;
 

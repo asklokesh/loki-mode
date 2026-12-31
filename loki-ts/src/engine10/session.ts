@@ -36,6 +36,7 @@ import { beginGuard, finishGuard, isGuarded, watchBudget } from "../providers/pr
 import { openFolder, recordKnowledgeRead, takeNotes } from "../e10ext/knowledge_facts.ts";
 import { recordStashBaseline, recoverRunWork } from "../util/base_guard.ts"; // WORK-RECOVERY: a session's set-aside work goes back on the tree when it ends
 import { calculateCostFromRecords, partialStreamCost, partialUsagePath, readEfficiencyDir, recordPartialStreamCost } from "../runner/budget.ts"; import { childBudgetLimit, parseCapUsd } from "../e10ext/budget_cap.ts";
+import { CONNECTION_ENV } from "../util/credential_env.ts";
 const STDERR_TAIL_BYTES = 64 * 1024; // E-61: kept for stage.failed diagnostics, tail only
 /** The harness stop a stage session reported on its output tail ("[sdk-loop stop: <rule> limit N at turn T, K new tokens]", written by providers.ts), or null. */
 /** The last line of what a failed session's provider printed that says an error, redacted and cut short; null when none does. */
@@ -159,8 +160,6 @@ export function sessionEffortFor(opts: SessionRunOptions): { effort: string | un
 }
 /** On by default; LOKI_E10_FULL_SESSION=0 puts the implement session back on the six-tool lean profile. */
 export const fullSessionOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_FULL_SESSION"] ?? "").trim());
-/** Connection settings a session that runs the product must not inherit (it starts its own throwaway services under its scratch directory). */
-export const CONNECTION_ENV = /^(DATABASE_UR[LI]|DB_(URL|URI|HOST|PORT|USER|USERNAME|PASSWORD|PASS|NAME|DATABASE)|REDIS_(URL|URI|HOST|PORT|PASSWORD)|MONGO(DB)?_(URL|URI|HOST)|PG(HOST|HOSTADDR|PORT|USER|PASSWORD|DATABASE|SERVICE|SERVICEFILE|PASSFILE)|MYSQL_(HOST|TCP_PORT|PWD|USER|PASSWORD|DATABASE)|POSTGRES(QL)?_(URL|URI|HOST|PORT|USER|PASSWORD|DB|DATABASE)|ELASTICSEARCH_(URL|HOST)|AMQP_URL|RABBITMQ_URL)$/;
 /** STASH-GUARD: the sessions that write code (implement, fix and prove, and every resume of one) carry a deny rule for `git stash` on top of whatever the stage denies.
  *  A session stopped between the stash and the pop left its whole change in the stash (opencode 63310). The rule is the second layer: the command guard
  *  (runner/host_guard.ts, validate-bash.sh git_stash) is the one that reads compound commands. Reviewer sessions already deny it (REVIEW_GUARD_DENYLIST). */

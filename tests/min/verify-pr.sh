@@ -774,6 +774,9 @@ echo '[{"id":"reads","command":"cat"},{"id":"big","command":"printf %02000000d 0
 o="$(hg bash -c "$hsrc; hook_capture_behavioral_baseline code && hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
 [ "$rc" = 0 ] && grep -q 'captured 2 golden-master' <<< "$o" && grep -q 'all 2 boundary' <<< "$o" \
     && ok "HG4 a boundary that reads stdin eats no other, and a 2 MB output is captured and compared" || bad "HG4 rc=$rc $(head -c 600 <<< "$o")"
+echo '[{"id":"fails","command":"echo no; exit 3"}]' > "$HG/code/.loki/healing/boundaries.json"; rm -f "$HG/code/.loki/healing/behavioral-baseline"/boundary-*.json
+o="$(hg bash -c "$hsrc; hook_capture_behavioral_baseline code; hook_compare_behavioral_baseline code" _ "$ROOT")"; rc=$?
+[ "$rc" = 0 ] && grep -q '1 boundary(ies) equivalent' <<< "$o" && ok "HG5 a boundary that exits non-zero is captured and compared, not the end of the gate" || bad "HG5 rc=$rc $o"
 
 [ "$_min_fail" != 0 ] || [ -z "$group_marker" ] || printf '%s\n' "$group_marker"
 finish
