@@ -24,6 +24,7 @@ mkdirSync(HOME, { recursive: true });
 for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE_CODE|OPENROUTER|OPENCODE|GH_HOST|GH_TOKEN|GITHUB_TOKEN|LOKI_CONTROL_URL|LOKI_CONTROL_TOKEN|LOKI_ENTERPRISE|_LOKI)/.test(k)) delete process.env[k];
 process.env.HOME = HOME;
 process.env.LOKI_CONTROL = "0";
+process.env.LOKI_CONTROL_ALLOW_TMP = "1"; // the made checkouts live in the temp folder, which a Hub does not list
 process.env.LOKI_APPS_DIR = join(scratch, "apps");
 
 let bad = 0;
@@ -131,6 +132,8 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   for (const d of nine) rememberRepo(db, d);
   mkdirSync(join(scratch, "known", "plain"), { recursive: true });
   rememberRepo(db, join(scratch, "known", "plain"));
+  execFileSync("git", ["init", "-q", "-b", "main", join(scratch, "known", "empty")]); // a checkout with no commit is listed, and there is nothing in it to read
+  rememberRepo(db, join(scratch, "known", "empty"));
   const first = await knownToKnowledge(db, k);
   say("C4 every checkout the Hub knows is connected, and a folder that is no checkout is not", first.connected === 3 && first.known === 3 && store.sources().length === 3, { first, n: store.sources().length });
   const again = await knownToKnowledge(db, k);
@@ -161,6 +164,9 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   const added = await addRepo(db, ok, "acme/storefront", process.env);
   const sources = new KnowledgeStore(db.$client, knowledgeDir(), "", undefined, () => "test").sources();
   say("C5 a repository added from the host is a source of the layer", added.ok && added.searchable === true && sources.some((s) => s.location.endsWith("/storefront")), { added, sources: sources.map((s) => s.name) });
+  const hollow = async (argv: string[]) => { execFileSync("git", ["init", "-q", "-b", "main", argv[3]!]); return { code: 0, stdout: "", stderr: "" }; };
+  const bare = await addRepo(db, hollow, "acme/hollow", process.env);
+  say("C5 a clone with no commit is added and not called searchable", bare.ok && bare.searchable === false, bare);
   const none = await addRepo(db, async () => ({ code: 1, stdout: "", stderr: "not found" }), "acme/missing", process.env);
   // Plants: repos.ts addRepo without the set of running clones, or without remembering a finished one; the case-blind lookup removed.
   const slow = join(process.env.LOKI_APPS_DIR!, "slow"), git = (...a: string[]) => execFileSync("git", ["-C", slow, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...a]);
