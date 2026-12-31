@@ -109,6 +109,7 @@
 
 import { safeGit } from "../util/safe_git.ts";
 import { GITHUB_TOKEN_VARS, hardenCredentialEnv } from "../util/credential_env.ts";
+import { cleanHost, envCredential, GITHUB, linkLocal, tokenVars } from "../util/code_host.ts";
 
 // FC-90: the sentinel, the empty GH_CONFIG_DIR and the credential.helper reset live in util/credential_env.ts, shared with
 // tokenFreeEnv and plainTestEnv. The module comment above documents why each leg exists.
@@ -235,4 +236,93 @@ export function codeHostAccess(repo: string, gh: HostGh): CodeHostAccess | null 
   }
   return { repo, kind: "not_listed", scopes: null, repository_count: null, role, wider: [],
     say: `The code host states no scopes for this sign-in and does not list which repositories it reaches, so whether it is limited to ${repo} cannot be read. Check the token's settings at the code host.${account}` };
+}
+
+// LEASE CREDENTIALS, the worker's side (the Hub's: packages/control-plane/src/server/lease_credential.ts). For one lease the Hub may issue a Hub token and a
+// code host token for the item's one repository. They replace the worker's own long-lived ones in the environment of the item's work, and the code host
+// token is revoked when the item is let go or lost. The working session gets neither: the engine withholds code host tokens from it as before.
+
+/** The REST address of a code host server. */
+export const codeHostApi = (host: string): string => (host === GITHUB || host.endsWith(".ghe.com") ? `https://api.${host}` : `https://${host}/api/v3`);
+
+/** `base` with every code host credential this module knows of taken out, and `token` for `host` put in. null: no code host credential at all.
+ *  git reaches the host over https with that token only: helpers, ssh and askpass are off. */
+export function leaseGithubEnv(base: NodeJS.ProcessEnv, host: string, token: string | null): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  for (const name of ["LOKI_PR_BOT_TOKEN", "SSH_AUTH_SOCK", "SSH_ASKPASS", "GIT_ASKPASS", "GIT_CONFIG_PARAMETERS"]) delete env[name];
+  env["GIT_SSH_COMMAND"] = "false";
+  hardenCredentialEnv(env, true);
+  if (token === null) return env;
+  for (const name of tokenVars(host, { GH_HOST: host })) env[name] = token;
+  const add = (key: string, value: string): void => {
+    const n = Number(env["GIT_CONFIG_COUNT"]) || 0;
+    env[`GIT_CONFIG_KEY_${n}`] = key;
+    env[`GIT_CONFIG_VALUE_${n}`] = value;
+    env["GIT_CONFIG_COUNT"] = String(n + 1);
+  };
+  const helper = envCredential({ GH_HOST: host });
+  add(helper.key, helper.value);
+  add(`url.https://${host}/.insteadOf`, `git@${host}:`);
+  add(`url.https://${host}/.insteadOf`, `ssh://git@${host}/`);
+  return env;
+}
+
+export interface LeaseCredentialUse {
+  /** What to say about this lease's credentials; never holds one. */
+  note: string;
+  /** The environment for the item's work. */
+  apply(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  /** Asks again, for work of this worker that starts late (the code host's token lasts an hour at most). */
+  refresh(): Promise<void>;
+  /** Revokes the code host token. Call when the item ends or its lease is lost; calling it again does nothing. */
+  end(): Promise<void>;
+}
+
+type HubCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: Record<string, unknown> }>;
+interface Got { hubToken: string | null; host: { host: string; token: string | null } | null; note: string; unreached?: boolean }
+
+/** Asks the Hub for the credentials of the lease this worker holds. A Hub that offers none leaves the worker's own in place and the note says so; a Hub that
+ *  should have and could not leaves the work with no code host credential, never with a wider one. */
+export async function leaseCredentialsFor(call: HubCall, itemId: string, lease: { lease_token: string; lease_epoch?: number }, fetchImpl: typeof fetch = fetch): Promise<LeaseCredentialUse> {
+  const own = "this work uses the worker's own code host credential";
+  const none = (reason: string): Got => ({ hubToken: null, host: { host: GITHUB, token: null }, note: `no code host credential for this lease: ${reason}` });
+  const ask = async (): Promise<Got> => {
+    let r: { status: number; body: Record<string, unknown> };
+    try { r = await call("POST", `/v1/queue/items/${encodeURIComponent(itemId)}/credential`, lease); } catch { return { ...none("the Hub did not answer"), unreached: true }; }
+    if ((r.status === 404 && r.body["code"] !== "item_not_found") || r.status === 401 || r.status === 403) return { hubToken: null, host: null, note: `this Hub issues no lease credentials; ${own}` };
+    if (r.status !== 200) return { ...none(`the Hub answered HTTP ${r.status}`), ...(r.status >= 500 ? { unreached: true } : {}) };
+    const hubToken = typeof r.body["hub_token"] === "string" ? r.body["hub_token"] : null;
+    const c = (r.body["code_host"] ?? {}) as { status?: unknown; host?: unknown; token?: unknown; repo?: unknown; expires_at?: unknown; reason?: unknown };
+    if (c.status === "not_configured") return { hubToken, host: null, note: `the Hub is not set up to issue code host tokens; ${own}` };
+    const host = typeof c.host === "string" ? cleanHost(c.host) : null;
+    if (c.status === "issued" && host && !linkLocal(host) && typeof c.token === "string") return { hubToken, host: { host, token: c.token }, note: `code host token for ${String(c.repo)} only, until the lease ends and ${String(c.expires_at)} at the latest` };
+    return { ...none(typeof c.reason === "string" ? c.reason : "the Hub issued none"), hubToken };
+  };
+  let now = await ask();
+  const revoke = async (held: Got): Promise<void> => {
+    if (!held.host?.token) return;
+    try { await fetchImpl(`${codeHostApi(held.host.host)}/installation/token`, { method: "DELETE", redirect: "error", headers: { authorization: `Bearer ${held.host.token}`, accept: "application/vnd.github+json" } }); } catch { /* the Hub revokes it too, and it expires */ }
+  };
+  const use: LeaseCredentialUse = {
+    note: now.note,
+    apply: (env) => {
+      const out = now.host ? leaseGithubEnv(env, now.host.host, now.host.token) : { ...env };
+      if (now.hubToken) out["LOKI_CONTROL_TOKEN"] = now.hubToken;
+      return out;
+    },
+    refresh: async () => {
+      const next = await ask(), before = now;
+        if (next.unreached) return; // a Hub that did not answer ended nothing: the token in hand stays until the lease ends
+      now = next;
+      use.note = next.note;
+      if (before.host?.token !== next.host?.token) await revoke(before);
+    },
+    end: async () => {
+      const held = now;
+      if (!held.host?.token) return;
+      now = { ...held, host: { host: held.host.host, token: null } };
+      await revoke(held);
+    },
+  };
+  return use;
 }

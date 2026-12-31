@@ -7,6 +7,7 @@ import { cpTools } from "./tools_cp.ts";
 import { MAGIC_TOOLS } from "./tools_magic.ts";
 import { PROJECT_TOOLS } from "./tools_project.ts";
 import { RUN_TOOLS } from "./tools_run.ts";
+import { workTools } from "./tools_work.ts";
 
 export const REMOVED_TOOL_LINE = "Removed: what Loki remembers about a repository is the folder .loki-knowledge/ in the checkout. Read and search it as files.";
 export const REMOVED_TOOLS = ["loki_memory_retrieve", "loki_memory_store_pattern", "loki_memory_capture_session_summary", "loki_consolidate_memory", "mem_search", "mem_timeline", "mem_get", "loki_memory_redact"] as const;
@@ -23,7 +24,7 @@ const removedTools = (): ToolDef[] => REMOVED_TOOLS.map((name) => ({
 
 /** Every tool, in the order a client lists them. */
 export function allTools(): readonly ToolDef[] {
-  const tools = [...removedTools(), ...PROJECT_TOOLS, ...RUN_TOOLS, ...CODE_TOOLS, ...MAGIC_TOOLS, ...cpTools()];
+  const tools = [...removedTools(), ...PROJECT_TOOLS, ...RUN_TOOLS, ...CODE_TOOLS, ...MAGIC_TOOLS, ...cpTools(), ...workTools()];
   return unique(tools);
 }
 
