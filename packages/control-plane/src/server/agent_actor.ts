@@ -1,5 +1,6 @@
 // The actor an agent's own credential (lka_..., loki-ts/src/util/agent_identity.ts) stands for. New file: auth.ts holds the run token's actor; an agent's
 // credential is another kind, made by the outer process for one session, and it reads and nothing else (scope runs:read only).
+import { leaseHubTokenText } from "./lease_credential.ts";
 import type { Database } from "bun:sqlite";
 import { createHash, createHmac } from "node:crypto";
 import { claimOf, readAgentToken, type AgentClaim } from "../../../../loki-ts/src/util/agent_identity.ts";
@@ -22,7 +23,7 @@ function delegatedClaim(bearer: string, ownerSha256: string | undefined, at: Dat
   const c = claimOf(bearer);
   if (!c?.by || !c.key) return null;
   try {
-    let signKey: string, column: "id" | "org_id", value: string;
+    let signKey: string, column: "id" | "org_id", value: string, leaseKey: string | null = null;
     if (c.by === "run") {
       const m = /^([A-Za-z0-9-]{1,64})\.(\d{10})$/.exec(c.key);
       if (!m || !ownerSha256 || Number(m[2]) * 1000 <= at.getTime()) return null;
@@ -30,6 +31,8 @@ function delegatedClaim(bearer: string, ownerSha256: string | undefined, at: Dat
       signKey = shaHex(`lkr_${m[1]}.${m[2]}.${createHmac("sha256", ownerSha256).update(`lkr1|${m[1]}|${m[2]}`).digest("base64url")}`);
       column = "id";
       value = m[1]!;
+      const text = leaseHubTokenText(ownerSha256, m[1]!, m[2]!, sqlite, at);
+      leaseKey = text === null ? null : shaHex(text);
     } else {
       if (!/^[0-9a-f]{12}$/.test(c.key)) return null;
       const t = sqlite.query("select secret_sha256 s, role, org_id o, revoked_at r, expires_at e from api_tokens where id = ?").get(c.key) as { s: string; role: string | null; o: string; r: string | null; e: string | null } | null;
@@ -38,7 +41,8 @@ function delegatedClaim(bearer: string, ownerSha256: string | undefined, at: Dat
       column = "org_id";
       value = t.o;
     }
-    const claim = readAgentToken(signKey, bearer, at, (x) => agentRevoked(sqlite, x));
+    const revoked = (x: AgentClaim): boolean => agentRevoked(sqlite, x);
+    const claim = readAgentToken(signKey, bearer, at, revoked) ?? (leaseKey === null ? null : readAgentToken(leaseKey, bearer, at, revoked));
     if (!claim) return null;
     const linked = sqlite.query(`select 1 x from runs r join queue_items q on (r.started_by = 'queue:' || q.id or r.run_id = json_extract(case when json_valid(q.request) then q.request end, '$.resume.run_id'))
       where r.run_id = ? and q.${column} = ? and q.state = 'leased' and coalesce(r.org_id, '') = coalesce(q.org_id, '') limit 1`).get(claim.run, value);

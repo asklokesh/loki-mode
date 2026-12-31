@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { McpError } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { AdapterResult } from "./adapter.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 import { authHeader, beginSignIn, finishSignIn, refreshToken, type TokenDoc } from "./tool_sign_in.ts";
@@ -25,7 +25,8 @@ export type ToolResult<T> = Extract<AdapterResult<T>, { ok: true }> | (Extract<A
 /** headers go on every request; an authorization header among them is sent instead of "Bearer key". */
 export interface ToolServerClient {
   listTools(address: string, key: string | null, headers?: Record<string, string>): Promise<ToolResult<ServerTool[]>>;
-  call(address: string, key: string | null, tool: string, args: unknown, headers?: Record<string, string>): Promise<ToolResult<{ text: string }>>;
+  /** operationId: the same for every send of one call, so a server that reads it can drop a repeat. A failure marked unsure may or may not have happened. */
+  call(address: string, key: string | null, tool: string, args: unknown, headers?: Record<string, string>, operationId?: string): Promise<ToolResult<{ text: string }>>;
 }
 export type ToolRule = "allow" | "refuse";
 /** A tool with no rule is refused. */
@@ -54,6 +55,8 @@ function sentence(e: unknown, tool: string | null, clean: (v: string) => string)
   }
   if (/protocol version is not supported/i.test(message)) return { reason: "The tool server speaks another version of the protocol.", status: 400, answered: true };
   if (e instanceof McpError) {
+    // a request that timed out or whose connection closed was not answered
+    if (e.code === ErrorCode.RequestTimeout || e.code === ErrorCode.ConnectionClosed) return { reason: "The tool server did not answer.", status: null, answered: false };
     if (tool !== null && /unknown tool|not found/i.test(message)) return { reason: `The tool server has no tool named ${tool}.`, status: 404, answered: true };
     return { reason: tool === null ? `The tool server answered with an error: ${message}` : `The tool ${tool} failed: ${message}`, status: 400, answered: true };
   }
@@ -97,7 +100,9 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
     } catch (e) {
       const s = sentence(e, tool, clean);
       const state: ToolFailureState = s.status === 401 ? "not_signed_in" : s.status === 403 ? "not_approved" : silent ? "not_reachable" : null;
-      return { ok: false, reason: s.reason, state, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(sent && !s.answered ? { unsure: true as const } : {}) };
+      // a gateway that answers 5xx or 408 may have passed the call on
+      const unsure = sent && (!s.answered || (e instanceof StreamableHTTPError && s.status !== null && (s.status >= 500 || s.status === 408)));
+      return { ok: false, reason: s.reason, state, retryable: s.status === null || s.status === 429 || s.status >= 500, ...(unsure ? { unsure: true as const } : {}) };
     } finally {
       await transport?.terminateSession().catch(() => {});
       await client.close().catch(() => {});
@@ -117,8 +122,8 @@ export function mcpClient(o: { seen?: (serverName: string) => void } = {}): Tool
       } while (cursor);
       return { ok: true, value: tools };
     }),
-    call: (address, key, tool, args, headers) => use(address, key, headers, tool, async (client, clean) => {
-      const r = obj(await client.callTool({ name: tool, arguments: obj(args) }, undefined, NO_LIMIT));
+    call: (address, key, tool, args, headers, operationId) => use(address, key, headers, tool, async (client, clean) => {
+      const r = obj(await client.callTool({ name: tool, arguments: obj(args), ...(operationId ? { _meta: { "loki/operationId": operationId } } : {}) }, undefined, NO_LIMIT));
       const parts = Array.isArray(r["content"]) ? (r["content"] as unknown[]) : [];
       const text = parts.map((p) => (obj(p)["type"] === "text" ? String(obj(p)["text"] ?? "") : JSON.stringify(p))).join("\n");
       if (r["isError"] !== true) return { ok: true, value: { text } };

@@ -2407,10 +2407,11 @@ const heading = ic.issueAcceptance("Fix search\n\n**Acceptance criteria**\n- res
 const plainHead = ic.issueAcceptance("Fix\n\nAcceptance criteria:\n1. one works\n2) two works\n- [x] already done\n## Other\n- not an ask");
 const none = ic.issueAcceptance("Fix the off-by-one in paginate()\n\n- it drops the last item\n- see #12");
 const attest = ic.issueAcceptance("Fix\n- [ ] alpha works\n- [x] beta\n- [ ] I have searched existing issues");
-console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest)].join(" | "));
+const nested = ic.issueAcceptance("Fix\n\n## Acceptance criteria\n### Backend\n- ranks results\n  across every field\n\n  trailing prose\n### Out of scope\n- not this\n### Future work\n- nor this\n### Frontend\n- shows the rank\n## Notes\n- not an ask");
+console.log([fl.length, JSON.stringify(fl), JSON.stringify(heading), JSON.stringify(plainHead), JSON.stringify(none), JSON.stringify(attest), JSON.stringify(nested)].join(" | "));
 ' 2>&1)"
-WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"]'
-[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out" \
+WIA='9 | ["Implement PostgreSQL full-text search with ranking","Create advanced filter query builder","Add filter template save/load functionality","Implement search history tracking","Build faceted search UI","Create search analytics dashboard","Add comprehensive search tests","Document search query syntax","Optimize search performance for large datasets"] | ["results are ranked","an empty query returns nothing"] | ["one works","two works"] | [] | ["alpha works"] | ["ranks results across every field","shows the rank"]'
+[ "$IA" = "$WIA" ] && ok "issue acceptance: FireLater#24 gives its nine lines verbatim, in order; a bold or plain Acceptance criteria heading without checkboxes is read; no list gives none; checked boxes and attestations are left out; a subsection of the list is read, a wrapped item stays whole, an out of scope subsection and the next section are not" \
     || bad "issue acceptance gave: $IA"
 
 # #688 PLAN-SCOPE: with the issue's own acceptance lines the plan may not scope any of them out. The brief swaps the optional "Out of scope:"
@@ -4461,6 +4462,13 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const one = ok.cdir + "/receipts/w.json", kept = fs.readFileSync(one); fs.writeFileSync(one, kept + " "); const swapped = await vc.verifyReceipt(ok.cdir + "/composite.json"); fs.writeFileSync(one, kept);
   const pr = fs.readFileSync(rg.programRecordPath(ok.A, "replace the old lookup 71").replace(/\.json$/, ".pr-body-web71.md"), "utf8");
   f.push("CHO3 " + [v.verdict, (await vc.verifyReceipt(again)).verdict, swapped.verdict, /^- Composite statement: VERIFIED over 4 changes, in merge and deploy order$/m.test(pr) && pr.includes(ok.st.composite_sha256) && !pr.includes(D)].join(" "));
+  { const cs = await import(ROOT + "/loki-ts/src/util/composite_seal.ts"), rs = await import(ROOT + "/loki-ts/src/util/receipt_signer.ts");
+    // The same change as an older writer signed it: no proof blocks, no label version, no expectation, and no contract step.
+    const kept = (n) => !n.endsWith("~contract"), { composite_sha256: _h, verification: _v, label_definition_version: _l, expectation_sha256: _e, goal_context: _g, ...now } = ok.st;
+    const body = { ...now, steps: now.steps.filter((s) => kept(s.name)).map((s) => ({ ...s, proofs: s.proofs.map(({ proof: _p, ...p }) => p) })), calls: now.calls.filter((e) => kept(e.from) && kept(e.to)), rollback_order: now.rollback_order.filter(kept) };
+    const hash = cs.compositeHash(body), sig = rs.signReceipt(body.run_id, hash), older = ok.cdir + "/older.json"; fs.writeFileSync(older, JSON.stringify({ ...body, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } }));
+    const o = await vc.verifyReceipt(older);
+    f.push("CHO12 " + [typeof sig.jwt, o.verdict, o.programOutcome, o.reasons.length].join(" ")); }
   const bad = await run3("72", (lib) => ["the new lookup is there", "web still needs the old one without c.txt in " + lib, "app uses it needs x.txt in " + lib, "the old lookup is gone"]);
   f.push("CHO4 " + [bad.r.rc, bad.st.verdict, bad.st.steps.map((s) => s.name + "=" + s.label).join(","), /^  Held: L2 did not pass with lib72 and web72 side by side$/m.test(bad.r.out), /^Outcome: +NOT PROVEN/m.test(bad.r.out)].join(" "));
   const left = await run3("73", (lib) => ["the new lookup is there", "nobody migrates web", "app uses it needs x.txt in " + lib, "the old lookup is gone"], { noweb: true });
@@ -4555,6 +4563,7 @@ mp2is 'CHO2 VERIFIED true L2:true,L3:true,L4:true,L5:true,L6:true,L7:true true 4
 mp2is 'WS14 false true true' "workspace: a local statement counts changes without claiming any pull requests"
 mp2is 'CHO10 0 1 true true true' "change order: two changes and one local pull request, with the other explicitly unopened"
 mp2is 'CHO3 VERIFIED TAMPERED TAMPERED true' "change order CHO3: one signed statement covers every pull request and is in each body; a changed label or a swapped receipt is found"
+mp2is 'CHO12 string VERIFIED NOT_PROVEN 0' "change order CHO12: a statement as an older writer signed it, with no proof records, still verifies, and its outcome stays NOT PROVEN"
 mp2is 'CHO4 6 NOT_PROVEN lib72=VERIFIED,web72=NOT_PROVEN,.=VERIFIED,lib72~contract=VERIFIED true true' "change order CHO4: one caller that breaks once the old interface is gone holds the statement"
 mp2is 'CHO5 x+m held true NOT_PROVEN true' "change order CHO5: the old interface is not removed while a repository that uses it has not migrated"
 mp2is 'CHO6 NOT_PROVEN VERIFIED VERIFIED NOT_PROVEN' "change order CHO6: a call between two changed repositories that no check covers holds the statement, and so does a proof that is not VERIFIED"

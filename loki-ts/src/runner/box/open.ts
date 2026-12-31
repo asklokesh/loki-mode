@@ -1,8 +1,9 @@
 // Which driver a run's boxes use, and the least isolation it will accept. LOKI_BOX_DRIVER unset or unknown is the host: today's folder and today's
 // container path decide as before, and this file opens nothing.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { Isolation as RanIn } from "../lease_identity.ts";
 import { parseIsolation } from "../providers.ts";
 import { containerDriver, isolationOf, type BoxLimits } from "./container.ts";
 import { boxNamespace, kubeFetch } from "./cluster_view.ts";
@@ -53,4 +54,27 @@ export function boxEndMinutes(env: NodeJS.ProcessEnv = process.env): number {
   const v = (env["LOKI_BOX_END_MINUTES"] ?? "").trim();
   const n = /^\d{1,4}$/.test(v) ? Number(v) : NaN;
   return Number.isInteger(n) && n >= 1 && n <= 1440 ? n : 15;
+}
+
+/** The isolation each part of a job ran in, from the run's own events. A part the record says nothing about is left out, never assumed. */
+export function jobIsolation(events: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[], env: NodeJS.ProcessEnv = process.env): RanIn[] {
+  const out: RanIn[] = [env["KUBERNETES_SERVICE_HOST"] ? { part: "worker", kind: "kubernetes" } : { part: "worker", kind: "host" }];
+  const seen = new Set<string>();
+  for (const e of events) {
+    const tier = e.type === "session.started" ? e.data["isolation"] : undefined;
+    if (typeof tier !== "string") continue;
+    const part = `session:${e.stage || "unknown"}`, kind = tier.startsWith("container") ? "container" : "host";
+    if (seen.has(`${part} ${kind}`)) continue;
+    seen.add(`${part} ${kind}`);
+    out.push(kind === "container" ? { part, kind } : { part, kind, why: `a process beside the worker: ${tier}` });
+  }
+  return out;
+}
+/** Writes job-isolation.json into the run's folder and returns the worker's line. A write that fails is said in the line. */
+export function recordJobIsolation(runDir: string, events: Parameters<typeof jobIsolation>[0], env: NodeJS.ProcessEnv = process.env): string {
+  const parts = jobIsolation(events, env);
+  const line = `isolation ran: ${parts.map((p) => `${p.part} ${p.kind}`).join(", ")}${parts.length === 1 ? "; sessions not recorded" : ""}; checks not recorded`;
+  try { writeFileSync(join(runDir, "job-isolation.json"), `${JSON.stringify({ parts }, null, 2)}\n`, { mode: 0o600 }); }
+  catch (e) { return `${line} (not saved: ${e instanceof Error ? e.message : String(e)})`; }
+  return line;
 }

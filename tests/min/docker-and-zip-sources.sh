@@ -3354,12 +3354,12 @@ for line in step.split("\n"):
     m = re.match(r"\s*cp\s+(.*)$", line)
     if not m:
         continue
-    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith("-") and t != "||" and t != "true"]
-    toks = [t for t in toks if not t.startswith(("release/", "$", ">", "2>"))]
-    srcs += toks[:-1] if len(toks) > 1 else []
+    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith(("-", ">", "2>")) and t != "||" and t != "true"]
+    srcs += toks[:-1]  # the last word is the destination; every word before it is a source
 srcs = [s for s in srcs if not s.startswith(("release", "$"))]
 missing = [s for s in dict.fromkeys(srcs) if not exists(s) and s != "LICENSE"]
 res("release.yml zip step: %d copied sources exist in git" % len(set(srcs)), missing)
+res("release.yml zip step: ships the script `loki export vibe-kanban` runs by path", [s for s in ("scripts/sync-to-vibe-kanban.sh",) if s not in srcs])
 if len(set(srcs)) < 10:
     res("release.yml zip step: parsed too few sources (%d)" % len(set(srcs)), ["parse"])
 
@@ -4187,7 +4187,7 @@ seed() { LOKI_CLONE_REPO="$SEED/src" LOKI_CLONE_REF="$1" LOKI_CLONE_TOKEN="" LOK
 
 # cluster.py check, with kubectl and helm answered in process.
 r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
-import contextlib, io, json, subprocess, sys, types
+import contextlib, hashlib, io, json, os, subprocess, sys, tempfile, types
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import cluster
@@ -4219,9 +4219,465 @@ report = cluster.Report()
 with contextlib.redirect_stdout(out):
     cluster.check_upgrade(report, a, [], {"status": "deployed"}, {}, [], lambda text, name: ([hub], []))
 print("hub-removed", report.blocked == 1)
+
+# The copy named with --copy, against the .sha256 beside it: good passes, altered and missing are each a STOP.
+with tempfile.TemporaryDirectory() as tmp:
+    a.copy = os.path.join(tmp, "copy")
+    def copy_case(name, data, checksum, mark):
+        with open(a.copy, "wb") as f:
+            f.write(data)
+        if checksum is None:
+            os.remove(a.copy + ".sha256")
+        else:
+            with open(a.copy + ".sha256", "w") as f:
+                f.write(checksum)
+        report, said = cluster.Report(), io.StringIO()
+        with contextlib.redirect_stdout(said):
+            cluster.check_upgrade(report, a, [], {"status": "deployed"}, {}, [], lambda text, name: ([], []))
+        print(name, report.blocked == (0 if mark.startswith("OK") else 1) and mark in said.getvalue())
+    good = hashlib.sha256(b"store").hexdigest()
+    copy_case("copy-good", b"store", good, "OK          copy")
+    copy_case("copy-altered", b"store, changed", good, "does not match")
+    copy_case("copy-unsummed", b"store", None, "cannot be read")
 PY
 )"
-[ "$r" = $'refused-read True\nhub-removed True' ] && ok "cluster check: a refused namespace read still tries the objects, and removing a Hub whose record is in its pod is a STOP" || bad "cluster check: $r"
+[ "$r" = $'refused-read True\nhub-removed True\ncopy-good True\ncopy-altered True\ncopy-unsummed True' ] && ok "cluster check: a refused namespace read still tries the objects, removing a Hub whose record is in its pod is a STOP, and a --copy that is altered or has no .sha256 is a STOP" || bad "cluster check: $r"
+
+# cluster.py bundle and load, with docker and helm answered in process: what is refused, and what load writes.
+# Plants: compare the platform by prefix again; drop the empty-folder, checksum or --values-out check; write digest for the Hub chart.
+mkdir -p "$T/mirror"
+r="$(python3 -I - "$ROOT/deploy/helm" "$T/mirror" 2>&1 <<'PY'
+import contextlib, io, os, shutil, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+helm_dir, out_dir = sys.argv[1], sys.argv[2]
+A, B = "a" * 64, "b" * 64
+calls, st = [], {"chart": "loki-control-plane", "arch": "linux/amd64", "gone": False}
+
+def answer(args, **kw):
+    calls.append(args)
+    out = ""
+    if args[1] == "show":
+        out = "name: " + st["chart"]
+    elif args[1] == "template":
+        probe = next((s.split("=", 1)[1] for s in args if s.startswith("tests.image=")), "curlimages/curl:8.11.1")
+        out = f"        image: asklokesh/loki@sha256:{A}\n"
+        if st["chart"] == "autonomi":
+            out += f'      image: "{probe}"\n'
+    elif args[1] == "package":
+        open(os.path.join(args[-1], "c-1.tgz"), "w").close()
+    elif args[1] == "save":
+        with open(args[3], "w") as f:
+            f.write("images")
+    elif args[1] == "pull" and st["gone"]:
+        return subprocess.CompletedProcess(args, 1, "", "no such image")
+    elif args[1:3] == ["image", "inspect"]:
+        if st["gone"]:
+            return subprocess.CompletedProcess(args, 1, "", "no such image")
+        out = args[-1].rsplit(":", 1)[0] + "@sha256:" + B if "RepoDigests" in args[4] else st["arch"]
+    return subprocess.CompletedProcess(args, 0, out, "")
+
+cluster.run = answer
+
+def bundle(folder, platform="linux/amd64", chart=os.path.join(helm_dir, "control-plane")):
+    a = types.SimpleNamespace(dir=folder, platform=platform, chart=chart, values=[], set=[])
+    try:
+        return cluster.cmd_bundle(a)
+    except cluster.Stop as why:
+        return str(why)
+
+def load(folder, values_out):
+    a = types.SimpleNamespace(dir=folder, registry="reg.test/loki", values_out=values_out)
+    del calls[:]
+    try:
+        return cluster.cmd_load(a)
+    except cluster.Stop as why:
+        return str(why)
+
+def docker_loaded():
+    return any(c[1] == "load" for c in calls)
+
+with contextlib.redirect_stdout(io.StringIO()):
+    full = os.path.join(out_dir, "full")
+    os.mkdir(full)
+    open(os.path.join(full, "keep"), "w").close()
+    nonempty = "not an empty folder" in str(bundle(full)) and os.listdir(full) == ["keep"]
+    none = os.path.join(out_dir, "none")
+    st["gone"] = True
+    missing = bundle(none) == 1 and not os.path.exists(none)
+    st["gone"] = False
+    st["arch"] = "linux/arm"
+    wrong = bundle(none, "linux/arm64") == 1 and not os.path.exists(none)
+    st["arch"] = "linux/amd64"
+    hub = os.path.join(out_dir, "hub")
+    del calls[:]
+    pinned = bundle(hub) == 0 and ["docker", "tag", f"asklokesh/loki@sha256:{A}", "asklokesh/loki:bundle-" + A[:12]] in calls
+    values = os.path.join(out_dir, "hub-values.yaml")
+    loaded = load(hub, values) == 0 and docker_loaded()
+    with open(values) as f:
+        lines = [l for l in f.read().splitlines() if not l.startswith("#")]
+    hub_only = lines == ["image:", "  repository: reg.test/loki/loki", '  tag: "bundle-' + A[:12] + '"']
+    with open(values, "w") as f:
+        f.write("mine\n")
+    kept = "--values-out" in str(load(hub, values)) and not docker_loaded() and open(values).read() == "mine\n"
+    bad = os.path.join(out_dir, "bad")
+    shutil.copytree(hub, bad)
+    with open(os.path.join(bad, "images.tar"), "a") as f:
+        f.write("x")
+    altered = "does not match" in str(load(bad, values + ".2")) and not docker_loaded()
+    os.remove(os.path.join(bad, "images.tar"))
+    gone = "is not there" in str(load(bad, values + ".2")) and not docker_loaded()
+    st["chart"] = "autonomi"
+    main = os.path.join(out_dir, "main")
+    wrote = bundle(main, chart=os.path.join(helm_dir, "autonomi")) == 0 and load(main, os.path.join(out_dir, "mirror-values.yaml")) == 0
+for name, good in (("nonempty", nonempty), ("missing", missing), ("platform", wrong), ("pinned", pinned), ("loaded", loaded),
+                   ("hub-only", hub_only), ("kept", kept), ("altered", altered), ("gone", gone), ("wrote", wrote)):
+    if not good:
+        print(name, end=" ")
+print("done")
+PY
+)"
+[ "$r" = done ] && ok "cluster bundle and load: refusals come before any change, a pinned image gets a bundle- tag, and a Hub chart bundle writes repository and tag only" || bad "cluster bundle and load: $r"
+# The chart itself, when helm is installed: the images each profile lists, and the file load wrote above layered on the air-gapped profile. Without helm, the
+# helm-install-profiles SKIP above already says the chart legs did not run.
+if command -v helm >/dev/null 2>&1; then
+    V="$(sed -n 's/^appVersion: *"\{0,1\}\([^" ]*\)"\{0,1\} *$/\1/p' "$H/Chart.yaml")"
+    HUBV="$(sed -n 's/^appVersion: *"\{0,1\}\([^" ]*\)"\{0,1\} *$/\1/p' "$ROOT/deploy/helm/control-plane/Chart.yaml")"
+    main="asklokesh/loki-mode:$V" probe="curlimages/curl:8.11.1"
+    lists() { # label, wanted lines, cluster.py images arguments
+        local label="$1" want="$2" got; shift 2
+        got="$(python3 -I "$ROOT/deploy/helm/cluster.py" images "$@" 2>&1 | sort)"
+        [ "$got" = "$(sort <<< "$want")" ] && ok "cluster images: $label" || bad "cluster images: $label: $got"
+    }
+    lists "default values list the Hub and the helm test image" "$main"$'\n'"$probe" --chart "$H"
+    lists "the enterprise profile lists the Hub and the helm test image" "$main"$'\n'"$probe" --chart "$H" -f "$H/values-enterprise.yaml" --set secrets.existingSecret=loki-control
+    lists "the init clone adds its image" "$main"$'\n'"$probe"$'\n'"alpine/git:latest" --chart "$H" --set worker.mode=job \
+        --set workspace.initClone.enabled=true --set workspace.initClone.repo=https://github.example.com/o/r.git
+    printf 'security:\n  networkPolicy:\n    workerEgress:\n      - to: [{ipBlock: {cidr: 192.0.2.1/32}}]\n        ports: [{port: 443}]\n' > "$T/mirror/egress.yaml"
+    lists "a worker-only pool lists its one image" "$main" --chart "$H" -f "$H/values-worker-only.yaml" -f "$T/mirror/egress.yaml" \
+        --set worker.hubQueue.externalUrl=https://hub.example.internal --set worker.hubQueue.tokenSecret.name=worker-auth,worker.hubQueue.tokenSecret.key=WORKER \
+        --set worker.hubQueue.statsTokenSecret.name=scale-auth,worker.hubQueue.statsTokenSecret.key=STATS
+    lists "the Hub chart lists its image" "asklokesh/loki-control-plane:$HUBV" --chart "$ROOT/deploy/helm/control-plane" --set controlToken.existingSecret=loki-control
+    check "cluster load: mirror-values.yaml layered on the enterprise and air-gapped profiles renders" \
+        helm template rel "$H" -f "$H/values-enterprise.yaml" -f "$H/values-airgap.yaml" -f "$T/mirror/mirror-values.yaml" --set secrets.existingSecret=loki-control
+fi
+
+# cluster.py check end to end against a stand-in cluster: one line per thing it must say, and every call it makes is read-only or a dry run.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import base64, contextlib, io, json, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+calls = []
+
+def obj(kind, name, api="v1", ns=None, keep=False, **rest):
+    meta = {"name": name}
+    if ns: meta["namespace"] = ns
+    if keep: meta["annotations"] = {"helm.sh/resource-policy": "keep"}
+    return dict(apiVersion=api, kind=kind, metadata=meta, **rest)
+
+def text_of(objects):
+    return "".join("---\nkind: %s\nmetadata:\n  name: %s\n%s" % (o["kind"], o["metadata"]["name"],
+                   "  namespace: %s\n" % o["metadata"]["namespace"] if "namespace" in o["metadata"] else "") for o in objects)
+
+def hub(store):
+    c, volumes = {"name": "controlplane", "env": []}, []
+    if store == "database":
+        c["env"] = [{"name": "LOKI_CONTROL_DB", "valueFrom": {"secretKeyRef": {"name": "db", "key": "url"}}}]
+    else:
+        c["env"] = [{"name": "LOKI_CONTROL_DB", "value": "/data/control.db"}]
+        if store == "claim":
+            c["volumeMounts"] = [{"name": "d", "mountPath": "/data"}]
+            volumes = [{"name": "d", "persistentVolumeClaim": {"claimName": "record"}}]
+    return obj("Deployment", "hub", "apps/v1", spec={"template": {"spec": {"containers": [c], "volumes": volumes}}})
+
+def check(new, old=None, version="v1.31.0", own="n", ns="", denied="", secrets={}, unknown="", tried="", values={}, config={}, apps=("1.0.0", "1.0.0"), sets=()):
+    made = list(new)
+    def answer(args, **kw):
+        calls.append(args)
+        rc, out, err = 0, "", ""
+        if "version" in args: out = json.dumps({"serverVersion": {"gitVersion": version}})
+        elif "namespace" in args and "get" in args:
+            if ns: rc, err = 1, ns
+        elif "list" in args: out = json.dumps([] if old is None else [{"status": "deployed", "app_version": apps[0], "chart": "autonomi-0"}])
+        elif "install" in args or "upgrade" in args:
+            # A lookup answers only under a server dry run; any other render makes a new token.
+            made[:] = new if "--dry-run=server" in args else [dict(o, data={"LOKI_CONTROL_TOKEN": "bmV3"}) if o["kind"] == "Secret" else o for o in new]
+            # The manifest carries the objects' data as a chart's would, so a printed value would show.
+            out = json.dumps({"manifest": text_of(made) + "".join("# %s\n" % json.dumps(o.get("data")) for o in made), "chart": {"metadata": {"appVersion": apps[1]}}, "config": config})
+        elif "manifest" in args: out = text_of(old)
+        elif "values" in args: out = json.dumps(values)
+        elif "config" in args: out = own
+        elif "--dry-run=client" in args:
+            path = args[args.index("-f") + 1]
+            items = json.loads(json.dumps(old if "current-manifest" in path else made))
+            for o in items: o["metadata"].setdefault("namespace", own)
+            out = json.dumps({"kind": "List", "items": items})
+            if unknown and "new-manifest" in path: rc, err = 1, unknown
+        elif "can-i" in args: out = "no" if args[args.index("can-i") + 2] == denied else "yes"
+        elif "secret" in args and "get" in args:
+            got = secrets.get(args[args.index("secret") + 1])
+            if got is None: rc, err = 1, "Error from server (NotFound): secrets not found"
+            elif got == "forbidden": rc, err = 1, "Error from server (Forbidden): secrets is forbidden"
+            else: out = got
+        elif "pvc" in args: rc, err = 1, "Error from server (NotFound)"
+        elif "storageclass" in args: out = '{"items": []}'
+        elif "patch" in args or "--dry-run=server" in args:
+            if tried: rc, err = 1, tried
+        return subprocess.CompletedProcess(args, rc, out, err)
+    cluster.run = answer
+    a = types.SimpleNamespace(context="c", namespace="n", release="r", chart="x", values=[], set=list(sets), copy=None)
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        rc = cluster.cmd_check(a)
+    return rc, said.getvalue()
+
+def said(name, got, rc, *want, never=()):
+    wrong = [w for w in want if w not in got[1]] + ["said " + w for w in never if w in got[1]]
+    print(name, "ok" if got[0] == rc and not wrong else "rc=%s %s" % (got[0], wrong))
+
+env = [{"name": k, "valueFrom": {"secretKeyRef": {"name": s, "key": k}}} for s, k in (("gone", "a"), ("short", "b"), ("locked", "c"))]
+pod = obj("Deployment", "w", "apps/v1", spec={"template": {"spec": {"containers": [{"name": "w", "env": env}]}}})
+claim = obj("PersistentVolumeClaim", "data", spec={"accessModes": ["ReadWriteOncePod"], "storageClassName": "fast"})
+said("install", check([pod, claim], version="v1.28.0", ns='Error from server (NotFound): namespaces "n" not found', denied="persistentvolumeclaim",
+     secrets={"short": "other\n", "locked": "forbidden"}, unknown='error: no matches for kind "ScaledJob" in version "keda.sh/v1alpha1"'), 1,
+     "STOP        Secret gone is not in namespace n (needs keys: a)", "STOP        Secret short has no key b", "NOT CHECKED Secret locked:",
+     "STOP        storage class fast for claim data does not exist", "STOP        claim data asks for ReadWriteOncePod",
+     "STOP        the cluster does not know ScaledJob (keda.sh/v1alpha1)", "STOP        your account may not create persistentvolumeclaim in n",
+     "WARN        namespace n does not exist")
+said("boxes", check([obj("Namespace", "loki-boxes"), obj("ConfigMap", "c", ns="loki-boxes")],
+     tried='Error from server (NotFound): error when creating "f": namespaces "loki-boxes" not found'), 0,
+     "NOT CHECKED an object of a namespace the chart makes", never=("STOP",))
+
+before = len(calls)
+check([obj("ConfigMap", "c"), obj("Role", "r", "rbac.authorization.k8s.io/v1", ns="loki-boxes")], own="loki-boxes")
+asked = sorted((x[x.index("can-i") + 2], x[-1]) for x in calls[before:] if "can-i" in x)
+print("context", "ok" if asked == [("configmap", "n"), ("role.rbac.authorization.k8s.io", "loki-boxes")] else asked)
+
+lost = [obj("Secret", "s"), obj("PersistentVolumeClaim", "lost"), obj("PersistentVolumeClaim", "kept", keep=True)]
+said("upgrade", check([hub("database")], old=[hub("claim")] + lost, apps=("2.0.0", "1.0.0"), secrets={"db": "url\n"}), 1,
+     "STOP        1.0.0 is older than 2.0.0", "STOP        the upgrade deletes Secret s", "STOP        the upgrade deletes PersistentVolumeClaim lost",
+     "OK          PersistentVolumeClaim kept is no longer in the chart and is kept", "WARN        the database starts empty",
+     never=("deletes PersistentVolumeClaim kept",))
+said("database-to-file", check([hub("claim")], old=[hub("database")]), 1, "STOP        the running Hub keeps its record in a database")
+said("pod-record", check([hub("claim")], old=[hub("pod")]), 1, "STOP        the Hub's record is inside the running pod")
+
+job = obj("Job", "j", "batch/v1", spec={"template": {"spec": {"containers": [{"name": "w"}]}}})
+said("immutable", check([job], old=[job], tried='The Job "j" is invalid: spec.template: Invalid value: "w": field is immutable'), 1,
+     'STOP        the cluster would refuse: The Job "j" is invalid')
+said("leftover", check([obj("ConfigMap", "c")], tried='Error from server (AlreadyExists): error when creating "f": configmaps "c" already exists'), 0,
+     "WARN        already in the cluster", "Nothing seen in the way", never=("STOP",))
+
+token = obj("Secret", "t", data={"LOKI_CONTROL_TOKEN": base64.b64encode(b"old-token-value").decode()})
+old_values = {"a": 1, "b": {"c": "old-release-value"}}
+said("reuse", check([token], old=[token], values=old_values, config=old_values), 0, never=("go back to the chart's own", "token changes"))
+said("partial", check([token], old=[token], values=old_values, config={"a": 1}), 0,
+     "go back to the chart's own: b.c\n", never=("old-release-value", "token changes"))
+other = obj("Secret", "t", data={"LOKI_CONTROL_TOKEN": base64.b64encode(b"new-token-value").decode()})
+said("quiet", check([other], old=[token], sets=("secrets.apiKey=set-value-typed",)), 0, "the Hub's token changes", "No command is printed",
+     never=("set-value-typed", "old-token-value", "new-token-value", token["data"]["LOKI_CONTROL_TOKEN"], other["data"]["LOKI_CONTROL_TOKEN"]))
+
+def reads(x):
+    if x[0] == "helm":
+        return "list" in x or "get" in x or (("install" in x or "upgrade" in x) and "--dry-run=server" in x)
+    return x[3] in ("version", "get", "config", "auth") or (x[3] in ("create", "patch") and any(v.startswith("--dry-run=") for v in x))
+wrote = [x for x in calls if not reads(x)]
+print("reads", "ok" if calls and not wrote else wrote)
+PY
+)"
+for leg in "install:a missing Secret, key, storage class, ReadWriteOncePod, KEDA, permission and namespace are each said" \
+    "boxes:objects of a namespace the chart makes are not checked, not refused" "context:an object that writes its namespace is not moved, whatever the context's own is" \
+    "upgrade:an older version and a deleted claim or Secret stop, kept ones pass, file to database warns" "database-to-file:database to file stops" \
+    "pod-record:a record inside the pod stops" "immutable:an immutable field is a STOP from the server dry run" "leftover:a kept leftover already in the cluster is a warning" \
+    "reuse:an upgrade with no -f changes no value and keeps the token" "partial:a partial -f lists the value paths that go back" \
+    "quiet:no --set or token value is printed" "reads:every call reads or is a dry run"; do
+    grep -qx "${leg%%:*} ok" <<<"$r" && ok "cluster check: ${leg#*:}" || bad "cluster check ${leg%%:*}: $(grep "^${leg%%:*} " <<<"$r" || tail -3 <<<"$r")"
+done
+
+# cluster.py check over whole installs and upgrades: the real cmd_check and try_objects, each kubectl and helm call answered in process.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, io, json, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def check(new, old=None, sets=(), values=(), chart="x"):
+    calls = []
+    def answer(args, **kw):
+        calls.append(args)
+        out = ""
+        if args[0] == "helm":
+            verb = args[5:7]
+            if verb[0] == "list":
+                out = json.dumps([] if old is None else [{"status": "deployed", "app_version": "9.0.0", "chart": "autonomi-9.0.0"}])
+            elif verb == ["get", "manifest"]:
+                out = json.dumps({"kind": "List", "items": old})
+            elif verb == ["get", "values"]:
+                out = "null"
+            else:
+                out = json.dumps({"manifest": json.dumps({"kind": "List", "items": new}), "chart": {"metadata": {"appVersion": "9.1.0"}}, "config": {}})
+        elif args[3] == "version":
+            out = json.dumps({"serverVersion": {"gitVersion": "v1.31.0"}})
+        elif args[3] == "auth":
+            out = "yes"
+        elif args[3] == "create" and "--dry-run=client" in args:
+            with open(args[args.index("-f") + 1]) as f:
+                out = f.read()
+        elif "storageclass" in args:
+            out = json.dumps({"items": []})
+        elif "secret" in args:
+            out = "k\nk2\n"
+        return subprocess.CompletedProcess(args, 0, out, "")
+    cluster.run = answer
+    a = types.SimpleNamespace(context="c", namespace="n", release="r", chart=chart, values=list(values), set=list(sets), copy=None)
+    text = io.StringIO()
+    with contextlib.redirect_stdout(text):
+        rc = cluster.cmd_check(a)
+    return rc, text.getvalue(), calls
+
+def obj(kind, name, **more):
+    return dict({"apiVersion": "apps/v1" if kind == "Deployment" else "batch/v1" if kind == "Job" else "v1", "kind": kind, "metadata": {"name": name}}, **more)
+
+def hub(image="hub:9.0.0", env=None, mount="/d", volume=True):
+    env = env or {"value": mount + "/control.db"}
+    spec = {"containers": [{"name": "controlplane", "image": image, "env": [dict({"name": "LOKI_CONTROL_DB"}, **env)],
+                            "volumeMounts": [{"name": "db", "mountPath": mount}] if volume else None}],
+            "volumes": [{"name": "db", "persistentVolumeClaim": {"claimName": "db"}}] if volume else None}
+    return obj("Deployment", "h", spec={"template": {"spec": spec}})
+
+def lines(out, start):
+    return [line for line in out.splitlines() if line.startswith(start)]
+
+rc, out, calls = check([hub()], sets=["a=1,b=2", "secrets.anthropicApiKey=sk-made-up-value"], values=["my values.yaml"])
+passed = any(c[0] == "helm" and "a=1,b=2" in c and "secrets.anthropicApiKey=sk-made-up-value" in c for c in calls)
+print("set-hidden", rc == 0 and passed and not lines(out, "  helm ") and "a=1" not in out and "made-up" not in out)
+rc, out, _ = check([hub()], values=["my values.yaml"], chart="my chart")
+print("quoted", rc == 0 and out.splitlines()[-1] == "  helm install r 'my chart' --kube-context c -n n -f 'my values.yaml'")
+
+plain = [obj("Secret", "r-autonomi", data=None), hub()]
+rc, out, _ = check(plain, old=plain)
+print("data-null", rc == 0 and "the Hub keeps its record where it is" in out)
+
+job = obj("Job", "w", spec={"template": {"spec": {"containers": [{"name": "worker", "volumeMounts": None}], "volumes": None}}})
+bare = [hub(mount="/home/loki/.loki/control", volume=False), job]
+rc, out, _ = check(bare)
+again, after, _ = check(bare, old=bare)
+print("empty-volumes", rc == 0 and again == 1 and len(lines(after, "STOP")) == 1 and "inside the running pod" in lines(after, "STOP")[0])
+
+rc, out, _ = check([hub("hub:8.0.0")], old=[hub()])
+print("older-tag", rc == 1 and any("is older than the running hub:9.0.0" in line for line in lines(out, "STOP")))
+rc, out, _ = check([hub("mirror/hub@sha256:" + "a" * 64)], old=[hub()])
+print("older-digest", rc == 0 and any("whether the Hub image gets older" in line for line in lines(out, "NOT CHECKED")))
+rc, out, _ = check([hub()], old=[hub()])
+print("same-image", rc == 0 and "Hub image" not in out)
+
+def database(name, key):
+    return hub(env={"valueFrom": {"secretKeyRef": {"name": name, "key": key}}})
+
+for label, to in (("secret-name", ("s2", "k")), ("secret-key", ("s", "k2"))):
+    rc, out, _ = check([database(*to)], old=[database("s", "k")])
+    print(label, rc == 0 and any("the database address is read from Secret s key k now" in line for line in lines(out, "WARN")))
+rc, out, _ = check([hub(env={"value": "/d/hub.db"})], old=[hub()])
+print("renamed-file", rc == 1 and any("is the file control.db on claim db" in line and "opens hub.db there" in line for line in lines(out, "STOP")))
+rc, out, _ = check([hub(mount="/moved")], old=[hub()])
+print("moved-mount", rc == 0 and "the Hub keeps its record where it is" in out)
+PY
+)"
+[ "$r" = "$(printf '%s True\n' set-hidden quoted data-null empty-volumes older-tag older-digest same-image secret-name secret-key renamed-file moved-mount)" ] \
+    && ok "cluster check: no command or value after --set and a quoted command without it, empty Secret data and volumes read, an older Hub image and a renamed database file stop, another database Secret or key warns" || bad "cluster check installs and upgrades: $r"
+
+# The upgrade trial (cluster.try_objects) against a stand-in API server that holds the live objects and applies the patch file it is handed.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, copy, io, json, subprocess, sys, tempfile, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def merged(live, patch, by_name):
+    if not isinstance(patch, dict):
+        if by_name and isinstance(patch, list) and isinstance(live, list):  # a strategic patch keeps the fields of a same-named entry
+            old = {e.get("name"): e for e in live if isinstance(e, dict)}
+            return [merged(old.get(e.get("name"), {}), e, by_name) for e in patch]
+        return patch
+    out = dict(live) if isinstance(live, dict) else {}
+    for k, v in patch.items():
+        if v is None:
+            out.pop(k, None)
+        else:
+            out[k] = merged(out.get(k), v, by_name)
+    return out
+
+def trial(new, old, live, refuse=lambda was, now: ""):
+    sent, created = [], []
+    def server(args, **kw):
+        if "patch" in args:
+            name = args[args.index("patch") + 2]
+            if name not in live:
+                return subprocess.CompletedProcess(args, 1, "", f'Error from server (NotFound): jobs.batch "{name}" not found')
+            with open(args[args.index("--patch-file") + 1]) as f:
+                patch = json.load(f)
+            sent.append((args, patch))
+            why = refuse(live[name], merged(copy.deepcopy(live[name]), patch, "--type=merge" not in args))
+            return subprocess.CompletedProcess(args, 1 if why else 0, "", why)
+        with open(args[args.index("-f") + 1]) as f:
+            created.extend(o["metadata"]["name"] for o in json.load(f)["items"])
+        return subprocess.CompletedProcess(args, 0, "", "")
+    cluster.run, report, out = server, cluster.Report(), io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+        cluster.try_objects(report, types.SimpleNamespace(namespace="n"), ["kubectl"], new, old, tmp)
+    return report.blocked, out.getvalue(), sent, created
+
+def obj(kind, name, api, **more):
+    return dict(apiVersion=api, kind=kind, metadata={"name": name}, **more)
+
+def hub(name, env, **spec):
+    return obj("Deployment", name, "apps/v1", spec=dict(spec, template={"spec": {"containers": [{"name": "controlplane", "env": env}]}}))
+
+def env_of(d):
+    return d["spec"]["template"]["spec"]["containers"][0]["env"]
+
+file_env = [{"name": "LOKI_CONTROL_DB", "value": "/data/control.db"}]
+db_env = [{"name": "LOKI_CONTROL_DB", "valueFrom": {"secretKeyRef": {"name": "db", "key": "LOKI_CONTROL_DB"}}}]
+both = lambda was, now: "env: may not be specified when `value` is not empty" if any("value" in e and "valueFrom" in e for e in env_of(now)) else ""
+blocked, out, sent, _ = trial([hub("h", db_env)], [hub("h", file_env)], {"h": hub("h", file_env)}, both)
+print("file-to-database", blocked == 0 and len(sent) == 1)
+
+rolling = {"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": 0, "maxSurge": 1}}
+old = [hub("unset", []), hub("set", [], strategy=rolling)]  # the first chart render named no strategy: the server filled it in
+live = {"unset": hub("unset", [], strategy={"type": "RollingUpdate", "rollingUpdate": {"maxUnavailable": "25%", "maxSurge": "25%"}}), "set": old[1]}
+new = [hub(n, [], strategy={"type": "Recreate"}) for n in ("unset", "set")]
+left = lambda was, now: "spec.strategy.rollingUpdate: Forbidden" if "rollingUpdate" in now["spec"]["strategy"] else ""
+blocked, out, sent, _ = trial(new, old, live, left)
+print("to-recreate", blocked == 0 and len(sent) == 2 and "unset moves to Recreate" in out and "Deployment set moves" not in out)
+
+pvc = lambda size: obj("PersistentVolumeClaim", "db", "v1", spec={"resources": {"requests": {"storage": size}}})
+size = lambda o: int(o["spec"]["resources"]["requests"]["storage"][:-2])
+shrink = lambda was, now: "spec.resources.requests.storage: Forbidden: field can not be less than previous value" if size(now) < size(was) else ""
+blocked, out, _, _ = trial([pvc("10Gi")], [pvc("10Gi")], {"db": pvc("20Gi")}, shrink)
+print("claim-grown-by-hand", blocked == 1 and "less than previous value" in out)
+
+job = lambda name, image: obj("Job", name, "batch/v1", spec={"template": {"spec": {"containers": [{"name": "w", "image": image}]}}})
+dep = lambda app: obj("Deployment", "d", "apps/v1", spec={"selector": {"matchLabels": {app: "x"}}})
+fixed = lambda key: lambda was, now: f"spec.{key}: Invalid value: field is immutable" if was["spec"].get(key) != now["spec"].get(key) else ""
+refuse = lambda was, now: fixed("template" if was["kind"] == "Job" else "selector")(was, now)
+blocked, out, _, created = trial([job("j", "b:2"), dep("new"), job("gone", "b:2")], [job("j", "b:1"), dep("old"), job("gone", "b:1")],
+                                 {"j": job("j", "b:1"), "d": dep("old")}, refuse)
+print("immutable-and-deleted", blocked == 2 and out.count("field is immutable") == 2 and created == ["gone"])
+
+secret = lambda data: obj("Secret", "s", "v1", data=data)
+blocked, out, sent, _ = trial([secret(None)], [secret({"ANTHROPIC_API_KEY": "eA=="})], {"s": secret({"ANTHROPIC_API_KEY": "eA=="})})
+print("data-to-null", blocked == 0 and sent[0][1].get("data", "absent") is None)
+
+scaled = lambda n: dict(obj("ScaledJob", "w", "keda.sh/v1alpha1", spec={"maxReplicaCount": n}), metadata={"name": "w", "namespace": "other"})
+blocked, out, sent, _ = trial([scaled(2)], [scaled(1)], {"w": scaled(1)}, lambda was, now: "denied by the webhook")
+args = sent[0][0]
+print("custom-resource", args[args.index("patch") + 1:args.index("patch") + 5] == ["scaledjob.v1alpha1.keda.sh", "w", "-n", "other"]
+      and "--type=merge" in args and "--dry-run=server" in args and blocked == 1 and "STOP        the cluster would refuse: denied by the webhook" in out)
+PY
+)"
+[ "$r" = $'file-to-database True\nto-recreate True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()
@@ -4744,7 +5200,7 @@ import json, re, shlex
 def res(name, bad): print("OK " + name if not bad else "NO %s: %s" % (name, " ".join(bad)))
 def final(df): return re.split(r"(?m)^FROM\s", open(df).read())[-1]
 def copied(df): return [a for l in final(df).split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
-need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "tests/detect-*.sh"]
+need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh", "tests/detect-*.sh"]
 for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
     res("%s copies what is loaded by path" % df, [n for n in need if n not in copied(df)])
 d = final("docker/Dockerfile")
@@ -4756,18 +5212,27 @@ res("the compose stack passes the Jira email and the OpenRouter key", [k for k i
 bad = [f for f in ("deploy/ecs/loki-watch-task.json", "deploy/ecs/control-plane-task.json") for t in [json.load(open(f))] if any("secrets" in c for c in t["containerDefinitions"]) and "executionRoleArn" not in t]
 res("an ECS task with secrets names an execution role", bad)
 res("docker/.env.example names the .env the compose file loads", [] if "cp docker/.env.example .env" in open("docker/.env.example").read() else ["text"])
+res("the Hub image carries the outside-tool catalog", [] if "providers/tools" in copied("deploy/hub/Dockerfile") else ["providers/tools"])
+box = open("docker/Dockerfile.sandbox").read().replace("\\\n", " ")
+oc = r'''$(node -p 'require.resolve("opencode-linux-"+process.arch+"/bin/opencode",{paths:["/usr/lib/node_modules/opencode-ai"]})')"'''
+res("the sandbox image runs no opencode script and asks the checksum-held program itself, at build and at its link",
+    [m for m, ok_ in (("install", "opencode-ai@${OPENCODE_VERSION} --ignore-scripts" in box and "npm rebuild" not in box), ("version", oc + " --version" in box), ("link", "ln -sf \"" + oc + " /usr/bin/opencode" in box)) if not ok_])
+res("the Hub compose runner can be given an https Hub address, never from the shell's LOKI_CONTROL_URL", [] if "LOKI_CONTROL_URL: ${LOKI_HUB_RUNNER_URL:-http://hub:47821}" in open("deploy/hub/compose.yaml").read() else ["fixed http address"])
+sb = open("autonomy/sandbox.sh").read()
+res("loki sandbox prints a dashboard address only if its image holds a Control Plane",
+    [] if "packages/control-plane" in box or ("Dashboard: http" not in sb and "Dashboard: none" in sb and "LOKI_DASHBOARD=true" not in sb) else ["dead URL"])
+res("no page says loki sandbox has a dashboard port", [f for f, say in (("docs/DOCKER.md", "(`loki sandbox`, compose)"), ("wiki/Environment-Variables.md", "`loki sandbox` and `loki docker` use"), ("wiki/Sandbox-Mode.md", "sandbox's host dashboard port")) if say in open(f).read()])
+tf = lambda p: open("deploy/terraform/modules/" + p).read()
+tfvar = lambda p, v: re.search(r'(?ms)^variable "%s" \{.*?^\}' % v, tf(p)).group(0)
+res("terraform: the default EKS version is left to EKS", [] if re.search(r"(?m)^\s*default\s*=\s*null\s*$", tfvar("aws/variables.tf", "cluster_version")) else ["pinned version"])
+res("terraform: the default AKS version is left to AKS", [] if re.search(r"(?m)^\s*default\s*=\s*null\s*$", tfvar("azure/variables.tf", "kubernetes_version")) else ["pinned version"])
+res("terraform: with no domain dashboard_url names a port-forward, not an address no service has",
+    [m for m in ("aws", "azure", "gcp") if "kubectl port-forward -n ${var.helm_namespace} svc/autonomi-controlplane" not in tf(m + "/outputs.tf") or ":47821\"" in tf(m + "/outputs.tf")])
+res("terraform: vpc_id, vnet_id and network_name say what they take",
+    [v for p, v, say in (("aws", "vpc_id", "create_cluster = false"), ("azure", "vnet_id", "existing subnet"), ("gcp", "network_name", "create_cluster = false")) if say not in tfvar(p + "/variables.tf", v)])
 PY
 )"
-[ "$(grep -c '^OK ' <<< "$dep_out")" = 7 ] || bad "image and deploy checks did not all pass: $dep_out"
+[ "$(grep -c '^OK ' <<< "$dep_out")" = 16 ] || bad "image and deploy checks did not all pass: $dep_out"
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$dep_out"
-
-# `loki sandbox start` prints an address only for an image that answers it. Plant: print the Access lines unconditionally.
-sa() { # what the container answers
-    SA="$1" bash -c 'log_info() { echo "$*"; }; docker() { [ -z "$SA" ] && return 1; echo "$SA"; }; CONTAINER_NAME=c API_PORT=1 DASHBOARD_PORT=1
-eval "$(sed -n "/^_sandbox_access_lines() {/,/^}/p" "$1/autonomy/sandbox.sh")"; _sandbox_access_lines' _ "$ROOT" 2>&1
-}
-o="$(sa no)"; case "$o" in *http://*) bad "sandbox prints an address for an image with no Control Plane: $o" ;; *"not available"*) ok "sandbox says an image with no Control Plane has no dashboard" ;; *) bad "sandbox access lines: $o" ;; esac
-o="$(sa yes)"; case "$o" in *unknown*) bad "sandbox access lines, image with it: $o" ;; *http://localhost:1/*) ok "sandbox prints the addresses for an image with the Control Plane" ;; *) bad "sandbox access lines: $o" ;; esac
-o="$(sa "")"; case "$o" in *unknown*http://*) ok "sandbox says unknown when the container cannot be asked" ;; *) bad "sandbox access lines, no answer: $o" ;; esac
 
 finish

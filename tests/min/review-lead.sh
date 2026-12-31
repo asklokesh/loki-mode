@@ -132,7 +132,7 @@ say("an earlier review that does not say what it saw does not stand for the chan
 ' 2>&1)"
 while IFS= read -r l; do case "$l" in "ok "*) ok "${l#ok }" ;; *) bad "${l#bad }" ;; esac; done <<< "$OUT"
 [ "$(printf '%s\n' "$OUT" | grep -c .)" = 9 ] || bad "expected 9 coverage rows, got: $OUT"
-# PARTS: the reads of a parted review run side by side and are merged in read order (fixtures/xreview-parts.ts).
+# PARTS: the reads of a parted review run side by side and are merged in read order; the seal's read by another provider (fixtures/xreview-parts.ts).
 OUT="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/xreview-parts.ts" "$ROOT" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$OUT"
 grep -qx XREVIEW-PARTS-DONE <<< "$OUT" || bad "the parts driver did not finish: $(tail -3 <<< "$OUT" | tr '\n' ' ')"
