@@ -2587,16 +2587,17 @@ await leg("every /v1 route this server registers declares a scope (ROUTE_SCOPES)
   eq([["POST", "/v1/sessions"], ["GET", "/v1/share"], ["PUT", "/v1/share"], ["POST", "/v1/share/link"], ["POST", "/v1/jobs"], ["GET", "/v1/open/asks"], ["POST", "/v1/open/asks/x"]].map(([m, p]) => auth.requiredScope(m, p)), Array(7).fill("machine"), "the owner's alone on a loopback Hub");
   eq([auth.requiredScope("GET", "/v1/open/asks", true), auth.requiredScope("POST", "/v1/open/asks/x", true), auth.requiredScope("PUT", "/v1/connections/a/b/key"), auth.requiredScope("DELETE", "/v1/connections/a/b/key")], ["org:read", "org:read", "org:admin", "org:admin"], "a person answers on a shared Hub; keys are an admin's");
 });
-await leg("routes declared for the owner alone open nothing to a token, and the journey links and customer effect routes answer the owner (plant: a row given org:admin or runs:read; journeyLinks or customerEffect left out of routeModules)", async () => {
+await leg("routes declared for the owner alone open nothing to a token, and the journey links and customer effect reads are open to a reader of runs (plant: a row given org:admin or runs:read; journeyLinks or customerEffect left out of routeModules)", async () => {
   const rows = [["POST", "/v1/learning/lessons/c-1/replay"], ["POST", "/v1/learning/lessons/c-1/keep"], ["PUT", "/v1/montrics/cost-limit"], ["DELETE", "/v1/montrics/cost-limit"], ["GET", "/v1/holes/drift"],
     ["GET", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges"], ["POST", "/v1/goals/g/challenges/1/resolve"], ["POST", "/v1/goals/g/runbook-proposals/m/decide"],
-    ["GET", "/v1/journey-links"], ["POST", "/v1/journey-links"], ["GET", "/v1/customer-effect"]] as const;
+    ["POST", "/v1/journey-links"]] as const;
   eq(rows.map(([m, p]) => auth.requiredScope(m, p)), Array(rows.length).fill("machine"), "scopes");
   const v = mk({ token: OWNER, tenancy: true }), k = tenants(v.db);
   for (const who of [k.ada, k.alice, k.vic]) for (const [m, p] of rows) eq((await call(v, m, p, { tok: who.token, body: m === "GET" ? undefined : {} })).status, 403, `${m} ${p}`);
   // Plant: routes/targets.ts offering can.set to whoever administers the organisation, while the write is the owner's alone.
   for (const who of [k.ada, k.alice, k.vic]) eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: who.token })).json.can?.set ?? false, false, "nobody is offered a limit the Hub refuses");
   eq((await call(v, "GET", "/v1/montrics/cost-limit", { tok: OWNER })).json.can.set, true, "the owner is offered it");
+  eq(["/v1/journey-links", "/v1/customer-effect"].map((p) => auth.requiredScope("GET", p)), ["runs:read", "runs:read"], "the two reads");
   eq((await call(v, "GET", "/v1/journey-links", { tok: OWNER })).json.code, "repo_required", "journey links are mounted");
   const effect = await call(v, "GET", "/v1/customer-effect", { tok: OWNER });
   eq([effect.status, effect.json.lines, effect.json.total], [200, [], 0], "customer effect is mounted");

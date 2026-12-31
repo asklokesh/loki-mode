@@ -663,6 +663,12 @@ else
     for p in "${pgpids[@]}"; do
         if wait "$p"; then pg_rc+=(0); else pg_rc+=("$?"); fi
     done
+    mkdir -p "$T/pg/results-screens/home"
+    res="$("${pg_fixture_env[@]}" HOME="$T/pg/results-screens/home" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/pg/results-screens" 2>&1)" || bad "postgres, results screens: driver exited $?"
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "postgres, results screens: ${l#PASS }" ;; FAIL\ *) bad "postgres, results screens: ${l#FAIL }" ;; esac
+    done <<< "$res"
+    case "$res" in *PASS*) ;; *) bad "postgres, results screens driver printed no legs" ;; esac
     FT_PRELOAD="$ROOT/tests/min/fixtures/on-postgres.ts" _fact_terms "postgres, fact terms" "$T/pg/fact-terms" "${pg_fixture_env[@]}"
     pg_index=0 pg_ok=true pg_omissions=() pg_fail_count=0 pg_interrupted=false pg_children=0 pg_ingest=false pg_refusal=false pg_owner_ingest=false
     for fx in store tenancy people audit decisions runners queue; do

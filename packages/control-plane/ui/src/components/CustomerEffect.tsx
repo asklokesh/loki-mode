@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { HttpError } from "../api";
 import { hubGet } from "../lib/pages";
-import { useKept } from "../lib/data";
+import { useKept, useTenancy } from "../lib/data";
 import { href, setQuery, useRoute } from "../lib/router";
 import { Button } from "./Controls";
 import { AsOf, Quiet, StillReading, Time } from "./Status";
@@ -19,6 +19,9 @@ const said = (label: string, s: Said | null, unread?: boolean): string => `${lab
 /** run: draw only that run's line, for the run page. */
 export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id: string; run_id: string } }) {
   const [read, setData] = useState<Effects | null>(null), [failed, setFailed] = useState<"error" | "denied" | "absent" | null>(null);
+  const { who } = useTenancy();
+  // whose changes these are, for anybody who does not read all of the Hub
+  const scope = !who || who.kind === "owner" ? null : who.held_to ? `From the repositories you may read: ${who.held_to.join(", ") || "none"}.` : `From the repositories of your organisation${who.org ? `, ${who.org}` : ""}.`;
   const query = useRoute().query ?? {}, all = query["effects"] === "all", repo = run ? undefined : query["repo"]?.toLowerCase();
   // what was read last stays through a reload and a Hub restart, marked with its age; a sign-in that is refused is shown none of it
   const kept = useKept("home.customers", read);
@@ -51,7 +54,8 @@ export function CustomerEffect({ tick, run }: { tick: string; run?: { source_id:
   return (
     <section className="lk-block" aria-label="What changed for customers">
       <h2>What changed for customers</h2>
-      {failed === "denied" ? <Quiet action={<Button small kind="plain" href={href.state("delivered")}>See what merged</Button>}>Only the owner of this Hub is shown who a change affects.</Quiet> : failed ? <Quiet>{data ? "This could not be read again; what is shown is from before." : "This could not be read."}</Quiet> : null}
+      {scope && failed !== "denied" ? <p className="lk-quiet">{scope}</p> : null}
+      {failed === "denied" ? <Quiet action={<Button small kind="plain" href={href.state("delivered")}>See what merged</Button>}>This sign-in may not read what changed for customers.</Quiet> : failed ? <Quiet>{data ? "This could not be read again; what is shown is from before." : "This could not be read."}</Quiet> : null}
       {!run && kept.asOf !== null && data ? <AsOf at={kept.asOf} /> : null}
       {!data && !failed ? <StillReading what="what changed" on /> : null}
       {data && !lines.length ? <Quiet>No merged or deployed change and no decision {repo ? "in this repository " : ""}is known to this Hub among the changes read.</Quiet> : null}
