@@ -3374,6 +3374,12 @@ const DK = join(T, "d765-docker"), dockerRun = async (already: boolean, ownProje
   try { await (await import(root + "/loki-ts/src/util/app_probe.ts")).appProbe(join(DK, "app"), join(DK, "app/.loki"), { timeoutMs: 60_000, env: { HOME: DK }, ownProject }); } finally { process.env.PATH = path0; }
   return readFileSync(join(DK, "log"), "utf8");
 };
+// An app left running for its caller does not keep the boot waiting. Plant: app-runner.sh app_runner_start launching without `exec` (the boot then lasts its whole limit).
+const AK = join(T, "d765-held"); rmSync(AK, { recursive: true, force: true }); mkdirSync(AK, { recursive: true }); writeFileSync(join(AK, "serve.sh"), "#!/bin/sh\nexec sleep 300\n");
+const ap = await import(root + "/loki-ts/src/util/app_probe.ts"), ak0 = Date.now();
+const ak = await ap.appProbe(AK, join(AK, ".loki"), { skipStop: true, timeoutMs: 90_000, env: { HOME: AK, LOKI_APP_COMMAND: "/bin/sh serve.sh", LOKI_APP_PORT: "39918", LOKI_APP_PORT_RECONCILE_SECS: "1" } }), akMs = Date.now() - ak0;
+ap.stopApp(AK);
+res("an app that stays up is reported when it has started, not when the boot limit ends", ak.checks.find((c) => c.name === "app boot")?.result === "pass" && akMs < 45_000, `${akMs} ${JSON.stringify(ak.checks)}`);
 const dk1 = await dockerRun(false), dk2 = await dockerRun(true), dk3 = await dockerRun(false, "loki-base-ab");
 res("DEEP-765 app: compose containers this start created are taken down, and ones that were already up are not", dk1.includes("compose up -d") && /^compose down *$/m.test(dk1) && !dk2.includes("compose down") && [dk1, dk2].every((l) => !/volume|rmi|-v\b/.test(l.replace(/--version/g, ""))), `${dk1} || ${dk2}`);
 res("DEEP-765 app: volumes go only for a start under a project name of our own, and only those with its label", dk3.includes("volume ls -q --filter label=com.docker.compose.project=loki-base-ab") && dk3.includes("volume rm loki-base-ab-vol") && !/compose down -v/.test(dk3), dk3);
