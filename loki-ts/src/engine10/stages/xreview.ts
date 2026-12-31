@@ -735,7 +735,8 @@ export const sameFinding = (a: string, b: string): boolean => findingKey(reviewN
 /** The files that differ between two trees (`only`: of these files); null when git cannot say. `space`: which whitespace is no difference: all of it ("-w"), or none (null). */
 export function editedBetween(repoDir: string, from: string, to: string, only?: readonly string[], space: string | null = "-w"): string[] | null {
   if (only && only.length === 0) return [];
-  try { return safeGit(repoDir, ["-c", "core.quotePath=false", "diff", ...(space ? [space] : []), "--name-only", "-z", "--no-renames", from, to, "--", ...(only ?? ["."]), ":(exclude).loki"], { maxBuffer: 16 << 20 }).split("\0").filter(Boolean); } catch { return null; }
+  // --name-only lists a file that differs in whitespace alone whatever `space` says (git 2.43), so the names come from --numstat, which honours it
+  try { return safeGit(repoDir, ["-c", "core.quotePath=false", "diff", ...(space ? [space] : []), space ? "--numstat" : "--name-only", "-z", "--no-renames", from, to, "--", ...(only ?? ["."]), ":(exclude).loki"], { maxBuffer: 16 << 20 }).split("\0").filter(Boolean).map((l) => (space ? l.replace(/^[^\t]*\t[^\t]*\t/, "") : l)); } catch { return null; }
 }
 /** Files where the indentation is part of the program: a line moved into or out of a block is a fix. */
 const INDENT_MEANS = /\.(?:pyi?|pyx|ya?ml|nim|coffee|haml|slim|pug|sass|hs|elm|fsx?|gd|star|bzl|mk)$|(?:^|\/)(?:Makefile|GNUmakefile|BUILD)$/;

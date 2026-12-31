@@ -296,7 +296,9 @@ export function failureText(out: string, id: string): string[] | null {
 /** G9: true when a failed assertion says no value: nothing, only true and false, or only words of its own. Such a text reads the same whatever the code gave, so "the same failure as on base" says
  *  nothing about the change. The source of the assertion is no value it saw. An error that is no assertion (a missing name, a refused connection) is left to the other rules. */
 export function saysNoValue(lines: readonly string[] | undefined): boolean {
-  const said = (lines ?? []).map(stripAnsi).filter((l) => !/^\s*(?:\u2139|#)\s/.test(l)).join("\n").replace(/evaluated to a falsy value:?[\s\S]*/i, "falsy").replace(/\b(?:code|name): '[^']*'|\[ERR_\w+\]|\(no diagnostics\)/g, "assertion").trim();
+  const said = (lines ?? []).map(stripAnsi).filter((l) => !/^\s*(?:\u2139|#)\s/.test(l)).join("\n").replace(/evaluated to a falsy value:?[\s\S]*/i, "falsy").replace(/\b(?:code|name): '[^']*'|\[ERR_\w+\]|\(no diagnostics\)/g, "assertion")
+    // node prints its whole message as a quoted string ('false == true', 'your words'): those quotes are no value. Quotes left inside are ones it saw.
+    .replace(/^(["'])(.*)\1(?=(?: assertion)+$)/gm, "$2").replace(/"actual"/g, "actual").trim();
   return said === "" || (/assert|expect|falsy|truthy|\b(?:true|false)\b/i.test(said) && !/\d|(?<!\w)["'`]|\b(?:null|undefined|None|NaN|nil)\b/.test(said)); // a quote inside a word is an apostrophe
 }
 export const SILENT_IDS_NOTE = "red before and after; the runner printed no message for them, so they were compared by the lines naming the change";
