@@ -2627,9 +2627,10 @@ export function spawnFailedTool(out: string, exitCode: number | null): string | 
   if (sandboxRefused(out, exitCode)) return SANDBOX_HOLD; // the command never began: never a code failure
   const t = stripAnsi(out), lines = t.split("\n").filter((l) => l.trim() !== "" && !UV_PROGRESS.test(l)); // uv's own setup lines are not the tool's output
   if (lines.length > 6) return null;
-  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^error: (?:rustup could not choose a version of cargo|no override and no default toolchain|toolchain '[^'\n]+' is not installed|custom toolchain '[^\n]+' specified in override file '[^\n]+' is not installed|'cargo' is not installed for the toolchain)/m.test(t)) return "cargo"; // rustup's cargo is on PATH and has no toolchain to start
+  if (/^info: syncing channel updates for /.test(lines.find((l) => !l.startsWith("warning: ")) ?? "") && lines.every((l) => /^(?:info|warning|error|help|note): /.test(l)) && /^error: (?:could not download |no release found for )/m.test(t)) return "cargo"; // rustup tried to fetch the named toolchain first and could not: cargo never ran
   const uv = /^\s*error: Failed to spawn: `([^`]+)`/m.exec(t); if (uv) return uv[1]!;
-  const sh = exitCode === 127 ? /^(?:\S*sh: (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) : null; if (sh) return sh[1]!;
+  const sh = exitCode === 127 ? /^(?:(?:\S*sh|loki-check): (?:line \d+: )?)?([\w.+-]+): (?:command )?not found\s*$/m.exec(t) ?? /^timeout: failed to run command ['\u2018]([\w.+-]+)['\u2019]: No such file or directory\s*$/m.exec(t) : null; if (sh) return sh[1]!; // loki-check and timeout: a container check whose tool is not in the image
   const en = /\bspawn ([\w./+-]+) ENOENT\b/.exec(t); return en ? en[1]! : null;
 }
 /** NOT-STARTED: true when `out`, printed by a tool that ran in `cwd`, names a file of the repository (`files`: its paths, relative to `repoDir`) or gives a line and column in a

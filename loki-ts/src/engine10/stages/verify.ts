@@ -1,6 +1,6 @@
 // E-09 Fast verify (ENGINE.md 4 "Fast verify", 16 E-09). Runs impacted + changed test files + Wall tests, plus lint/typecheck of changed files, each under one per-check timeout. A missing tool is NOT PROVEN ("not_run"), never a failure; a failing check gets one rerun,
 // fail-then-pass is "flaky". An empty diff with the already_done marker seals ALREADY_SATISFIED; without it, FAILED (ENGINE.md 2). Reaches testmap.ts/ machine.ts only through RunContext's `tests: TestMapProvider`, injected as a fake in tests, never imported here.
-import { checkCommand } from "../../runner/container_check.ts";
+import { checkCommand, checksInContainer } from "../../runner/container_check.ts";
 import { escapeRegex } from "../../util/regex_escape.ts"; import { markBranches } from "../../util/base_stubs.ts"; import { onlyCases } from "../../util/test_coverage.ts"; import { outsideFunctions } from "../../util/context_pack.ts"; import { holdsCode } from "../../util/check_result.ts";
 import { installHint, rustupFix } from "../../util/stack_tools.ts";
 import { atomicWriteText } from "../../util/atomic.ts"; import { maskOutbound, redactSecrets } from "../../util/redact.ts";
@@ -320,7 +320,7 @@ export { testConfigChanged } from "../../features/runner_config.ts"; // D86 FC-0
  *  never retried (a hung check must not burn 2x its timeout). `out` is a 64 KB tail, unread when cut. The result comes from exit + timeout, never pipe EOF (an orphaned grandchild may hold the pipes). */
 type OnceResult = { ok: boolean; missing: boolean; cut: boolean; out: string; spawnTool?: string; silent?: boolean; hung?: { waiting_on: string | null; idle_s: number } };
 export async function runOnce(cmd: string, args: string[], cwd: string, signal: AbortSignal, opts: RunOpts): Promise<OnceResult> {
-  if (!Bun.which(cmd, { PATH: opts.path ?? process.env["PATH"] ?? "" })) return { ok: false, missing: true, cut: false, out: "" };
+  if ((!checksInContainer() || cmd.includes("/")) && !Bun.which(cmd, { PATH: opts.path ?? process.env["PATH"] ?? "" })) return { ok: false, missing: true, cut: false, out: "" };
   const end = harnessCmdBegin(); // G2: the env guard deletes only when its own command ran alone
   try { return await runOnceSpawn(cmd, args, cwd, signal, opts); } finally { end(); }
 }

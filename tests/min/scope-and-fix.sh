@@ -3559,6 +3559,39 @@ const v = await import("./src/engine10/stages/verify.ts"), d = process.env.SN, s
 const one = async (c) => { const r = await v.runOnce(d + "/bin/" + c, [], d, sig, opts); return `${r.missing}:${r.spawnTool ?? "-"}`; };
 const r = [await one("uvx"), await one("sh127"), await one("longtest")]; process.env.LOKI_E10_SPAWN_NOT_RUN = "0"; r.push(await one("uvx")); console.log(r.join(","));' 2>&1)"
 [ "$SR" = "true:ruff,true:ruff,false:-,false:-" ] && ok "spawn-not-run: a tool that could not start (uv spawn error, shell exit 127) is a missing tool, not a failure; a long test output naming ENOENT and LOKI_E10_SPAWN_NOT_RUN=0 stay failures" || bad "spawn-not-run gave: $SR"
+# CARGO-NOT-RUN: a cargo that could not be started is never a failed test, a failed test that quotes rustup still is one, and a missing cargo is said for this
+# machine only. Stand-in cargo and docker; through runCheck, runOnce and the Wall's base runner. rustup's words as rustup 1.29 prints them.
+# Plants, each alone: check_result.ts spawnFailedTool without the custom-toolchain words (custom reads fail), without the fetch line (fetch reads fail), without
+# the 6-line bound (quoted reads missing), without loki-check (image-without reads false:-); verify.ts runOnce asking this machine's PATH on a container run
+# (image-with reads missing); check_result.ts notRunReason without Bun.which (slow says cargo) or without checksInContainer (boxed says cargo).
+CN="$T/cargonr"; mkdir -p "$CN/custom" "$CN/fetch" "$CN/quoted" "$CN/slow" "$CN/with" "$CN/without" "$CN/empty" "$CN/repo/tests"; : > "$CN/repo/tests/w.rs"
+printf '#!/bin/sh\necho "error: custom toolchain %s specified in override file %s is not installed" >&2\nexit 1\n' "'mine'" "'/r/rust-toolchain'" > "$CN/custom/cargo"
+printf '#!/bin/sh\necho "info: syncing channel updates for 1.60.0-x86_64-unknown-linux-gnu" >&2\necho "error: could not download file from x" >&2\nexit 1\n' > "$CN/fetch/cargo"
+printf '#!/bin/sh\nfor i in 1 2 3 4 5 6 7; do echo "test t$i ... ok"; done\necho "error: rustup could not choose a version of cargo to run"\necho "test t8 ... FAILED"\nexit 101\n' > "$CN/quoted/cargo"
+printf '#!/bin/sh\nexec /bin/sleep 30\n' > "$CN/slow/cargo"
+printf '#!/bin/sh\necho "test result: ok. 1 passed; 0 failed"\nexit 0\n' > "$CN/with/docker"
+printf '#!/bin/sh\necho "loki-check: line 1: cargo: command not found" >&2\nexit 127\n' > "$CN/without/docker"
+chmod +x "$CN"/custom/cargo "$CN"/fetch/cargo "$CN"/quoted/cargo "$CN"/slow/cargo "$CN"/with/docker "$CN"/without/docker
+CNO="$(cd "$ROOT/loki-ts" && env -u LOKI_ISOLATION -u LOKI_BOX_DRIVER CN="$CN" bun --no-env-file --config=/dev/null -e '
+const v = await import("./src/engine10/stages/verify.ts"), w = await import("./src/engine10/stages/wall.ts"), d = process.env.CN, sig = new AbortController().signal, base = process.env.PATH;
+const ctx = { repoDir: d + "/repo", baseSha: "", emit: () => {}, outputs: () => ({}) };
+const check = async (s) => { const c = await v.runCheck(ctx, "cargo:t", "cargo", ["test"], sig, [], { kind: "test", path: d + "/" + s + ":" + base }); return c.result + " " + c.reason; };
+const q = await v.runOnce(d + "/quoted/cargo", [], d, sig, {});
+const wall = (path) => { process.env.PATH = path; const r = new w.RealBaseTestRunner(null, 1000); r.run(d + "/repo", [{ runner: "cargo", path: "tests/w.rs" }]); process.env.PATH = base; return r.lastNotRunFiles[0]?.reason; };
+const out = [await check("custom"), await check("fetch"), `quoted ${q.missing}`, wall(d + "/empty"), wall(d + "/slow")];
+process.env.LOKI_ISOLATION = "container"; // the image legs first: the hardening flags are read once, and need bash on PATH
+for (const s of ["with", "without"]) { process.env.PATH = d + "/" + s + ":" + base; const a = await v.runOnce("cargo", ["test"], d + "/repo", sig, { path: d + "/empty" }); out.push(`image-${s} ${a.missing}:${a.spawnTool ?? "-"}`); }
+process.env.PATH = base; out.push(wall(d + "/empty"));
+console.log(out.join("\n"));' 2>&1)"
+CNW="not_run cargo could not be started (run: rustup toolchain link mine <the folder that holds it>)
+not_run cargo could not be started (run: rustup toolchain install 1.60.0-x86_64-unknown-linux-gnu)
+quoted false
+cargo could not start, so no test ran (install it: Rust with rustup from https://rustup.rs, then run: rustup default stable)
+the test runner did not start or timed out"
+# The last line: with checks in a container and no cargo on this machine, the base run never says cargo is missing.
+[ "$(sed -n 1,7p <<< "$CNO")" = "$CNW
+image-with false:-
+image-without true:cargo" ] && [ -n "$(sed -n 8p <<< "$CNO")" ] && ! sed -n 8p <<< "$CNO" | grep -q '^cargo could not' && ok "cargo-not-run: a toolchain rustup cannot start or fetch is not run, a failing test that quotes rustup stays a result, a missing cargo and a slow one are told apart, and a cargo that only the image has is run there" || bad "cargo-not-run gave: $CNO"
 # NOT-STARTED (probes p-tsc and p-lint, 2026-12-26: `npx --no-install tsc` with no compiler installed read FAILED, "caused by the change"). A static check whose tool cannot print its own
 # version and that names no file of the repository did not run: not run, the tool named, how to install it, and it holds the label beside a proof that stands. Never a failure of the change, and never let through:
 # what the tool would have found nothing else may see (false-verified.sh X_noTsc*, X_noEslint*, X_noRuff*). Through the real runLintChecks and verdictOf, with stand-ins for npx, uv and uvx.

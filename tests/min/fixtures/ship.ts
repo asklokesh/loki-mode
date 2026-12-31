@@ -94,7 +94,7 @@ case "$1 $2" in
   # the repositories a person arms in: no merge queue, unless a leg writes other branch rules to gh.rules
   "api graphql") echo '{"data":{"repository":{"pullRequest":{"isInMergeQueue":false}}}}' ;;
   "api repos/acme/wall/rules/"*|"api repos/acme/offers/rules/"*|"api repos/acme/manual-arm/rules/"*) cat "$HOME/gh.rules" 2>/dev/null || echo '[]' ;;
-  "api repos/acme/wall"|"api repos/acme/offers"|"api repos/acme/manual-arm") echo '{"allow_auto_merge":true}' ;;
+  "api repos/acme/wall"|"api repos/acme/offers"|"api repos/acme/manual-arm") cat "$HOME/gh.repo" 2>/dev/null || echo '{"allow_auto_merge":true}' ;;
 esac
 `);
 chmodSync(join(STUB, "gh"), 0o755);
@@ -6840,7 +6840,10 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   const record = await delivery(dir, { state: "armed", category: "docs", armed_head: sha, done: [`may:main:${sha}`] });
   const held = readRecords(record)[0]; // what a pass that is running now read before the take-back
   writeFileSync(join(HOME, "gh.log"), "");
+  const shown = join(HOME, "gh.pr"), prior = existsSync(shown) ? readFileSync(shown) : null; // the disarm is read back
+  writeFileSync(shown, JSON.stringify({ state: "OPEN", autoMergeRequest: null }));
   const r = await merge.takeBackAlone(dir, "docs", { by: "Lee", why: "taken back by a person" });
+  if (prior) writeFileSync(shown, prior); else rmSync(shown, { force: true });
   const calls = readFileSync(join(HOME, "gh.log"), "utf8").split("\n");
   const no = calls.findIndex((l) => l.includes(`statuses/${sha}`) && l.includes("state=failure")), off = calls.findIndex((l) => l.startsWith("pr merge 7") && l.includes("--disable-auto"));
   eq([r.ok, no >= 0, off > no], [true, true, true], `${r.say} ${calls.join(" / ")}`);
@@ -6851,6 +6854,23 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
   localDeps(dir).save(held); // the pass writes its older copy: what a person did stays, and the merge is not taken for one disarmed on the host
   const after = readRecords(record)[0];
   eq([after.state, after.armed_head, after.steps.map((s: any) => [s.act, s.by]), after.done], ["waiting_for_merge", null, [["disarm", "Lee"]], []], "the disarm and the no are kept");
+});
+
+await leg("J92 turning delivery off over an armed change the host has merged records the merge", async () => { // plant: stop the record on the refused disarm without looking at the host
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({}), sha = head(dir), log = join(HOME, "gh.log"), pr = join(HOME, "gh.pr");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/merged-first.git");
+  git(dir, "clone", "-q", "--bare", ".", dir + ".git");
+  git(dir, "config", "url." + dir + ".git.insteadOf", "https://github.com/acme/merged-first.git"); // the look fetches
+  const record = await delivery(dir, { state: "armed", armed_head: sha, done: [`may:main:${sha}`] });
+  try {
+    writeFileSync(log, "");
+    writeFileSync(pr, JSON.stringify({ state: "MERGED", headRefOid: sha, baseRefName: "main", mergeCommit: { oid: sha }, mergedBy: null, autoMergeRequest: null }));
+    await said(() => runDeliverCli(["off", "--by", "Lee", "--json", "--dir", dir]));
+    const now = readRecords(record)[0];
+    eq([now.state, now.merge_commit, !!now.merged_at, now.armed_head, /already merged this change/.test(now.waits ?? ""), readFileSync(log, "utf8").includes("--disable-auto")],
+      ["stopped", sha, true, null, true, true], "the merge is recorded");
+  } finally { rmSync(pr, { force: true }); }
 });
 
 await leg("J91 a yes covers the commit of the run's own sealed tests on top of the commit it checked, and no other commit", async () => { // plant: armByPerson compares the head with the sealed commit alone
@@ -6902,6 +6922,7 @@ await leg("J91 a yes covers the commit of the run's own sealed tests on top of t
     const armed = (await import(src("ship/deliver.ts"))).deliveryJournal(record).lines.findLast((l: any) => l.data.act === "arm");
     eq([armed.data.head,armed.data.base,armed.data.target_sha],[child,"main",target],"journal records both sides");
     writeFileSync(pr, JSON.stringify({state:"OPEN", headRefOid:child, baseRefName:"next", autoMergeRequest:{}}));
+    writeFileSync(join(HOME, "gh.after-arm"), JSON.stringify({state:"OPEN", headRefOid:child, baseRefName:"next", autoMergeRequest:null}));
     await localDeps(dir).look({change:"9",armed_head:null,base:"main",branch:"feature",done:[]});
     eq([personArms(record).size, readFileSync(log,"utf8").includes("--disable-auto")],[0,true],"retargeting withdraws the pending request before checking reviews");
     const archived = join(record, "runs", id);
@@ -6988,6 +7009,22 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
       eq([reply.ok, reply.say.startsWith(why), armed(), readFileSync(log, "utf8").includes("pr merge")], [false, true, [], false], why);
     }
     rmSync(rules);
+    // the host's repository under this name must be the one in record.json // plant: armByPerson or localRules without otherRepository
+    const { localDeps } = await import(src("ship/deliver_local.ts"));
+    const file = join(record, "record.json"), kept = readFileSync(file, "utf8"), reply = join(HOME, "gh.repo");
+    const ruled = async (): Promise<string> => (await localDeps(dir).rules({ base: "main", repo: "github.com/acme/manual-arm" } as never)).value?.say ?? "";
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(kept), node_id: "R_recorded" }));
+    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_other"}');
+    writeFileSync(log, "");
+    const swapped = await armByPerson(dir, "7", sha, "Dana");
+    eq([swapped.ok, swapped.say.includes("a different repository under this name"), swapped.say.endsWith("Nothing was armed."), armed(), readFileSync(log, "utf8").includes("pr merge")], [false, true, true, [], false], "another repository under this name");
+    yes((await ruled()).includes("a different repository under this name"), "the delivery rules are blocked too");
+    writeFileSync(reply, '{"allow_auto_merge":true}'); // the host gives no id
+    yes(!(await ruled()).includes("a different repository"), "no host id");
+    writeFileSync(file, kept); // no id recorded
+    writeFileSync(reply, '{"allow_auto_merge":true,"node_id":"R_other"}');
+    yes(!(await ruled()).includes("a different repository"), "no recorded id");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(kept), node_id: "R_other" })); // the same id: the arm below goes through
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed()], [true, [["7", sha]]], "armed");
     eq([(await disarmByPerson(dir, "7", "Dana")).ok, armed()], [true, []], "taken back");
     await armByPerson(dir, "7", sha, "Dana");
@@ -6999,7 +7036,7 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
     const late = await disarmByPerson(dir, "7", "Dana");
     eq([late.ok, late.say.includes("merged already"), armed()], [false, true, []], "too late");
   } finally {
-    for (const f of [pr, merge, checks, join(HOME, "gh.rules")]) rmSync(f, { force: true });
+    for (const f of [pr, merge, checks, join(HOME, "gh.rules"), join(HOME, "gh.repo")]) rmSync(f, { force: true });
   }
 });
 
@@ -8378,11 +8415,13 @@ await leg("J29b delivery off and reviewer revocation still disarm known changes 
   await arm();
   writeFileSync(log, "");
   writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: { merge_without_review:["docs"] } }));
+  writeFileSync(join(HOME, "gh.pr"), JSON.stringify({ state: "OPEN", autoMergeRequest: null }));
   const partial = await merge.takeBackAlone(dir, "docs", { by: "Lee", why: "stop" });
   eq([partial.ok, partial.reach_complete], [true, false], "local policy removed, reach incomplete");
   const automatic = await localDeps(dir).takeKindBack(readRecords(record)[0], "stop");
   eq([automatic.ok, automatic.retryable], [false, false], "show incomplete cancellation without blocking the pause");
   eq([readRecords(record)[0].armed_head, readFileSync(log, "utf8").includes("--disable-auto")], [null, true], "known permission removed");
+  rmSync(join(HOME, "gh.pr"), { force: true });
   const status = await said(() => runDeliverCli(["status", "--dir", dir, "--json"]));
   const on = await said(() => runDeliverCli(["on", "--by", "Lee", "--dir", dir, "--json"]));
   const attempt = await armByPerson(dir, "8", sha, "Lee");
@@ -8447,6 +8486,7 @@ await leg("J29g a failed personal merge cancellation survives a Hub restart and 
     const saved = await (await h.app.request("/v1/stop")).json();
     eq(saved.stops[0].reached, first.stop.reached, "the incomplete cancellation is still visible");
     writeFileSync(fault, "0");
+    writeFileSync(join(HOME, "gh.after-arm"), JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", autoMergeRequest: null })); // gh clears the request
     eq([(await deliveryPass(h.db, { bin })).repos, pending(), (await deliveryPass(h.db, { bin })).repos], [1, undefined, 0], "one retry after restart");
     eq(readFileSync(log, "utf8").split("\n").filter(row => row.startsWith("pr merge")).map(row => row.includes("--disable-auto")),
       [true, true], "both commands only attempted cancellation");
@@ -8539,6 +8579,7 @@ await leg("J29e a signed automatic arm outlives its missing file, and only confi
     eq([(await cancel()).over, missing(), (await off()).code], [true, 0, 0], "confirmed completion clears it");
     emit("arm");
     writeFileSync(result, "0");
+    writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", autoMergeRequest: null }));
     eq([missing(), (await cancel()).ok, missing()], [1, true, 0], "explicit cancellation");
     emit("arm_request");
     eq(missing(), 1, "a lost dispatch response must also remain visible");
