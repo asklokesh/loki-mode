@@ -371,6 +371,9 @@ await leg("an offline organisation restore checks references and audit links, pr
       sqlite.query("insert into model_endpoints (org_id,host,set_by,set_at) values (?,'llm.example.com','me','1')").run(org);
       sqlite.query("insert into teams (id,org_id,name,created_at) values (?,?,'t','1')").run(`t-${org}`, org);
       sqlite.query("insert into team_pools (org_id,team,usd,owner,by,at) values (?,?,100,'me','me','1')").run(org, `t-${org}`);
+      // a person who was removed: no member any more, and known only here
+      sqlite.query("insert into users (id,created_at) values (?,'1')").run(`gone-${org}@example.com`);
+      sqlite.query("insert into identities (org_id,user_id,active,created_at,updated_at) values (?,?,0,'1','1')").run(org, `gone-${org}@example.com`);
       sqlite.query("insert into stops (id,kind,target,org_id,stopped_by,stopped_at) values (?,'org',?,?,'me','1')").run(`s-${org}`, org, org);
       sqlite.query("insert into retention (org_id,kind,days,set_by,set_at) values (?,'events',30,'me','1')").run(org);
       sqlite.query("insert into run_notes (id,org_id,source_id,run_id,actor,body,sha256,created_at) values (?,?,?,'same','me','go left','h','1')").run(`n-${org}`, org, org);
@@ -380,7 +383,7 @@ await leg("an offline organisation restore checks references and audit links, pr
   }
   const rows = (path: string, org: string) => {
     const db = openReadOnly(path);
-    try { return ["orgs", "sources", "runs", "events", "actions", "audit", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers"].map(t =>
+    try { return ["orgs", "sources", "runs", "events", "actions", "audit", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers", "identities"].map(t =>
       db.query(`select * from ${t} where ${t === "events" ? "source_id" : ["orgs", "sources"].includes(t) ? "id" : "org_id"}=?`).all(org)); }
     finally { db.close(); }
   };
@@ -758,11 +761,12 @@ await fileLeg("an organisation copy carries its queue, grants and knowledge, rev
   } finally { exits.close(); }
   // a copy made before work was carried
   const older = JSON.parse(data);
-  for (const t of ["queue_items", "queue_operation_keys", "grants", "knowledge_sources", "knowledge_items"]) { delete older.rows[t]; delete older.counts[t]; }
+  for (const t of ["identities", "queue_items", "queue_operation_keys", "grants", "knowledge_sources", "knowledge_items"]) { delete older.rows[t]; delete older.counts[t]; }
   const bytes = JSON.stringify(older);
   writeFileSync(file, bytes); writeFileSync(`${file}.sha256`, createHash("sha256").update(bytes).digest("hex"));
   openDb(old).sqlite.close();
-  ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
+  const lacking = call(0, "restore", file, "--org", "a", "--into", old);
+  ok(/carries no .*queue_items/.test(lacking) && lacking.includes("does not say who was removed"), "an older copy says what it lacks");
 });
 // Plants: routes/backup.ts fill without the receipt-keys or settings blocks, or taking runner keys of any state; backup.ts checkCopy without checkReceipts
 // (or answering 0 when unchecked); orgCopy without the not-carried line, restoreFiles or the .sha256 rewrite; control_exit.ts without the seen/ check.

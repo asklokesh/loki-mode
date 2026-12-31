@@ -36,7 +36,9 @@ const byRun = "(source_id, run_id) in (select source_id, run_id from runs where 
 const scoped = "org_id = ?";
 const selection = {
   orgs: "id = ? and owner = 0 and company_id is null",
-  users: "id in (select user_id from memberships where org_id = ?)",
+  users: "id in (select user_id from memberships where org_id = ?1 union select user_id from identities where org_id = ?1)",
+  // Who the organisation knows, and who it removed (active 0): a person it does not know is new at the next sign-in, so a copy without these lets a removed one back in.
+  identities: scoped,
   memberships: scoped, teams: scoped, team_members: scoped, member_scopes: scoped,
   projects: scoped, project_repos: scoped, team_repos: scoped,
   sources: "id in (select source_id from runs where org_id = ?)",
@@ -50,10 +52,10 @@ const selection = {
   ...WORK_SELECTION,
 };
 /** Tables an earlier version did not carry: an archive without one still restores, and names what it lacks. */
-const LIMITS = ["spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers", ...Object.keys(WORK_SELECTION)];
+const LIMITS = ["identities", "spend_caps", "model_endpoints", "team_pools", "stops", "retention", "run_notes", "run_answers", ...Object.keys(WORK_SELECTION)];
 type Rows = Record<string, Record<string, string | number | null>[]>;
 /** A store an earlier version made, not yet opened by this one, lacks the newest tables: each reads as empty. */
-const NEWEST = ["budget_reservations", ...Object.keys(WORK_SELECTION)];
+const NEWEST = ["identities", "budget_reservations", ...Object.keys(WORK_SELECTION)];
 const lacks = (db: Database, table: string): boolean => NEWEST.includes(table) && !db.query("select 1 from sqlite_master where type='table' and name=?").get(table);
 
 function snapshot(db: Database, org: string) {
@@ -189,8 +191,9 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         copy.rows = Object.fromEntries(Object.keys(selection).map((t) => [t, copy.rows[t]!]));
         copy.counts = Object.fromEntries(Object.keys(selection).map((t) => [t, copy.counts[t]!]));
         endWork(copy.rows, new Date().toISOString());
-        const limits = absent.filter((t) => t !== "budget_reservations");
+        const limits = absent.filter((t) => t !== "budget_reservations" && t !== "identities");
         if (limits.length) out(`This archive carries no ${limits.join(" or ")}: check limits, notes and work in the copy against the Hub before work starts.`);
+        if (absent.includes("identities")) out("This archive does not say who was removed from the organisation: a removed person who can still sign in at your identity provider is let in as new. Remove them again before you set up sign-in.");
         if (absent.includes("budget_reservations")) out("This archive carries no budget_reservations: nothing is set aside for runs that were still going when it was made.");
         validate(copy);
         // a checksum written beside the copy before stays a true one; one that no longer matched is left to fail

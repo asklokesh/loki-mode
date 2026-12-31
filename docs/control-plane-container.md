@@ -133,7 +133,7 @@ EFS volume, the token from Secrets Manager).
   lifts the stop.
 - A copy of the whole Hub or of one organisation puts receipts, logs, pictures and proof pages in `<file>.files`, with a list of what was left out.
   `loki control backup <file> --check` checks it offline, as does `sha256sum -c SHA256SUMS` in that folder. `--files-only` writes that folder alone.
-- An organisation copy (`loki control backup <file> --org <id>`) carries its directory, run history, spend caps, team pools, budget amounts set aside, model
+- An organisation copy (`loki control backup <file> --org <id>`) carries its directory and who was removed from it, run history, spend caps, team pools, budget amounts set aside, model
   endpoints, stops, retention, the notes and answers given to runs, and its queue items, grants and knowledge (live work and grants are ended or held). It
   carries no sessions, tokens or campaigns. An older archive still restores and prints what it does not carry. Restore it into a separate offline SQLite
   copy with `loki control restore <file> --org <id> --into <copy>` (`--dry-run` checks without writing).
