@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
 import { reviewCallers, sampleOut, whyLeft } from "./scope.ts";
-import { blockedBy, mergeWaits, ownerFull, pendingCycle, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
+import { blockedBy, mergeWaits, ownerFull, ownerNo, pendingCycle, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
 import { answerNote, briefFor, editWay, headOfAnswer, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
 import {
@@ -28,6 +28,8 @@ const isSettled = (item: WideItem): boolean => item.state === "ended" || item.st
 const waveItems = (rec: WideRecord, w: Wave): WideItem[] => w.repos.map((r) => findItem(rec, r)).filter((i): i is WideItem => i !== undefined);
 /** How long a start that was cut off is given to show its run before the same try is started again. */
 const RECOVER_AFTER_MS = 60_000;
+/** What a try that a stop ended says; going on finds those tries by it. */
+const STOPPED_SAID = "Stopped by a person.";
 const wayApproved = (rec: WideRecord): boolean => rec.way !== null && rec.way.approved_by !== null;
 
 type Clock = Pick<WideDeps, "now" | "emit">;
@@ -359,8 +361,8 @@ export async function look(rec: WideRecord, deps: WideDeps, by: Who = LOKI): Pro
 function badOnes(rec: WideRecord, w: Wave): WideItem[] {
   return waveItems(rec, w).filter((i) => i.state !== "left_out" && !isGood(i) && !isStood(i));
 }
-function hold(rec: WideRecord, deps: Clock, why: string, wave: number, repos: string[], more?: { kind: NonNullable<NonNullable<WideRecord["held"]>["kind"]>; waits?: NonNullable<WideRecord["held"]>["waits"] }): void {
-  rec.held = { why, wave, repos, ...(more ? { kind: more.kind } : {}), ...(more?.waits ? { waits: more.waits } : {}) };
+function hold(rec: WideRecord, deps: Clock, why: string, wave: number, repos: string[], more?: { kind: NonNullable<NonNullable<WideRecord["held"]>["kind"]>; waits?: NonNullable<WideRecord["held"]>["waits"]; owner?: string }): void {
+  rec.held = { why, wave, repos, ...(more ? { kind: more.kind } : {}), ...(more?.waits ? { waits: more.waits } : {}), ...(more?.owner !== undefined ? { owner: more.owner } : {}) };
   setStage(rec, "held", deps.now());
   ev(rec, deps, "wide.held", LOKI, { why, wave, repos, ...(more ? { kind: more.kind } : {}) });
 }
@@ -408,6 +410,14 @@ async function runWave(rec: WideRecord, deps: WideDeps, w: Wave): Promise<boolea
     for (const i of members) if (i.state !== "left_out" && i.state !== "ended") i.state = "waiting";
     setForecast(rec, deps);
     ev(rec, deps, "wide.wave.started", LOKI, { n: w.n, repos: w.repos });
+    deps.save(rec);
+    return true;
+  }
+  // An owner who said no is asked about before anything more is opened in what is theirs.
+  const said = ownerNo(rec);
+  if (said) {
+    const n = said.repos.length;
+    hold(rec, deps, `${said.owner} closed the pull request in ${said.repo}. ${n} more of theirs ${n === 1 ? "has" : "have"} not started.`, w.n, said.repos, { kind: "owner_no", owner: said.owner });
     deps.save(rec);
     return true;
   }
@@ -628,7 +638,11 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   if (by.kind !== "person") return no(403, "not_yours", "Only a person may decide this.");
   const mine = repos === null ? null : new Set(repos.map(lower));
   const may = (r: string): boolean => mine === null || mine.has(lower(r));
-  if (rec.stage === "done" || rec.stage === "stopped") return no(409, "not_waiting", "This change is over.");
+  if (rec.stage === "done") return no(409, "not_waiting", "This change is over.");
+  if (rec.stage === "stopped") {
+    if (a.act !== "go" || Object.entries(a).some(([k, v]) => k !== "act" && v !== undefined)) return no(409, "not_waiting", "This change is stopped. Go lets it go on.");
+    if (mine !== null) return no(403, "not_yours", "Letting a stopped change go on is for the person who asked or an admin.");
+  }
   const w: WideRecord = structuredClone(rec);
   const pending: Pending[] = [];
   const checkCallers = (): void => {
@@ -637,7 +651,9 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   const at = deps.now();
   let answer: ActAnswer = { ok: true };
 
-  if (a.act === "stop") {
+  if (rec.stage === "stopped") {
+    goOn(w, at, pending);
+  } else if (a.act === "stop") {
     if (mine !== null && rec.items.some((i) => !mine.has(lower(i.repo)))) return no(403, "not_yours", "Stopping the whole change is for the person who asked or an admin.");
     if (a.reason.trim() === "") return no(400, "no_reason", "Say why you are stopping.");
     for (const item of w.items) {
@@ -645,11 +661,11 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       if (!t || t.ended_at !== null) continue;
       await deps.stop(w, item, t);
       t.ended_at = at;
-      t.said = "Stopped by a person.";
+      t.said = STOPPED_SAID;
       if (t.kind !== "answer") item.state = "ended";
     }
     for (const item of w.items) if (item.state === "waiting") item.state = "none"; // nothing waits any more
-    w.stopped = { by, at, reason: a.reason.trim() };
+    w.stopped = { by, at, reason: a.reason.trim(), from: rec.stage };
     w.held = null;
     setStage(w, "stopped", at);
     pending.push({ kind: "wide.stopped", data: { reason: a.reason.trim() } });
@@ -754,6 +770,28 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   return { ok: true };
 }
 
+/** A stopped change goes on where it was. What the stop ended is tried again (a new try, the same change id) by the next step, not here. */
+function goOn(w: WideRecord, at: string, pending: Pending[]): void {
+  const stoppedAt = w.stopped?.at ?? null, from = w.stopped?.from;
+  const reopened = new Set<number>();
+  for (const item of w.items) {
+    const t = changeTry(item);
+    if (item.place === "in" && item.state !== "left_out" && t && t.ended_at !== null && t.label === null && t.said === STOPPED_SAID) {
+      item.state = "waiting";
+      item.note = item.note ?? t.note;
+      if (item.wave !== null) reopened.add(item.wave);
+    }
+  }
+  for (const rw of w.waves) {
+    if (reopened.has(rw.n)) { rw.ended_at = null; rw.let_go_by = null; }
+    if (rw.started_at !== null && rw.ended_at === null) for (const i of waveItems(w, rw)) if (i.state === "none") i.state = "waiting";
+  }
+  w.stopped = null;
+  const unapproved = from === undefined && w.way !== null && !wayApproved(w);
+  setStage(w, from === "scope_waiting" || from === "way_waiting" ? from : unapproved ? "way_waiting" : resumeStage(w), at);
+  pending.push({ kind: "wide.resumed", data: { stopped_at: stoppedAt, from: from ?? null } });
+}
+
 function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: string, mine: Set<string> | null, pending: Pending[]): ActAnswer {
   if (w.stage !== "held" || w.held === null) return no(409, "not_waiting", "Nothing is waiting for you here.");
   const held = w.held;
@@ -775,6 +813,8 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
   if (mine !== null && held.repos.length === 0) return no(403, "not_yours", "Letting the change go on is for the person who asked or an admin.");
   const undecided = held.repos.filter((r) => !chosen.has(lower(r)));
   if (undecided.length > 0) return no(400, "undecided", "Each repository needs a decision: try again, leave out, or let it stand.", undecided);
+  const ownerSaidNo = held.kind === "owner_no";
+  if (ownerSaidNo && held.repos.some((r) => chosen.get(lower(r))?.do === "stand")) return no(400, "undecided", "Nothing has run there, so nothing can stand: send each one anyway, or leave it out.", held.repos);
   const reopened: number[] = [];
   const stood: string[] = [];
   const leftOut: string[] = [];
@@ -782,7 +822,11 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
     const item = findItem(w, r);
     const d = chosen.get(lower(r));
     if (!item || !d) continue;
-    if (d.do === "again") {
+    if (d.do === "again" && ownerSaidNo) {
+      // Sent although the owner said no: it may never have run. A wave that has not started takes it when it starts.
+      item.note = d.note !== null && d.note.trim() !== "" ? d.note.trim() : item.note;
+      if (w.waves.some((x) => x.n === item.wave && x.started_at !== null)) { item.state = "waiting"; reopened.push(item.wave!); }
+    } else if (d.do === "again") {
       const t = lastTry(item);
       if (!t || t.ended_at === null) return no(409, "ended", `${item.repo} has no ended run to try again.`);
       item.state = "waiting";
@@ -799,6 +843,7 @@ function actGo(w: WideRecord, a: Extract<WideAct, { act: "go" }>, by: Who, at: s
       stood.push(item.repo);
     }
   }
+  if (ownerSaidNo && held.owner !== undefined) w.owner_no = [...new Set([...(w.owner_no ?? []), held.owner])];
   const version = typeof a.use_version === "string" ? a.use_version.trim() : "";
   if (version !== "") w.use_version = version;
   for (const n of reopened) { const rw = w.waves.find((x) => x.n === n); if (rw) { rw.ended_at = null; rw.let_go_by = null; } }
