@@ -3,7 +3,7 @@ import "./home-guard.ts";
 // (tests/min/fixtures/fake-lsp.js, started through a stub `typescript-language-server` on PATH). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // The legs cover what mcp/lsp_proxy.py did: the seven tools and their arguments, the error answers, document sync (an edited file is re-analyzed), concurrent
 // requests, the pid file and clean shutdown, and the two one-shot modes. No real language server runs. Usage: bun mcp-lsp.ts <repo root> <work folder>
-import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -116,6 +116,12 @@ await leg("check_exists, workspace_symbols and find_definition_by_name answer fr
     ok(cls.exists === true && cls.matches === 1 && cls.samples[0].name === "Config", `kind class: ${JSON.stringify(cls)}`);
     ok((await call(c, "lsp_check_exists", { symbol: "config", kind: "nonsense" })).obj.matches === 3, "an unknown kind must not filter");
     ok((await call(c, "lsp_check_exists", { symbol: "" })).obj.exists === null, "an empty symbol");
+    ok((await call(c, "lsp_check_exists", { symbol: "config", kind: "toString" })).obj.matches === 3, "an inherited property name is an unknown kind");
+    const st = (await call(c, "lsp_check_exists", { symbol: "helper", kind: "struct" })).obj;
+    ok(st.matches === 1 && st.samples[0].name === "HelperShape", `a struct past the 20th symbol: ${JSON.stringify(st)}`);
+    ok((await call(c, "lsp_check_exists", { symbol: "helper" })).obj.matches === 20, "the 20 cap");
+    const noName = (await call(c, "lsp_find_definition_by_name", { symbol: "" })).obj;
+    ok(noName.error && noName.location === null, `definition of an empty name: ${JSON.stringify(noName)}`);
     const ws = (await call(c, "lsp_workspace_symbols", { query: "cfg", limit: 5 })).obj;
     ok(ws.count === 5 && ws.matches[0].name === "cfgHelper0" && ws.matches[0].container === "h" && ws.language === "typescript", `workspace symbols: ${JSON.stringify(ws).slice(0, 300)}`);
     ok((await call(c, "lsp_workspace_symbols", { query: "cfg", limit: 500 })).obj.count === 30 && (await call(c, "lsp_workspace_symbols", { query: "cfg", limit: 0 })).obj.count === 20, "limit 500 must give all 30 (cap 100) and limit 0 must mean 20");
@@ -140,6 +146,58 @@ await leg("diagnostics: errors and warnings are counted; an edited file is re-an
     ok(d2.count_errors === 0 && d2.count_warnings === 0, `after the edit the old diagnostics came back: ${JSON.stringify(d2)}`);
     ok((await call(c, "lsp_get_diagnostics", { file: join(project, "src/none.ts") })).obj.error?.startsWith("File not found"), "a missing file");
     ok((await call(c, "lsp_get_diagnostics", { file: join(project, "src/notes.txt") })).obj.error?.startsWith("Unsupported file type"), "an unsupported file");
+  }
+  finally {
+    await c.close();
+  }
+});
+await leg("a file the server says nothing about is an error, not a clean file; a position in a missing file is an error", async () => {
+  const c = await open(PATH_WITH);
+  try {
+    const q = (await call(c, "lsp_get_diagnostics", { file: f("silent.ts", "SILENT\n") })).obj;
+    ok(q.error && q.count_errors === undefined && q.language === "typescript", `no publish: ${JSON.stringify(q)}`);
+    const gone = (await call(c, "lsp_go_to_definition", { file: join(project, "src/none.ts"), line: 0, character: 0 })).obj;
+    ok(gone.error?.startsWith("File not found") && gone.result === undefined, `missing file: ${JSON.stringify(gone)}`);
+  }
+  finally {
+    await c.close();
+  }
+});
+await leg("every open document is re-synced before a request: an edit is sent, a deleted file is closed", async () => {
+  const c = await open(PATH_WITH);
+  try {
+    const dep = f("dep.ts", "v1\n");
+    await call(c, "lsp_get_diagnostics", { file: dep });
+    writeFileSync(dep, "v2\n");
+    const t = new Date(Date.now() + 5000);
+    utimesSync(dep, t, t);
+    const held = async (): Promise<string> => (await call(c, "lsp_workspace_symbols", { query: "open-docs" })).obj.matches.map((m: Rec) => m.name).join("|");
+    const edited = await held();
+    ok(edited.includes("dep.ts v2"), `after an edit the server holds: ${edited}`);
+    rmSync(dep);
+    const removed = await held();
+    ok(!removed.includes("dep.ts"), `after a delete the server holds: ${removed}`);
+    f("dep.ts", "SILENT\n");
+    const again = (await call(c, "lsp_get_diagnostics", { file: dep })).obj;
+    ok(again.error && again.count_errors === undefined, `the answer to the close stood for the new file: ${JSON.stringify(again)}`);
+  }
+  finally {
+    await c.close();
+  }
+});
+await leg("with only pylsp on PATH, .py files and language python are served", async () => {
+  const pyBin = join(W, "pylsp-bin");
+  mkdirSync(pyBin, { recursive: true });
+  writeFileSync(join(pyBin, "pylsp"), readFileSync(join(stubBin, "typescript-language-server"), "utf8"));
+  chmodSync(join(pyBin, "pylsp"), 0o755);
+  const c = await open(`${pyBin}:${base}`);
+  try {
+    const py = f("a.py", "x = 1\n");
+    const def = (await call(c, "lsp_go_to_definition", { file: py, line: 0, character: 0 })).obj;
+    ok(def.result && def.language === "python", `definition: ${JSON.stringify(def)}`);
+    const d = (await call(c, "lsp_get_diagnostics", { file: py })).obj;
+    ok(d.count_errors === 0 && d.language === "python", `diagnostics: ${JSON.stringify(d)}`);
+    ok((await call(c, "lsp_check_exists", { symbol: "loadConfig", language: "python" })).obj.exists === true, "check_exists with language python");
   }
   finally {
     await c.close();
@@ -255,6 +313,13 @@ await leg("--write-diagnostics writes the gate artifact for the changed files, a
   ok(r.measured === true && r.wrote_artifact === true && r.files_queried === 1 && r.count_errors === 1 && r.count_warnings === 1, `status: ${JSON.stringify(r)}`);
   const art = JSON.parse(readFileSync(join(project, ".loki/quality/lsp-diagnostics.json"), "utf8"));
   ok(art.count_errors === 1 && art.diagnostics.length === 2 && art.diagnostics[0].file.endsWith("bad.ts") && art.diagnostics[0].severity === 1 && Object.keys(art.diagnostics[0]).sort().join() === "file,message,severity", `artifact: ${JSON.stringify(art)}`);
+  f("fine.ts", "fine\n");
+  f("mute.ts", "SILENT\n");
+  g("add", "-A");
+  g("commit", "-qm", "three");
+  const part = oneShot(PATH_WITH, ["--write-diagnostics", "--root", project]);
+  ok(part.measured === false && part.reason === "some-files-yielded-no-diagnostics" && !existsSync(join(project, ".loki/quality/lsp-diagnostics.json")), `partial: ${JSON.stringify(part)}`);
+  writeFileSync(join(project, ".loki/quality/lsp-diagnostics.json"), "{}");
   const none = oneShot(PATH_WITHOUT, ["--write-diagnostics", "--root", project]);
   ok(none.measured === false && none.reason === "no-language-server-on-path" && !existsSync(join(project, ".loki/quality/lsp-diagnostics.json")), `no server: ${JSON.stringify(none)}`);
 });

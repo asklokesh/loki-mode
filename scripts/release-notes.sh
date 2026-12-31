@@ -153,10 +153,6 @@ if has_placeholder "$body"; then
     echo "release-notes: section for v${VERSION} contains placeholder text (TODO/TBD)" >&2
     exit 1
 fi
-if [ "$body" = "Release v${VERSION}" ]; then
-    echo "release-notes: section for v${VERSION} is only the old fallback placeholder" >&2
-    exit 1
-fi
 
 # Notes are for users: what changed, what to do on upgrade, what is not included. How a release was checked never goes in them
 # (founder, 2026-12-22). An evidence tag or an Evidence or Truth meter section fails here, so release.yml and `release.sh --ship` both

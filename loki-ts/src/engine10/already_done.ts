@@ -8,8 +8,7 @@ import { citationOf, evidenceLines, findEvidence, type EvidenceHit } from "../ut
 import { type RunContext, taskBlock, type TestMap } from "./types.ts";
 import type { VerifyCheck } from "./stages/verify.ts";
 import { ownWords } from "../util/work_record.ts"; import { checkCommand } from "./hold_labels.ts";
-export { evidenceLines, findEvidence };
-export type { EvidenceHit };
+export { findEvidence };
 
 export interface AlreadyDoneResult {
   satisfied: true;
@@ -72,7 +71,7 @@ export interface AlreadyThere { missing: "nothing" | "little" | "unknown"; evide
  *  reader itself found missing (`readerMissing`) is never answered away. Pure. */
 export function alreadyThere(u: unknown, readerMissing: readonly string[] = []): AlreadyThere {
   const a = (u as { already?: Record<string, unknown> | null } | null)?.already, strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.replace(/\s+/g, " ").trim().slice(0, 300)) : []);
-  const evidence = strs(a?.["evidence"]), named = strs(a?.["left"]), left = named.length ? named : strs([...readerMissing]), m = a?.["missing"];
+  const evidence = strs(a?.["evidence"]), left = [...new Set([...strs(a?.["left"]), ...strs([...readerMissing])])], m = a?.["missing"];
   if (!evidence.length || (m !== "nothing" && m !== "little") || (m === "little" && !left.length)) return { missing: "unknown", evidence: [], left: [] };
   return { missing: left.length ? "little" : "nothing", evidence, left };
 }
@@ -152,7 +151,8 @@ export function alreadyEvidence(hit: AlreadyDoneResult, preflight: unknown): str
 /** Runs the tests the evidence names, or with none named the tests that use the files it names, on the code the run starts from: "already there" is read in the code
  *  first and then measured. Empty when the evidence leads to no test. */
 export async function alreadyChecks(ctx: RunContext, evidence: readonly string[], map: TestMap | null, signal: AbortSignal): Promise<VerifyCheck[]> {
-  const named = new Set(evidence.flatMap((e) => e.match(/[\w@.+/-]+\.\w+/g) ?? []).map((f) => f.replace(/^\.\//, ""))), cited = map?.tests.filter((t) => named.has(t.path)) ?? [];
+  // also with () and [], for a cited app/[id]/page.tsx; a leading bracket with no partner is prose around the path
+  const named = new Set(evidence.flatMap((e) => [...(e.match(/[\w@.+/-]+\.\w+/g) ?? []), ...(e.match(/[\w@.+()[\]/-]+\.\w+/g) ?? []).map((f) => f.replace(/^(?:\((?![^/]*\))|\[(?![^/]*\]))+/, ""))]).map((f) => f.replace(/^\.\//, ""))), cited = map?.tests.filter((t) => named.has(t.path)) ?? [];
   const tests = cited.length || !map ? cited : ctx.tests.impacted(map, [...named]), out: VerifyCheck[] = []; if (!tests.length) return out;
   const { commandFor, runCheck, testCheckName } = await import("./stages/verify.ts"), api = (await import("../project_model/resolve.ts")).loadProjectApi(ctx.repoDir);
   for (const t of tests) { if (signal.aborted) break; const c = commandFor(t, ctx.repoDir, api); await runCheck(ctx, testCheckName(t), c.cmd, c.args, signal, out, { ...(c.interpreter ? { interpreter: c.interpreter } : {}), ...(c.pkgRoot !== "." ? { cwd: c.cwd } : {}) }); }
