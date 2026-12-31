@@ -3,6 +3,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { listRepoFiles } from "../engine10/repomap.ts";
+import { readEstate } from "../estate/index.ts";
 import { buildTestMap } from "../engine10/testmap.ts";
 import { importTargets } from "../features/dependents.ts";
 import { excludedPaths } from "../project_model/linguist.ts";
@@ -24,6 +25,8 @@ export interface InventoryUnit { files: string[]; lines: number; uses: number[] 
 export interface EntryPoint { path: string; how: string }
 export interface DataStore { kind: string; places: number; seen_at: string[] }
 export interface Dependency { ecosystem: string; name: string; version: string; declared_in: string }
+/** One system a reader in estate/ knows. A count is null when nothing was found and something was not read: unknown, which is not 0. */
+export interface SystemSummary { kind: string; units: number | null; links: number | null; uncertain_links: number | null; fields: number | null; unread: number }
 export interface Inventory {
   schema: "loki.inventory/1";
   /** When it was read, and the commit it describes. */
@@ -38,6 +41,8 @@ export interface Inventory {
   tables: string[];
   dependencies: Dependency[];
   tests: string[];
+  /** Absent when no reader knows any file here. */
+  systems?: SystemSummary[];
   not_read: string[];
 }
 
@@ -275,14 +280,23 @@ export function takeInventory(root: string, commit: string, now: Date = new Date
   const units = unitsInOrder([...sources.keys()], links).map((u) => ({ ...u, lines: u.files.reduce((n, f) => n + lines.get(f)!, 0) }));
   const { stores, tables } = dataStores(root, files.filter((f) => !isTest(f) && (language.has(f) || CONFIG_RE.test(f) || /\.(sqlite3?|db|mdb)$/i.test(f))));
   const blind = Object.keys(languages).filter((l) => l !== "SQL" && !VIA_IMPORTS.has(l) && !LINK_WORDS[l]);
+  const estate = readEstate(root, files).systems;
+  const systems: SystemSummary[] = estate.map(({ kind, facts }) => {
+    // Nothing found and something not read (a reader that stopped, or could not read its files): the counts are unknown.
+    const blind = facts.unread.length > 0 && facts.units.length + facts.links.length + facts.fields.length === 0;
+    const count = (n: number): number | null => (blind ? null : n);
+    return { kind, units: count(facts.units.length), links: count(facts.links.length), uncertain_links: count(facts.links.filter((l) => !l.certain).length), fields: count(facts.fields.length), unread: facts.unread.length };
+  });
   return {
     schema: "loki.inventory/1", at: now.toISOString(), commit, files: all.length, languages, units,
     entry_points: entryPoints(root, sources, files).map((e) => ({ ...e, how: withoutSecrets(e.how) })), data_stores: stores, tables, dependencies: dependencies(root, files),
     tests: files.filter(isTest),
+    ...(systems.length > 0 ? { systems } : {}),
     not_read: [
       ...(skip.size > 0 ? [`${skip.size} vendored, generated or documentation file(s)`] : []),
       ...blind.map((l) => `links between ${l} files`),
       ...(languages["Java"] ? ["Java classes that use each other in one package with no import"] : []),
+      ...estate.flatMap(({ kind, facts }) => facts.unread.map((u) => withoutSecrets(`${kind}: ${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`))),
     ],
   };
 }
@@ -303,6 +317,7 @@ export function inventoryText(inv: Inventory): string {
     `Dependencies: ${inv.dependencies.length}`,
     ...some(inv.dependencies.map((d) => `${d.name} ${d.version} (${d.ecosystem}, ${d.declared_in})`.replace(/ {2,}/g, " "))),
     `Tests: ${inv.tests.length} file(s)`,
+    ...(inv.systems ?? []).map((s) => (s.units === null ? `System ${s.kind}: not read` : `System ${s.kind}: ${s.units} unit(s), ${s.links} link(s) (${s.uncertain_links} uncertain), ${s.fields} field(s), ${s.unread} not read`)),
     ...(inv.not_read.length ? [`Not read: ${inv.not_read.join("; ")}`] : []),
   ].join("\n");
 }
