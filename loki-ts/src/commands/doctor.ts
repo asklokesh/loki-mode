@@ -27,7 +27,7 @@ import { analyticsEnabled, emitFunnel } from "../util/funnel.ts";
 import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { runOwnerAlive } from "../util/run_pid.ts";
-import { getVersion } from "../version.ts";
+import { cmpVersion, getVersion } from "../version.ts";
 import { classifyFailure } from "../runner/retry_class.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
@@ -105,17 +105,7 @@ export function requirementMin(id: string): string | null {
   return requirementById(id)?.min ?? null;
 }
 
-/** Shared dotted-version comparator: compares the first `depth` parts (default: the longer input, min 2); non-numeric parts count as 0. */
-export function cmpVersion(a: string, b: string, depth?: number): number {
-  const x = a.split(".").map((n) => parseInt(n, 10) || 0);
-  const y = b.split(".").map((n) => parseInt(n, 10) || 0);
-  const n = depth ?? Math.max(x.length, y.length, 2);
-  for (let i = 0; i < n; i++) {
-    const d = (x[i] ?? 0) - (y[i] ?? 0);
-    if (d !== 0) return d;
-  }
-  return 0;
-}
+export { cmpVersion };
 
 function versionAtLeast(version: string, min: string): boolean {
   return cmpVersion(version, min) >= 0;

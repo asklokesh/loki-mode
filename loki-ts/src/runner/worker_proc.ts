@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { HANDED_FD_ENV } from "../util/credential_env.ts";
 import { providerCause } from "./retry_class.ts";
 import { armTimer, hangSampleS, hangWatchS } from "../engine10/types.ts";
-import { cmpVersion } from "../commands/doctor.ts";
+import { cmpVersion } from "../version.ts";
 import { createSuspendClock, sessionKillsS, stallThresholdS } from "./watchdog.ts";
 
 const CANCEL_GRACE_MS = Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) > 0 ? Number(process.env["LOKI_E10_CANCEL_GRACE_MS"]) : 10000; // SIGINT/SIGTERM: time the worker gets to stop sessions and record usage before SIGKILL

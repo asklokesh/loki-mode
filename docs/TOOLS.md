@@ -1,6 +1,6 @@
 # Bundled tools
 
-`tools/` holds 7 standalone scripts that ship with loki-mode. They read
+`tools/` holds 8 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
@@ -65,6 +65,19 @@ and add to models[]. Then re-run this script to confirm it disappears from new_c
 `--strict` exits nonzero when new models are found. Note it may still probe
 sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
+
+### `statement-verify.py`
+
+A second verifier for Loki statements ([STATEMENT-SPEC.md](./STATEMENT-SPEC.md)). It shares no code with Loki, needs
+only the Python 3 standard library, and uses no network.
+
+```
+python3 tools/statement-verify.py --pubkey KEY.jwk FILE
+python3 tools/statement-verify.py --conformance DIR
+```
+
+It exits 0 when the statement holds and its label passes, 1 when it does not hold, 2 when it was not checked, 4 when it
+holds and the label does not pass, and 64 on a usage error. Take the key from the signer by another road, never from the statement.
 
 ### `outcome-canary*.py`
 

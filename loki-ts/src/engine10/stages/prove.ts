@@ -130,6 +130,9 @@ export function listeningPorts(): Set<number> | null {
   const l = sh(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"]); if (l !== null) { any = true; for (const x of l.split("\n")) if (x.startsWith("n")) { const p = portOf(x.slice(1)); if (p) ports.add(p); } }
   const ss = process.platform === "darwin" ? null : sh(["ss", "-Hltn"]); if (ss !== null) { any = true; for (const x of ss.split("\n")) { const p = portOf(x.trim().split(/\s+/)[3] ?? ""); if (p) ports.add(p); } }
   const ns = sh(process.platform === "darwin" ? ["netstat", "-an", "-p", "tcp"] : ["netstat", "-ltn"]); if (ns !== null && ns.trim()) { any = true; for (const x of ns.split("\n")) if (/LISTEN/.test(x)) { const p = portOf(x.trim().split(/\s+/)[3] ?? ""); if (p) ports.add(p); } }
+  // Linux keeps every user's listeners in /proc/net. Without it a machine with no ss or netstat had no list whenever this user listened on nothing
+  // (lsof then exits 1 and prints nothing), and every endpoint was refused.
+  if (process.platform === "linux") for (const f of ["/proc/net/tcp", "/proc/net/tcp6"]) { try { for (const x of readFileSync(f, "utf8").split("\n").slice(1)) { const c = x.trim().split(/\s+/); if (c[3] === "0A") ports.add(parseInt(c[1]!.split(":").pop()!, 16)); } any = true; } catch { /* no such table here */ } }
   return any ? ports : null;
 }
 /** The process ids listening on a port that this user can see (lsof, else `ss -Hltnp`); null when neither tool runs. */

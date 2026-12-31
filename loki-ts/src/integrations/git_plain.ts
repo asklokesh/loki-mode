@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
 import type { AdapterResult, BranchRules, ClosedRow, FindingRow, HostAsk, HostCall, HostCan, Listed, OpenPrInput, PlacedFindings, SourceControlAdapter } from "./adapter.ts";
 import { remoteAddress } from "./host_names.ts";
-import { singleWriterDigest, workspaceWriterDigest, type WriterScope, type WorkspaceApprovalMember } from "../plan/record.ts";
+import type { WriterScope, WorkspaceApprovalMember } from "../plan/record.ts";
 import { approvedSlugOnHost } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { PullAsk, PullFacts, PullReads } from "./pull_reader.ts";
@@ -713,6 +713,9 @@ export function protectedWriterGroup(root: string, pin: ProtectedWriterGroup, mo
     return readFileSync(path);
   };
   try {
+    // Loaded when a group is read and not with this module: plan/record.ts reaches other_hosts.ts, which builds the host adapters from this
+    // module's users while they are still loading, so a top import left the four adapters unable to load first.
+    const { singleWriterDigest, workspaceWriterDigest } = require("../plan/record.ts") as typeof import("../plan/record.ts");
     if (!["inspect", "advance", "read"].includes(mode)) return null;
     const { assignment_sha256, writer_terminal_sha256, composite_sha256, approval_sha256 } = pin;
     const scopePins: WriterScope = pin.scope_kind === "paired_receiver"

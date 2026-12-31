@@ -482,8 +482,8 @@ fi
     const request = { ...base, assignment: { ...base.assignment, ...(receiver ? { receiver_sha256: pin } : { workspace_sha256: pin }) } };
     const built = runner();
     const plan = planner([receiver ? { ...round(["L1", "L2"]), orders: [{ ...ORD("a", ["L1", "L2"]), ...order }] } : { ...round(["L1", "L2"]), technical: { ...TECH,
-      interfaces: [{ name: "orders", between: [".", "returns"], contract: "both amounts are handled" }] },
-      orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"] }] }, DONE]);
+      interfaces: [{ name: "orders", between: [".", "shop/returns"], contract: "both amounts are handled" }] },
+      orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"], inputs: [{ from: "a", what: "a.txt", interface: "orders" }] }] }, DONE]);
     const live = (value: unknown) => JSON.stringify(value) === JSON.stringify(request);
     const progress: string[] = [], inputs: unknown[] = [];
     const confined = (opts: any) => {
