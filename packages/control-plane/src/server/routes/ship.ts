@@ -58,6 +58,7 @@ import { auditSteps, cliAnswer, repairHeld, startRepair, workerReceipts } from "
 import { personKey } from "../auth.ts";
 import { incidentLine } from "./signals.ts";
 import { noticeName, tellDelivery } from "../notices.ts";
+import { affectedFor } from "../affected.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
@@ -1058,6 +1059,24 @@ function mountDelivery(ctx: RouteCtx): void {
       ...(control ? { rehearsal_control: control } : {}) };
   });
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
+  ctx.app.get("/v1/ship/affected", async (c) => {
+    const repo = (c.req.query("repo") ?? "").toLowerCase(), deploy = c.req.query("deploy") || null, a = currentActor();
+    if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
+    const owner = !a || a.kind === "owner";
+    const missing = () => c.json({ error: "repository not found", code: "repo_not_found" }, 404);
+    if (!inOrg(repo) || (a && a.kind !== "owner" && a.repos && !a.repos.includes(repo))) return missing();
+    const found = slugDir(ctx, repo);
+    if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 409);
+    // A grant names owner/name only, so another host's record of that name is not this reader's.
+    if (!owner && (found.key !== `github.com/${repo}` || !publicShipOrigin(found.dir, repo))) return missing();
+    const org = a && a.kind !== "owner" ? a.orgId : (tenantOf(ctx.db, repo) ?? tenantOf(ctx.db, null) ?? "");
+    c.header("Cache-Control", "private, no-store");
+    try {
+      return c.json(await affectedFor({ sql: ctx.db.$client, org, repo, dir: found.dir, key: found.key, copy: !!found.copy, deploy, owner }));
+    } catch (e) {
+      return c.json({ error: `That could not be read: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}`, code: "unreadable" }, 409);
+    }
+  });
 
   // A named team is bound at report admission. A caller cannot choose a team,
   // installation or deadline, and a later policy change cannot transfer a hold.
