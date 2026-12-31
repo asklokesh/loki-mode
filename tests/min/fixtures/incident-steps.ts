@@ -136,4 +136,19 @@ await leg("a fix a later deploy took off is failed, and a merge only the work sh
 await leg("the recovery step is what the wellness reading says", async () => {
   eq(["well", "not yet", "not measured"].map((state) => recoveredStep({ state: state as "well", say: "s" }).state), ["done", "failed", "unknown"], "states");
 });
+// This Hub has no organisations (tenancy off). Plant: signals.ts taking an error in only for tenantOf(db, repo) === org, which is null against "".
+await leg("a Hub with no organisations raises the incident of its own repository", async () => {
+  const s = await scene({ item: null, record: null });
+  const ask = async (method: string, path: string, body?: unknown) => {
+    const res = await app.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), LOOP);
+    const text = await res.text();
+    eq(res.status, 200, `${method} ${path} ${text.slice(0, 200)}`);
+    return JSON.parse(text);
+  };
+  process.env["LOKI_CONTROL_ALLOW_TMP"] = "1"; // the scene's checkouts are in a temporary folder, which the Hub does not list otherwise
+  await ask("PUT", "/v1/switches/signals", { on: true });
+  await ask("POST", "/v1/signals", [{ id: "no-org-1", source: "desk", text: "Paging failed", repo: s.repo, kind: "error", at: new Date().toISOString() }]);
+  const got = (await ask("GET", "/v1/proposals")) as { proposals: { repo: string | null; incident?: unknown }[] };
+  eq(got.proposals.filter((p) => p.repo === s.repo && p.incident).length, 1, "the incident");
+});
 process.exit(failed ? 1 : 0);

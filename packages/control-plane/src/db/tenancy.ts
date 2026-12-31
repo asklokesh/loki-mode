@@ -341,6 +341,8 @@ export function assignedTenant(db: Db, repo: string | null | undefined): string 
 export function tenantOf(db: Db, repo: string | null | undefined): string | null {
   try { return assignedTenant(db, repo); } catch { return null; }
 }
+/** Whether the repository is this organisation's. A Hub with no organisations (LOKI_TENANCY=0) calls its one tenant "", and every repository is in it. */
+export const inOrg = (db: Db, repo: string | null | undefined, org: string): boolean => (tenantOf(db, repo) ?? "") === org;
 /** True when a record of this tenant is not one the run token of this queue item (mintRunToken) speaks for: the item is of another organisation. An item
  *  that is gone, or a tenant nobody knows, says nothing. */
 export function outsideItem(db: Db, item: string, tenant: string | null): boolean {
