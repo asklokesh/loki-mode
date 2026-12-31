@@ -328,6 +328,22 @@ await leg("folders are one machine's: a second machine on the same database sees
   eq([here.query("select source_id from local_repos").all(), there.query("select source_id from local_repos").all()], [[{ source_id: "s-here" }], [{ source_id: "s-there" }]], "each its own");
   here.close(); there.close();
 });
+// The events of one body are looked up and stored together, so what a line by line store did has to hold: the first of two lines with one number is kept.
+const oneBody = async (dbPath: string): Promise<void> => {
+  const app = createApp({ dbPath, token: TOKEN }), post = async (events: unknown[]) => { const r = await app.app.request("http://hub/v1/ingest", { method: "POST", headers: J, body: JSON.stringify({ source: "s", run_id: "b1", events }) }); return { status: r.status, body: await r.json() as { accepted: number; duplicate: number; conflict: number; last_seq: number } }; };
+  try {
+    eq(await post([ev("b1", 0), ev("b1", 1), ev("b1", 1)]), { status: 200, body: { accepted: 2, duplicate: 1, conflict: 0, last_seq: 1 } }, "a number twice in one body");
+    const again = await post([ev("b1", 1), ev("b1", 2), ev("b1", 2, "stage.completed")]);
+    eq([again.status, again.body.accepted, again.body.duplicate, again.body.conflict, again.body.last_seq], [409, 1, 1, 1, 2], "a stored line again, and two lines that disagree on one number");
+    const many = Array.from({ length: 500 }, (_, i) => ev("b1", i));
+    eq((await post(many)).body, { accepted: 497, duplicate: 3, conflict: 0, last_seq: 499 }, "the most one body holds");
+    eq((await post([])).body, { accepted: 0, duplicate: 0, conflict: 0, last_seq: 499 }, "an empty body");
+    eq(app.db.$client.query("select count(*) n, count(distinct seq) s, min(type) t from events where run_id = 'b1' and seq = 2").get(), { n: 1, s: 1, t: "stage.started" }, "the first of the two is the one kept");
+  } finally { app.close(); app.db.$client.close(); }
+};
+await fileLeg("one body of events is stored as line by line: none twice, a disagreement is told, on a file", () => oneBody(join(T, "one-body.db")));
+await leg("one body of events is stored as line by line: none twice, a disagreement is told, on Postgres", () => oneBody(database()));
+
 await leg("loki control copy moves a file store into an empty database: every row the same, new rows still get numbers, and a second copy is refused", async () => {
   const dir = join(T, "copy"); mkdirSync(join(dir, "repo"), { recursive: true });
   const file = join(dir, "control.db"), app = createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true, owner: "ana" });
