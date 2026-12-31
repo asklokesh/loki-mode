@@ -96,7 +96,7 @@ leg("dotnet: a reference under a condition does not count as tests of the librar
 const { commandFor } = await import(src("util/check_result.ts"));
 const { projectApi } = await import(src("project_model/api.ts"));
 const listed = repo("listed", { "settings.gradle": "include 'a', 'b'\n", "a/build.gradle": "", "a/src/test/java/demo/CalcTest.java": "package demo;\nclass CalcTest {}\n", "b/build.gradle": "" });
-const one = commandFor({ runner: "gradle", path: "a/src/test/java/demo/CalcTest.java" }, listed, projectApi({ status: "ok", ...manifestModel(listed) })); // status "ok" as discover.ts writes it; without it the model reads as unknown
+const one = commandFor({ runner: "gradle", path: "a/src/test/java/demo/CalcTest.java" }, listed, projectApi((validateAnswer(listed, manifestModel(listed)) as { model: unknown }).model));
 leg("gradle: a listed module's test file runs only that module's test task", one.cwd === listed && one.args.slice(0, 2).join(" ") === ":a:cleanTest :a:test");
 const quoted = repo("quoted", { "Svc/Svc.csproj": lib, "Svc.Tests/Svc.Tests.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><ItemGroup><PackageReference Include=\"Microsoft.NET.Test.Sdk\" /><ProjectReference Include='..\\Svc\\Svc.csproj' /></ItemGroup></Project>" });
 leg("dotnet: a reference this cannot read is unknown, so the test project still runs", runs(quoted, "Svc/S.cs") === "Svc.Tests");

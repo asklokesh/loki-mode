@@ -765,6 +765,14 @@ await leg("reading a goal asks the Hub first: a reached cap holds the goal befor
     caps.setCap(t.db, org, { scope: "person", subject: "mia", usd: 100 }, "ana");
     await run();
     eq([calls, caps.listCaps(t.db, org).reserved.map((h: { usd: number }) => h.usd)], [1, [1.5]], "read once, and its cost counts in the Hub");
+    // how deep to plan is a model call of its own, the second caller of heldJudging. A goal with a limit of its own asks no model here, so the Hub cap is all.
+    const oc = await import(join(LK, "features/opus_consult.ts"));
+    oc.__setJudgeCallForTests(async () => ({ text: JSON.stringify({ depth: "light", reason: "small" }), usd: 0.25, outcome: "ok" }));
+    try {
+      await dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal: "Count what judging the depth costs", env: { HOME: process.env.HOME, PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: "cap-owner" },
+        inject: { read: async () => ({ lines: ["one"], reading: { source: "model", job: null, assumptions: [] }, questions: [] }), plan: async () => ({ kind: "not_now", wave: 1, cause: "no_reply", line: "stop here", resets: null }), out: () => {}, askPerson: null } });
+    } finally { oc.__setJudgeCallForTests(null); }
+    eq(caps.listCaps(t.db, org).reserved.map((h: { usd: number }) => h.usd).sort(), [0.25, 1.5], "the depth call counts in the Hub too");
   } finally { globalThis.fetch = real; t.close(); }
 });
 

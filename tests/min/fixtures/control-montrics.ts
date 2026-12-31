@@ -822,7 +822,13 @@ for (const [who, token] of askers) {
   const draw = (who: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page, who, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   const offers = (h: string): number => h.match(/>Remove<\/button>/g)?.length ?? 0;
   const mine = draw({ kind: "user", org: "mine" }), owner = draw({ kind: "owner" }), one = offers(mine), all = offers(owner);
+  // a period with no work: the company's own numbers are still shown, under the words that say nothing happened; a choice with no number sent has no such table
+  const idle = { ...page, six: page.six.map((f: any) => ({ ...f, n: 0, value: 0, text: "0" })), activity: { ...page.activity, sessions: { ...fig("sessions"), n: 0, value: 0, text: "0" } } };
+  const quiet = (company: unknown): string => renderToStaticMarkup(createElement(m.MontricsView, { page: { ...idle, company }, needs: { count: 0, items: [] }, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
+  const shown = quiet(page.company), bare = quiet({ rows: [], can: { remove: true } });
+  say("with no work in the period the company's numbers are still shown", shown.includes("No work activity in this period") && shown.includes('data-testid="montrics-company"') && shown.includes("sign-ups: 1") && bare.includes("No work activity in this period") && !bare.includes('data-testid="montrics-company"'), [shown.includes("No work activity"), shown.includes("montrics-company"), bare.includes("montrics-company")]);
   say("Remove is offered to an organisation's admin for its own numbers only", one > 0 && all === one * 2 && offers(draw({ kind: "user", org: "else" })) === 0, [one, all]);
+  say("a number whose goal this Hub does not know says so", mine.includes("Goal not on this Hub"));
   say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", one goal or wide change") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
   const none = renderToStaticMarkup(createElement(m.MontricsView, { page: { ...page, read_at: { ...page.read_at, runs: page.read_at.now } }, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   say("with no run data the time of the read is not called the newest run data", !none.includes("Newest run data"));
@@ -1046,6 +1052,28 @@ for (const [who, token] of askers) {
   const heldPage = await call(a, "GET", "/v1/montrics", tokens.bob!);
   say("numbers 3: one organisation reads no other's, a company reader reads each, a held person gets no company field",
     JSON.stringify(red) === "[5]" && JSON.stringify(blue) === "[9]" && JSON.stringify(both) === "[5,9]" && heldPage.status === 200 && !("company" in heldPage.body), [red, blue, both, heldPage.status]);
+  const sendBatch = (source: string | undefined, numbers: unknown[]) => call(a, "PUT", "/v1/montrics/business", tokens.ann!, { source, numbers });
+  const good = { goal, metric: "batch", value: 1, measured_at: "2026-01-01" };
+  const bad = [{ ...good, measured_at: new Date(Date.now() + 86_400_000).toISOString() }, { ...good, measured_at: "2026-01-01T10:00:00" }, { ...good, value: "5" }, { ...good, goal: undefined }];
+  const answers = [await sendBatch(undefined, [good]), ...(await Promise.all(bad.map((n) => sendBatch("crm", [good, n]))))];
+  say("numbers 5: a batch with one bad number (future, no zone, not a number, no source, no goal) records nothing",
+    answers.every((r) => r.status === 400 && r.body.code === "bad_number") && !(await seen("ann")).some((r) => r.metric === "batch"), answers);
+  const order = async () => (await seen("ann")).filter((r) => r.metric === "order").map((r) => `${r.source} ${r.value}`).sort();
+  await send("ann", "order", "crm", 2, "2026-01-02");
+  await send("ann", "order", "crm", 1, "2026-01-01");
+  const older = await order();
+  await send("ann", "order", "crm", 3, "2026-01-02");
+  await send("ann", "order", "web", 4, "2026-01-01");
+  const equal = await order();
+  say("numbers 6: an older measured time sent later does not replace a newer one, an equal one takes the later send, and two sources are two rows",
+    JSON.stringify(older) === '["crm 2"]' && JSON.stringify(equal) === '["crm 3","web 4"]', [older, equal]);
+  const asGoal = await sendBatch("crm", [good, { ...good, goal: secret }]);
+  await sendBatch("crm", [{ ...good, metric: "unit", unit: secret }]);
+  const stored = (a.db.$client.query("select target, detail from actions where kind like 'montrics.%'").all() as { target: string; detail: string }[]).map((r) => `${r.target} ${r.detail}`).join("\n");
+  const worded = await sendBatch("crm", [{ ...good, goal: "risk-reduction-program-2026", metric: "worded" }]);
+  say("numbers 7b: a goal id whose words hold sk- is taken", worded.status === 200, [worded]);
+  say("numbers 7: the goal and unit of a sent number are checked before it is kept",
+    asGoal.status === 400 && !stored.includes(secret) && stored.includes('"unit":"[REDACTED') && !(await seen("ann")).some((r) => r.metric === "batch"), [asGoal, stored.includes(secret)]);
 }
 
 // ---- A goal's figures beside a company's number: a long goal (program- changes) and a wide change (wc-) count their work; an unknown goal has none ----
@@ -1054,18 +1082,52 @@ for (const [who, token] of askers) {
   for (const [i, change] of [`program-${long}`, `${wide}.ba9876543210`].entries()) await ingest(a, "src-goals", `goal-run-${i}`, eventsOf(`goal-run-${i}`, "red/api", "merged_new", 3, { change_id: change }));
   for (const r of a.db.select().from(schema.runs).all()) if (r.prUrl) a.db.insert(schema.prState).values({ prUrl: r.prUrl, state: "merged", mergedAt: at(2), checkedAt: new Date(NOW).toISOString() }).onConflictDoNothing().run();
   await call(a, "PUT", "/v1/montrics/business", tokens.ann!, { source: "crm", numbers: [long, wide, "0000000000000000"].map((goal) => ({ goal, metric: "signups", value: 1, measured_at: "2026-01-01" })) });
-  const rows = ((await call(a, "GET", "/v1/montrics", tokens.ann!)).body.company?.rows ?? []) as { goal: string; loki: Record<"delivered" | "spent", { n: number; value: number | null; rows: string }> | null }[];
   const got: unknown[] = [];
   let same = true;
-  for (const goal of [long, wide]) {
-    const loki = rows.find((r) => r.goal === goal)?.loki;
-    for (const f of loki ? [loki.delivered, loki.spent] : []) {
-      const listed = (await call(a, "GET", f.rows, tokens.ann!)).body.total;
-      got.push([goal, f.n, listed]);
-      same &&= f.n > 0 && listed === f.n;
+  for (const who of [tokens.ann!, "owner-token"]) {
+    const rows = ((await call(a, "GET", "/v1/montrics", who)).body.company?.rows ?? []) as { goal: string; loki: Record<"delivered" | "spent", { n: number; value: number | null; rows: string }> | null }[];
+    for (const goal of [long, wide]) {
+      const loki = rows.find((r) => r.goal === goal)?.loki;
+      for (const f of loki ? [loki.delivered, loki.spent] : []) {
+        const listed = (await call(a, "GET", f.rows, who)).body.total;
+        got.push([goal, f.n, listed, f.rows]);
+        same &&= f.n > 0 && listed === f.n && f.rows.includes(`goal=${goal}`);
+      }
+      same &&= !!loki;
     }
-    same &&= !!loki;
+    same &&= rows.find((r) => r.goal === "0000000000000000")?.loki === null;
   }
-  say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, and an unknown goal has none",
-    same && rows.find((r) => r.goal === "0000000000000000")?.loki === null, [got, rows]);
+  say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, asked by an admin and by the owner, and an unknown goal has none", same, got);
+}
+
+// Load (tests/night/load.ts times it at 10,000 runs): the facts behind every Montrics page are read in as many statements for 40 more
+// runs as for none, and events by run and type, and actions by kind and target, are read through their own index.
+{
+  const mf = await import(`${cp}/server/montrics_facts.ts`);
+  const { a } = hub(), client = a.db.$client as any;
+  const add = async (from: number, to: number) => { for (let i = from; i < to; i++) await ingest(a, "src-load", `load-${i}`, eventsOf(`load-${i}`, "red/api", "merged_new", 2)); };
+  const reads = (): number => {
+    mf.factsOf(a.db, undefined); // whatever the first read after a write brings up to date is not counted
+    mf.forgetFacts(a.db);
+    let n = 0;
+    const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: client.query, prepare: client.prepare };
+    for (const how of ["query", "prepare"] as const) client[how] = function (...args: unknown[]) {
+      const s = (real[how] as any).apply(client, args);
+      if (seen.some((x) => x.s === s)) return s;
+      const own: Record<string, unknown> = {};
+      for (const run of ["all", "get", "values"]) { const f = s[run]; own[run] = f; s[run] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+      seen.push({ s, own });
+      return s;
+    };
+    try { mf.factsOf(a.db, undefined); } finally { Object.assign(client, real); for (const x of seen) Object.assign(x.s, x.own); }
+    return n;
+  };
+  await add(0, 5);
+  const few = reads();
+  await add(5, 45);
+  const many = reads();
+  say("load: the Montrics facts take no more statements for 45 runs than for 5", few > 0 && many <= few + 2, { few, many });
+  const plan = (sql: string): string => JSON.stringify(client.query(`explain query plan ${sql}`).all());
+  const byRun = plan("select data from events where run_id in ('a', 'b') and type = 'cost'"), byTarget = plan("select id from actions where kind = 'x' and target = 'y'");
+  say("load: events by run and type, and actions by kind and target, use their index", byRun.includes("events_run_type") && byTarget.includes("actions_kind_target"), { byRun, byTarget });
 }

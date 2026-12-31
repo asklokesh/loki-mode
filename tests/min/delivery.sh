@@ -54,6 +54,15 @@ if [ "${1:-}" = --payments ]; then
     finish; exit
 fi
 
+# `bash tests/min/delivery.sh schema`: only the column retirement rehearsal (SQLite, and a private Postgres when initdb, pg_ctl and postgres are here),
+# ending with a table of what was measured. As root Postgres does not start, so run it as an ordinary user.
+if [ "${1:-}" = schema ]; then
+    pg_bin="$(_min_postgres_bin)" && PATH="$PATH:$pg_bin"
+    mkdir -p "$T/schema/home"
+    HOME="$T/schema/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/ship-program.ts" "$ROOT" "$T/schema" --drain-only
+    exit $?
+fi
+
 # The walkthrough and the full suite use the same ordered evidence.
 journey_summary() {
     python3 -I -u -c '

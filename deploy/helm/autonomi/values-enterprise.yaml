@@ -191,8 +191,9 @@ security:
           - podSelector: {}
 
 # BACKUP. Never copy or replace control.db by hand: use the Hub's own commands. A hand-restored store skips the stop that a restore
-# must set: revoked tokens and sign-ins would work again and queued work would run a second time. Written from the chart and the
-# commands; not run on a cluster. Release `loki` in namespace `loki`. The copy is three files (.keys holds or names the kept keys):
+# must set: revoked tokens and sign-ins would work again and queued work would run a second time. The copy command and the restore
+# pod were run on kind by exercise.sh --local-private; taking the files out of the pod and putting them back was not.
+# Release `loki` in namespace `loki`. The copy is three files (.keys holds or names the kept keys):
 #
 #   NS=loki; HUB=deploy/loki-autonomi-controlplane; DIR=/home/loki/.loki/control; F=copy-$(date +%Y%m%d)
 #   kubectl exec -n $NS $HUB -- env LOKI_CONTROL_URL=http://127.0.0.1:47821 loki control backup $DIR/$F

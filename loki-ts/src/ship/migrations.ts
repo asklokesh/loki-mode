@@ -143,12 +143,14 @@ const backward = (m: readonly Migration[]): { name: string; sql: string }[] => [
 
 export const DRAIN_HOLD = "Migration held. Confirm the sealed queue generation, all partitions, no outstanding prior jobs and the previous reader in a local rehearsal.";
 
+const fenceFor = (db: DatabaseProvider, p: DatabasePlace, legacy = false) => db.drain?.fence ? db.drain.fence(p, legacy) : retirementFence(p, legacy);
+
 /** The same approved target and queue fence are required in both directions. */
 function localRetirement(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): boolean {
   return !!p.target.database?.drain && typeof db.drain?.retire === "function" && typeof db.drain.reverse === "function" &&
     db.rehearsal === true && db.name === "rehearsal" && p.target.provider === "rehearsal" && p.target.database.provider === "rehearsal" &&
     ["preview", "staging"].includes(p.environment) && id === `${p.target.name}-${p.environment}` && m.length === 1 &&
-    retirementMatches(p, m[0]!.up) && reversibleInDrain(m[0]!.down) && p.targetCurrent?.() === true;
+    retirementMatches(p, m[0]!.up) && reversibleInDrain(m[0]!.down) && db.drain.reversible?.(m[0]!.down) !== false && p.targetCurrent?.() === true;
 }
 
 /** The approved target pins the complete partition inventory and previous reader.
@@ -174,7 +176,7 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
     if (drain) {
       // Refuse a stale snapshot before running even the first statement on the copy.
       const copied = await db.drain?.read(p, copy).catch(() => null);
-      const fence = retirementFence(p);
+      const fence = fenceFor(db, p);
       if (!fence || !copied || digest({ ...copied, file: drain.file }) !== digest(drain) || drain.data !== proof.before || drain.catalog !== catalog)
         return { ...proof, forward: { ok: false, note: DRAIN_HOLD } };
       upSteps.push({ name: "queue retirement guard", sql: fence.install });
@@ -244,7 +246,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
           if (why) throw new DatabaseRunFailure("aborted", why);
         } } : {}) }, id, m[0]!.up,
         fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 &&
-          proof.drain_fence_sha256 === digest(retirementFence(p)) && p.targetCurrent?.() === true,
+          proof.drain_fence_sha256 === digest(fenceFor(db, p)) && p.targetCurrent?.() === true,
         { data: proof.after, catalog: proof.catalog.after });
     } catch (error) {
       return { ...step, left: true, note: `The retirement outcome is unconfirmed (${why(error)}). Review the live data and snapshot ${snapshot}.` };
@@ -323,9 +325,9 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     // The writer lock covers both comparisons and the entire reversal.
     const after = step.proof.after, catalog = step.proof.catalog?.after;
     const fence = step.proof.drain_fence_sha256;
-    const legacyFence = fence === undefined || fence === digest(retirementFence(p, true));
+    const legacyFence = fence === undefined || fence === digest(fenceFor(db, p, true));
     if (!after || !catalog || !step.proof.proven || !localRetirement(db, p, step.database, step.migrations) ||
-        (!legacyFence && fence !== digest(retirementFence(p))) || migrationsSha(step.migrations) !== step.proof.sha256)
+        (!legacyFence && fence !== digest(fenceFor(db, p))) || migrationsSha(step.migrations) !== step.proof.sha256)
       return { ok: false, how: "none", blocked_before_write: true, note: DRAIN_HOLD };
     let entered = false;
     // The adapter reopens the reader under its writer lock. Hold this same

@@ -29,6 +29,26 @@ The receipt and merge-gate tools (`receipt-*`, `ci-gate.py`, `gate-*`,
 loop's `.loki/proofs/<id>/proof.json` and were removed with it. A Loki 10
 run's receipt is checked with `loki verify <run id>`; see `loki receipt --help`.
 
+## Checking a statement without Loki
+
+`statement-verify.py` is a second verifier for receipts and key-signed
+statements ([STATEMENT-SPEC.md](./STATEMENT-SPEC.md)). It shares no code with
+Loki, needs only Python's standard library and uses no network.
+
+```
+python3 tools/statement-verify.py --pubkey KEY.jwk FILE
+python3 tools/statement-verify.py --conformance DIR
+```
+
+The first line it prints is the answer. With `--pubkey` it exits 0 when the
+statement holds and the label passes, 1 when it does not hold, 2 when it was not
+checked, 4 when it holds and the label does not pass, and 64 on wrong usage. A
+bare `receipt.json` never exits 0: what sits beside it in the run folder is not
+checked, so one that would pass exits 2. With `--conformance`, 0 means every
+key-signed case in the folder came out as its manifest says, 1 that some did not
+(or that there was none), and 2 that the manifest could not be read. Get the key
+from the signer by another road, never from the statement.
+
 ## Exit codes
 
 For the exit codes of the `loki` CLI itself (`loki start`, `loki verify`,
@@ -68,16 +88,19 @@ those candidates are not adoptable.
 
 ### `statement-verify.py`
 
-A second verifier for Loki statements ([STATEMENT-SPEC.md](./STATEMENT-SPEC.md)). It shares no code with Loki, needs
-only the Python 3 standard library, and uses no network.
+A second verifier for Loki statements (see [STATEMENT-SPEC.md](./STATEMENT-SPEC.md))
+that shares no code with Loki. Python 3 standard library only; no network and no
+subprocess.
 
 ```
-python3 tools/statement-verify.py --pubkey KEY.jwk FILE
-python3 tools/statement-verify.py --conformance DIR
+python3 tools/statement-verify.py --pubkey KEY.jwk FILE   # a DSSE envelope or a bare receipt.json
+python3 tools/statement-verify.py --conformance DIR       # DIR holds manifest.json
 ```
 
-It exits 0 when the statement holds and its label passes, 1 when it does not hold, 2 when it was not checked, 4 when it
-holds and the label does not pass, and 64 on a usage error. Take the key from the signer by another road, never from the statement.
+The first line is the answer. Exit codes: 0 holds and the label passes, 1 does
+not hold, 2 not checked, 4 holds and the label does not pass, 64 usage. A bare
+`receipt.json` never gets 0, because the files beside it are not checked. Get
+the key from the signer by another road, never from the statement.
 
 ### `outcome-canary*.py`
 

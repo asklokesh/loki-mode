@@ -5,6 +5,50 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.132.0 - A restored organisation remembers who was removed, and the Hub's lists are faster
+
+### Security
+
+- `loki control backup <file> --org <id>` did not carry who was removed from the organisation. After such a copy was restored and company sign-in was set up again, a removed person who can still sign in at your identity provider was let in as a new viewer. The copy now carries it. Copies of the whole Hub were not affected.
+- If you restored an organisation from its own copy, look at Access and remove again whoever should not be there. An older copy still restores, and says that it does not know who was removed.
+
+### Installed with the chart
+
+- `loki control backup` works inside a Hub installed with the chart, for a store in a file. It checks that the Hub at that address has that very file open.
+- A written request that is queued to a chart worker runs. Before, each one stopped with "git identity is not set".
+
+### In the Hub
+
+- Lists, counts and searches answer faster on a large store. In our own test with 10,000 runs, 20 readers and 50 writers on a file store, 10 of 57 requests took over a second for the slowest twentieth of calls, down from 40. On Postgres under that load all 57 still do.
+- "Running now" on Runners matches the Running tab, and the checks page lists the repositories with the most work first.
+
+### Runs on Linux
+
+- What a run started is stopped at its end even when the machine's clock is corrected meanwhile. Before, a process could be left running and be reported as stopped.
+
+## v13.131.0 - Every command answers --help, and a yes to a deploy can be taken back
+
+### At the terminal
+
+- `loki <command> --help` and `loki help <command>` answer for every command and do no work. Before, many ended with an error and some ran the command.
+- `loki deploy yes --target T --environment E --by NAME --withdraw` takes back your own yes. Without `--commit` it takes back every yes of yours for that target and environment. A move that has not written yet stops. What is already deployed is not changed, and its checks and rollback go on. The Hub shows a yes that was taken back.
+- A spec file that is not there is reported as missing. Before, it was reported as an encoding fault.
+- `loki sandbox start` without `jq` says so before it makes anything.
+
+### Deploys to Kubernetes
+
+- When the cluster refuses an update because another controller changed the Deployment, and the change moves no data, the same command works again once that other change is undone. Nothing retries by itself.
+- Before an upgrade, `cluster.py check` stops a move to Recreate that Helm 4 would refuse, and says how to get there in two steps. It no longer stops Job installs that Helm carries out.
+
+### In the Hub
+
+- When some sessions have no full price, Metrics and its copied summary say "at least" that amount, and how many sessions have no price.
+- Home and Runners no longer ask for things an operator may not read.
+
+### Known fault
+
+- `loki tour --delivery` stops partway from the installed package and ends with exit 1. The docs say so until it is repaired.
+
 ## v13.130.0 - Home, loki and the pull request say what changed, what waits and what happens next
 
 ### In the Hub
