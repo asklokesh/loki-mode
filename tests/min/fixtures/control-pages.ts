@@ -835,8 +835,8 @@ await leg("1003 audit: the page and the export hold the same records; a person, 
   h.close();
 });
 await leg("1003 pages: each admin page draws what it changes in plain words; an organisation's admin is offered no new organisation; the audit page names each record's person and action and offers the export", async () => {
-  const { PersonPanel, Access } = await view("Org.tsx");
-  const { RolesTable, Endpoints, RetentionForm, Tenants, Audit, auditFilters, moreOf } = await view("Admin.tsx");
+  const { PersonPanel, Access, Refused } = await view("Org.tsx");
+  const { RolesTable, Endpoints, RetentionForm, Tenants, Tokens, Audit, auditFilters, moreOf } = await view("Admin.tsx");
   const { RunnersView } = await view("Runners.tsx");
   const nothing = async () => undefined, none = () => undefined;
   const admin = { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] };
@@ -846,7 +846,16 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   const mia = person({});
   has(text(mia), ["Mia", "mia@example.com", "Remove Mia"]);
   ok(/<button[^>]*aria-label="Role of Mia"[^>]*><span[^>]*>Member[:<]/.test(mia), `a role to choose, the one the person has chosen: ${mia.slice(0, 1500)}`);
-  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line"]);
+  // a command a page gives says which store it must run against, or it would read the default file
+  const atStore = "on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with";
+  has(text(person({ user_id: "ana", role: "owner", name: null, email: null })), ["ana", "owner. A role like this is kept on the command line", `Run this ${atStore}: loki control tenancy member add`]);
+  // the key page's replace sentence; a key is revoked by its button, so no revoke command is written
+  const keys = text(draw(Tokens, { tokens: [] }));
+  ok(/create a replacement with loki control tenancy token create [^.]* on the Hub's machine, with the same LOKI_CONTROL_DB \(or --db\) the Hub runs with\./.test(keys), keys);
+  const { ORG_CLI } = await import(join(UI, "src/lib/model.ts"));
+  for (const [cli, command] of [[ORG_CLI.members, "member add"], [ORG_CLI.tokens, "token create"]]) has(text(draw(Refused, { what: "the list", err: { status: 403 }, cli, retry: none })), ["may not see the list", `Run this ${atStore}: loki control tenancy ${command}`]);
+  const orgSrc = readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8");
+  ok(orgSrc.includes('what="the list of people" err={people.err} cli={ORG_CLI.members}') && orgSrc.includes("(d) => <Tokens tokens={d} />, ORG_CLI.tokens)") && orgSrc.includes("<Refused what={what} err={r.err} cli={cli}"), "a refused member list or key list is not given its command");
   // a hold that gives nothing says so, also from a Hub that sends no `waiting`; emptying a hold gives the whole organisation, so it is asked first (red: the form saves at once)
   ok(text(person({ held_to: { teams: ["gone"], named: [], repos: [] } })).includes("so Mia sees no repository.") && !text(mia).includes("sees no repository"), "a hold that gives nothing");
   ok(/if \(widens\) setWiden\(true\);\s+else save\(\);/.test(readFileSync(join(ROOT, "packages/control-plane/ui/src/components/Org.tsx"), "utf8")), "an emptied hold is asked about before it is saved");
@@ -873,6 +882,23 @@ await leg("1003 pages: each admin page draws what it changes in plain words; an 
   ok(moreOf(record).some(([k, v]: string[]) => k === "Repository" && v === "acme/shop"), "the repository of a record");
   has(audit({ records: [record], next_cursor: "x", facets }, { person: "mia" }), ["mia", "run.start", "s/e10-1", "Show older records", "Save as a table"]);
   has(audit({ records: [], next_cursor: null, facets: { people: [], actions: [] } }), ["Nothing has been recorded yet", "Changes made here and by the command line show up in this list."]);
+});
+await leg("organisations: the owner and an organisation's admin are both told the command that takes a repository out, and the store to run it with, on a desk and on a phone", async () => {
+  const { Tenants } = await view("Admin.tsx");
+  const { MEDIA } = await import(join(UI, "src/lib/touch.ts"));
+  const tenants = [{ id: "acme", name: "Acme", owner: false, people: 3, repos: ["acme/shop"] }];
+  const g = globalThis as any, before = g.matchMedia;
+  try {
+    for (const phone of [false, true]) {
+      g.matchMedia = (q: string) => ({ matches: phone && q === MEDIA.phone, addEventListener: () => undefined, removeEventListener: () => undefined });
+      for (const [who, act, lead] of [["owner", async () => [], "From a terminal, run"], ["admin", null, "To take a repository out of an organisation, run"]] as const) {
+        const html = draw(Tenants, { tenants, onAdd: act, onRepo: act, onRemove: act }), said = text(html), at = `${who}, ${phone ? "phone" : "desk"}: ${said}`;
+        eq(html.includes("lk-cards"), phone, `the width drawn, ${at}`);
+        ok(said.includes(`${lead} loki control tenancy org repos &lt;org&gt; --remove owner/name on the Hub's machine, with the same LOKI_CONTROL_DB (or --db) the Hub runs with`), at);
+        ok(said.includes("The command says what stays."), at);
+      }
+    }
+  } finally { g.matchMedia = before; }
 });
 await leg("1003 viewer: a person who is no admin is shown one sentence instead of these pages, and no way to them in the sidebar", async () => {
   const { NotAdmin } = await view("Org.tsx");

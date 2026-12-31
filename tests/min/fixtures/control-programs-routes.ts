@@ -1162,5 +1162,25 @@ await leg("P16 a goal over several repositories answers every repository and eac
   eq(onDisk(p).answers.map((a: any) => a.text), [`repo lib: ${lib}`], "kept in the record"); t.close(); u.close();
 });
 
+await leg("P16b a paired receiver is Read only on the goal page, and its unmoved commit is Unchanged", async () => {
+  const d = folder("paired/payments"), p = goalIn(d, "Restore the order writers"); register([d]);
+  edit(p, { hub_request: { owner: "owner", request_ref: "checkout-7", assignment: { receiver_sha256: "a".repeat(64) } },
+    workspace_approval: { members: [{ alias: ".", repo: "acme/payments" }, { alias: "orders", repo: "acme/orders" }] } });
+  says(d, p, { counts: {}, acceptance: { proven: 0, total: 0, open: 0, dropped: [], lines: [] }, answers: 0, usd_so_far: null, cost_measured: 0, cost_runs: 0, elapsed_s: null,
+    opened_by: { host: "studio", pid: 1, this_host: true, alive: true } });
+  const t = mk(), r = await call(t, "GET", `/v1/programs/${p.id}`); t.close();
+  eq([r.status, r.json.read_only_repos, r.json.workspace_repos?.map((m: any) => [m.repo, m.access])],
+    [200, ["acme/orders"], [["acme/payments", "change"], ["acme/orders", "read_only"]]], r.text.slice(0, 300));
+  const UI = join(ROOT, "packages/control-plane/ui"), { GoalsView } = await import(join(UI, "src/components/Goals.tsx"));
+  const { renderToStaticMarkup } = await import(join(UI, "node_modules/react-dom/server.js")), { createElement } = await import(join(UI, "node_modules/react/index.js"));
+  // the members of a signed workspace record as workspaceChecks passes them on: the receiver's head is its base
+  const workspace_checks = { checked: true, name: "orders", held: null, observations: [],
+    members: [{ id: "acme/payments", base: "b".repeat(40), head: "d".repeat(40) }, { id: "acme/orders", base: "c".repeat(40), head: "c".repeat(40) }] };
+  const g = { ...r.json, workspace_checks }, read = (data: unknown) => ({ data, error: null, status: 200, loading: false, at: Date.now() });
+  const page = renderToStaticMarkup(createElement(GoalsView, { now: Date.now(), codeOnly: false, back: { href: "#needs", label: "Needs you" },
+    list: read({ read_at: new Date().toISOString(), programs: [g], skipped: [] }), id: g.program_id, one: read(g) }));
+  ok(page.includes("acme/orders: Read only") && !page.includes("acme/payments: Read only") && page.includes("Unchanged: acme/orders<"), page.slice(0, 600));
+});
+
 process.stdout.write(`${out.join("\n")}\n`);
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

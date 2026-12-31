@@ -4546,7 +4546,110 @@ loki_cmd 1 "the calculation returns product 16" bun -e 'import { product } from 
   }
 });
 
-for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) await leg(mode === "fixture"
+/** J22q: the real queue adapter of delivery against a code host stand-in whose target branch is a real repository. */
+async function queuedMerge(w: { dir: string; kind: string; tip: string; branch: string; bare: string; adapter: any; app: number;
+    pass: (state: string, host?: any) => Promise<any> }): Promise<void> {
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  const { readRecords, step, mayKey } = await import(src("ship/deliver.ts"));
+  const { dir, tip, bare } = w, record = place(dir).recordDir, evidence = join(T, "queue-evidence"), other = join(T, "queue-member");
+  mkdirSync(evidence, { mode: 0o700 });
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const queue = { branch: "main", check_app_id: 43, policy_source: "worker" as const, public_key: Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex") };
+  const granted = await merge.allowAlone(dir, w.kind, "Lee", process.env, w.app, queue);
+  yes(granted.ok, granted.say);
+  git(dir, "clone", "-q", bare, other);
+  const main = (): string => git(bare, "rev-parse", "main");
+  const reset = (sha: string): string => git(bare, "update-ref", "refs/heads/main", sha);
+  const land = (path: string, text: string): string => { // a later queue member, on top of the branch
+    git(other, "fetch", "-q", "origin");
+    git(other, "checkout", "-q", "--detach", "origin/main");
+    const made = put(other, { [path]: text });
+    git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+    return made;
+  };
+  const approved = main(), group = "c".repeat(40), statuses = new Map<string, { state: string; description: string }>();
+  let entry: string | null = null, merged: string | null = null, down = false;
+  const ok = <T>(value: T) => ({ ok: true as const, value });
+  const host = { ...w.adapter, system: "github", standIn: false,
+    branchRules: async (a: { branch: string }) => {
+      const seen = await w.adapter.branchRules(a);
+      return ok({ ...seen.value, merge_queue: true, review_gate: false, unexamined_rules: false, required_statuses: [merge.STATUS_NAME, "Loki verify"],
+        status_sources: [{ context: merge.STATUS_NAME, integration_id: w.app }, { context: "Loki verify", integration_id: 43 }] });
+    },
+    mergeState: async (a: { change: string }) => {
+      const seen = await w.adapter.mergeState(a);
+      return ok({ ...seen.value, state: merged ? "merged" : "open", head: tip, base: "main", draft: false, fork: false, armed: false, merge_commit: merged, merged_by: null });
+    },
+    checks: async () => ok({ state: "green", red: [], running: [] }),
+    reviews: async () => ok([]),
+    setStatus: async (a: { sha: string; state: string; description: string }) => {
+      statuses.set(a.sha, { state: a.state, description: a.description });
+      if (a.sha !== group || a.state !== "success") return ok(undefined);
+      // the queue merges as soon as its combined status arrives, before delivery reads the branch again
+      git(other, "fetch", "-q", "origin", "main", w.branch);
+      git(other, "checkout", "-q", "--detach", "origin/main");
+      git(other, "merge", "-q", "--no-ff", "-m", "queued", tip);
+      git(other, "push", "-q", "origin", "HEAD:refs/heads/main");
+      merged = main();
+      return ok(undefined);
+    },
+    queueState: async () => (down ? { ok: false as const, reason: "no answer", retryable: true } : ok({ pullRequestId: "PR_1", head: tip, base: "main",
+      state: merged ? "merged" : "open", draft: false, autoMerge: false, reviewDecision: null, branchTip: main(), mergeCommit: merged,
+      entry: merged ? null : entry, entryHead: merged || !entry ? null : group, entryBase: merged || !entry ? null : approved, entryState: merged || !entry ? null : "AWAITING_CHECKS" })),
+    queueVerified: async () => ok(undefined),
+    queuePolicyStatus: async (a: { revision: string }) => ok(statuses.get(a.revision) ?? null),
+    enqueuePullRequest: async (a: { request: string; recheck: () => Promise<boolean>; authorized: () => boolean }) => {
+      if (!a.authorized() || !(await a.recheck())) return { ok: false as const, reason: "refused", retryable: false };
+      entry = "E1";
+      return ok({ request: a.request, entry });
+    },
+  };
+  const saved = (): any => readRecords(record)[0];
+  const deps = () => localDeps(dir, process.env, host);
+  const ask = async (): Promise<any> => deps().githubQueue!(saved(), false);
+  process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"] = evidence;
+  try {
+    await w.pass("answered", host);
+    await w.pass("answered", host);
+    eq(saved().queue_request?.entry, "E1", "one queue request: " + saved().waits);
+    down = true;
+    eq((await ask()).revoke, false, "an unreadable queue with the tip unmoved keeps the approval");
+    land("earlier.txt", "an earlier member merged\n");
+    eq((await ask()).revoke, true, "an unreadable queue with a moved tip withdraws");
+    down = false;
+    eq((await ask()).revoke, true, "a tip that moved while the pull request is open withdraws");
+    reset(approved);
+
+    await w.pass("answered", host);
+    yes(merged, "the combined status was posted: " + saved().waits);
+    eq([saved().waits, saved().withdraw_status ?? false, saved().done.includes(mayKey(saved()))],
+      ["Waiting for GitHub to confirm the resulting commit.", false, true], "the queue's own merge is waited for, not withdrawn");
+    const landed = main(), later = land("theirs.txt", "a later member\n");
+    const q = saved().queue_request, observed_at = new Date().toISOString();
+    const bytes = JSON.stringify(["loki.github.queue.v1", q.repo, q.change, q.github.pull, q.base, q.github.tip, q.head, q.request, "E1", group, landed, "verified", observed_at]);
+    writeFileSync(join(evidence, q.request + ".json"), JSON.stringify({ entry: "E1", group, observed_at, signature: sign(null, Buffer.from(bytes), privateKey).toString("hex") }), { mode: 0o600 });
+    const undone = "GitHub merged this change. A later commit on the branch changed a file it also changed, so part of it may be undone.";
+    land("docs/hello.md", "rewritten by a later member\n");
+    const held = await ask();
+    eq([held.wait.startsWith(undone), held.revoke], [true, false], "a later change of the same file keeps the approval and holds delivery");
+    reset(approved);
+    eq((await ask()).revoke, true, "a force push that drops the merge commit withdraws");
+    reset(later);
+    await w.pass("merged", host);
+    eq([saved().merge_commit, saved().queue_request?.final], [landed, landed], "a later member that changes other files does not stop confirmation");
+
+    eq(await deps().queueGuard!(saved()), null, "the confirmed merge may be delivered");
+    land("docs/hello.md", "rewritten after confirmation\n");
+    for (const state of ["preview", "staging", "waiting_for_yes"]) {
+      const made: string[] = [];
+      const after = await step({ ...saved(), state }, { ...deps(), save: () => {}, emit: () => {}, deploy: async (environment: string) => { made.push(environment); throw new Error("deployed"); } });
+      eq([after.state, after.waits?.startsWith(undone), made], [state, true, []], "no deployment from " + state);
+    }
+  } finally { delete process.env["LOKI_MERGE_QUEUE_EVIDENCE_DIR"]; }
+}
+for (const mode of ["fixture", "done", "auto", "revoked", "wrong", "queue"] as const) await leg(mode === "queue"
+  ? "J22q a GitHub queue merge is confirmed after its own tip move and later members, and is held or withdrawn otherwise"
+  : mode === "fixture"
   ? "J20 a verified pull request merges without a person and goes through rehearsal, a named production yes and rollback"
   : mode === "revoked" ? "J22b withdrawing a local rehearsal after reservation retains the installed build and original delivery settings"
   : mode === "auto" ? "J22a a signed local policy rehearses an eligible automatic merge without a build approval"
@@ -4556,13 +4659,14 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
   const { standInForge, STAND_IN_APP_ID } = await import(src("integrations/git_plain.ts"));
   const automatic = mode === "auto" || mode === "revoked";
   const forge = standInForge(join(T, `delivery-forge-${mode}`));
-  const kind = mode === "fixture" ? "docs" : "code";
+  const plain = mode === "fixture" || mode === "queue"; // a docs change the test seals itself, no engine
+  const kind = plain ? "docs" : "code";
   const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/${mode}/${e}`]));
-  const dir = mkRepo({ targets: [target(mode === "fixture" ? {} : { url: urls }), ...(mode === "done" || automatic ? [target({ name: "inner", environments: ["preview"] })] : [])],
+  const dir = mkRepo({ targets: [target(plain ? {} : { url: urls }), ...(mode === "done" || automatic ? [target({ name: "inner", environments: ["preview"] })] : [])],
     ...(automatic ? { approvers: [{ name: "Dana" }] } : {}), merge_without_review: [kind] });
   git(dir, "branch", "-M", "main");
-  const base = put(dir, mode === "fixture" ? { "index.html": "<p>Test</p>", hello: "page /hello" } : calculation());
-  const engine = mode === "fixture" ? null : engineCandidate(dir, automatic ? "done" : mode);
+  const base = put(dir, plain ? { "index.html": "<p>Test</p>", hello: "page /hello" } : calculation());
+  const engine = plain ? null : engineCandidate(dir, automatic ? "done" : mode);
   git(dir, "remote", "add", "origin", forge.bare);
   git(dir, "push", "-q", "origin", "main");
   const branch = engine?.branch ?? "loki/issue-23";
@@ -4662,7 +4766,12 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     for (const stage of ledger.ENVIRONMENTS) eq(now(dir, stage).commit, base, "nothing left the baseline");
     return;
   }
-  if (!engine) {
+  if (mode === "queue") {
+    git(dir, "checkout", "-q", branch);
+    const run = seal(dir);
+    renameSync(join(dir, ".loki", "runs", run), join(place(dir).recordDir, "runs", run));
+    git(dir, "checkout", "-q", "main");
+  } else if (!engine) {
     const held = await pass("up_to_date");
     yes(held.waits && !forge.read().changes[0].armed, "an unsealed branch waits");
     const record = { ...(await import(src("ship/deliver.ts"))).readRecords(place(dir).recordDir)[0], category: kind };
@@ -4721,6 +4830,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
   if (engine) process.env["LOKI_APP_COMMAND"] = "bun serve.ts";
   port.stop(true);
   try {
+    if (mode === "queue") return await queuedMerge({ dir, kind, tip, branch, bare: forge.bare, adapter: forge.adapter, app: STAND_IN_APP_ID, pass });
     const answer = await pass("answered");
     eq(answer.waits, null, "the journey was proven on the checked-out tip");
     if (!engine) {
@@ -5202,7 +5312,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     eq((await approve(tip)).code, 0, "a yes can name the old PR tip");
     await pass("waiting_for_yes");
     eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
-    eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal], [commit, true], "the Hub offers only the staged rehearsal build");
+    eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal, deliveryAsks(dir).batches[0]?.say], [commit, true, "The staging rehearsal of web passed. A named approval is required for the production rehearsal."], "the Hub offers only the staged rehearsal build");
     const { writeRecord } = await import(src("ship/deliver.ts"));
     const store = place(dir).recordDir, staged = latest();
     const review = () => {
