@@ -83,7 +83,7 @@ async function seatNow(token: string | null): Promise<string[] | null> {
 }
 
 /** Words that look like a secret are never written to storage. */
-const SECRET = /lk[tbr]_|gh[pousr]_[A-Za-z0-9]|github_pat_|sk-[A-Za-z0-9_-]{16}|xox[abposr]-|xapp-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30}|eyJ[A-Za-z0-9_-]{10,}\.|PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/@]+@|bearer\s+[A-Za-z0-9._~+/-]{16}|(password|passwd|passphrase|secret|token|api[_ -]?key)["']?\s*(is\s+|[:=]\s*)["']?[^\s"']{6}/i;
+const SECRET = /lk[tbr]_|glpat-|[sr]k_(live|test)_|npm_[A-Za-z0-9]{20}|hf_[A-Za-z0-9]{20}|AccountKey=|gh[pousr]_[A-Za-z0-9]|github_pat_|sk-[A-Za-z0-9_-]{16}|xox[abposr]-|xapp-|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30}|eyJ[A-Za-z0-9_-]{10,}\.|PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/@]+@|bearer\s+[A-Za-z0-9._~+/-]{16}|(password|passwd|passphrase|secret|token|api[_ -]?key)["']?\s*(is\s+|[:=]\s*)["']?[^\s"']{6}/i;
 const held = new Map<string, string>(); // also kept in memory, so a remount never waits on storage
 const DRAFT = "loki.draft.v1.";
 

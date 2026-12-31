@@ -174,12 +174,12 @@ function HeldPart({ m, org, teams, onHold }: { m: Person & { held_to?: Hold | nu
   </>);
 }
 
-export function PersonPanel({ month, m, cap, each, leave, onClose, acts, company, qs, org = "", teams = [], capUnread = false, leaveUnread = false, handTo }: { /** the people a goal may go to; absent: another organisation, whose queue this page does not read */ handTo?: Person[]; capUnread?: boolean; leaveUnread?: boolean; org?: string; teams?: TeamRow[]; month?: string; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
+export function PersonPanel({ month, m, cap, each, leave, onClose, acts, company, qs, caps = [], org = "", teams = [], capUnread = false, leaveUnread = false, handTo }: { /** every cap row, so the panel and the table judge the same ones */ caps?: CapRow[]; /** the people a goal may go to; absent: another organisation, whose queue this page does not read */ handTo?: Person[]; capUnread?: boolean; leaveUnread?: boolean; org?: string; teams?: TeamRow[]; month?: string; m: Person; cap: CapRow | null; each: CapRow | null; leave: Grant[]; onClose: () => void; acts: PeopleActs; company: boolean | null; qs: string }) {
   const [usd, setUsd] = useState(cap ? String(cap.usd) : ""), [ask, setAsk] = useState(false);
   const { busy, run } = useDo();
   const value = Number(usd), okValue = usd.trim() !== "" && Number.isFinite(value) && value >= 0;
   const kept = !givenRole(m.role);
-  const state = capState(heldCap(m, [cap, each].filter((c): c is CapRow => c !== null), each), m.spent_usd);
+  const state = capState(heldCap(m, [...caps, ...[cap, each].filter((c): c is CapRow => c !== null)], each), m.spent_usd);
   return (
     <SidePanel held title={nameOf(m)} onClose={onClose} label={`${nameOf(m)}, role and limit`}>
       <FactList items={[["Person", m.user_id], ["Email", m.email && m.email !== m.user_id ? m.email : ""], ["Last seen", m.last_seen ? <Time at={m.last_seen} /> : ""], [`Spent, ${monthWords(month)}`, m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money key="s" usd={m.spent_usd} />]]} />
@@ -388,7 +388,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
       <SavedEnvs org={org} orgName={orgs.find((o) => o.id === org)?.name} />
       <Playbooks />
       {inviting ? <InviteDialog org={org} company={company.data} onClose={() => setInviting(false)} onDone={reload} /> : null}
-      {openRow ? <PersonPanel key={openRow.user_id} month={held?.month} m={openRow} cap={capOf(openRow, capRows ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} capUnread={!caps.data} leaveUnread={!grants.data} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held?.org ?? ""} teams={held?.teams ?? []} handTo={!org || org === who?.org ? folk ?? [] : undefined} /> : null}
+      {openRow ? <PersonPanel key={openRow.user_id} caps={capRows ?? []} month={held?.month} m={openRow} cap={capOf(openRow, capRows ?? [])} each={each} leave={leaveOf(openRow, grants.data ?? [])} capUnread={!caps.data} leaveUnread={!grants.data} onClose={() => setQuery({ org, open: null })} acts={acts} company={company.data} qs={qs} org={held?.org ?? ""} teams={held?.teams ?? []} handTo={!org || org === who?.org ? folk ?? [] : undefined} /> : null}
     </>
   );
 }

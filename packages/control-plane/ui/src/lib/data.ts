@@ -38,7 +38,7 @@ let asksPushed = false;
 const askSubs = new Set<(frame: boolean) => void>();
 const hearAsks = (pushed: boolean, frame: boolean): void => { asksPushed = pushed; for (const f of askSubs) f(frame); };
 
-export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean;
+export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** the list of repositories could not be read; no page is replaced for it */ reposError?: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean;
   /** the tab held a sign-in and the Hub no longer takes it: the sign-in page says it ended */ ended: boolean;
   /** The sign-in still works but the open views were loaded under different permissions. */ accessChanged: boolean;
   /** the Hub refused to list anything for this person: they have no rights to open it */ forbidden: boolean;
@@ -54,7 +54,7 @@ export function useData(): Data {
   const [closed, setClosed] = useState<"changed" | "ended" | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [ws, setWs] = useState<{ repos: string[]; folders: Record<string, string> }>({ repos: [], folders: {} });
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null), [reposError, setReposError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const [readAt, setReadAt] = useState<number | null>(null), [cut, setCut] = useState<Data["cut"]>(null);
@@ -77,7 +77,7 @@ export function useData(): Data {
           return lastWs.current;
         })]);
         const folders = w.folders ?? {}, named = r.runs.map((x) => inFolder(x, x.source_id, folders));
-        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(wsFailed ? "The list of repositories could not be read." : null);
+        setRuns(named); setWs({ repos: repoList(named, w.recorded), folders }); setError(null); setReposError(wsFailed ? "The list of repositories could not be read." : null);
         if (!wsFailed) setReadAt(Date.now());
         setCut(r.next_cursor ? { shown: r.runs.length, total: r.total } : null); setSignedOut(false); setEnded(false); setForbidden(false); setRestarting(false);
         // the tick moves when the runs read differently, never on the first answer (what waited for it has not read yet)
@@ -137,7 +137,7 @@ export function useData(): Data {
     window.addEventListener("loki-hub-changed", reload);
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
-  return { runs, repos: ws.repos, folders: ws.folders, readAt, cut, error, signedOut: signedOut || closed === "ended", loading, tick, reload, down,
+  return { runs, repos: ws.repos, folders: ws.folders, readAt, cut, error, reposError, signedOut: signedOut || closed === "ended", loading, tick, reload, down,
     ended: ended || closed === "ended", accessChanged: closed === "changed", forbidden, restarting };
 }
 

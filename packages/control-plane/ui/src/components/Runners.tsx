@@ -290,7 +290,7 @@ export function Runners({ tick = 0, under = false, org }: { tick?: number; under
     // a sign-in that may not read the queue, or a Hub with no queue, shows no line
     getQueueStats().then(async (s) => {
       const queued = s.queued ?? s.states?.queued ?? 0, leased = s.leased ?? s.states?.leased ?? 0;
-      const live = queued > 0 ? await getRunners().then((r) => r.counts?.live ?? null, () => null) : null;
+      const live = queued > 0 ? await getRunners().then((r) => r.runners.filter((x) => x.kind === "queue" && x.state === "live").length, () => null) : null;
       put({ queue: { queued, leased, halted: s.halted === true, live } });
     }).catch(() => put({ queue: null }));
     return () => { alive = false; };
