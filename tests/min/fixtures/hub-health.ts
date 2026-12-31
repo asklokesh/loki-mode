@@ -10,7 +10,7 @@ const { hubReading } = await import(join(CP, "src/server/hub_health.ts"));
 const { buildMetricsText } = await import(join(CP, "src/server/routes/metrics.ts"));
 const { background } = await import(join(CP, "src/server/error_words.ts"));
 const { PgDatabase } = await import(join(CP, "src/db/pg.ts"));
-const { healthRows } = await import(join(CP, "ui/src/client/service.ts"));
+const { healthRows } = await import(join(CP, "ui/src/lib/hubHealth.ts"));
 process.stderr.write = (() => true) as typeof process.stderr.write;
 
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };

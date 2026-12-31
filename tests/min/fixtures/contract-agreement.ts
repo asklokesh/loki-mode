@@ -44,7 +44,7 @@ await leg("G2 stated lines fill the agreement, a field stated twice keeps both, 
   const a = v.agreement!;
   eq(a.owner, "Maren", "owner");
   eq(a.constraints, ["no new packages", "keep the API"], "constraints");
-  eq(String(a.baseline).includes("ghp_0123456789"), false, "secret");
+  eq([typeof a.baseline, String(a.baseline).includes("ghp_0123456789")], ["string", false], "secret");
 });
 await leg("G3 deadline words nobody can read are kept as unread", async () => {
   const a = (await preview("add a health endpoint\nDeadline: soon after the launch")).agreement!;
@@ -57,6 +57,7 @@ await leg("G4 an issue reference has no agreement yet and says why", async () =>
 await leg("G5 GET answers what POST answered", async () => {
   const v = await preview("add a health endpoint\nOwner: Maren");
   const got = await (await req("GET", `/v1/contract/${v.id}`)).json() as View;
+  eq(v.agreement?.owner, "Maren", "the preview carries it");
   eq([got.agreement, got.agreement_say], [v.agreement, v.agreement_say], "read back");
 });
 console.log(out.join("\n"));

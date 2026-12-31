@@ -20,7 +20,7 @@ import { href } from "../lib/router";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, type RunChoice } from "./RunChoices";
 import { PriceQuote } from "./RunCost";
 import { GoalAgreement } from "./Agreement";
-import type { ContractView } from "../client/contract";
+import type { ContractView } from "../lib/contract";
 import { agreementOwner, type Agreement } from "../lib/agreement";
 import { blankSuccess, goalAgreement, GoalMetricFields, goalMetric, matchReceiverWorkspace, matchWriterWorkspace,
   receiverWorkspace, ReceiverRepositories, writerWorkspace, WriterRepositories, type GoalReceiverOffer } from "./PlanStep";
@@ -785,7 +785,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         returnToDraft.current = true; clearContract(); setErr(null);
       }} onAdd={uncertain ? undefined : (term) => {
         if (newApp) setApp(appName); // the new line must not change the folder name read from the words
-        if (!new RegExp(`^${term}:[ \\t]*$`, "m").test(text)) setText(`${text.replace(/\s+$/, "")}\n${term}: `); // one empty line for a term
+        const empty = new RegExp(`^[ \\t]*${term.replace(/s$/, "s?")}:[ \\t]*(\\r?\\n|$)`, "gim"); // an empty line of this term, however it was written
+        setText(`${text.replace(empty, "").replace(/\s+$/, "")}\n${term}: `); // one empty line for a term, at the end, where the cursor goes
         returnToDraft.current = "end"; clearContract(); setErr(null);
       }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
       {uncertainNote}
