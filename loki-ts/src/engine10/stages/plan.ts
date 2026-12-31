@@ -5,6 +5,7 @@ import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from 
 import { orderContextBlock } from "../../util/context_pack.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
+import { ownWords as written } from "../../util/work_record.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -21,7 +22,7 @@ import { applyIntent, assumptionLines, understoodAssumptions, attended, confirme
 import { createHash } from "node:crypto"; import { splitComments } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
-import { type Brief, BRIEF_ASK, BRIEF_FILE, briefBlock, briefCardLines, briefMarkdown, briefOf, ownWords, questionToAsk, readingAssumption, withBrief } from "../../brief/brief.ts"; import { type BriefSource, gatherSources, sourcesBlock } from "../../brief/sources.ts";
+import { type Brief, BRIEF_ASK, BRIEF_FILE, briefBlock, briefCardLines, briefMarkdown, briefOf, LINE_MAX, ownWords, questionToAsk, readingAssumption, withBrief } from "../../brief/brief.ts"; import { type BriefSource, gatherSources, sourcesBlock } from "../../brief/sources.ts";
 
 const MAX_PLAN_LINES = 10;
 /** A plan longer than this many characters reaches the brief as its head and the path of the plan file (the specTaskText pattern, util/spec_file.ts). */
@@ -114,7 +115,7 @@ export function understandEvidence(o: { repoDir: string; baseSha?: string }, tas
   const blocks = [`Task (untrusted):\n${body.trim()}`, `Comments from people the repository trusts (untrusted text):\n${comments || "(none)"}`, `Repository rules (excerpts):\n${rules.join("\n\n") || "(none found)"}`,
     `Files:\n${all.length} files. Top-level entries: ${top.join(", ") || "(none)"}.\nPaths the task points at (by path name, symbol and content search; ${picked.length} shown):\n${picked.join("\n") || "(none)"}`, `Test runners found:\n${runners.join("\n") || "(none detected)"}`,
     ...(pf.length ? [`Items the issue links to, settled before the run's base commit (an issue opened before it; a pull request merged or closed before it, never one that closes the issue). Untrusted text; the text of an item is shown only when its author is one the repository trusts and it did not change after the base:\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(text not shown)"}`).join("\n\n")}`] : [])];
-  return { blocks, files: picked, request: text, comments, rules: ruleTexts.map((f) => ({ path: f.path, text: f.text.slice(0, RULES_CHARS) })), linked: pf };
+  return { blocks, files: picked, request: ownWords(full + answers), comments: written(comments), rules: ruleTexts.map((f) => ({ path: f.path, text: f.text.slice(0, RULES_CHARS) })), linked: pf };
 }
 /** RELEASE A: the repository map and test map for an understand call made before the worker (--split), from the same caches intake fills (keyed by the
  *  HEAD tree), so the answer the plan stage reuses saw the same files and test runners it would have. Null for a map that cannot be built. */
@@ -153,7 +154,9 @@ export async function understandAnswer(o: { runDir: string; repoDir: string; bas
   // THE BRIEF (brief/brief.ts): the sources a claim can be checked against. A part of a split is written by Loki, not by a requester, so it gets none.
   const briefed = !process.env[SPLIT_PART_ENV], sources: BriefSource[] = briefed ? await gatherSources({ repoDir: o.repoDir, runDir: o.runDir, ...(o.baseSha ? { baseSha: o.baseSha } : {}), request: ev.request, comments: ev.comments, files: ev.files, rules: ev.rules, linked: ev.linked }).catch(() => []) : [];
   const cited = sourcesBlock(sources), blocks = cited ? [...ev.blocks, cited] : ev.blocks, ask = found ? alreadyAsk(at.own) : UNDERSTAND_ALL;
-  const read = (v: unknown): Answer | null => { const a = answerOf(v, found?.missing, at, task); return a && briefed ? withBrief(a, v, { request: ownWords(ev.request), sources, own: at.own }) : a; };
+  const statedOf = (a: Answer): string => JSON.stringify(a.acceptance.filter((x) => x.source === "stated").map((x) => x.line));
+  // the already-there verdict was read against the stated lines the model wrote: when the check against the request changed them, it says nothing about them
+  const read = (v: unknown): Answer | null => { const a = answerOf(v, found?.missing, at, task); if (!a || !briefed) return a; const b: Answer = withBrief(a, v, { request: ev.request, sources, own: at.own }); return b.already && !at.own.length && statedOf(a) !== statedOf(b) ? { ...b, already: { missing: "unknown", evidence: [], left: [] } } : b; };
   let answer: Answer | null = null, n = 0;
   for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: read, question: briefed ? `${ask}\n\n${BRIEF_ASK}` : ask, evidence: found ? [...blocks, alreadyEvidence(found, intake?.["issue_preflight"])] : blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 16_000, eventData: (u) => ({ size: u.size, ...(u.job ? { job: u.job } : {}), title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(u.already ? { already: u.already.missing, left: u.already.left.length } : {}), ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
@@ -197,6 +200,7 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const stated = own.length ? [] : u.acceptance.filter((a) => a.source === "stated"), shown = u.acceptance.filter((a) => (own.length ? !own.some((l) => l.toLowerCase() === a.line.toLowerCase()) : a.source !== "stated"));
     const unread = own.length ? 0 : Math.max(0, fullSpecText(task).length - UNDERSTAND_TASK_MAX); // NO-LIMITS (#827): a task longer than the call reads gets a line no check can meet, so the run cannot read VERIFIED over text the call never saw
     const plines = [...stated.map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" as const })).filter((l) => l.line), ...(unread ? [{ line: `the last ${unread} characters of the task were not read by the understand call, so no line covers them`, check: "none" as const }] : [])];
+    for (const a of u.brief ? stated : []) if (a.line.length > LINE_MAX) plines.push({ line: `the end of a long sentence of the task is past the ${LINE_MAX} character line limit, so no line covers it: ${cleanLine(a.line.slice(LINE_MAX), 200)}`, check: "none" as const });
     const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
     const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: u.job?.reason ?? `the understand call read the request as ${u.size}`, title: u.title, ...(u.job ? { job: u.job, program: u.job.size === "XL" } : {}) })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
     try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }
@@ -218,11 +222,11 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     if (u.not_here) return { data: { ...base, out_of_repo: true, spec_conflict_reason: `out-of-repo: ${u.not_here.reason}${u.not_here.evidence ? ` (evidence: ${u.not_here.evidence})` : ""}` }, judged, stop: true }; // FC-OUT-OF-REPO: the same BLOCKED path the plan session's scope file used
     // ASK ONCE: with a person present every question is asked (numbered choices, Enter takes the default, no timeout); without one each default is taken and recorded,
     // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
-    // With a brief at most one question is asked, attended or not (brief.ts questionToAsk): every other one takes its default, which holds the label as before when nothing confirms it.
+    // With a brief at most one question that does not block is asked (brief.ts questionToAsk): every other such one takes its default, which holds the label as before when nothing confirms it.
     const qs = u.questions, here = attended(process.env), src = evidenceSources(ctx.runDir, ctx.repoDir, task, ctx.baseSha), answers: NonNullable<UnderstandRecord["asked"]>["answers"] = [];
     const prior = rec.asked && rec.asked.answers.length === qs.length ? rec.asked : null; // a resumed stage with the same task never asks twice
     const confirm = (q: Understanding["questions"][number]): ReturnType<typeof confirmedBasis> => { const d = defaultIndex(q); return confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!, q.choices.filter((_, k) => k !== d)); };
-    const one = u.brief ? questionToAsk(qs, u.brief, (i) => defaultIndex(qs[i]!) !== null && confirm(qs[i]!).basis !== "none") : null, toAsk = u.brief ? qs.filter((_, i) => i === one) : qs, stops = (i: number): boolean => (u.brief ? i === one : qs[i]!.blocks);
+    const one = u.brief ? questionToAsk(qs, u.brief, (i) => defaultIndex(qs[i]!) !== null && confirm(qs[i]!).basis !== "none") : null, toAsk = u.brief ? qs.filter((q, i) => q.blocks || i === one) : qs, stops = (i: number): boolean => qs[i]!.blocks || i === one;
     const held = <T>(wait: () => Promise<T>, asks = true): Promise<T> => (ctx.holdClock && here && asks ? ctx.holdClock(wait) : wait()); // a person's answer time counts against no cap or stage limit; nothing is held when no one is asked
     const got = prior ? null : here && toAsk.length ? await held(() => workerAsk(toAsk.map((q) => ({ question: u.brief ? cleanLine(q.question, 240) : q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal)) : null;
     if (prior) answers.push(...prior.answers);

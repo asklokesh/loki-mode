@@ -23,7 +23,7 @@ import { buildProofFolder, postReceiptCommentLedgered, proofFilesNote, proofOnPr
 import { buildPassport } from "../../util/receipt_bundle.ts"; import { closeRunDraft, receiptCommentOn, recordRunDraft, repoIsPublic } from "../../util/receipt_record.ts";
 import { lokiYamlTexts, yamlKey } from "../../util/yaml_key.ts"; import { publish, readLedger, type ActOutcome } from "../publisher.ts"; import { fullFlush } from "../../util/full_flush.ts";
 import { failedCheckNames } from "../../util/failure_memory.ts";
-import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { assumedSection, rerunCommand } from "../../util/run_summary.ts"; import { briefMarkdown, briefOf } from "../../brief/brief.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
+import { conflictReasonOf, questionOf, readEvents, type QuestionCard } from "../events.ts"; import { assumedSection, rerunCommand } from "../../util/run_summary.ts"; import { briefMarkdown, briefOf } from "../../brief/brief.ts"; import { PRIVATE_SAYS } from "../../brief/sources.ts"; import { eventsRelPath } from "../../util/engine_origin.ts"; import type { EventEnvelope } from "../types.ts";
 /** B7: who opens the PR. LOKI_PR_AUTHOR beats loki.yaml pr.author; anything but "bot" is "me". */
 export function resolvePrAuthor(repoDir: string, environ: NodeJS.ProcessEnv = process.env): "me" | "bot" {
   let v: string | null = (environ.LOKI_PR_AUTHOR ?? "").trim() || null;
@@ -548,8 +548,14 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
   const known = { prExists: true, prScopeOk: scopeGate.scope.ok !== false, prScopeReason: scopeGate.scope.reason ?? null }, dl0 = verdict === "NOT_PROVEN" ? displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }) : null;
   const advice: Record<string, ItemAdvice> | null = dl0 ? await endOfRunAdvice({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "pr", emit: (t, st, d) => ctx.emit(t as "judge", st as "pr" | null, d) }, dl0, notProven) : null; // JUDGE: the end-of-run advice replaces the fixed next step per open item (display only, null keeps the fixed sentences)
   const result = runResultOf({ runId: ctx.runId, events: atPr, receipt: sealedReceipt, mergeState: merge, last, facts: { ...known, ...(advice ? { advice } : {}) }, repoDir: ctx.repoDir });
-  const assumed = heldRun ? "" : assumedSection((ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: never again for a choice the open items name (the same function writes HANDOFF.md); a held run asks its question instead
-  const brief = heldRun ? null : briefOf(planEv?.data["brief"]), understood = brief ? briefMarkdown(brief, { quote: quoteSafe, assumedLines: false }) : ""; // what was understood, each line with its mark and source; what was assumed follows it
+  const brief = heldRun ? null : briefOf(planEv?.data["brief"]), asmIn = (ctx.outputs().intake as { assumptions?: unknown } | undefined)?.assumptions;
+  // what rests on a private source (a linked ticket, a knowledge note) stays off a public repository, or one whose visibility cannot be read
+  const restsOnPrivate = (a: unknown): boolean => PRIVATE_SAYS.some((w) => String(a).endsWith(`(evidence: ${w})`));
+  const anyPrivate = (brief !== null && [brief.want, ...brief.done, ...brief.touches].some((p) => p.private)) || (Array.isArray(asmIn) && asmIn.some(restsOnPrivate));
+  const publicly = anyPrivate && repoIsPublic(pinnedOrigin, pushEnv(ctx.repoDir, pinnedOrigin), prChildTimeoutMs()) !== false;
+  const shared = publicly && Array.isArray(asmIn) ? asmIn.filter((a) => !restsOnPrivate(a)) : asmIn;
+  const assumed = heldRun ? "" : assumedSection(shared, planEv?.data["understand"] as { outcome?: unknown; failure?: unknown } | undefined, rerun, { notProven }); // RELEASE A: never again for a choice the open items name (the same function writes HANDOFF.md); a held run asks its question instead
+  const understood = brief ? briefMarkdown(brief, { quote: quoteSafe, assumedLines: false, share: publicly ? "public" : "private" }) : ""; // what was understood, each line with its mark and source; what was assumed follows it
   const scanLead = scanNote && !scanGap ? `**Check this before you merge**: ${quoteSafe(scanNote)}. This pull request is a draft for that reason.\n\n` : scanNote ? `**The security scan did not finish before this branch was pushed** (${quoteSafe(scanNote.replace(/^not run: security scan \(|\)$/g, ""))}). Check the diff for secrets before you merge.\n\n` : "";
   const rest = displayLabel({ ...displayFactsOf(atPr, sealedReceipt, capHit ? "BUDGET_STOP" : verdict, merge), ...known }).rest;
   const reading = baseOf ? readingInputs(ctx.repoDir, baseOf, ctx.headSha ?? "HEAD", notProven) : null;

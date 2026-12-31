@@ -13,7 +13,9 @@ import { safeGit } from "../util/safe_git.ts";
 
 export type SourceKind = "code" | "rules" | "history" | "pull_request" | "ticket" | "comment" | "knowledge";
 /** ref: the place in words a person can open. text: what a quote is looked for in. shown: false when the evidence shows the text elsewhere already. */
-export interface BriefSource { id: string; kind: SourceKind; ref: string; text: string; shown?: false }
+export interface BriefSource { id: string; kind: SourceKind; ref: string; text: string; shown?: false; /** set when its words are not for publishing: what stands for them */ private?: string }
+const TICKET_SAY = "a linked ticket", KNOWLEDGE_SAY = "a knowledge note";
+export const PRIVATE_SAYS: readonly string[] = [TICKET_SAY, KNOWLEDGE_SAY];
 
 const CODE_FILES = 6;
 const CODE_LINES = 12;
@@ -23,7 +25,6 @@ const KEYWORDS = 8;
 const COMMITS = 14;
 const FILE_COMMITS = 8;
 const KNOWLEDGE_LINES = 20;
-const GIT_MS = 10_000;
 
 const clean = (t: string): string => maskForModel(redactSecrets(stripInvisible(t)));
 const line = (t: string, n: number): string => clean(t).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
@@ -56,7 +57,7 @@ const commitsOf = (out: string): Commit[] => out.split("\x1e").flatMap((r) => {
 function history(repoDir: string, ref: string, words: readonly string[], files: readonly string[]): Commit[] {
   const log = (args: readonly string[]): Commit[] => {
     try {
-      return commitsOf(safeGit(repoDir, ["log", FORMAT, ...args], { timeout: GIT_MS }));
+      return commitsOf(safeGit(repoDir, ["log", FORMAT, ...args]));
     } catch {
       return [];
     }
@@ -92,8 +93,8 @@ export interface GatherIn {
 /** Every source, in the order a person would look. Never throws; a place that cannot be read adds nothing. */
 export async function gatherSources(o: GatherIn, env: NodeJS.ProcessEnv = process.env): Promise<BriefSource[]> {
   const out: BriefSource[] = [];
-  const add = (kind: SourceKind, ref: string, text: string, shown = true): void => {
-    if (text.trim() !== "") out.push({ id: `src-${out.length + 1}`, kind, ref, text, ...(shown ? {} : { shown: false as const }) });
+  const add = (kind: SourceKind, ref: string, text: string, shown = true, secret?: string): void => {
+    if (text.trim() !== "") out.push({ id: `src-${out.length + 1}`, kind, ref, text, ...(shown ? {} : { shown: false as const }), ...(secret ? { private: secret } : {}) });
   };
   const words = taskKeywords(o.request).slice(0, KEYWORDS);
   let ref: string | null = null;
@@ -120,15 +121,15 @@ export async function gatherSources(o: GatherIn, env: NodeJS.ProcessEnv = proces
     }
   }
   for (const l of o.linked) add(l.kind === "pr" ? "pull_request" : "ticket", `${l.kind === "pr" ? "pull request" : "issue"} #${l.number}`, clean(`${l.title}\n${l.body}`), false);
-  for (const t of linkedTickets(o.runDir, env)) add("ticket", `ticket ${line(t.key, 40)}${t.relation ? ` (${line(t.relation, 60)})` : ""}`, line(t.title, 300));
+  for (const t of linkedTickets(o.runDir, env)) add("ticket", `ticket ${line(t.key, 40)}${t.relation ? ` (${line(t.relation, 60)})` : ""}`, line(t.title, 300), true, TICKET_SAY);
   if (knowledgeOn(env)) {
     try {
-      for (const f of readKnowledge(o.repoDir, ref, undefined, env).kept.slice(0, KNOWLEDGE_LINES)) add("knowledge", `${f.file}, about ${f.citation.path}`, line(f.text, 300));
+      for (const f of readKnowledge(o.repoDir, ref, undefined, env).kept.slice(0, KNOWLEDGE_LINES)) add("knowledge", `${f.file}, about ${f.citation.path}`, line(f.text, 300), true, KNOWLEDGE_SAY);
     } catch { /* no committed knowledge */ }
     const org = (await orgKnowledgeBlock(o.repoDir, o.request, undefined, env).catch(() => "")).split("\n").filter((l) => l.startsWith("- "));
     for (const l of org.slice(0, KNOWLEDGE_LINES)) {
       const m = /^- (.*) \[([^\]]+)\]$/.exec(l);
-      add("knowledge", m ? line(m[2]!, 160) : "the knowledge layer", line(m ? m[1]! : l.slice(2), 400));
+      add("knowledge", m ? line(m[2]!, 160) : "the knowledge layer", line(m ? m[1]! : l.slice(2), 400), true, KNOWLEDGE_SAY);
     }
   }
   return out;

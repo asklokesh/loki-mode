@@ -7,10 +7,12 @@
 import { type AcceptanceSource, normAsk, quoteIn, quotesIn, type Understanding, type UnderstandQuestion } from "../util/intent_card.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { taskKeywords } from "../util/relevance.ts";
-import type { BriefSource } from "./sources.ts";
+import { ownWords as written } from "../util/work_record.ts";
+import { type BriefSource, PRIVATE_SAYS } from "./sources.ts";
 
 export type Mark = "said" | "found" | "assumed";
-export interface BriefPart { text: string; mark: Mark; source: string }
+/** private: set when the part rests on a source that is not for publishing, in the words that stand for that source outside this machine. */
+export interface BriefPart { text: string; mark: Mark; source: string; private?: string }
 export interface Reading { reading: string; changes: string[] }
 /** question: the index of the understand question that settles between the readings, or null. */
 export interface Brief { v: 1; want: BriefPart; done: BriefPart[]; touches: BriefPart[]; readings: Reading[]; question: number | null }
@@ -20,7 +22,7 @@ const QUOTE_MAX = 160;
 const TOUCHES_MAX = 10;
 const READINGS_MAX = 3;
 /** promiseLineOf (util/intent_card.ts) keeps this much of a line, so a request up to this long stands as one line whole. */
-const LINE_MAX = 300;
+export const LINE_MAX = 300;
 
 /** Asked with the understand question and never inside its measured text (UNDERSTAND_QUESTION keeps its own check). */
 export const BRIEF_ASK = `Add one more key to the same JSON object, "brief": the short brief a careful colleague would write before starting. The request may be one vague line, with no acceptance lines and wrong names. Work out what is really wanted from the sources listed in the evidence: the code, its history, past pull requests, linked tickets, comments and what is known about the repository. When the request uses a name the code does not have, say which one it most likely means.
@@ -43,11 +45,16 @@ const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object"
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const unquoted = (t: string): string => flat(t).replace(/^["'`\u201c]+|["'`\u201d.]+$/g, "").trim();
 
-/** The requester's words alone: the question an answer replies to and the text of "Loki decides" (util/conflict_resume.ts answeredTask) are Loki's words. Pure. */
-export const ownWords = (request: string): string => request
-  .replace(/\n\nDecide for the person:[\s\S]*?(?=\n\nClarification answering "|$)/g, "")
-  .replace(/Clarification answering "[^\n]*": /g, "")
-  .replace(/Clarification answering "[\s\S]*?": /g, "");
+/** The requester's words alone. What a tracker or a continued run added to the task is cut off (util/work_record.ts ownWords); the question an answer replies to
+ *  and the text of "Loki decides" (util/conflict_resume.ts answeredTask) are Loki's words too. An answer joined after an added section stays. Pure. */
+export function ownWords(task: string): string {
+  const answers = /\n\n(?:Clarification answering "|Decide for the person:)[\s\S]*$/.exec(task)?.[0] ?? "";
+  const base = written(task);
+  return (base.includes(answers) ? base : base + written(answers))
+    .replace(/\n\nDecide for the person:[\s\S]*?(?=\n\nClarification answering "|$)/g, "")
+    .replace(/Clarification answering "[^\n]*": /g, "")
+    .replace(/Clarification answering "[\s\S]*?": /g, "");
+}
 
 export interface CheckIn { request: string; sources: readonly BriefSource[]; /** the request's own acceptance list */ own: readonly string[] }
 
@@ -74,48 +81,92 @@ function placeOf(s: BriefSource, quote: string): string {
   return n ? `${s.ref}:${n}` : s.ref;
 }
 const foundText = (f: { source: BriefSource; quote: string }): string => `${placeOf(f.source, f.quote)}: "${show(f.quote, QUOTE_MAX)}"`;
+const secretly = (words: string | undefined): { private?: string } => (words ? { private: words } : {});
+const foundPart = (text: string, f: { source: BriefSource; quote: string }): BriefPart => ({ text: show(text), mark: "found", source: foundText(f), ...secretly(f.source.private) });
+/** The words for the private source a claim cites or quotes, if it does. */
+const privateOf = (t: string, sources: readonly BriefSource[]): string | undefined => {
+  const ids = new Set(t.match(/\bsrc-\d{1,3}\b/g) ?? []);
+  return sources.find((s) => s.private && (ids.has(s.id) || quotesIn(t).some((q) => quoteIn(s.text, q))))?.private;
+};
 const requestText = (quote: string): string => `"${show(quote, QUOTE_MAX)}"`;
-/** Source ids put into words, for text that leaves this step. */
-const withPlaces = (t: string, sources: readonly BriefSource[]): string => t.replace(/\[?\b(src-\d{1,3})\b\]?/g, (_m, id: string) => sources.find((s) => s.id === id)?.ref ?? "a source that was not listed");
+/** Source ids put into words, for text that leaves this step. Text that rests on a private source says only that: no key, title or quote. */
+const withPlaces = (t: string, sources: readonly BriefSource[]): string => privateOf(t, sources) ?? t.replace(/\[?\b(src-\d{1,3})\b\]?/g, (_m, id: string) => sources.find((s) => s.id === id)?.ref ?? "a source that was not listed");
 
 /** One claim marked. It is the requester's only when it is the request's own words, so Loki's wording of them is never shown as theirs. Pure. */
 export function markPart(text: string, from: string, c: CheckIn): BriefPart {
-  if (saidWords([text], c.request) !== null) return { text: show(text), mark: "said", source: requestText(text) };
+  if (saidWords([text], c.request) !== null && NEGATIVE.test(text) === negatedIn(text, c.request)) return { text: show(text), mark: "said", source: requestText(text) };
   const found = foundWords(from, c.sources);
-  if (found) return { text: show(text), mark: "found", source: foundText(found) };
+  if (found) return foundPart(text, found);
   const basis = saidWords([from, ...quotesIn(from)], c.request);
-  return { text: show(text), mark: "assumed", source: basis !== null ? `Loki's reading of ${requestText(basis)}` : "" };
+  return { text: show(text), mark: "assumed", source: basis !== null ? `Loki's reading of ${requestText(basis)}` : "", ...secretly(privateOf(from, c.sources)) };
 }
 
 const NAME = /`[^`]+`|\b\w*\d[\w.]*|\b[a-z]+[A-Z]\w*|\b\w+_\w+/g;
-const NEGATIVE = /\b(?:no|not|never|none|without|cannot)\b|n't\b/i;
+const NEGATIVE = /\b(?:no|not|never|none|without|cannot)\b|n['\u2019]t\b/i;
 const sameWord = (a: string, b: string): boolean => {
   const stem = a.slice(0, Math.max(4, a.length - 3));
   return b.startsWith(stem) || (b.length >= 4 && a.startsWith(b));
 };
-/** Whether a line asks for no more than the request: every name and number in it is there, at least half of its words are, and it is negative only where the
- *  quoted words are. Pure. */
+/** Words that carry no ask of their own; whether a line is negative is checked apart. */
+const FILLER = new Set("the and for with that this these those from into onto are was were been being will shall can should would could must may has have had its our your their them they when then than also please but not never cannot without none who which what don doesn isn aren won".split(" "));
+const contentWords = (t: string): string[] => (t.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length > 2 && !FILLER.has(w));
+
+/** The request as sentences in the requester's words, without list marks, headings' marks and code blocks. A wrapped line is one sentence still; lead: the
+ *  line ending in ":" that a list item stands under. */
+const units = (request: string): { text: string; lead: string }[] => {
+  let lead = "";
+  return request.replace(/\r/g, "").replace(/```[\s\S]*?(?:```|$)/g, "\n").replace(/(?<![.?!;:\n])\n[ \t]*(?=\p{Ll})/gu, " ").split("\n").flatMap((l) => {
+    const item = /^\s*(?:[-*+]|\d+[.)])\s/.test(l);
+    const plain = normAsk(l.replace(/^\s*#+\s*/, ""));
+    const under = item ? lead : "";
+    if (!item && plain) lead = plain.endsWith(":") ? plain : "";
+    return plain.split(/(?<=[.?!;])\s+/).map(flat).filter((t) => /[\p{L}\p{N}]/u.test(t)).map((text) => ({ text, lead: under }));
+  });
+};
+const sentences = (request: string): string[] => units(request).map((u) => u.text);
+/** The whole sentences that hold the first of `quotes` the request has, each with its lead; [] when it has none. */
+function holding(request: string, quotes: readonly string[]): string[] {
+  const all = units(request);
+  const whole = all.map((u) => u.text).join(" ").toLowerCase();
+  for (const q of quotes.map((t) => normAsk(unquoted(t)).toLowerCase()).filter(Boolean)) {
+    const hit = new Set<number>();
+    for (let at = whole.indexOf(q); at >= 0; at = whole.indexOf(q, at + 1)) {
+      let start = 0;
+      all.forEach((u, i) => {
+        if (start < at + q.length && start + u.text.length > at) hit.add(i);
+        start += u.text.length + 1;
+      });
+    }
+    if (hit.size) return all.filter((_, i) => hit.has(i)).map((u) => (u.lead ? `${u.lead} ${u.text}` : u.text));
+  }
+  return [];
+}
+/** Whether the request is negative where it says the quote. The whole sentence is read, never the chosen part of it, so a dropped "never" is seen. */
+const negatedIn = (quote: string, request: string): boolean => NEGATIVE.test(holding(request, [quote]).join(" ") || request);
+
+/** Whether a line asks for no more than the request: every name, number and content word of it is in the quoted words, and it is negative only where the
+ *  sentence that holds them is. Pure. */
 export function saysNoMore(text: string, quote: string, request: string): boolean {
-  const low = request.toLowerCase();
+  const low = quote.toLowerCase();
   const names = (text.match(NAME) ?? []).map((n) => n.replace(/`/g, "").replace(/\.$/, "").toLowerCase());
-  if (names.some((n) => !low.includes(n)) || NEGATIVE.test(text) !== NEGATIVE.test(quote)) return false;
-  const words = taskKeywords(text);
-  const asked = taskKeywords(request);
-  return words.filter((w) => asked.some((a) => sameWord(w, a))).length * 2 >= words.length;
+  if (names.some((n) => !low.includes(n)) || NEGATIVE.test(text) !== negatedIn(quote, request)) return false;
+  const quoted = contentWords(quote);
+  return contentWords(text).every((w) => quoted.some((a) => sameWord(w, a)));
 }
 
-/** The request as sentences in the requester's words, without list marks, headings' marks and code blocks. */
-const sentences = (request: string): string[] => request.replace(/```[\s\S]*?(?:```|$)/g, "\n").split("\n")
-  .flatMap((l) => normAsk(l.replace(/^\s*#+\s*/, "")).split(/(?<=[.?!;])\s+/)).map(flat).filter((l) => /[\p{L}\p{N}]/u.test(l));
-/** The requester's own sentence that stands for a line they did not say: the whole request when it is short, else the sentence nearest to the line. */
-export function standIn(text: string, request: string): string | null {
+/** The requester's own words that stand for a line they did not say: the whole request when it is short, else the sentence that holds the line's quote, else
+ *  the one that shares the most words with the line. Null when none does. */
+export function standIn(text: string, request: string, quotes: readonly string[] = []): string | null {
   const all = sentences(request);
   if (!all.length) return null;
   const whole = all.join(" ");
   if (whole.length <= LINE_MAX) return whole;
+  const held = holding(request, quotes);
+  if (held.length) return held.join(" ");
   const words = taskKeywords(text);
   const score = (s: string): number => { const has = taskKeywords(s); return words.filter((w) => has.some((h) => sameWord(w, h))).length; };
-  return all.reduce((best, s) => (score(s) > score(best) ? s : best));
+  const best = all.reduce((x, s) => (score(s) > score(x) ? s : x));
+  return score(best) > 0 ? best : null;
 }
 
 type Line = Understanding["acceptance"][number];
@@ -128,21 +179,28 @@ export function groundLines(lines: readonly Line[], c: CheckIn): { line: Line; p
   for (const l of lines) {
     const found = foundWords(l.from, c.sources) ?? (l.source === "stated" ? foundWords(l.from, c.sources.filter((s) => s.kind === "comment"), true) : null);
     if (l.source === "stated") {
-      const quote = saidWords([l.from, ...quotesIn(l.from), l.line], c.request);
+      const quote = saidWords([l.line, l.from, ...quotesIn(l.from)], c.request);
       if (own.has(flat(l.line).toLowerCase()) || (quote !== null && saysNoMore(l.line, quote, c.request))) {
         out.push({ line: l, part: { text: show(l.line), mark: "said", source: requestText(quote ?? l.line) } });
         continue;
       }
       if (found?.source.kind === "comment" && saysNoMore(l.line, found.quote, found.source.text)) {
-        out.push({ line: l, part: { text: show(l.line), mark: "found", source: foundText(found) } });
+        out.push({ line: l, part: foundPart(l.line, found) });
         continue;
       }
-      const stand = c.own.length ? null : standIn(l.line, c.request);
-      if (stand !== null) instead.push(stand);
     }
-    const part: BriefPart = found ? { text: show(l.line), mark: "found", source: foundText(found) } : { text: show(l.line), mark: "assumed", source: l.source === "implied" ? show(withPlaces(l.from, c.sources), QUOTE_MAX) : "" };
-    const source: AcceptanceSource = l.source === "stated" ? "implied" : l.source;
-    out.push({ line: { line: l.line, source, from: part.source || (source === "implied" ? "Loki's own reading" : "") }, part });
+    const part: BriefPart = found ? foundPart(l.line, found) : { text: show(l.line), mark: "assumed", source: l.source === "implied" ? show(withPlaces(l.from, c.sources), QUOTE_MAX) : "", ...secretly(privateOf(l.from, c.sources)) };
+    let source: AcceptanceSource = l.source;
+    if (l.source === "stated") {
+      const stand = c.own.length ? null : standIn(l.line, c.request, [l.from, ...quotesIn(l.from), l.line]);
+      // with none of the requester's sentences to put in its place, the line stays one that is checked
+      if (stand === null && !c.own.length) { out.push({ line: l, part }); continue; }
+      if (stand !== null) instead.push(stand);
+      // the opposite of what was asked is not kept beside it as implied
+      if (stand !== null && NEGATIVE.test(stand) && !NEGATIVE.test(l.line) && saidWords([l.line], c.request) !== null) continue;
+      source = "implied";
+    }
+    out.push({ line: { line: l.line, source, from: part.private ?? (part.source || (source === "implied" ? "Loki's own reading" : "")) }, part });
   }
   // a short request for which the model gave no stated line at all is held to its own words as well
   if (!c.own.length && !lines.some((l) => l.source === "stated") && sentences(c.request).join(" ").length <= LINE_MAX) {
@@ -168,14 +226,17 @@ export function withBrief<T extends Understanding>(u: T, raw: unknown, c: CheckI
   const lines = groundLines(u.acceptance, c);
   const listed = new Set(lines.map((l) => flat(l.line.line).toLowerCase()));
   const readings = list(b["readings"]).map(obj).flatMap((r): Reading[] => (str(r["reading"]) ? [{ reading: show(str(r["reading"])), changes: list(r["changes"]).map(str).filter(Boolean).map((x) => show(x, QUOTE_MAX)) }] : [])).slice(0, READINGS_MAX);
+  // the model numbers its own list; entries that were dropped as malformed move the ones after them
   const n = b["question"];
+  const named = typeof n === "number" && Number.isInteger(n) ? str(obj(list(obj(raw)["questions"])[n - 1])["question"]) : "";
+  const asked = named ? u.questions.findIndex((q) => q.question === named) : -1;
   const brief: Brief = {
     v: 1,
     want: markPart(str(want["text"]), str(want["from"]), c),
     done: [...c.own.filter((l) => !listed.has(flat(l).toLowerCase())).map((l): BriefPart => ({ text: show(l), mark: "said", source: "the request's own list" })), ...lines.map((l) => l.part)],
     touches: list(b["touches"]).map(obj).filter((t) => str(t["text"])).slice(0, TOUCHES_MAX).map((t) => markPart(str(t["text"]), str(t["from"]), c)),
     readings,
-    question: typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= u.questions.length ? n - 1 : null,
+    question: asked >= 0 ? asked : null,
   };
   return {
     ...u, brief,
@@ -204,7 +265,7 @@ export function readingAssumption(brief: Brief): string[] {
 const partOf = (v: unknown): BriefPart | null => {
   const p = obj(v);
   const mark = p["mark"];
-  return str(p["text"]) && (mark === "said" || mark === "found" || mark === "assumed") ? { text: str(p["text"]), mark, source: str(p["source"]) } : null;
+  return str(p["text"]) && (mark === "said" || mark === "found" || mark === "assumed") ? { text: str(p["text"]), mark, source: str(p["source"]), ...secretly(PRIVATE_SAYS.find((w) => w === p["private"])) } : null;
 };
 /** A recorded brief read back, or null. Pure. */
 export function briefOf(v: unknown): Brief | null {
@@ -226,15 +287,17 @@ export const briefCardLines = (b: Brief): string[] => [`Probably wanted: ${partL
 export const BRIEF_FILE = "brief.md";
 export const BRIEF_HEAD = "## What Loki took the request to mean";
 /** The brief as markdown, for <runDir>/brief.md and the pull request. `quote` makes outside text safe for where it is shown. In the pull request the assumed
- *  lines are left to the section after it, which lists every assumption (util/run_summary.ts assumedSection). Pure. */
-export function briefMarkdown(b: Brief, o: { quote?: (t: string) => string; assumedLines?: boolean } = {}): string {
+ *  lines are left to the section after it, which lists every assumption (util/run_summary.ts assumedSection). `share`: the text leaves this machine, so a
+ *  private source is named without its words, and for a public repository what rests on one is left out. Pure. */
+export function briefMarkdown(b: Brief, o: { quote?: (t: string) => string; assumedLines?: boolean; share?: "private" | "public" } = {}): string {
   const quote = o.quote ?? ((t: string) => t);
-  const row = (p: BriefPart): string => `- ${quote(partLine(p))}`;
-  const done = b.done.filter((p) => o.assumedLines !== false || p.mark !== "assumed");
+  const rows = (parts: readonly BriefPart[]): string[] => parts.filter((p) => o.share !== "public" || !p.private).map((p) => `- ${quote(partLine(o.share && p.private ? { ...p, source: p.private } : p))}`);
+  const section = (head: string, parts: readonly BriefPart[]): string[] => { const r = rows(parts); return r.length ? [head, ...r, ""] : []; };
   return [
-    BRIEF_HEAD, "", "What is probably wanted:", row(b.want), "",
-    ...(done.length ? ["What would show it is done:", ...done.map(row), ""] : []),
-    ...(b.touches.length ? ["What else it touches:", ...b.touches.map(row), ""] : []),
+    BRIEF_HEAD, "",
+    ...section("What is probably wanted:", [b.want]),
+    ...section("What would show it is done:", b.done.filter((p) => o.assumedLines !== false || p.mark !== "assumed")),
+    ...section("What else it touches:", b.touches),
   ].join("\n") + "\n";
 }
 /** What the plan and build sessions read. Only the parts their brief does not hold already. Empty without a brief. */

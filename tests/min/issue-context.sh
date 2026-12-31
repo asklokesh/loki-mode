@@ -891,4 +891,11 @@ sh_no="$(cd "$T/ghe/repo" && PATH="$T/ghe:$PATH" "$ROOT/bin/loki" start --host g
 sh_bad="$(cd "$T/ghe/repo" && "$ROOT/bin/loki" start --host https://ghe.example.com/x 'acme/calc#7' --no-pr 2>&1)"; sh_rc=$?
 [ "$sh_rc" = 2 ] && has "SH6 a value that is not a host name is refused" "$sh_bad" "no scheme, user or path" || bad "SH6: rc $sh_rc: $sh_bad"
 
+# The brief of a request (loki-ts/src/brief/brief.ts): a stated line asks for nothing the request does not say.
+br="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const { saysNoMore } = await import("./src/brief/brief.ts"), say = (t: string, q: string, r: string) => saysNoMore(t, q, r);
+const a = "Export the invoices to CSV from the billing page.", b = "Never delete old records when importing.";
+console.log(say("Export the invoices to CSV", "Export the invoices to CSV", a), say("Export the invoices to CSV and email admins", "Export the invoices to CSV", a), say("Delete old records when importing", "Delete old records when importing", b));' 2>&1)"
+[ "$br" = "true false false" ] && ok "BR1 an added clause and a dropped negation are not the requester's words" || bad "BR1: $br"
+
 finish
