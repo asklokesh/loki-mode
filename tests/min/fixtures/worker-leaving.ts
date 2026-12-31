@@ -13,6 +13,7 @@ const Q = await import(join(ROOT, "packages/control-plane/src/server/routes/queu
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
 
 type Item = { id: string; state: string; attempts: number };
+type Hook = (path: string, db: any) => Response | void;
 type Ran = { signal: AbortSignal; emit: (s: "SIGINT" | "SIGTERM") => void; cancel: () => void; loseLease: () => void; beats: () => number };
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const until = async (done: () => boolean, what: string) => { for (let i = 0; !done(); i++) { if (i > 300) throw new Error(`waited too long for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
@@ -22,7 +23,7 @@ const emit = (s: "SIGINT" | "SIGTERM") => { process.emit(s, s); };
 
 let n = 0;
 /** A Hub with `refs` queued, and one `loki queue work` over it. `during` stands in for the run; `idle` runs while the worker has nothing to take. */
-async function work(refs: number, args: string[], during: (r: Ran) => Promise<number>, idle?: () => void) {
+async function work(refs: number, args: string[], during: (r: Ran) => Promise<number>, idle?: () => void, hub?: Hook, seed?: (db: any) => void) {
   const dir = join(T, `w-${++n}`), repo = join(dir, "repo");
   mkdirSync(repo, { recursive: true });
   execFileSync("git", ["-C", repo, "init", "-q"]);
@@ -30,8 +31,12 @@ async function work(refs: number, args: string[], during: (r: Ran) => Promise<nu
   const a = createApp({ dbPath: join(dir, "control.db"), repoDir: repo, answerDir: join(dir, "answers"), loopbackOnly: true, queue: true });
   const db = a.db.$client, errs: string[] = [], ran: string[] = [];
   let beats = 0, lost = false;
+  const posts: string[] = [];
   const fetchImpl = (async (u: string, init: RequestInit) => {
     const path = new URL(u).pathname;
+    posts.push(path.split("/").pop()!);
+    const instead = hub?.(path, db);
+    if (instead) return instead;
     if (path.endsWith("/heartbeat")) { beats++; if (lost) return Response.json({ code: "lease_lost" }, { status: 409 }); }
     return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), { requestIP: () => ({ address: "127.0.0.1" }) });
   }) as unknown as typeof fetch;
@@ -39,6 +44,7 @@ async function work(refs: number, args: string[], during: (r: Ran) => Promise<nu
   const deps = (runner: unknown) => ({ lokiDir: join(repo, ".loki"), governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: (s: string) => errs.push(s), now: () => new Date(),
     runner: runner as never, control: { env, fetchImpl, cwd: repo, owner: "leaving-w", stopStepMs: 50 } });
   for (let k = 1; k <= refs; k++) eq(await queueCmd.runQueue(["add", `#${k}`], deps(null)), 0, "add");
+  seed?.(db);
   const waiting = idle ? setTimeout(idle, 500) : null;
   const rc = await queueCmd.runQueue(["work", ...args], deps(async (_ref: string, o: { signal: AbortSignal }) => {
     const id = (db.query("select id from queue_items where state = 'leased'").get() as { id: string }).id;
@@ -50,7 +56,7 @@ async function work(refs: number, args: string[], during: (r: Ran) => Promise<nu
   a.close();
   eq([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM"), owns()], [0, 0, false], "nothing left behind");
   const said = errs.join("");
-  return { rc, items, ran, said, of: (id: string | undefined) => items.find((i) => i.id === id)!, told: said.split("a second SIGTERM stops it now").length - 1 };
+  return { rc, items, ran, said, posts, of: (id: string | undefined) => items.find((i) => i.id === id)!, told: said.split("a second SIGTERM stops it now").length - 1 };
 }
 
 const leg = async (name: string, f: () => Promise<void>) => {
@@ -108,5 +114,38 @@ await leg("an item that fails while leaving is failed as usual, and no other is 
   eq([r.rc, r.ran.length, r.of(r.ran[0]).attempts], [0, 1, 1], "exit, runs, one attempt counted");
   eq(r.said.includes("stays leased"), false, "it was not left leased");
   eq(r.of(r.ran[0]).state === "leased", false, "its end was told");
+});
+await leg("a stop while the target head is being read leaves the item leased and does not hold it", async () => {
+  // the Hub answers the start heartbeat with a recorded revision, and the signals come before git is asked
+  const r = await work(1, [], async () => { throw new Error("the run must not start"); }, undefined, (path) => {
+    if (path.endsWith("/credential")) { emit("SIGTERM"); emit("SIGTERM"); }
+    if (path.endsWith("/heartbeat")) return Response.json({ start_revision: { branch: "main", sha: "a".repeat(40), recorded_at: "enqueue" } });
+  });
+  eq([r.rc, r.items[0]!.state, r.posts.includes("hold")], [143, "leased", false], "exit, item, no hold");
+});
+
+await leg("a further signal while already stopping ends the process with that signal's code", async () => {
+  const exit = process.exit, codes: unknown[] = [];
+  process.exit = ((c?: number) => { codes.push(c); }) as typeof process.exit;
+  try {
+    await work(1, [], async (run) => { run.emit("SIGTERM"); run.emit("SIGTERM"); eq(codes, [], "the second one stops the run"); run.emit("SIGINT"); return 1; });
+  } finally { process.exit = exit; }
+  eq(codes, [130], "the third one ends it");
+});
+
+await leg("leaving with the Hub not taking the end: three tries, the end is kept, exit 0", async () => {
+  let asked = false;
+  const r = await work(1, [], async () => 0, undefined, (path) => {
+    if (path.endsWith("/complete")) { if (!asked) emit("SIGTERM"); asked = true; return Response.json({}, { status: 503 }); }
+  });
+  eq([r.rc, r.items[0]!.state, r.posts.filter((p) => p === "complete").length], [0, "leased", 3], "exit, item, tries");
+  eq(r.said.includes("the next start of this runner sends it"), true, "said");
+});
+
+await leg("a second signal during an app check posts nothing and leaves it leased", async () => {
+  const r = await work(0, ["--once"], async () => 0, undefined, (path) => {
+    if (path.endsWith("/credential")) { emit("SIGTERM"); emit("SIGTERM"); }
+  }, (db) => { eq(Q.enqueue(db, { kind: "proof", ref: "proof:s/e10-none", repo: "acme/api", max_attempts: 1, request: { source: "s", run: "e10-none" } }, { internal: { changeId: "leaving" } }).status, 201, "enqueue"); });
+  eq([r.rc, r.items[0]!.state, r.posts.includes("fail"), r.posts.includes("complete")], [143, "leased", false, false], "exit, item, posts");
 });
 process.exit(process.exitCode ?? 0);
