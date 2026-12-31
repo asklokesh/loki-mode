@@ -4,11 +4,9 @@ An outside tool is a service a run can read from, such as ServiceNow, Microsoft 
 
 None of the rows has been checked against the vendor's own service.
 
-The Hub does not read these rows yet. The sections on connecting, signing in and writes describe how connecting a tool works once it does.
-
 ## Connect a tool
 
-1. Open Settings, Connections in the Hub.
+1. Open Settings, Connections in the Hub and turn on company tools.
 2. Choose the tool and fill in the fields it asks for, such as an instance name or a tenant ID.
 3. Ask the vendor's administrator to do what the row's `approve` line says.
 4. Sign in. Where a tool accepts a service key, you can paste one in place of signing in.
@@ -44,7 +42,7 @@ Add `providers/tools/<id>.json`, one file for each tool:
 | `id` | The file name without `.json` |
 | `title` | The name people see |
 | `address` | The tool's `https` address. A part in braces, such as `{tenant}`, is filled in from `fields` |
-| `fields` | A list of `{ "name", "label" }` for what the person types |
+| `fields` | A list of `{ "name", "label" }` for what the person types. `allowed`, a list of every value the field takes, is needed when the field ends a host after fixed text |
 | `client` | A list of `document`, `register`, `pasted`, in the order to try |
 | `issuer` | The sign-in issuer, or `null`. It may use the same braces |
 | `key` | `null`, or how a pasted key is sent: `Bearer`, `Basic` or `Sentry-Bearer` |

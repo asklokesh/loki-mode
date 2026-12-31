@@ -9,8 +9,8 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import { catalog } from "../../../../../loki-ts/src/integrations/tool_catalog.ts";
-import { authHeader, beginSignIn, finishSignIn, refreshToken } from "../../../../../loki-ts/src/integrations/tool_sign_in.ts";
+import { catalog, issuerOf } from "../../../../../loki-ts/src/integrations/tool_catalog.ts";
+import { authHeader, beginSignIn, finishSignIn, refreshToken, type TokenDoc } from "../../../../../loki-ts/src/integrations/tool_sign_in.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { keepSignIn, readToken, takeSignIn, writeToken } from "../../db/tool_tokens.ts";
 import { audit, recordAction } from "../audit.ts";
@@ -20,7 +20,7 @@ import type { RouteCtx } from "./index.ts";
 import { switchOn } from "./switches.ts";
 import { doorKey, keyGate } from "./tools.ts";
 
-export interface ToolServer { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at?: string | null; catalog?: string | null; writes?: number | boolean | null }
+export interface ToolServer { id: string; org_id: string; name: string; address: string; key_ref: string | null; removed_at?: string | null; catalog?: string | null; fields?: string | null; writes?: number | boolean | null }
 export type ToolHeaders = { address: string; headers: Record<string, string> } | { no: string };
 
 const CALLBACK = "/auth/tools/callback", DOCUMENT = "/auth/tools/client.json";
@@ -60,11 +60,14 @@ async function build(sqlite: Database, server: ToolServer): Promise<ToolHeaders>
   if (server.catalog && !row && readOnly) return { no: `${server.name} is read only, and how to keep it so is not known: its catalog entry is missing.` };
   const headers: Record<string, string> = {};
   let address = server.address, stored = readToken(sqlite, server.org_id, server.id);
+  // a document with no access holds no sign-in: it was forgotten, or it is a pasted client that waits for one
+  const waiting = !!stored && !stored.doc["access"] && !!stored.doc["client"];
+  if (stored && !stored.doc["access"]) stored = null;
   if (stored) {
     const bound = boundTo(stored.doc);
     if (bound !== server.address) return notSignedIn("its address changed since the sign-in. Sign in again.");
     if (expired(stored.expiresAt)) {
-      const next = await refreshToken(stored.doc, server.address);
+      const next = await refreshToken(stored.doc as unknown as TokenDoc, server.address);
       if ("no" in next) {
         // another call may have refreshed it first, which makes the vendor refuse the old one
         const now = readToken(sqlite, server.org_id, server.id);
@@ -82,8 +85,8 @@ async function build(sqlite: Database, server: ToolServer): Promise<ToolHeaders>
       if (boundTo(stored.doc) !== server.address) return notSignedIn("the sign-in changed while it was renewed. Try again.");
       sqlite.query("update tool_servers set state = ? where id = ? and org_id = ?").run("working", server.id, server.org_id);
     }
-    headers["authorization"] = await authHeader(stored.doc);
-  } else if (server.key_ref) {
+    headers["authorization"] = authHeader(stored.doc as unknown as TokenDoc);
+  } else if (server.key_ref && !waiting) {
     const key = doorKey(server.key_ref);
     if (key === undefined) return { no: `The Hub has no key for ${server.name}. Save the server again with its key.` };
     headers["authorization"] = `Bearer ${key}`;
@@ -122,10 +125,14 @@ export function mount(ctx: RouteCtx): void {
     const from = c.req.header("origin"), here = from ? new URL(from).host : c.req.header("host");
     if (here?.toLowerCase() !== new URL(hub).host) return no(c, `Open the Hub at ${hub} and sign in from there.`, "other_address", 409);
     const https = hub.startsWith("https://");
+    let fields: Record<string, string> = {};
+    try { fields = JSON.parse(s.fields ?? "{}") as Record<string, string>; } catch { /* issuerOf names what is missing */ }
+    const issuer = issuerOf(row, fields);
+    if ("no" in issuer) return no(c, issuer.no, "no_sign_in", 409);
     const held = readToken(sqlite(), org, s.id)?.doc;
     // a client kept for another address is not handed to this one
     const pasted = boundTo(held) === s.address ? (held as { client?: unknown }).client : undefined;
-    const began = await beginSignIn({ address: s.address, client: row.client, issuer: row.issuer, redirect: hub + CALLBACK,
+    const began = await beginSignIn({ address: s.address, client: row.client, issuer: issuer.issuer, redirect: hub + CALLBACK,
       document: named && https && !onlyNear(hub) ? hub + DOCUMENT : null, ...(pasted ? { pasted: pasted as Parameters<typeof beginSignIn>[0]["pasted"] } : {}) });
     if ("no" in began) return no(c, plain(began.no), "no_sign_in", 409);
     const browser = randomBytes(32).toString("base64url");
@@ -144,7 +151,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get(CALLBACK, async (c) => {
     c.header("Cache-Control", "no-store");
-    const back = (q: Record<string, string>) => c.redirect(`/#settings/connections?${new URLSearchParams(q)}`, 302);
+    const back = (q: Record<string, string>) => c.redirect(`/#settings/connections?${new URLSearchParams({ ...q, part: "tools" })}`, 302);
     const failed = (why: string) => back({ sign_in: "failed", why });
     const state = c.req.query("state") ?? "", code = c.req.query("code") ?? "", name = cookieOf(state);
     const mine = state && ctx.sqlite ? getCookie(c, name) : undefined;

@@ -2,6 +2,7 @@
 // read and write tools, and the calls of one run. Buttons come from the server's `can`. A tool not known to be read only counts as a write.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpError } from "../api";
+import { useRoute } from "../lib/router";
 import { forgetToolKey, getToolCalls, getTools, removeTool, restoreTool, saveTool, setToolRule, setToolUses, signInTool, testTool, type CatalogRow, type ToolCallsAnswer, type ToolRow, type ToolSave, type ToolsAnswer, type ToolServerRow, type ToolState, type ToolUses } from "../lib/tools";
 import { Button, ConfirmDialog, Field, Segmented, Select, SidePanel, Switch, TextField, CopyButton, Tip } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
@@ -29,6 +30,8 @@ export function ToolDoor() {
   const [ask, setAsk] = useState<Ask | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [link, setLink] = useState<string | null>(null);
+  // the vendor's page sends the browser back here with how the sign-in went
+  const back = useRoute().query;
   const run = useCallback(async (f: () => Promise<ToolsAnswer>): Promise<boolean> => {
     setBusy(true);
     try { setData(await f()); setError(null); return true; } catch (e) { setError(words(e)); return false; } finally { setBusy(false); }
@@ -80,10 +83,13 @@ export function ToolDoor() {
   };
   const shown = data.servers.find((s) => s.id === open) ?? null;
   // said on the page and in the open panel, which covers the page on a phone
+  const signed = back?.["sign_in"] === "done" ? <p className="lk-f2" role="status">Signed in to {back["server"] ?? "the tool"}. Press Test to list its tools.</p>
+    : back?.["sign_in"] === "failed" ? <Note tone="bad">{back["why"] ?? "The sign-in did not work. Start it again."}</Note> : null;
   const said = <>{error ? <Note tone="bad">{error}</Note> : null}{link ? <p className="lk-f2"><a href={link} target="_blank" rel="noreferrer">Open the sign-in page</a></p> : null}</>;
   return (
     <section className="lk-blocks" data-testid="tool-door">
       <p className="lk-f2">{data.say}</p>
+      {signed}
       {said}
       <DataTable label="Tool connections" rows={data.servers} rowId={(s) => s.id} openId={open} onPeek={(s) => setOpen(s.id)} wrap
         columns={[

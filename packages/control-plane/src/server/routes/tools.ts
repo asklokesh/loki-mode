@@ -16,7 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
-import { addressOf, catalog } from "../../../../../loki-ts/src/integrations/tool_catalog.ts";
+import { addressOf, catalog, issuerOf } from "../../../../../loki-ts/src/integrations/tool_catalog.ts";
 import { linkLocal } from "../../../../../loki-ts/src/util/code_host.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { mcpClient, toolMark, type ServerTool, type ToolRule } from "../../../../../loki-ts/src/integrations/tool_door.ts";
@@ -126,7 +126,7 @@ async function connect(sqlite: Database, org: string, s: Server): Promise<{ addr
     // a key handed over before keys were sealed moves to the sealed store on first use
     const name = s.key_ref && MADE.test(s.key_ref) ? s.key_ref.slice(4) : "";
     if (name && keyKept(name)) {
-      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer" }, null);
+      await writeToken(sqlite, org, s.id, { kind: "key", access: doorKey(s.key_ref, name)!, scheme: rowOf(s.catalog)?.key || "Bearer", for_address: s.address }, null);
       keepKey(name, null);
     }
     const a = await headersFor(sqlite, s);
@@ -286,6 +286,8 @@ export function mount(ctx: RouteCtx): void {
       const a = addressOf(row, fields);
       if ("no" in a) return no(c, a.no, "bad_address", 400);
       address = a.address;
+      const i = issuerOf(row, fields); // a field only the sign-in address uses is asked for now, not at sign-in
+      if ("no" in i) return no(c, i.no, "bad_address", 400);
     }
     let url: URL;
     try { url = new URL(address); } catch { return no(c, "address is an http or https URL", "bad_address", 400); }
@@ -325,7 +327,7 @@ export function mount(ctx: RouteCtx): void {
     if (replaced && keyKept(made.slice(4))) { const why = keepKey(made.slice(4), null); if (why) return no(c, why, "not_kept", 409); }
     const sid = have?.id ?? randomBytes(8).toString("hex"), at = new Date().toISOString();
     const service = row?.id ?? (moved ? null : (have?.catalog ?? null)), kept = row ? JSON.stringify(fields) : moved ? null : (have?.fields ?? null);
-    const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, d, null); return true; } catch { return false; } };
+    const keep = async (d: Parameters<typeof writeToken>[3]): Promise<boolean> => { try { await writeToken(sqlite(), org, sid, { ...d, for_address: url.href }, null); return true; } catch { return false; } };
     const notKept = () => no(c, "The key could not be kept. Save the server again with its key.", "not_kept", 409);
     // the old sealed sign-in goes before the row names another address
     if (have && replaced && !(await keep(WIPED))) return notKept();
