@@ -368,7 +368,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
-      : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${knownFolders(env).some((p) => realDir(p.path) !== realDir(repoDir)) ? "Work in other folders of this machine: loki runs\n" : ""}${await otherFolders(repoDir)}`);
+      : `${progText || `${NO_RUN_HINT}\n`}${cp ? `  Control Plane: ${cp}\n` : ""}${[...runsOfFolders(knownFolders(env).map((p) => p.path).filter((p) => realDir(p) !== realDir(repoDir)), env).values()].some((l) => l.length) ? "Work in other folders of this machine: loki runs\n" : ""}${await otherFolders(repoDir)}`);
     return 0;
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id, hubSource(repoDir, root, hit.id, env)) };

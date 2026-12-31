@@ -5816,7 +5816,7 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     const view = (needs: object, queued: unknown[]): string => draw(HomeView, { needs: { a: { ...none, ...needs }, error: null, loading: false, onRetry: noop, onDone: noop }, queued: list(queued), running: list([work("r1", "implement")]), done: list(), total: 2, canStart: false, repos: [], onStarted: noop, onMore: noop });
     const viewer = view({ total: 3, count: 3, others: 3, can: { answer: false, start: false } }, [work("q1", null)]);
     ok0(viewer.includes("3 things wait on other people.") && !viewer.includes("Open decisions") && !/<h2>Needs you <span/.test(viewer), "a viewer's count");
-    ok0(viewer.includes("Build, then Verify") && viewer.includes(">Queued<") && viewer.includes("Work q1") && viewer.includes("not started"), "what happens next");
+    ok0(viewer.includes("Build, then Verify") && viewer.includes(">Queued<") && viewer.includes("Work q1") && viewer.includes("waiting to run again"), "what happens next");
     ok0(!view({ others: 0, can: { answer: true } }, []).includes(">Queued<"), "no queued work draws nothing");
   });
   await leg("home: an empty Hub has three lines to try and no empty list; a Hub with work says when nothing needs a person", async () => {

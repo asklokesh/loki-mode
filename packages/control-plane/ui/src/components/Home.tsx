@@ -73,7 +73,7 @@ function rowFacts(w: WorkItem, done: boolean): string[] {
   ];
 }
 
-function Short({ title, list, done = false, queued = false, selected, picked = {} }: { title: string; list: HomeList; done?: boolean; /** work not started yet: nothing is drawn when there is none */ queued?: boolean; selected?: boolean; picked?: Picked }) {
+function Short({ title, list, done = false, queued = false, selected, picked = {} }: { title: string; list: HomeList; done?: boolean; /** work the server holds as queued, a run that waits to be taken again: nothing is drawn when there is none */ queued?: boolean; selected?: boolean; picked?: Picked }) {
   const filtered = !!(picked.repo || picked.person);
   const { asOf, error, onRetry } = list, readAt = asOf ?? list.readAt ?? null;
   // an empty list this browser kept is no claim that nothing is there now: it reads as still loading
@@ -92,7 +92,7 @@ function Short({ title, list, done = false, queued = false, selected, picked = {
             const at = done ? w.pr?.merged_at : w.started_at ?? w.latest.started_at;
             const step = stageIndex(w.latest.current_stage, -1), stage = STAGES[step], after = step >= 0 ? STAGES[step + 1] : undefined;
             return <ListRow key={w.id} href={(done && resultHref(w)) || href.work(w.id)} mark={<Mark state={w.state ?? (done ? "merged" : "running")} label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} />} title={firstSentence(w.title || w.issue_ref || "Untitled work", 160)}
-              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), ...(queued ? [w.asked_by ? `asked by ${byName(w.asked_by)}` : "", "not started"] : rowFacts(w, done))].filter(Boolean).join(" \u00b7 ")}
+              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), ...(queued ? [w.asked_by ? `asked by ${byName(w.asked_by)}` : "", "waiting to run again"] : rowFacts(w, done))].filter(Boolean).join(" \u00b7 ")}
               right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : stage ? (after ? `${stage}, then ${after}` : stage) : null}{done && !at ? <span className="lk-f3">merge time unknown</span> : <Time at={at} ago={false} />}</>} />;
           })}
         </ListRows>

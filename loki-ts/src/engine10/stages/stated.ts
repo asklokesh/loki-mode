@@ -1,5 +1,6 @@
 // What the pull request says about its effect: who is affected and how (only labelled statements of the request), what a merge sets off, and the run's page in the Hub.
 // New file: the pull request and the Hub's "what changed for customers" list (server/customer_effect.ts) read the same labels, and the engine cannot import the server.
+import { controlRunLink } from "../../util/run_outputs.ts";
 import { ownWords } from "../../util/work_record.ts";
 import { maskOutbound, redactSecrets } from "../../util/redact.ts";
 import { quoteSafe } from "../hold_labels.ts";
@@ -46,14 +47,14 @@ export function hubRunPage(env: NodeJS.ProcessEnv, a: { runId: string; runDir: s
   try {
     const u = new URL(set);
     if (u.protocol !== "http:" && u.protocol !== "https:") return null;
-    return `${u.origin}${u.pathname.replace(/\/+$/, "")}/#run/${runSource(a.runDir, a.repoDir)}/${encodeURIComponent(a.runId)}`;
+    return controlRunLink(`${u.origin}${u.pathname}`, a.repoDir, a.runId, runSource(a.runDir, a.repoDir));
   } catch { return null; }
 }
 
 /** The pull request's lines on effect. task: the request as intake recorded it; what a continued run added to it is not the writer's statement. */
 export function effectSection(task: string, page: string | null = null, share = true): string {
-  // the words may name customers: they are copied only where `share` says this repository may hold them, and no image or remote link is drawn from them
-  const s = statedIn(ownWords(task), "request"), say = (x: Said | null): string => (!x ? "not stated in the request" : share ? quoteSafe(maskOutbound(x.text)).replace(/!\[/g, "!\u200b[").slice(0, 500) : "stated in the request, not copied here because this repository is not read as private");
+  // the words may name customers: they are copied only where `share` says this repository may hold them, and no image or named link is drawn from them
+  const s = statedIn(ownWords(task), "request"), say = (x: Said | null): string => (!x ? "not stated in the request" : share ? quoteSafe(maskOutbound(x.text)).replace(/!\[/g, "!\u200b[").replace(/\]\(/g, "]\u200b(").slice(0, 500) : "stated in the request, not copied here because this repository is not read as private");
   return [`**Who is affected:** ${say(s.who)}`, `**How they are affected:** ${say(s.how)}`,
     "**After the merge:** this run deploys nothing. Whether the repository's own pipeline deploys on a merge is not known here.",
     ...(page ? [`**In the Hub:** ${page}`] : [])].join("\n\n");

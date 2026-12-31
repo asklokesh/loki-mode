@@ -36,9 +36,9 @@ try {
   check("an answer given on the Hub is not asked for again", after.needs[0]?.next === "loki answer e10-asked" && /You answered/.test(after.needs[0].say), after.needs);
 
   // Every checkout Loki recorded is listed, registered or not.
-  const { registerCheckout } = await import("../../../loki-ts/src/util/repo_record.ts");
+  const { repoRecord } = await import("../../../loki-ts/src/util/repo_record.ts");
   const { collectRuns } = await import("../../../loki-ts/src/commands/run_status.ts");
-  registerCheckout(asked, asked, "user");
+  repoRecord(asked);
   check("loki runs lists a run of a folder nobody registered", collectRuns(process.env, Date.now()).some((r) => r.id === "e10-asked"));
 
   // What waits on the Hub is said by bare loki; a Hub that does not answer is unknown, never "nothing".
