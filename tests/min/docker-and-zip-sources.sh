@@ -4617,9 +4617,12 @@ def merged(live, patch, by_name):
             out[k] = merged(out.get(k), v, by_name)
     return out
 
-def trial(new, old, live, refuse=lambda was, now: ""):
+def trial(new, old, live, refuse=lambda was, now: "", method=None, helm_version="v4.0.0"):
     sent, created = [], []
     def server(args, **kw):
+        if args[0] == "helm":
+            said = json.dumps({"applyMethod": method} if method else {}) if "metadata" in args else helm_version
+            return subprocess.CompletedProcess(args, 0, said, "")
         if "patch" in args:
             name = args[args.index("patch") + 2]
             if name not in live:
@@ -4634,7 +4637,7 @@ def trial(new, old, live, refuse=lambda was, now: ""):
         return subprocess.CompletedProcess(args, 0, "", "")
     cluster.run, report, out = server, cluster.Report(), io.StringIO()
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
-        cluster.try_objects(report, types.SimpleNamespace(namespace="n"), ["kubectl"], new, old, tmp)
+        cluster.try_objects(report, types.SimpleNamespace(namespace="n", release="r"), ["kubectl"], new, old, tmp, ["helm"])
     return report.blocked, out.getvalue(), sent, created
 
 def obj(kind, name, api, **more):
@@ -4659,6 +4662,9 @@ new = [hub(n, [], strategy={"type": "Recreate"}) for n in ("unset", "set")]
 left = lambda was, now: "spec.strategy.rollingUpdate: Forbidden" if "rollingUpdate" in now["spec"]["strategy"] else ""
 blocked, out, sent, _ = trial(new, old, live, left)
 print("to-recreate", blocked == 0 and len(sent) == 2 and "unset moves to Recreate" in out and "Deployment set moves" not in out)
+blocked, out, _, _ = trial(new, old, live, left, method="ssa")
+print("to-recreate-server-side", blocked == 1 and "STOP        Deployment unset moves to Recreate, which helm refuses" in out and "Deployment set moves" not in out)
+print("to-recreate-helm3", trial(new, old, live, left, method="ssa", helm_version="v3.16.4+gabc")[0] == 0)
 
 pvc = lambda size: obj("PersistentVolumeClaim", "db", "v1", spec={"resources": {"requests": {"storage": size}}})
 size = lambda o: int(o["spec"]["resources"]["requests"]["storage"][:-2])
@@ -4685,7 +4691,25 @@ print("custom-resource", args[args.index("patch") + 1:args.index("patch") + 5] =
       and "--type=merge" in args and "--dry-run=server" in args and blocked == 1 and "STOP        the cluster would refuse: denied by the webhook" in out)
 PY
 )"
-[ "$r" = $'file-to-database True\nto-recreate True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+[ "$r" = $'file-to-database True\nto-recreate True\nto-recreate-server-side True\nto-recreate-helm3 True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+
+# A helm that applies on the server side can later drop only the fields it set, so a rolling Deployment states them at one replica too.
+if command -v helm >/dev/null 2>&1; then
+    r="$(for set in "control-plane --set controlToken.existingSecret=t --set database.existingSecret=d --set persistence.enabled=false" \
+        "autonomi --set controlplane.database.existingSecret=d --set worker.enabled=false --set persistence.hubFiles.existingClaim=h --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false"; do
+        read -r chart args <<<"$set"
+        # shellcheck disable=SC2086
+        helm template r "$ROOT/deploy/helm/$chart" $args 2>&1 | grep -A4 '^  strategy:' | tr -d ' ' | tr '\n' ' '; echo
+    done)"
+    want='strategy: type:RollingUpdate rollingUpdate: maxUnavailable:25% maxSurge:25% '
+    [ "$r" = "$want"$'\n'"$want" ] && ok "charts: a rolling control plane states its rolling settings at one replica" || bad "charts rolling settings: $r"
+    # kubectl checks a List against its own schema, where a condition's status is required: without it `check` stops a Job the cluster takes.
+    n="$(for m in job serverless; do helm template r "$ROOT/deploy/helm/autonomi" --set worker.mode="$m" --set worker.spec= --set keda.redis.address=r:6379 --set controlplane.queue.redisUrl=redis://r:6379 2>&1 \
+        | grep -A1 -- '- type: DisruptionTarget' | grep -c 'status: "True"'; done | tr '\n' ' ')"
+    [ "$n" = "1 1 " ] && ok "charts: the Job's disruption rule states its status" || bad "charts disruption rule status: $n"
+else
+    echo "  SKIP: helm-rolling-settings: helm is not installed"
+fi
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()
