@@ -4049,7 +4049,7 @@ cmd_config_example() {
     fi
 }
 
-# #691: print the machine-readable key -> LOKI_ENV_VAR mapping table.
+# #691: print the machine-readable key -> environment variable mapping table.
 cmd_config_schema() {
     if ! declare -f loki_config_generate_schema >/dev/null 2>&1; then
         echo -e "${RED}config schema: config-map.sh helper not loaded${NC}" >&2

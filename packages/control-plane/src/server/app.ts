@@ -38,6 +38,7 @@ import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
 import { continueHere } from "./routes/control.ts";
 import { hubWorkQueue, paymentReconciler, stopOf } from "./routes/queue.ts";
+import { RPC } from "../../../../loki-ts/src/integrations/a2a.ts";
 
 const MAX_BODY = 1_000_000;
 
@@ -195,7 +196,9 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     if (m === "GET" || m === "HEAD" || m === "OPTIONS" || c.req.path === "/v1/knowledge/mcp" || /^\/v1\/jobs\/[^/]+\/fire$/.test(c.req.path) || /^\/v1\/chat\/in\/[^/]+$/.test(c.req.path) || /^\/v1\/stations\/answer\/[^/]+$/.test(c.req.path) || /^\/v1\/signals\/in\/[^/]+\/[^/]+$/.test(c.req.path) || c.req.path === "/v1/signals" || !(c.req.header("content-type") ?? "").toLowerCase().includes("json")) return next();
     let body: unknown;
     try { body = JSON.parse(await c.req.text()); } catch { return next(); }
-    if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return c.req.path === "/v1/a2a" // JSON-RPC too: its caller reads the refusal in its own shape
+      ? c.json({ jsonrpc: "2.0", id: null, error: { code: RPC.request, message: "not a JSON-RPC 2.0 request" } })
+      : c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
     // A signed-in request may have waited for the body while a session ended or its role or repositories changed.
     // Resolve the actor again with the same guard, including the run check, before a write sees that actor.
     const a = currentActor();

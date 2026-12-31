@@ -4,12 +4,11 @@ import { Database } from "bun:sqlite";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { hashOf, isPgUrl, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
+import { hashOf, isPgUrl, openCurrentReadOnly, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
 import { orgRowCounts, pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { PgDatabase } from "../../../packages/control-plane/src/db/pg.ts";
 import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
 import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
@@ -131,8 +130,10 @@ function orgFiles(sqlite: Database, store: string, file: string, org: string, re
 /** The files of an organisation alone, which also works when the store is a database server. */
 function orgFilesOnly(file: string, org: string, env: NodeJS.ProcessEnv): number {
   const store = storeAt(env);
+  let sqlite: Database;
+  // nothing is copied out of a store a newer Loki changed; the sentence is not cut, it names the way back
+  try { sqlite = openCurrentReadOnly(store); } catch (e) { return fail("backup", redactSecrets((e as Error).message.split("\n")[0]!)); }
   try {
-    const sqlite = isPgUrl(store) ? (new PgDatabase(store.trim(), { readonly: true }) as unknown as Database) : new Database(store, { readonly: true });
     try {
       if (!sqlite.query("select 1 x from orgs where id = ? and owner = 0 and company_id is null").get(org)) throw new Error("expected one standalone, non-owner organisation");
       orgFiles(sqlite, store, file, org, null, env);

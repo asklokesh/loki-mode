@@ -115,8 +115,11 @@ export function readReviewQuestions(repoDir: string, runId: string): ReviewRun |
 export async function recordFair(dbPath: string, repoDir: string, r: ReviewRun, now: Date = new Date()): Promise<{ written: number; existing: number } | string> {
   if (!existsSync(dbPath)) return `the Hub database ${dbPath} does not exist yet`;
   const { Database } = await import("bun:sqlite");
-  const db = new Database(dbPath);
+  let db: InstanceType<typeof Database> | undefined;
   try {
+    // a store a newer Loki changed is not written to
+    (await import("../../../packages/control-plane/src/db/migrate.ts")).openCurrentReadOnly(dbPath).close();
+    db = new Database(dbPath);
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!db.query("select name from sqlite_master where type = 'table' and name = 'run_decisions'").get()) return "the Hub database has no decisions table (start the Hub once with loki control serve)";
     const rows = db.query("select source_id, ended_at from runs where run_id = ?").all(r.runId) as { source_id: string; ended_at: string | null }[];
@@ -132,7 +135,7 @@ export async function recordFair(dbPath: string, repoDir: string, r: ReviewRun, 
       written++;
     }
     return { written, existing };
-  } catch (e) { return `the Hub database could not be written (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; } finally { db.close(); }
+  } catch (e) { return `the Hub database could not be written (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; } finally { db?.close(); }
 }
 /** The person's own words on a review question, kept in the run folder; the next `loki start` of the issue continues the draft with them as its open item. */
 export const REVIEW_ANSWER_FILE = "review-answer.json";
@@ -143,7 +146,13 @@ export async function withAnswers<T extends LeftItem & { run_id: string }>(items
   const asked = items.filter(asksPerson); if (!asked.length) return [...items];
   const run = asked[0]!.run_id, dir = folder(run), read = (f: string): Record<string, unknown> => { try { return (JSON.parse(readFileSync(join(dir ?? "", f), "utf8")) ?? {}) as Record<string, unknown>; } catch { return {}; } };
   const said = dir ? read(REVIEW_ANSWER_FILE)["text"] : null, ids = dir ? read(ACCEPT_FILE)["items"] : null, fair = new Set<unknown>(Array.isArray(ids) ? ids : []), db = dbPath ?? (await import("../commands/control.ts")).controlDb(process.env);
-  if (existsSync(db)) { try { const { Database } = await import("bun:sqlite"), d = new Database(db, { readonly: true }); try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } finally { d.close(); } } catch { /* no decisions to read */ } }
+  if (existsSync(db)) {
+    const { openCurrentReadOnly } = await import("../../../packages/control-plane/src/db/migrate.ts");
+    let d: ReturnType<typeof openCurrentReadOnly> | null = null;
+    // a store that cannot be opened, a newer Loki's among them, may hold an answer taken back since: nothing counts as accepted
+    try { d = openCurrentReadOnly(db); } catch { fair.clear(); }
+    if (d) try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } catch { /* no decisions to read */ } finally { d.close(); }
+  }
   const text = typeof said === "string" ? said.trim() : "", open = items.filter((i) => !asksPerson(i) || (!text && !fair.has(i.id))), raw = `the person answered the review question: ${text}`;
   return text ? [{ ...asked[0]!, id: holdItemId(raw), kind: "answer", cause: "change" as const, what: `you answered: ${text}`, raw }, ...open] : open;
 }
