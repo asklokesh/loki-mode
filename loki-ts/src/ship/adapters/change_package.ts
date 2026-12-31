@@ -259,6 +259,7 @@ function proofOf(recordDir: string, commit: string): { proof: Proof; body: Buffe
     return none("the proof cannot be read");
   }
   if (j?.schema !== "loki.region_proof/1") return none("the proof has another schema");
+  if (j.commit === null) return none("the region did not say which commit it ran");
   if (j.commit !== commit) return none("the proof is of another commit");
   const { region, stand_in, comparison: c, planted, unchanged, reasons } = j;
   if (typeof region !== "string" || !/^[^\r\n]+$/.test(region) || typeof stand_in !== "boolean" || typeof unchanged !== "boolean" || !texts(reasons) ||
