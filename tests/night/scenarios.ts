@@ -1,6 +1,7 @@
 // The failure catalogue: each named scenario puts one failure into the Hub's work queue and records safe recovery, duplicate effects and human acts
 // (loki-ts/src/measures/recovery.ts). Also the stand-in Hub that enterprise.ts drives.
-// New file: tests/min holds the hermetic legs of the gate, one behaviour each; these are longer rehearsals that no gate, glob or script starts.
+// New file: tests/min holds the hermetic legs of the gate, one behaviour each; these are longer rehearsals. Of them the gate starts only
+// enterprise.ts, small (tests/min/safe-at-scale.sh).
 //
 // Run by hand only:  HOME=$(mktemp -d) bun tests/night/scenarios.ts <scratch dir> [--postgres <url on this machine, database name starting with night>]
 // The Hub is the real app, called in-process: no port is opened. The code host and the workers are stand-ins in this file, the environment's

@@ -217,14 +217,17 @@ export async function rehearse(args: { scratch: string; postgres: string | null 
   catch (e) { failures.push(`stopped after ${checked.at(-1) ?? "nothing"}: ${(e as Error).message.slice(0, 300)}`); }
   finally { hub?.close(); }
   return {
-    size, repositories: { discovered: discovered.size, attempted: attempted.size, executed: executed.size, completed: completed.size, ran_for_real: 0 },
+    size, repositories: { // null: never read back, so not known
+      discovered: checked.includes("discovery") ? discovered.size : null, attempted: attempted.size, executed: executed.size,
+      completed: checked.includes("outcome") ? completed.size : null, ran_for_real: 0,
+    },
     // null: the workers or the outcome were not got through, so what was kept from running is not known
     kept_from_running: checked.includes("workers") && checked.includes("outcome") ? Object.fromEntries((["person removed", "role lowered", "repository disconnected"] as const)
       .map((why) => [why, [...lost].filter(([repo, v]) => v === why && !executed.has(repo)).length])) : null,
     changes, duplicate_effects: duplicates,
     timings: Object.fromEntries(Object.entries(times).map(([k, v]) => [k, spread(v)])),
     failures: failures.length, first_failures: failures.slice(0, 40), not_checked: PHASES.filter((p) => !checked.includes(p)), open: OPEN,
-    outbound_attempts: hub?.outbound ?? [], store: args.postgres ? "postgres" : "sqlite", dir: hub?.dir ?? null,
+    outbound_attempts: hub?.outbound ?? null, store: args.postgres ? "postgres" : "sqlite", dir: hub?.dir ?? null,
   };
 }
 
