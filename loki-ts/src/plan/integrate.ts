@@ -345,7 +345,7 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
     if (new Set(need.map(folder)).size !== need.length) return { why: `two of the repositories it needs (${need.join(", ")}) share a folder name, so they cannot sit side by side` };
     try {
       rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
-      for (const x of need) { const src = multi!.trees[x]!, tip = sha(src, "HEAD"), wt = join(root, folder(x)); safeGit(src, ["worktree", "add", "-q", "--detach", wt, tip]); made.push({ from: src, wt }); trees[x] = sha(wt, "HEAD^{tree}"); }
+      for (const x of need) { const src = multi!.trees[x]!, tip = sha(src, "HEAD"), wt = join(root, folder(x)); safeGit(src, ["worktree", "add", "-f", "-q", "--detach", wt, tip]); /* -f: a killed run leaves the removed path registered */ made.push({ from: src, wt }); trees[x] = sha(wt, "HEAD^{tree}"); }
     } catch (e) { return { why: `the workspace could not be made (${(e as Error).message.split("\n")[0]})` }; }
     spans.push(root); return { dir: join(root, folder(own)), trees };
   };
