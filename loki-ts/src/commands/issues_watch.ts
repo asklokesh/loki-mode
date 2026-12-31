@@ -135,7 +135,7 @@ export function passArgv(a: WatchArgs): string[] {
 
 /** FOLLOW-UP: the label PR Steward puts on a pull request it watches. Loki steps aside there: two agents never push to one branch. */
 export const STEWARD_LABEL = "claude-pr-steward-watching";
-/** The label a person puts on a pull request to work on it themselves. Loki only reads labels: it never adds, removes or creates one. */
+/** The label a person puts on a pull request to work on it themselves. Loki only reads this one: it never adds, removes or creates it. */
 export const HANDS_OFF_LABEL = "loki-hands-off";
 /** Every label Loki steps aside for. With more than one on a pull request, the first here is the one named. */
 const STEP_ASIDE = [STEWARD_LABEL, HANDS_OFF_LABEL] as const;
