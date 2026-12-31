@@ -301,7 +301,7 @@ export function repairBrief(repo: string, change: string, title: string, say: st
   const data = (t: string): string => masked(t).slice(0, 1000);
   const head = live
     ? `Change ${change} of ${repo} is live and signals from outside say something is wrong since it went live. Find the cause in this repository and propose a fix as a new pull request. Change only what the problem needs. Do not take the change back. First add a test, where this repository keeps its tests, that fails on the code as it is live and passes with your fix. Name the test in the pull request. If no test can show the problem, say why in the pull request.`
-    : `Change ${change} of ${repo} was taken back from where it was live. Find the cause in this repository and propose a fix as a new pull request. Change only what the problem needs. First add a test, where this repository keeps its tests, that fails on the code as it is live and passes with your fix. Name the test in the pull request. If no test can show the problem, say why in the pull request.`;
+    : `Change ${change} of ${repo} was taken back from where it was live. Find the cause in this repository and propose a fix as a new pull request. Change only what the problem needs. First add a test, where this repository keeps its tests, that fails with the change as it went live and passes with your fix. Name the test in the pull request. If no test can show the problem, say why in the pull request.`;
   const look = !live && source ? confirmedFailure(source.dir, source.env, source.rec) : null;
   // Keep the check names, never response bodies, request parameters or actual monitoring addresses.
   const failed = look && source && look.environment && look.ids.length

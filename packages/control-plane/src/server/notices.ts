@@ -151,7 +151,10 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
       await alone(`${orgKey}|${id}`, async () => {
         // the signal count can change between two passes, and with it the question key: any kept try ends it
         if (sqlite.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start)) return;
-        const firing = sqlite.query("select source, at from signals where proposal_id = ? and org_id = ? and coalesce(state, '') <> 'resolved' order by at").all(p.id, p.org_id) as { source: string; at: string }[];
+        // a resolve is a row of its own and leaves the earlier one as it was (routes/signals.ts, wellOf)
+        const rows = sqlite.query("select key, source, state, at, last_at from signals where proposal_id = ? and org_id = ? order by at").all(p.id, p.org_id) as { key: string | null; source: string; state: string | null; at: string; last_at: string | null }[];
+        const firing = rows.filter((s) => s.state !== "resolved" && !rows.some((r) => r.state === "resolved" && r.key === s.key && r.source === s.source && r.at >= (s.last_at && s.last_at > s.at ? s.last_at : s.at)));
+        if (rows.length && !firing.length) return;
         const sources = [...new Set(firing.map((s) => s.source))];
         const clean = (t: string): string => redactSecrets(t).slice(0, 500);
         const lines: Notice["lines"] = [["Repository", p.repo ?? "Not known"], ["Signals", firing.length ? `${firing.length} from ${sources.join(", ")}` : "0"],

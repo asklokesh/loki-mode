@@ -35,9 +35,9 @@ const flip = (org: string, state: string): void => {
 const incident = (id: string, org: string, state: string, cause: unknown): void => {
   sql.query("insert into proposals (id, org_id, repo, title, why, state, at, updated_at, kind, cause) values (?, ?, 'acme/api', ?, ?, ?, ?, ?, 'incident', ?)")
     .run(id, org, `Outside title ${secret}`, `Outside reason ${secret}`, state, AT, AT, JSON.stringify(cause));
-  for (const [n, source, at, over] of [[1, "sentry", AT, null], [2, "pager", "2027-03-01T11:00:00.000Z", null], [3, "old", "2027-02-01T00:00:00.000Z", "resolved"]] as const)
-    sql.query("insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, state) values (?, ?, ?, ?, 1, ?, 0, ?, ?)")
-      .run(`${id}-${n}`, org, source, `Outside text ${secret}`, id, at, over);
+  for (const [n, source, at, over] of [[1, "sentry", AT, null], [2, "pager", "2027-03-01T11:00:00.000Z", null], [3, "old", "2027-02-01T00:00:00.000Z", null], [4, "old", "2027-02-02T00:00:00.000Z", "resolved"]] as const)
+    sql.query("insert into signals (id, org_id, source, text, count, proposal_id, stand_in, at, key, state) values (?, ?, ?, ?, 1, ?, 0, ?, ?, ?)")
+      .run(`${id}-${n}`, org, source, `Outside text ${secret}`, id, at, `${id}-${source}`, over);
 };
 const one = { change: "4", pr_url: "https://github.com/acme/api/pull/4" };
 
@@ -70,10 +70,10 @@ flip("red", "on");
 await tellIncidents(db, env);
 say("I8 another organisation's incident is never told here", got.length === 3 && sql.query("select 1 from notice_record where question_key like 'incident:p4:%'").all().length === 0, got);
 
-const sentence = "First add a test, where this repository keeps its tests, that fails on the code as it is live and passes with your fix.";
+const sentence = (fails: string): string => `First add a test, where this repository keeps its tests, that fails ${fails} and passes with your fix.`;
 for (const live of [true, false]) {
   const brief = repairBrief("acme/api", "4", "Paging", "It failed.", live, "") as string;
-  say(`I9 the repair brief asks for the test first (${live ? "live" : "taken back"}), outside the tags`, brief.split("<untrusted-")[0]!.includes(sentence), brief);
+  say(`I9 the repair brief asks for the test first (${live ? "live" : "taken back"}), outside the tags`, brief.split("<untrusted-")[0]!.includes(sentence(live ? "on the code as it is live" : "with the change as it went live")), brief);
 }
 
 hook.stop(true);
