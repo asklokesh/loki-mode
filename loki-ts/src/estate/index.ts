@@ -2,11 +2,12 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { reader as abap } from "./abap.ts";
+import { reader as cobol } from "./cobol.ts";
 import { reader as salesforce } from "./salesforce.ts";
 import { reader as sql } from "./sql.ts";
 import { type EstateFacts, type EstateLink, type EstateReader, type EstateUnit, MAX_BYTES } from "./types.ts";
 
-const READERS: readonly EstateReader[] = [abap, salesforce, sql];
+const READERS: readonly EstateReader[] = [abap, cobol, salesforce, sql];
 
 export interface Estate { systems: { kind: string; facts: EstateFacts }[] }
 

@@ -273,5 +273,6 @@ export const reader: EstateReader = {
     const kind = kindOf(f);
     return kind !== null && kind !== "maybe" && !/\.(?:dcl|job|proc|inc|copy)$/i.test(f); // other systems use these endings too
   }),
+  claims: (file) => (kindOf(file) ?? "maybe") !== "maybe",
   read,
 };

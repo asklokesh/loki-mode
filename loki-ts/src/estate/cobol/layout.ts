@@ -1,5 +1,5 @@
 // estate/cobol/layout.ts: data description entries, and where each item lies in its record, to the byte.
-// New file: no other file works out a record layout. The sizes and slack bytes are those of IBM Enterprise COBOL for z/OS (Language Reference, DATA DIVISION).
+// New file: no other file works out a record layout. The sizes and padding bytes are those of IBM Enterprise COBOL for z/OS (Language Reference, DATA DIVISION).
 import type { Facts, Place } from "./facts.ts";
 import { literalText, type Miss, type Word } from "./source.ts";
 
@@ -296,7 +296,7 @@ export class Records {
     if (!root) return;
     this.measure(root, "", { sign: "", separate: false }, false);
     const placed = root.children.some((c) => c.level === 1 || c.level === 77);
-    // Slack bytes in a piece of a record depend on where the piece is copied to.
+    // Padding bytes in a piece of a record depend on where the piece is copied to.
     const known = placed || root.align === 1;
     if (!known) this.o.miss(root.file, root.line, "items with SYNCHRONIZED in a copybook that does not start a record: their offsets depend on the record it is copied into");
     this.place(root, 0, known);
@@ -375,9 +375,9 @@ export class Records {
         }
         const need = lead(c);
         if (here && pos % need !== 0) {
-          const slack = need - (pos % need);
-          grow(before, slack);
-          pos += slack;
+          const pad = need - (pos % need);
+          grow(before, pad);
+          pos += pad;
         }
         this.place(c, pos, here);
         if (c.total === null) here = exact = false;
@@ -407,16 +407,16 @@ function lead(i: Item): number {
   return at.align;
 }
 
-/** Slack bytes take the level of the elementary item before them, so they count in the groups that end with it. */
-function grow(before: Item | null, slack: number): void {
+/** Padding bytes take the level of the elementary item before them, so they count in the groups that end with it. */
+function grow(before: Item | null, pad: number): void {
   const groups: Item[] = [];
   for (let at = before; at && at.children.length > 0; at = at.children.at(-1)!) {
     if (at.occurs || at.children.at(-1)!.redefines) return;
     groups.push(at);
   }
   for (const g of groups) {
-    if (g.bytes !== null) g.bytes += slack;
-    if (g.total !== null) g.total += slack;
+    if (g.bytes !== null) g.bytes += pad;
+    if (g.total !== null) g.total += pad;
   }
 }
 

@@ -93,7 +93,7 @@ One way in (`transform/cli.ts`), one state (the event log under `.loki/transform
 
 ### Estate readers (what a large old system is made of)
 
-Each reader gives the units, links, record fields and unread parts of one kind of source, in the shape of `loki-ts/src/estate/types.ts`. No command uses them yet.
+Each reader gives the units, links, record fields and unread parts of one kind of source, in the shape of `loki-ts/src/estate/types.ts`. The inventory of `loki modernize` reads them through `loki-ts/src/estate/index.ts`; reading only.
 
 | File | Role |
 |---|---|
