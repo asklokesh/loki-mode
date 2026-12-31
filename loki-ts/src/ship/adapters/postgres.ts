@@ -54,7 +54,9 @@ const CATALOG: Record<string, string> = {
 
 /** One digest of the schema as the database holds it now: what the table facts leave out (views, functions, triggers, policies, types, grants). */
 export async function postgresCatalog(sql: SQL): Promise<string> {
-  return await sql.begin((tx) => catalogIn(tx));
+  let out = "";
+  await sql.begin(async (tx) => { out = await catalogIn(tx); });
+  return out;
 }
 /** The same read inside a transaction that is already open. */
 async function catalogIn(tx: Pick<SQL, "unsafe">): Promise<string> {
