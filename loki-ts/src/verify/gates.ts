@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
+import { installHint } from "../util/stack_tools.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -173,7 +174,7 @@ function suiteOf(tree: string): Suite | null {
     return { runner: "pytest", missing: "python project detected but no pytest/python3 on PATH" };
   }
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
-  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: "rust project detected but cargo not on PATH" };
+  if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: `rust project detected but cargo not on PATH${installHint("cargo")}` };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
   return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
 }

@@ -616,6 +616,15 @@ for (const test of ["node empty.cjs", "node --test --version", "npm run unit"]) 
 }
 console.log(readFileSync(tree + "/calls", "utf8") + ranNoTests("vitest", "No test files found, exiting with code 0", tree));' "$T" 2>&1)"
 [ "$vc_script" = "vitest jest mocha true" ] && ok "VC5d the configured test setup runs for all three JS tools and an empty Vitest run is inconclusive" || bad "VC5d project script: $vc_script"
+# A Rust repository with no cargo on PATH is not run, and says how to get one. Plant: gates.ts cargo-test without installHint("cargo").
+vc_rust="$(cd "$ROOT/loki-ts" && bun -e '
+const { Findings, testsGate } = await import("./src/verify/gates.ts");
+const { mkdirSync, writeFileSync } = require("node:fs"), tree = process.argv[1] + "/nocargo";
+mkdirSync(tree); writeFileSync(tree + "/Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.1.0\"\n"); process.env.PATH = tree;
+const f = new Findings(); await testsGate({ tree }, f);
+const r = f.rows[0];
+console.log(r?.status, /rustup/.test(r?.summary), r?.summary.includes("rustup default stable"));' "$T" 2>&1)"
+[ "$vc_rust" = "inconclusive true true" ] && ok "VC5e a Rust repository with no cargo on PATH is not run and names rustup and 'rustup default stable'" || bad "VC5e gave: $vc_rust"
 # Two edits can make the old test green while the arithmetic is still wrong.
 # An unchanged expectation through the same launcher can establish a real repair.
 vc_oracle="$(
