@@ -101,7 +101,8 @@ export function hubReading(ctx: RouteCtx, now: Date = new Date()): HubReading {
     if (waiting > 0 && queue.length) return fact("look", `${say} Work waits and the live queue worker waits for a sign-in.`, c.live, "Sign in on the worker's machine.");
     if (waiting > 0) return fact("look", `${say} Work waits and no queue worker is live.`, c.live, START_WORKER);
     if (queue.length || !ctx.queue) return fine(say);
-    return all.length ? fact("look", `${say} No queue worker is live.`, c.live, START_WORKER) : fine(`${say} No queue worker has reported to this Hub.`);
+    // a pod, container or CI worker that is gone while nothing waits was scaled down or finished its one item: nobody has to start it
+    return all.some((r) => !["pod", "container", "ci"].includes(r.where ?? "")) ? fact("look", `${say} No queue worker is live.`, c.live, START_WORKER) : fine(`${say} ${all.length ? "No queue worker is live; none is needed while nothing waits." : "No queue worker has reported to this Hub."}`);
   });
   const c = counts as { live: number; quiet: number; gone: number } | null;
   gauge("workers_live", "Runners heard from just now", c?.live ?? null);

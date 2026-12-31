@@ -260,7 +260,7 @@ export function mount(ctx: RouteCtx): void {
       actions: [...both(moved, "Turn them all on", "Leave them all off"), ...(left.length ? [{ id: "seen" as const, label: "I have read what was left out", primary: false, method: "POST" as const, path: "/v1/jobs/left-out", body: {}, ask: [], confirm: null, instead: null }] : [])] });
     if (files.length) out.push({ ...base, id: "jobs:new", title: files.length === 1 ? "A recurring job waits for your yes" : "Recurring jobs wait for your yes", repo: one(files), at: null, why: "A file in the repository asks Loki to start this work by itself. Nothing starts until you turn it on.", jobs: jobs(files), actions: both(files, "Turn them all on", "Leave them all off") });
     // jobs that cost money and gave nothing anyone accepted: proposed for turning off, never turned off here
-    const idle = all.filter((v) => !v.off && !v.waits).flatMap((v) => {
+    const idle = all.filter((v) => !v.off && !v.waits && !v.ended).flatMap((v) => {
       const line = lineOf(v.id), spec = line && fileOf(line).spec;
       const say = spec && proposeOff(spec, startValuesOf(sqlite, v.id, org).map((r) => ({
         usd: r.cost_usd, result: r.accepted_elsewhere ? "accepted" as const : r.tampered !== 0 ? null : startResult({ ended: r.ended_at !== null, failed: outcomeClass({ verdict: r.verdict, tampered: 0, attested: 1, sigChecked: 1 }) === "failed", pr_url: r.pr_url, pr_state: r.pr_state }),

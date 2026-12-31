@@ -107,12 +107,12 @@ function repairSaid(db: Db, org: string, target: string): string {
   return "No repair was started.";
 }
 
-/** True when nothing is to be sent for this id now: a try was delivered, or the newest one is younger than FOLLOW_DELIVERING_MS, so a channel that is down is
- *  not called on every pass. Every row under the id counts, because the question key changes when the words do. */
+/** True when nothing is to be sent for this id now: a try was delivered or may have been (unknown: a slow channel that did take it would get it again and again),
+ *  or the newest one is younger than FOLLOW_DELIVERING_MS, so a channel that is down is not called on every pass. Every row under the id counts, because the question key changes when the words do. */
 async function toldOrTooSoon(db: Db, org: string, id: string): Promise<boolean> {
   const { FOLLOW_DELIVERING_MS } = await import("./follow.ts"); // follow.ts imports this file, so the constant is read when it is needed
   const start = `${id}:`;
-  const t = db.$client.query("select max(case when outcome = 'delivered' then 1 else 0 end) done, max(at) newest from notice_record where org_id = ? and substr(question_key, 1, ?) = ?")
+  const t = db.$client.query("select max(case when outcome in ('delivered', 'unknown') then 1 else 0 end) done, max(at) newest from notice_record where org_id = ? and substr(question_key, 1, ?) = ?")
     .get(org, start.length, start) as { done: number | null; newest: string | null };
   return Number(t.done) === 1 || (t.newest !== null && Date.now() - Date.parse(t.newest) < FOLLOW_DELIVERING_MS);
 }
