@@ -591,7 +591,9 @@ async function ownProviderRead(ctx: RunContext, prompt: string, head: string, id
     dropAgentFiles(cwd);
     // A box takes only a git checkout with a commit and returns what git sees there: the copy is one, and its ignore rules never hide the reply.
     const rules = join(cwd, ".gitignore"); if (lstatSync(rules, { throwIfNoEntry: false })?.isFile()) writeFileSync(rules, `\n!/${baseOf(answer)}\n`, { flag: "a" });
-    safeGit(cwd, ["init", "-q", "--template="]); safeGit(cwd, ["add", "-A", "-f"]); safeGit(cwd, ["-c", "user.name=loki", "-c", "user.email=loki@localhost", "commit", "-q", "--no-verify", "--no-gpg-sign", "--allow-empty", "-m", "the code under review"]);
+    // a repository named in the environment (a git hook, a worktree script) would take the place of the copy: the copy's commit must never reach it
+    const env = { ...process.env }; for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY"]) delete env[k];
+    safeGit(cwd, ["init", "-q", "--template="], { env }); safeGit(cwd, ["add", "-A", "-f"], { env }); safeGit(cwd, ["-c", "user.name=loki", "-c", "user.email=loki@localhost", "commit", "-q", "--no-verify", "--no-gpg-sign", "--allow-empty", "-m", "the code under review"], { env });
     const brief = [prompt.replace(REVIEW_TOOLS_NOTE, "Your working folder is a throwaway copy of the changed code: an edit there changes nothing and is thrown away. Do not run the project's code or tests; trace behaviour by reading the code. If you could not inspect something, say so plainly in your reasons."),
       `Write your whole reply, the VERDICT line first, to the file ${answer} and write no other file.`, "Finish with exactly one line: LOKI_DONE."].join("\n\n");
     const r = await ctx.sessions.run({ stage: "seal", role: "review", aside: true, brief, tier: "development", iterationId: id, limitS, signal, cwd, outputs: [answer] });
