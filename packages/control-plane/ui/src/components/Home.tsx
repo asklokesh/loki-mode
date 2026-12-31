@@ -12,12 +12,14 @@ import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../
 import { Button, CopyButton, Dialog, MenuButton, Tabs, TextField, type MenuItem } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
+import { CustomerEffect } from "./CustomerEffect";
 import { firstSentence } from "./QuestionCard";
 import { NEW_WORK } from "./Shell";
 import { StartBox } from "./StartBox";
+import { byName } from "../lib/wide";
 import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
-import { AsOf, Bar, Count, proofSay, STATE_WORD, Note, Quiet, StillReading, Time } from "./Status";
+import { ageText, AsOf, Bar, Count, moneyText, proofSay, STATE_WORD, Note, Quiet, StillReading, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 /** The examples. One about a repository is offered only when there is one, and chooses it: with none chosen, words start a new app. */
@@ -59,24 +61,38 @@ function resultHref(work: WorkItem): string | null {
   return attempt ? href.run(attempt.source_id, attempt.run_id) : null;
 }
 
-function Short({ title, list, done = false, selected }: { title: string; list: HomeList; done?: boolean; selected?: boolean }) {
+/** The list filter of this page's address: every read and every link to another list carries it. */
+type Picked = { repo?: string; person?: string };
+
+/** Who asked, what it cost and, while it runs, when the run was last heard. A cost the server could not add up is said as unknown, never as 0. */
+function rowFacts(w: WorkItem, done: boolean): string[] {
+  return [
+    w.asked_by ? `asked by ${byName(w.asked_by)}` : "",
+    w.cost_usd_total === null ? "cost unknown" : typeof w.cost_usd_total === "number" ? moneyText(w.cost_usd_total) : "",
+    done ? proofSay(w.proof) : w.updated_at && Date.parse(w.updated_at) > 0 ? `last heard ${ageText(w.updated_at)}` : "last heard unknown",
+  ];
+}
+
+function Short({ title, list, done = false, selected, picked = {} }: { title: string; list: HomeList; done?: boolean; selected?: boolean; picked?: Picked }) {
+  const filtered = !!(picked.repo || picked.person);
   const { asOf, error, onRetry } = list, readAt = asOf ?? list.readAt ?? null;
   // an empty list this browser kept is no claim that nothing is there now: it reads as still loading
   const rows = list.rows && !list.rows.length && asOf !== null && !error ? null : list.rows;
-  if (rows && rows.length === 0 && !error) return selected ? <Quiet action={<Button kind="plain" small href={href.view("all")}>Browse work</Button>}>{done ? "Nothing has merged yet." : "Nothing is running."}</Quiet> : null;
+  if (rows && rows.length === 0 && !error) return selected ? <Quiet action={<Button kind="plain" small href={href.state("all", picked)}>Browse work</Button>}>{filtered ? (done ? "Nothing matching this filter has merged." : "Nothing matching this filter is running.") : done ? "Nothing has merged yet." : "Nothing is running."}</Quiet> : null;
   return (
     <section className="lk-list" aria-label={title}>
-      {done || asOf !== null ? <div className="lk-list-head"><h2>{title}</h2><AsOf at={asOf} />{done ? <a href={href.view("delivered")}>All merged</a> : null}</div> : null}
+      <div className="lk-list-head"><h2>{title}</h2><AsOf at={asOf} />{done ? <a href={href.state("delivered", picked)}>All merged</a> : null}</div>
       {error ? <Quiet action={<Button small kind="plain" onClick={onRetry}>Try again</Button>}>Could not refresh: {error}{rows?.length && readAt !== null ? <> Showing the list read <Time at={readAt} />.</> : null}</Quiet> : null}
       {!rows && !error ? <><Bar w="l" /><Bar w="l" /><Bar w="l" /><StillReading what="the work list" on /></> : null}
       {rows?.length ? (
         <ListRows label={title}>
           {rows.map((w) => {
-            const at = done ? w.updated_at : w.started_at ?? w.latest.started_at;
+            // a merged row is dated by its merge: updated_at is the run's last event, which is not when it was merged
+            const at = done ? w.pr?.merged_at : w.started_at ?? w.latest.started_at;
             const stage = STAGES[stageIndex(w.latest.current_stage, -1)];
             return <ListRow key={w.id} href={(done && resultHref(w)) || href.work(w.id)} mark={<Mark state={w.state ?? (done ? "merged" : "running")} label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} />} title={firstSentence(w.title || w.issue_ref || "Untitled work", 160)}
-              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), done ? proofSay(w.proof) : ""].filter(Boolean).join(" \u00b7 ")}
-              right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : stage ?? null}<Time at={at} ago={false} /></>} />;
+              facts={[(w.origin_repo ?? w.folder ?? "").replace(/^github\.com\//, ""), ...rowFacts(w, done)].filter(Boolean).join(" \u00b7 ")}
+              right={<>{done ? <LabelWord label={w.proof?.label} proven={w.proof?.proven} total={w.proof?.total} /> : stage ?? null}{done && !at ? <span className="lk-f3">merge time unknown</span> : <Time at={at} ago={false} />}</>} />;
           })}
         </ListRows>
       ) : null}
@@ -105,25 +121,26 @@ function Focus({ needs, running, done, query, said, quiet, onNew }: Pick<HomeVie
       <footer className="lk-line">
         {card || waiting ? <Button kind={kind} onClick={() => showNeeds(card)}>{card?.kind === "question" ? "Review question" : card ? "Review details" : "Open decisions"} <Icon id="right" /></Button>
           : !next && onNew ? <Button kind={kind} icon="plus" onClick={onNew}>{NEW_WORK}</Button>
-          : <Button kind={kind} href={review ?? (next ? href.work(next.id) : href.view("all"))}>{current ? "Follow work" : review ? "Review result" : merged ? "Open work" : "Browse work"} <Icon id="right" /></Button>}
+          : <Button kind={kind} href={review ?? (next ? href.work(next.id) : href.state("all", { repo: query.repo, person: query.person }))}>{current ? "Follow work" : review ? "Review result" : merged ? "Open work" : "Browse work"} <Icon id="right" /></Button>}
         {card ? <span className="lk-sm lk-f3"><Time at={card.at} /></span> : null}
       </footer>
     </section>
   );
 }
 
-function Pipeline({ index, running }: Pick<HomeViewProps, "index" | "running">) {
+function Pipeline({ index, running, picked }: Pick<HomeViewProps, "index" | "running"> & { picked: Picked }) {
   const counts = index?.states;
   const paths = { queued: "queued", running: "running", waiting: "needs", ready: "ready", merged: "delivered", closed: "history" } as const;
   if (!counts || !counts.all || running.error) return null;
   const items = (Object.keys(paths) as PieceState[]).map((s) => ({
-    key: s, label: STATE_WORD[s], n: counts[s], text: counts[s].toLocaleString(), rows: href.state(paths[s]),
+    key: s, label: STATE_WORD[s], n: counts[s], text: counts[s].toLocaleString(), rows: href.state(paths[s], picked),
   }));
   const repos = index?.facets?.repos;
   return (
     <aside className="lk-rail lk-blocks" aria-label="Work across the Hub">
       <section className="lk-block">
         <h2>Pipeline</h2>
+        <p className="lk-f3 lk-sm">{picked.repo || picked.person ? "Filtered work" : "All work"}, all time, by its state now.</p>
         <Bars items={items} aria="Work by state" onOpen={(path) => { location.hash = path; }} />
         {running.readAt != null ? <p className="lk-f3 lk-sm">Counted <Time at={new Date(running.readAt).toISOString()} /></p> : null}
       </section>
@@ -267,6 +284,7 @@ function HandedGoals({ tick }: { tick: string }) {
 }
 
 export interface HomeViewProps {
+  /** the statements of who a delivered change affects */ customers?: ReactNode;
   stuck?: ReactNode;
   goals?: { rows: GoalRow[]; error: string | null; /** this person or machine is not given the goals */ elsewhere?: boolean };
   index?: WorkIndexResponse | null;
@@ -287,7 +305,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
+export function HomeView({ stuck, customers, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -298,16 +316,20 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
   const overviewHeading = useRef<HTMLHeadingElement>(null);
   const focusComposer = useRef(false);
   const a = needs.a;
-  const noWork = total === 0 && !running.error && running.asOf === null;
+  const query = useRoute().query ?? {}, metrics = query.layout === "metrics";
+  const picked: Picked = { repo: query.repo, person: query.person }, filtered = !!(picked.repo || picked.person);
+  // a filtered total of 0 says nothing about the Hub
+  const noWork = !filtered && total === 0 && !running.error && running.asOf === null;
   const empty = noWork && !!a && !needs.stale && !needs.error && !done.error && done.asOf === null && !!done.rows &&
     !(a.count ?? a.total) && !(a.queue ?? a.items).length && !a.odd?.length && !a.changes?.length;
   const fresh = canStart && empty;
   const again = onCheck ? <Button small kind="plain" onClick={onCheck}>Try again</Button> : null;
-  const query = useRoute().query ?? {}, metrics = query.layout === "metrics";
   const address = globalThis.location?.hash ?? "";
-  const flow = query.open || query.run || query.kind || query.person || query.repo ? "needs" : query.flow ?? "recent";
+  // a filtered address opens on what needs the person; the other tabs keep the filter
+  const first_tab = filtered ? "needs" : "recent";
+  const flow = query.open || query.run || query.kind ? "needs" : query.flow ?? first_tab;
   const tab = (id: string, label: string, count?: number) => ({
-    id, label, count, href: withQuery(href.home(), { layout: query.layout, flow: id === "recent" ? null : id }),
+    id, label, count, href: withQuery(href.home(), { layout: query.layout, ...picked, flow: id === first_tab ? null : id }),
   });
   const counts = running.error ? null : index?.states;
   const owed = a && !needs.error && !needs.stale ? a.count ?? a.total : undefined;
@@ -453,11 +475,12 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
           </section>
         ) : null}
         {fresh && !query.repo && !query.person ? <StoreSample repos={repos} /> : null}
+        {metrics && counts?.all ? <p className="lk-f3 lk-sm">All work and Merged are counted over all time. In progress and Needs you are as of now.</p> : null}
         {metrics && counts?.all ? <Tiles>
-          <Tile label="All work" value={counts.all} href={href.view("all")} />
-          <Tile label="In progress" value={counts.running} href={href.view("running")} />
+          <Tile label="All work" value={counts.all} href={href.state("all", picked)} />
+          <Tile label="In progress" value={counts.running} href={href.state("running", picked)} />
           <Tile label={query.person || query.repo ? "Needs you, filtered" : "Needs you"} value={owed} state={owed != null ? "value" : needs.error ? "error" : "loading"} href={withQuery(href.home(), { ...query, flow: "needs" })} />
-          <Tile label="Merged" value={counts.merged} href={href.view("delivered")} />
+          <Tile label="Merged" value={counts.merged} href={href.state("delivered", picked)} />
         </Tiles> : null}
         {fresh && !needs.told ? <Proposals /> : (
           <div className="lk-split">
@@ -465,17 +488,19 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
               {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads || taskLeads} onNew={canStart ? onMore : undefined} /> : null}
               {stuck}
               {goals ? <Measured goals={goals} /> : null}
+              {customers}
               <section className="lk-block" aria-label="Workstream">
                 <div>
                   <h2>Workstream</h2>
                   <Tabs current={recent ? "recent" : flow} tabs={tabs} label="Workstream filters" inPage />
+                  {filtered ? <p className="lk-f3 lk-sm">Showing {[picked.person ? `work asked by ${byName(picked.person)}` : "work", picked.repo ? `in ${picked.repo.replace(/^github\.com\//, "")}` : ""].filter(Boolean).join(" ")}. <a className="lk-link lk-tap" href={withQuery(href.home(), { layout: query.layout })}>Show all</a></p> : null}
                 </div>
                 {recent || flow === "needs" ? <NeedsView {...needs} /> : null}
-                {recent || flow === "running" ? <Short title="Running" list={running} selected={!recent} /> : null}
-                {recent || flow === "merged" ? <Short title="Just finished" list={done} done selected={!recent} /> : null}
+                {recent || flow === "running" ? <Short title="Running" list={running} selected={!recent} picked={picked} /> : null}
+                {recent || flow === "merged" ? <Short title="Just finished" list={done} done selected={!recent} picked={picked} /> : null}
               </section>
             </div>
-            <Pipeline index={index} running={running} />
+            <Pipeline index={index} running={running} picked={picked} />
           </div>
         )}
       </div>
@@ -487,15 +512,16 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const route = useRoute(), repo = route.query?.["repo"] ?? null, person = route.query?.["person"] ?? null, filtered = !!(repo || person);
   const n = useNeeds(tick, { repo, person });
   const goals = useGoals();
-  const run = useWorkIndex({ state: "running", limit: 5 }, tick), fin = useWorkIndex({ state: "merged", limit: 5 }, tick);
+  const run = useWorkIndex({ state: "running", limit: 5, repo, person }, tick), fin = useWorkIndex({ state: "merged", limit: 5, repo, person }, tick);
   // a filtered list is never kept as the whole
   const keptNeeds = useKept("home.needs", filtered ? null : n.a);
-  const keptRun = useKept("home.running", run.data ? run.rows : null), keptFin = useKept("home.done", fin.data ? fin.rows : null);
+  const keptRun = useKept("home.running", !filtered && run.data ? run.rows : null), keptFin = useKept("home.done", !filtered && fin.data ? fin.rows : null);
+  const runList = filtered ? { shown: run.data ? run.rows : null, asOf: null } : keptRun, finList = filtered ? { shown: fin.data ? fin.rows : null, asOf: null } : keptFin;
   const needs = filtered ? { shown: n.a, asOf: null } : keptNeeds;
   const q = questionOf(route), key = q ? `${q.source}/${q.run}` : "", [told, setTold] = useState<QuestionState | null>(null), [name, setName] = useState<string | null>(null);
   // an older Hub sends no `started`, and a failed read leaves it null: today's page
   const [started, setStarted] = useState<boolean | null>(null);
-  useEffect(() => { let live = true; getMe().then((v: Viewer & { started?: boolean | null }) => { if (!live) return; setStarted(v.started ?? null); if (v.kind !== "service") setName(v.name); }, () => undefined); return () => { live = false; }; }, []);
+  useEffect(() => { let live = true; getMe().then((v: Viewer) => { if (!live) return; setStarted(v.started ?? null); if (v.kind !== "service") setName(v.name); }, () => undefined); return () => { live = false; }; }, []);
   useEffect(() => {
     setTold(null);
     if (!q) return;
@@ -516,10 +542,11 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
     stuck={user ? <><HandedGoals key={`handed ${user}`} tick={tick} /><StuckRequests key={user} user={user} tick={tick} /></> : null}
+    customers={<CustomerEffect tick={tick} />}
     goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
-    running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}
-    done={{ rows: fin.denied ? null : named(keptFin.shown), asOf: fin.denied ? null : keptFin.asOf, readAt: fin.readAt, error: fin.error, onRetry: fin.retry }}
+    running={{ rows: run.denied ? null : named(runList.shown), asOf: run.denied ? null : runList.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}
+    done={{ rows: fin.denied ? null : named(finList.shown), asOf: fin.denied ? null : finList.asOf, readAt: fin.readAt, error: fin.error, onRetry: fin.retry }}
     total={total} canStart={canStart} repos={repos} repo={repo} started={started} onStarted={() => { setStarted(true); onStarted(); }} onMore={onMore}
     missing={missing} checkFailed={checkFailed} onCheck={() => setAgain((k) => k + 1)} />;
 }

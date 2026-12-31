@@ -12,7 +12,7 @@ import { homeLokiDir } from "../util/paths.ts";
 import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { orgKnowledgeBlock } from "../knowledge/knowledge.ts";
 import { GhError, type Lesson, formatLessonList, formatLessonsForBrief, learnFromPr, learnRecent, MAX_RECENT, defaultGh, loadLessons, promoteLesson, removeLesson, restoreLesson, loadDropped, loadDroppedNotes, approvalOn, retrieveLessons, approvedOnBase, markedOnBase, readGuideMerges, approveLesson, takeBackApproval, lessonStanding, parseEnd, END_HELP, type ApprovalSaid, type LessonEnd, type LessonStanding, applyProposal, readForRuns, approvalLabel, lessonsPath } from "../util/pr_lessons.ts";
-import { exportRepoCard, mergedCard, renderCardText } from "../e10ext/repomemory.ts";
+import { exportRepoCard, mergedCard, renderCardText, repoRoot } from "../e10ext/repomemory.ts";
 import { LAYER_COMMANDS, LAYER_USAGE, runLayer } from "./knowledge.ts";
 import { compactKnowledge, KNOW_DIR, KNOW_INDEX, knowledgeShow, renderKnowledgeShow, setKnowledgeWrite } from "../e10ext/knowledge_facts.ts";
 import { inScope, listRepoFilesForStandards, loadStandardsPacks, standardsBlock, standardsConfigured, STANDARDS_REPO_DIR, STANDARDS_REPORTED_ONLY, stdText, type PackLoad } from "../util/knowledge.ts";
@@ -314,11 +314,11 @@ export function runKnowledge(argv: readonly string[]): number | Promise<number> 
     if (!head) { process.stderr.write("Error: no commit to read the knowledge from\n"); return 1; }
     const r = compactKnowledge(process.cwd(), head);
     if (!r.removed.length) { process.stdout.write(`Nothing to compact: no run files under ${KNOW_DIR}/ at ${head.slice(0, 12)} that can be folded.\n${r.kept.map((k) => `  left as is: ${k}\n`).join("")}`); return 0; }
-    process.stdout.write(`Folded ${r.removed.length} run file${r.removed.length === 1 ? "" : "s"} into ${KNOW_INDEX} (${r.folded} fact${r.folded === 1 ? "" : "s"}), read from ${head.slice(0, 12)}; the folded files are deleted in the working tree. Commit the result in one pull request; git hides new files of this folder where Loki has run, so add the index with: git add -f ${KNOW_INDEX}\n${r.kept.map((k) => `  left as is (holds issue-text facts or lines Loki cannot read): ${k}\n`).join("")}`);
+    process.stdout.write(`Folded ${r.removed.length} run file${r.removed.length === 1 ? "" : "s"} into ${KNOW_INDEX} (${r.folded} fact${r.folded === 1 ? "" : "s"}), read from ${head.slice(0, 12)}; the folded files are deleted in the working tree. Commit the result in one pull request; git hides new files of this folder where Loki has run, so add the index with: git add -f :/${KNOW_INDEX}\n${r.kept.map((k) => `  left as is (holds issue-text facts or lines Loki cannot read): ${k}\n`).join("")}`);
     return 0;
   }
   const committed = knowledgeShow(process.cwd());
-  if (argv.includes("--json")) process.stdout.write(JSON.stringify({ ...mergedCard(process.cwd()), committed }, null, 2) + "\n"); else process.stdout.write(renderCardText(process.cwd()) + renderKnowledgeShow(committed));
+  if (argv.includes("--json")) process.stdout.write(JSON.stringify({ ...mergedCard(repoRoot(process.cwd())), committed }, null, 2) + "\n"); else process.stdout.write(renderCardText(process.cwd()) + renderKnowledgeShow(committed));
   return 0;
 }
 

@@ -356,7 +356,7 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
             <Icon id={o ? "down" : "right"} /><span className="lk-long lk-grow">{f.path}</span>{counted(f.added, "+")}{counted(f.removed, "-")}
           </button>
         </div>
-        <div className="lk-line lk-under">
+        <div className="lk-line lk-under" role="group" aria-label={f.path}>
           <span className="lk-sm lk-f2 lk-long lk-grow">{[f.why, f.promise].filter(Boolean).join(". ")}</span>
           {f.read === "changed" ? <span className="lk-sm">Changed since you read it</span> : null}
           {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={!canReview || road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
@@ -395,8 +395,8 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
             <li>
               <p className="lk-sm">{x.say}</p>
               <div className="lk-line">
-                <Button small aria-expanded={showFold[x.kind]} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
-                {road.can_mark !== undefined ? <Button small disabled={!canReview || road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
+                <Button small aria-expanded={showFold[x.kind]} aria-label={`${showFold[x.kind] ? "Hide these files" : "Show these files"}: ${x.say}`} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
+                {road.can_mark !== undefined ? <Button small aria-label={`Mark all as read: ${x.say}`} disabled={!canReview || road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
               </div>
               {rowErr[x.kind] ? <p className="lk-sm lk-name" role="alert">{rowErr[x.kind]}</p> : null}
             </li>

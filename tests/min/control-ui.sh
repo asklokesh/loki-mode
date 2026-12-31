@@ -322,6 +322,10 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "people driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# Plant: drop `check` from the export|stream arm of cmd_audit; this leg fails.
+ac="$(bash "$ROOT/autonomy/loki" audit check 2>&1 </dev/null)"
+case "$ac" in *"Usage: loki audit check FILE"*) ok "loki audit check reaches the access statement check" ;; *) bad "loki audit check gave: $ac" ;; esac
+
 # ---- The audit export, its stream to a security team's system and spend caps (#850, #861, #862): driver tests/min/fixtures/control-audit.ts, in-process ----
 echo "TEST: audit export, audit streams and spend caps"
 mkdir -p "$T/audit"
@@ -395,6 +399,15 @@ while IFS= read -r l; do
     case "$l" in PASS\ *) ok "live numbers: ${l#PASS }" ;; FAIL\ *) bad "live numbers: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub live numbers driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
+# ---- Journey links, customer effect, timelines and tries on the Hub's screens: driver tests/min/fixtures/hub-results-screens.ts, a real store ----
+mkdir -p "$T/results-screens/home"
+res="$(env HOME="$T/results-screens/home" bun "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/results-screens" 2>&1)"; rs_rc=$?
+[ "$rs_rc" = 0 ] || bad "results screens driver exited $rs_rc"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "results screens: ${l#PASS }" ;; FAIL\ *) bad "results screens: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "results screens driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
@@ -524,7 +537,6 @@ else
         done
     done
     i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 0.3 # every worker has started its loop before the first item exists
     for r in r1 r2 r3; do
         for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
     done
@@ -720,6 +732,13 @@ else
         bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
         pg_ok=false
     fi
+    # The Needs you cards of unsure tool calls (tool-needs.ts), on the same server.
+    mkdir -p "$T/pg/tool-needs/home"
+    res="$("${pg_fixture_env[@]}" HOME="$T/pg/tool-needs/home" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/tool-needs.ts" "$ROOT" "$T/pg/tool-needs" 2>&1)"; got=$?
+    while IFS= read -r l; do
+        case "$l" in PASS\ *) ok "postgres, tool needs: ${l#PASS }" ;; FAIL\ *) bad "postgres, tool needs: ${l#FAIL }"; pg_fail_count=$((pg_fail_count + 1)); pg_ok=false ;; esac
+    done <<< "$res"
+    { [ "$got" = 0 ] && grep -q '^PASS ' <<< "$res"; } || { bad "postgres, tool-needs: incomplete driver (exit $got): $(head -3 <<< "$res" | tr '\n' ' ')"; pg_ok=false; }
     # The level of a repository, lease credentials and the start revision, on the same server.
     mkdir -p "$T/pg/repo-level/home"
     res="$("${pg_fixture_env[@]}" HOME="$T/pg/repo-level/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/repo-level.ts" "$ROOT" "$T/pg/repo-level" 2>&1)"; got=$?
@@ -964,10 +983,10 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
 else
     bad "signals help failed"
 fi
-# signals-cli-steps.ts: list prints the steps of each incident.
+# signals-cli-steps.ts: list prints the steps of each incident; source-add replaces a source only with --yes.
 res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
-if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
-    ok "signals list prints each incident's steps"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 13 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps and source-add keeps a named source"
 else
     bad "signals list steps: $res"
 fi
@@ -1007,6 +1026,15 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
         case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+    # montrics-row-link.ts: an opened row of the Montrics rows dialog, in a browser. Beside control-montrics.ts.
+    if [ "$fx" = control-montrics ]; then
+        mkdir -p "$T/home-row-link" "$T/row-link"
+        row_link="$(LOKI_CONTROL=0 HOME="$T/home-row-link" bun "$ROOT/tests/min/fixtures/montrics-row-link.ts" "$ROOT" "$T/row-link" 2>&1)" || bad "montrics row link driver exited $?"
+        while IFS= read -r l; do
+            case "$l" in PASS\ *) ok "montrics row link: ${l#PASS }" ;; FAIL\ *) bad "montrics row link: ${l#FAIL }" ;; SKIP\ *) echo "$l" ;; esac
+        done <<< "$row_link"
+        case "$row_link" in *PASS*|SKIP\ *) ;; *) bad "montrics row link driver printed no legs: $(head -3 <<< "$row_link" | tr '\n' ' ')" ;; esac
+    fi
     if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] && [ "$fx" = control-programs-routes ]; then
         goal_roster_rc="$fixture_rc"
         goal_roster_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
@@ -1106,6 +1134,11 @@ while IFS= read -r l; do case "$l" in ok\ *) ok "misses: ${l#ok }" ;; bad\ *) ba
 echo "TEST: Hub receipt key fixture (hub-receipt-key.ts)"
 res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-receipt-key.ts" 2>&1)" || bad "hub-receipt-key failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "receipt key: ${l#ok }" ;; bad\ *) bad "receipt key: ${l#bad }" ;; esac; done <<< "$res"
+
+echo "TEST: Hub upgrade copy (hub-upgrade-copy.ts)"
+mkdir -p "$T/upgrade-copy"
+res="$(HOME="$T/upgrade-copy" bun --no-env-file "$ROOT/tests/min/fixtures/hub-upgrade-copy.ts" 2>&1)" || bad "hub-upgrade-copy: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }";; FAIL\ *) bad "${l#FAIL }";; esac; done <<< "$res"
 
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
@@ -1212,6 +1245,11 @@ res="$(HOME="$T/tool-connect/home" bun "$ROOT/tests/min/fixtures/tool-connect.ts
 while IFS= read -r l; do case "$l" in PASS\ *) ok "tool sign-in: ${l#PASS }" ;; FAIL\ *) bad "tool sign-in: ${l#FAIL }" ;; esac; done <<< "$res"
 res="$(HOME="$T/tool-items/home" bun "$ROOT/tests/min/fixtures/tool-items.ts" 2>&1)" || bad "tool-items failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "tool items: ${l#ok }" ;; bad\ *) bad "tool items: ${l#bad }" ;; esac; done <<< "$res"
+# An unsure tool call in Needs you (tool-needs.ts), on the file store; the Postgres run is with the other drivers above.
+mkdir -p "$T/tool-needs/home"
+res="$(HOME="$T/tool-needs/home" bun "$ROOT/tests/min/fixtures/tool-needs.ts" "$ROOT" "$T/tool-needs" 2>&1)" || bad "tool-needs failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "tool needs: ${l#PASS }" ;; FAIL\ *) bad "tool needs: ${l#FAIL }" ;; esac; done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "tool-needs driver printed no legs" ;; esac
 
 # ---- The system map screens: driver tests/min/fixtures/hub-system-map.ts, static markup and a throwaway store, nothing bound ----
 echo "TEST: the system map screens"

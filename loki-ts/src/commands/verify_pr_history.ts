@@ -20,7 +20,7 @@ import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { canonicalJson, parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
 import { processStartTime } from "../util/run_pid.ts";
-import { byOthers } from "../util/pr_lessons.ts";
+import { byOthers, parsePages } from "../util/pr_lessons.ts";
 import { checkLine, dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
 import { PLANTED_STATEMENT, type PlantedJob as PlantedRunJob, type PlantedPr, type PlantedRow } from "./verify_pr_planted.ts";
 
@@ -61,7 +61,7 @@ export function reviewsByOthers(repo: string, number: number, { author, reviews 
   if (!byOthers((reviews ?? []).map((r) => ({ user: r.author, body: r.body })), prAuthor).length) return 0;
   // the list does not say which review author is a bot, so the reviews themselves are read
   try {
-    const rows = JSON.parse(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host).trim().replace(/\]\s*\[/g, ",") || "[]") as { user?: { login?: string; type?: string }; body?: string }[];
+    const rows = parsePages(ghText(["api", "--paginate", `repos/${repo}/pulls/${number}/reviews`], env, host));
     return byOthers(rows, prAuthor).length;
   } catch { return null; }
 }
@@ -691,6 +691,7 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     out(`Time for each version: ${per === null ? "not measured here yet" : `about ${words(per)}, the mean of the versions tried here before`}. How many versions there will be is not known yet.\n`);
     mkdirSync(dir, { recursive: true });
     rmSync(stopFile, { force: true });
+    rmSync(join(dir, PLANTED_STATEMENT), { force: true }); // the last run's signed record does not stand for this one, however it ends
     const next: PlantedJob = { schema: PLANTED_SCHEMA, repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, versions: null, expected_s: null };
     writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
     const pid = deps.start(dir);

@@ -16,7 +16,7 @@ import { DISPLAY_READY, isSignInStep, NEEDS_YES, NO_MODEL } from "../../../../..
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { NOT_ALL_BACK, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
-import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
+import { personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { canWrite, openPrItems, openReviewComments, seenOnThisMachine } from "../../../../../loki-ts/src/util/pr_lessons.ts";
 import { defaultGh, type GhRunner } from "../repos.ts";
@@ -45,7 +45,7 @@ import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import { providerReviews, type QueueEnd } from "./queue.ts";
-import { batchDigest, batchHold, deliveryFor, deliveryRole, mergeProof, repositories, signsAs, withRepairs } from "./ship.ts";
+import { batchDigest, batchHold, deliveryFor, deliveryIo, deliveryRole, mergeProof, repositories, signsAs, withRepairs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { createHash } from "node:crypto";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
@@ -56,6 +56,8 @@ import { agreementOwner, standingOf, type Agreement, type Readings } from "../..
 import { closedNothing } from "./backlog.ts";
 import { incidentsNow } from "./signals.ts";
 import { wideNeeds } from "./wide.ts";
+import { serviceReviewNeeds } from "../service_record.ts";
+import { toolNeeds } from "../tool_needs.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
@@ -145,7 +147,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "narrow" | "first_a" | "first_b" | "keep_both" | "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "tool_done" | "tool_not_done" | "repair" | "yes_host" | "no_host" | "back_host";
   label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -291,7 +293,7 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const since = (changes: readonly string[]): string | null =>
     v.changes.filter((x) => changes.includes(x.change)).flatMap((x) => x.steps.filter((s) => s.state === "waiting_for_yes").slice(0, 1).map((s) => s.at)).sort().at(-1) ?? null;
   const notMine = (approvers: readonly string[]): string | null =>
-    as !== null && approvers.includes(as) ? null : approvers.length ? `The yes to production comes from ${approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json.";
+    as !== null && approvers.includes(as) ? null : (approvers.length ? `The yes to production comes from ${approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json. Where the target lists its own approvers, add one of those names.") + (as === null ? "" : ` You are signed in as ${as}.`);
   const base = { repo, link: `#repo/${encodeURIComponent(repo)}/delivery`, run: null, question: null, items: [], goal: null, lines: null, odd: null, steps: [], app: null, risk: null };
   const act = (a: Pick<NeedAction, "id" | "label" | "primary" | "path" | "body"> & Partial<NeedAction>): NeedAction => ({ method: "POST", ask: [], confirm: null, instead: null, ...a });
   const hold = v.hold ?? (v.unreadable ? { kind: "unreadable" as const, change: null, say: UNREADABLE_DELIVERIES } : null);
@@ -304,7 +306,8 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const batches = (hold ? [] : v.batches).map((b): Need => ({
     ...base, id: `delivery:${repo}:${b.target}:${b.commit}`, kind: "approval", at: since(b.changes), pr_url: null,
     title: b.rehearsal ? `Staging rehearsal passed for ${b.target}` : b.changes.length === 1 ? "1 change is healthy on staging" : `${b.changes.length} changes are healthy on staging`,
-    why: `${b.rehearsal ? "Rehearse production locally?" : b.changes.length === 1 ? "Put it live?" : "Put them live?"} ${named(b.changes)}. Target ${b.target}, build ${b.commit.slice(0, 12)}.`,
+    // a recorded yes is not asked for again; the button stays, since it runs the delivery step
+    why: `${b.yes_by ? `${b.yes_by} said yes; the next delivery pass ${b.rehearsal ? "runs the production rehearsal" : b.changes.length === 1 ? "puts it live" : "puts them live"}.` : b.rehearsal ? "Rehearse production locally?" : b.changes.length === 1 ? "Put it live?" : "Put them live?"} ${named(b.changes)}. Target ${b.target}, build ${b.commit.slice(0, 12)}.`,
     actions: [act({ id: "put_batch_live", label: b.rehearsal ? "Rehearse production" : b.changes.length === 1 ? "Put it live" : "Put them live", primary: true,
       path: "/v1/ship/delivery/yes", body: { repo, target: b.target, commit: b.commit, target_sha256: b.target_sha256, digest: batchDigest(b) },
       ask: [{ name: "confirm", label: "Type production to confirm", required: true }], instead: notMine(b.approvers) ?? batchHold(v, b) })],
@@ -322,7 +325,12 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
     ...base, id: `delivery:failing:${repo}:${f.change}`, kind: "hold", title: `A journey fails on the live app: ${named([f.change])}`, why: f.say, at: f.at, pr_url: f.pr_url,
     actions: f.step === null ? [] : [act({ id: "take_back", label: "Take this change back", primary: true, path: "/v1/ship/delivery/undo", body: { repo, change: f.change, step: f.step }, confirm: "This takes the change off production." })],
   }));
-  return [...failing, ...review, ...taken, ...batches];
+  // a change that waits for a yes and can be put in no batch says what is missing, with nothing to approve
+  const carded = new Set([...v.batches.flatMap((b) => b.changes), ...v.taken_back.map((t) => t.change), ...v.failing.map((f) => f.change)]);
+  const stuck = (hold ? [] : v.waiting ?? []).filter((w) => !carded.has(w.change)).map((w): Need => ({
+    ...base, id: `delivery:waiting:${repo}:${w.change}`, kind: "hold", title: `Cannot go live yet: ${named([w.change])}`, why: w.why, at: since([w.change]), pr_url: v.changes.find((c) => c.change === w.change)?.pr_url ?? null, actions: [],
+  }));
+  return [...failing, ...review, ...taken, ...batches, ...stuck];
 }
 /** Letting a kind merge alone is an administrator's (routes/improve.ts), and a person's: never an agent's or a service's. */
 const mayAllowAlone = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (!isAgentActor(a) && a.kind === "user" && a.scopes.includes("work:start") && a.scopes.includes("org:admin")); };
@@ -386,7 +394,7 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
       for (const change of personArms(recordDir(key)).keys()) armed.add(`${key.split("/").slice(1).join("/")}#${change}`.toLowerCase());
       // a repository that delivery never touched has no record, and no card
       const rows = readRecords(recordDir(key));
-      if (rows.length || rows.unreadable) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryAsks(dir) });
+      if (rows.length || rows.unreadable) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryIo.deliveryAsks(dir) });
     } catch (e) {
       process.stderr.write(`loki-control: delivery of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -409,12 +417,27 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
   }
   alones.set(ctx.db, kinds);
 }
-/** The delivery, merge-alone and note cards this person may act on, of the repositories of their organisation. */
+/** The delivery, merge-alone and note cards this person may act on, of the repositories of their organisation, and the service reviews that are due. */
 export function deliveryNeeds(ctx: RouteCtx): Need[] {
-  const may = deliveryRole(), a = currentActor(), alone = [...aloneNeeds(ctx), ...noteNeeds(ctx)];
-  if (!may.act) return alone;
-  const as = signsAs();
-  return [...alone, ...(deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || (tenantOf(ctx.db, d.repo) === a!.orgId && (a!.repos === null || a!.repos.includes(d.repo.toLowerCase())))).flatMap((d) => needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as))];
+  const may = deliveryRole(), a = currentActor();
+  // GET /v1/ship/services is declared `machine` (auth.ts): only the owner of this machine is served the service record, so nobody else gets its cards
+  const services = !a || a.kind === "owner" ? serviceReviewNeeds(repositories(ctx.repoDir, null)) : [];
+  const alone = [...aloneNeeds(ctx), ...noteNeeds(ctx), ...services];
+  // the delivery routes are not in HELD_ROUTES (auth.ts): a person held to some repositories is refused every one of them
+  const held = !!a && a.kind !== "owner" && a.repos !== null;
+  const as = may.act || may.write ? signsAs() : null;
+  // a named approver who may write runs but not start work gets the card their yes is taken from, and no other
+  if (!may.act && (!may.write || as === null || held)) return alone;
+  const cards = (deliveries.get(ctx.db) ?? []).filter((d) => a!.kind === "owner" || (tenantOf(ctx.db, d.repo) === a!.orgId && (a!.repos === null || a!.repos.includes(d.repo.toLowerCase())))).flatMap((d) => {
+    if (may.act) return needsOfDelivery(d.repo, withRepairs(ctx.db, deliveryFor(d.view, may), d.repo, canStart(ctx.db.$client, !!ctx.queue)), as);
+    const view = deliveryFor(d.view, may);
+    return needsOfDelivery(d.repo, { ...view, batches: view.batches.filter((b) => b.approvers.includes(as!)) }, as).filter((n) => n.actions.some((x) => x.id === "put_batch_live"));
+  });
+  return [...alone, ...(held ? cards.map((n) => ({ ...n, actions: n.actions.map((x) => (x.method === "LINK" ? x : { ...x, instead: "Someone who sees the whole organisation does this." })) })) : cards)];
+}
+/** The count of Work holds these cards too, and may be asked before Needs you was after a restart: read them once then. */
+export async function deliveriesRead(ctx: RouteCtx): Promise<void> {
+  if (!deliveries.has(ctx.db)) await readDeliveries(ctx);
 }
 
 /** The repository of each delivery card, for the counts, as jobRepos gives them. */
@@ -481,6 +504,7 @@ export function groupOfNeed(n: Need): NeedGroup {
   if (n.id.startsWith("provider-review:")) return "harm";
   if (n.id.startsWith("job:")) return "stopped";
   if (n.id.startsWith("delivery:review:") || n.id.startsWith("merge-queue:")) return "review";
+  if (n.id.startsWith("delivery:waiting:")) return "stopped";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("hole:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
@@ -512,6 +536,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("deploy:")) return "build waits for your yes";
   if (n.id.startsWith("delivery:review:")) return "delivery needs review";
   if (n.id.startsWith("delivery:failing:")) return "a live check failed";
+  if (n.id.startsWith("delivery:waiting:")) return "a change cannot go live yet";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "a change was taken back" : "changes wait to go live";
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
@@ -713,6 +738,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
       ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
       ...proposalNeeds(ctx, actor, now).map((n) => ({ n, due: null })),
+      ...toolNeeds(ctx, actor).map((n) => ({ n, due: null })),
       ...goalConflictNeeds(ctx, c).filter((n) => !f.repo || sameRepo(n.repo, f.repo)).map((n) => ({ n, due: null })),
       ...incidentNeeds(ctx, actor, ctx.peerIsLoopback(c), now).map((n) => ({ n, due: null })),
     ];

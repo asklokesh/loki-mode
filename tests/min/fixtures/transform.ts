@@ -616,4 +616,15 @@ res("TF9 a dry run made later does not hide the move that is under way: commands
 const looks = makeRepo({ "m.py": "def f(x):\n    return x\n" });
 for (const tid of ["mod-20261221T000000Z-ffffff", "mod-20261221T000000Z-000000"]) await quiet(() => run.runTransform(opts(looks, { until: "plan" }), { id: tid }));
 res("TF9 of two started in one second the later one is the newest", rec.newestTransform(looks) === "mod-20261221T000000Z-000000", rec.newestTransform(looks));
+{ // what a stop, a held slice and a system nothing moves say
+  const stuckRepo = makeRepo({ "m.py": "def f(x):\n    return x\n" });
+  const first = await quiet(() => run.runTransform(opts(stuckRepo, { until: "capture", casesFile: null }), { propose: () => null, id: "mod-20261222T000000Z-000000" }));
+  res("TF6 a held slice prints the command that goes on", first.r === 1 && first.out.includes(`loki modernize ${stuckRepo} --resume mod-20261222T000000Z-000000`), first.out);
+  const rerun = await quiet(() => run.runTransform(opts(stuckRepo, { until: "plan" }), { id: "mod-20261222T000001Z-000000" }));
+  res("TF9 a new start names the unfinished one first", rerun.out.startsWith("mod-20261222T000000Z-000000 (to a new layout) is not finished"), rerun.out);
+  const abap = makeRepo({ "src/zbill.prog.abap": "REPORT zbill.\n", "src/zbill.prog.xml": "<abapGit/>\n", ".abapgit.xml": "<abapGit/>\n" });
+  const dry = await quiet(() => run.runTransform(opts(abap, { until: "plan" })));
+  res("TF2 a dry run with nothing to move offers no resume and says why", dry.r === 0 && !dry.out.includes("--resume") && dry.out.includes("--assess") && dry.out.includes("there is nothing to cut"), dry.out);
+  res("TF2 the assessment names the system it cannot move", /abap: (\d+ units read|not read, so how many units is unknown); modernize cannot move or size them/.test(dry.out) && !dry.out.includes("(0)"), dry.out);
+}
 void L;

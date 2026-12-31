@@ -176,7 +176,8 @@ function renderVerified(doc: Document, next: Json): string | null {
   try {
     visit(doc, { Scalar(_k, n) { if (typeof n.value === "string" && needsQuote(n.value)) n.type = "QUOTE_DOUBLE"; } });
     // U+2028/U+2029 are escaped for comments' sake too: PyYAML reads them raw inside scalars. The final class replace is safe globally because PLAIN_OK forces any such string into double quotes.
-    const out = String(doc).replace(/\u0085/g, "\\N").replace(/\u2028/g, "\\L").replace(/\u2029/g, "\\P")
+    // lineWidth 0: a long value the person did not edit is not folded over several lines
+    const out = doc.toString({ lineWidth: 0 }).replace(/\u0085/g, "\\N").replace(/\u2028/g, "\\L").replace(/\u2029/g, "\\P")
       .replace(/[\x7f-\x84\x86-\x9f]/g, (c) => "\\x" + c.charCodeAt(0).toString(16))
       .replace(/\ufffe/g, "\\uFFFE").replace(/\uffff/g, "\\uFFFF");
     if (PYYAML_REJECTS.test(out)) return null;

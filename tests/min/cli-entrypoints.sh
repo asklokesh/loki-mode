@@ -130,6 +130,16 @@ p, s = os.environ["MG_PLACE"], os.environ["MG_SHOT"]
 g, r, k = (json.load(open(f + "-kwargs.json")) for f in ("gen", "reg", "spec"))
 print(g["placement"] == p and r["placement"] == p and k["from_screenshot"] == s)' 2>&1)"
 [ "$mg_seen" = "True" ] && ok "magic generate passes placement and the screenshot path byte-identical to the generator, registry and spec steps" || bad "magic generate kwargs differ: $mg_seen"
+# Plant: drop description= from the generate_spec call in autonomy/loki; this leg fails.
+(cd "$mp" && SKILL_DIR="$mg" run bash "$ROOT/autonomy/loki" magic generate Bar --description "a blue button" >"$T/magic.log")
+mg_seen="$(cd "$mp" && python3 -I -c 'import json; print(json.load(open("spec-kwargs.json")).get("description"))' 2>&1)"
+[ "$mg_seen" = "a blue button" ] && ok "magic generate --description reaches the spec" || bad "magic generate description reached the spec as: $mg_seen"
+# Plant: in _magic_remove, look the name up in registry.json's "components" as a dict again; this leg fails.
+mr="$T/magic-remove"; mkdir -p "$mr/.loki/magic"
+printf '{"version":1,"components":[{"name":"Card"},{"name":"Keep"}]}\n' > "$mr/.loki/magic/registry.json"
+(cd "$mr" && run bash "$ROOT/autonomy/loki" magic remove Card --force >"$T/magic.log")
+mg_seen="$(python3 -I -c 'import json, sys; print(",".join(c["name"] for c in json.load(open(sys.argv[1]))["components"]))' "$mr/.loki/magic/registry.json" 2>&1)"
+[ "$mg_seen" = Keep ] && ok "magic remove takes the component out of the registry" || bad "after magic remove the registry lists: $mg_seen"
 # MCP boundary: loki_magic_generate refuses a bad placement before any loki call: tests/min/mcp-server.sh (the magic leg), on the TypeScript tool.
 
 # ---- CLI surface: registry is the source ----
@@ -238,7 +248,7 @@ gone_names="$(DOOR="$door" rb 'import { REGISTRY } from "./src/cli/registry.ts";
 doc_gone="$(cd "$ROOT" && for f in README.md docs/QUICKSTART.md docs/INSTALLATION.md; do grep -noE "loki ($gone_names)([ \`.,)]|$)" "$f" | sed "s|^|$f:|"; done | head -5 | tr '\n' ' ')"
 [ -z "$doc_gone" ] && ok "README, QUICKSTART and INSTALLATION name no renamed or removed command" || bad "docs name a command that is renamed or removed: $doc_gone"
 sed -n '/^Required:/,/^Needed for/p' "$ROOT/README.md" | grep -q 'Bun 1.3+' && ! sed -n '/^Optional:/,/^macOS/p' "$ROOT/README.md" | grep -q 'Bun' && ok "README lists Bun under Required, not Optional" || bad "README does not list Bun as required"
-qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }, issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
+qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", verified_by: { ran: ["1 targeted test file(s)", "no review"], proved_by: "a test the change did not touch, which fails on the base commit and passes on the change: t" }, proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }, issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
 qs_have="$(sed -n '/<!-- generated:summary -->/,/<!-- \/generated -->/p' "$ROOT/docs/QUICKSTART.md" | sed '1,2d;$d' | sed '$d')"
 [ -n "$qs_want" ] && [ "$qs_have" = "$qs_want" ] && ok "the first-hour page shows exactly the result block the terminal prints (endOfRun)" || bad "QUICKSTART summary block differs from endOfRun: '$qs_have' vs '$qs_want'"
 ev_bad="$(rb 'import { REGISTRY, FEATURES, GLOBAL_FLAGS, evidenceOf } from "./src/cli/registry.ts"; const ok = ["real-run", "suite", "code-only"]; const out = []; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if (!ok.includes(evidenceOf(c).cls) || !evidenceOf(c).basis) out.push(n); for (const f of c.flags ?? []) if (!ok.includes(evidenceOf(f).cls) || !evidenceOf(f).basis) out.push(n + " " + f.name); for (const s of c.subcommands ?? []) walk(s, n); }; REGISTRY.forEach((c) => walk(c, "")); for (const f of FEATURES) if (!ok.includes(f.evidence.cls) || !f.evidence.basis || !["live", "prev", "none"].includes(f.state)) out.push(f.part); console.log(out.join(" | "))')"
@@ -544,6 +554,27 @@ vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; p
     vcv main --no-llm > "$T/vc.late.own"; rc=$?
     [ "$rc" = 1 ] && [ "$(vcf 'd["verdict"], d["proof_search"]["existing"], d["proof_search"]["changed"]')" = "('CONCERNS', 8, 1)" ]
 ) && ok "VC2d the ninth unchanged test can prove a fix, and changing it removes that proof" || bad "VC2d ninth test or authorship: $(tail -3 "$T/vc.err")"
+# A base that moved on: the label is about HEAD merged with it, never HEAD alone.
+(
+    VC="$T/behind"; mkdir -p "$VC/src" "$VC/test"
+    git -C "$VC" init -q -b main
+    printf '.loki/\n' > "$VC/.gitignore"
+    printf '{"scripts":{"test":"node --test"}}\n' > "$VC/package.json"
+    printf 'exports.add = (a, b) => a - b;\n' > "$VC/src/add.js"
+    vc_test; vcc "a failing test"
+    git -C "$VC" checkout -qb fix
+    printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; vcc repair
+    git -C "$VC" checkout -q main
+    printf 'notes\n' > "$VC/notes.txt"; vcc "base moved, merge is sound"
+    git -C "$VC" checkout -q fix
+    vcv main --no-llm > "$T/vc.merge.ok" && [ "$(vcf 'd["verdict"], g["merge_result"]["status"]')" = "('VERIFIED', 'pass')" ] && vcv --check-fresh >/dev/null || exit 1
+    git -C "$VC" checkout -q main
+    printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst { add } = require("../src/add.js");\ntest("keeps the old order", () => { assert.equal(add(0, 2), -2); });\n' > "$VC/test/z.test.js"; vcc "base now relies on the old answer"
+    git -C "$VC" checkout -q fix
+    vcv --check-fresh >/dev/null; a=$?
+    vcv main --no-llm > "$T/vc.merge.red"; b=$?
+    [ "$a $b" = "2 2" ] && [ "$(vcf 'd["verdict"], g["tests"]["status"], g["merge_result"]["status"]')" = "('BLOCKED', 'pass', 'fail')" ]
+) && ok "VC2f a branch behind its base is checked on the merge with it: sound reads VERIFIED, a merge that breaks a test never does" || bad "VC2f behind base: $(tail -5 "$T/vc.err") $(tail -5 "$T/vc.merge.red" 2>/dev/null)"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
 grep -q '^VERDICT: FRESH .*the record reads VERIFIED$' "$T/vc.fresh" && ok "VC4a a fresh record says what it recorded" || bad "VC4a: $(tr '\n' '|' < "$T/vc.fresh")"
 vcv main --block-on critcal >/dev/null; [ $? = 64 ] && ok "VC4d a misspelled --block-on severity is refused, so it can never block nothing" || bad "VC4d --block-on critcal: $(tail -2 "$T/vc.err")"
@@ -1114,6 +1145,15 @@ printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
 vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
 chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
 if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
+# A SAP, Salesforce or mainframe file in a change is never covered by another file's passing test: it is named, and neither reader says PASS.
+VC_E="$T/vc-estate"; mkdir -p "$VC_E"; git -C "$VC_E" init -q; printf 'export const n = 1;\n' > "$VC_E/a.js"; git -C "$VC_E" add a.js
+git -C "$VC_E" -c user.email=t@example.invalid -c user.name=t commit -qm one; printf 'export const n = 2;\n' > "$VC_E/a.js"; printf 'REPORT z.\n' > "$VC_E/z.abap"; printf 'x\n' > "$VC_E/note.cls"
+vc_estate="$(cd "$ROOT/loki-ts" && LOKI_FAST_VERIFY_CACHE_DIR="$T/vc-estate-cache" bun -e '
+const d = process.argv[1], root = process.cwd() + "/src/verify/", g = await import(root + "gates.ts"), q = await import(root + "fast.ts");
+const f = new g.Findings(); await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["a.js", "z.abap", "note.cls"] }, f);
+const r = q.verifyFast(d, "HEAD", false), row = f.rows.find((x) => x.gate === "estate");
+console.log(row?.status, /z\.abap/.test(row?.summary ?? ""), /note\.cls/.test(row?.summary ?? ""), r.verdict, (r.not_checked ?? []).length);' "$VC_E" 2>&1 | tail -1)"
+[ "$vc_estate" = "inconclusive true false INCONCLUSIVE 1" ] && ok "VC16 an ABAP file beside a changed JavaScript file is named as not checked, --fast is not PASS, and a .cls outside a Salesforce project is not Apex" || bad "VC16 gave: $vc_estate"
 # a type or import error of a file read without its project is not called a syntax error. Plant: drop `untyped.add(rel)` in gates.ts: it says syntax error.
 mkdir -p "$VC_R/types"; printf '#!/bin/sh\necho "src/ok.ts(1,1): error TS2307: Cannot find module"\nexit 2\n' > "$VC_R/types/tsc"; chmod +x "$VC_R/types/tsc"
 vc_typed="$(cd "$ROOT/loki-ts" && PATH="$VC_R/types:$PATH" bun -e '
@@ -2359,6 +2399,7 @@ const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status
 # Statements the docs once made that the code does not support do not come back. Plant: put any one of these lines' text back in its page.
 stale=""
 while IFS='|' read -r f old; do grep -Fq -- "$old" "$ROOT/$f" && stale="$stale [$f: $old]"; done <<'STALE'
+autonomy/loki|LOKI_CONFIG_DUMP=1 loki start
 docs/cost-controls.md|LOKI_CONFIG_DUMP=1 loki start
 docs/TOOL-INTEGRATION.md|the MCP memory tools
 docs/DEPLOYMENT.md|--move ID \\
@@ -2506,17 +2547,58 @@ case "$o" in *'"cost_usd":null'*) ok "run summary: a stale context tracker file 
 o="$(cd "$LB/repo/sub" && bash -c '. "$1/autonomy/lib/chat.sh"; _chat_plan_snapshot; printf "two\n" > a.txt; printf "two\n" > ../é.py; printf "x\n" > ../né.txt; _chat_plan_guard' _ "$ROOT" 2>&1)"
 [ "$(cat "$LB/repo/sub/a.txt" "$LB/repo/é.py")" = "$(printf 'one\none')" ] && [ ! -e "$LB/repo/né.txt" ] && case "$o" in *"were reverted"*) true ;; *) false ;; esac && ok "chat plan mode: from a subdirectory every change is reverted, non-ASCII names included" || bad "chat plan guard: $o"
 
+# Stock macOS bash 3.2 stops on an empty array under set -u; a newer bash does not, so the guarded form itself is checked.
+# Plant: expand "${extra[@]}" bare in _wiki_ask; this leg fails.
+grep -qF -- '--question "$question" ${extra[@]+"${extra[@]}"}' "$ROOT/autonomy/loki" && ok "wiki ask with no flags expands no unset array" || bad "wiki ask expands an empty array bare"
+# Plant: print the LOKI_GITHUB_* block in the github help or status again.
+o="$(run bash "$ROOT/autonomy/loki" github help)"
+case "$o" in *"loki github setup"*) case "$o" in *LOKI_GITHUB_*|*"start --github"*) bad "github help offers settings nothing reads: $o" ;; *) ok "github help offers no setting that nothing reads" ;; esac ;; *) bad "github help: $o" ;; esac
+grep -q 'LOKI_GITHUB_[A-Z_]*:-' "$ROOT/autonomy/loki" && bad "autonomy/loki shows a LOKI_GITHUB_ value that nothing reads" || ok "github status shows no setting that nothing reads"
+
+# A failed provider call is reported, not a silent exit. Plant: drop either `|| rc=$?` in _plan_fast.
+PF="$T/plan-fast"; mkdir -p "$PF/bin" "$PF/home" "$PF/work"
+cat > "$PF/bin/claude" <<'EOS'
+#!/bin/sh
+case "$*" in
+    *PLAN-REFINE*) exit 1 ;;
+    *PLAN-FAST*) [ -z "${PF_FAIL:-}" ] || exit 1; echo "1. one step" ;;
+esac
+exit 0
+EOS
+chmod +x "$PF/bin/claude"
+pf() { (cd "$PF/work" && env -u LOKI_PROVIDER HOME="$PF/home" PATH="$PF/bin:$PATH" LOKI_CLAUDE_CLI="$PF/bin/claude" PF_FAIL="${1:-}" bash "$ROOT/autonomy/loki" plan "add a flag" --fast 2>&1 </dev/null); }
+o="$(pf 1)"; rc=$?
+[ "$rc" = 1 ] && case "$o" in *"returned no plan"*) true ;; *) false ;; esac && ok "plan --fast says the model returned no plan when the call fails" || bad "plan --fast, failed call: rc=$rc $o"
+o="$(pf)"; rc=$?
+[ "$rc" = 0 ] && case "$o" in *"1. one step"*"refine unavailable"*) true ;; *) false ;; esac && ok "plan --fast keeps the plan and says so when the refine call fails" || bad "plan --fast, failed refine: rc=$rc $o"
+
 echo "TEST: chat --attach answers from the run's record"
 CR="$T/chat-record"; CRUN="$CR/elsewhere/.loki/runs/e10-1"; mkdir -p "$CRUN" "$CR/here" "$CR/none" "$CR/fake/bin" "$CR/fake/autonomy"
 cat > "$CR/fake/bin/loki" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CHAT_CALLS"
+if [ "$1 $2" = "internal run-dirs" ] && [ -n "${CHAT_RUN_DIRS:-}" ]; then printf '%s\n' "$CHAT_RUN_DIRS"; fi
 if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RECEIPT:-}" ]; then printf '{"run_id":"e10-1","receipt_path":"%s"}\n' "$CHAT_RECEIPT"; fi
+if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RUN_DIR:-}" ]; then printf '{"run_id":"e10-1","run_dir":"%s","receipt_path":null}\n' "$CHAT_RUN_DIR"; fi
 EOS
 chmod +x "$CR/fake/bin/loki"; : > "$CRUN/receipt.json"
 chat_fn() { (cd "$1" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RECEIPT="${2:-}" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$3" 2>&1); }
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run kept in another folder is found through loki status --json" || bad "chat run dir: $o"
+# Plant: in _chat_local_run_dir, look under this folder's .loki only; this leg fails.
+o="$(CHAT_RUN_DIRS="$CRUN" chat_fn "$CR/here" "" _chat_local_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found where it works" || bad "chat local run dir: $o"
+# Plant: drop the descent check from _chat_run_is_ours; another session's run then counts as this start's.
+o="$(bash -c '. "$1/autonomy/lib/chat.sh"; sleep 30 & a=$!; sleep 30 & b=$!; echo "$a" > "$2/run.pid"
+for s in "$a" "$$" "$b"; do _chat_run_is_ours "$2" "$s" && printf y || printf n; done; kill "$a" "$b"' _ "$ROOT" "$CRUN" 2>/dev/null)"
+[ "$o" = yyn ] && ok "chat: a run elsewhere is this start's only when it descends from it" || bad "chat run ownership: $o"
+# Plant: _chat_local_run_dir takes the newest run whatever the start; another session's later run then hides this start's.
+CRUN2="$CR/other/.loki/runs/e10-2"; mkdir -p "$CRUN2"; echo 1 > "$CRUN2/run.pid"; echo "$$" > "$CRUN/run.pid"
+o="$(cd "$CR/here" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RUN_DIRS="$CRUN"$'\n'"$CRUN2" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; _chat_local_run_dir "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$$" 2>&1)"
+[ "$o" = "$CRUN" ] && ok "chat: another session's later run does not hide the one just started" || bad "chat run pick: $o"
+rm -f "$CRUN/run.pid"; rm -rf "$CR/other"
+o="$(CHAT_RUN_DIR="$CRUN" chat_fn "$CR/here" "" _chat_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found through the run_dir of loki status --json" || bad "chat run dir from run_dir: $o"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac

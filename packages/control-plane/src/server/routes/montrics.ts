@@ -601,7 +601,7 @@ function mountNumbers(ctx: RouteCtx): void {
   app.delete("/v1/montrics/business", async (c) => {
     if (!maySendNumbers()) return err(c, 403, whole, "not_allowed");
     const b = await bodyOf(c);
-    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 100), source = wordsOf(b?.source, 100);
+    const goal = goalIdOf(b?.goal), metric = wordsOf(b?.metric, 1000), source = wordsOf(b?.source, 1000); // wider than a send: redaction can make a stored name longer than 100, and it must still be named here
     if (!b || !goal || !metric || !source) return err(c, 400, "name the goal, the metric and the source", "bad_body");
     const org = numbersOrg(db, b.org);
     if (org === undefined) return err(c, 404, "no such organisation", "org_not_found");
