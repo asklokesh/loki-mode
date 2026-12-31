@@ -3218,6 +3218,38 @@ await leg("a person held to one repository reads no card, note or shared view of
   own.close(); other.close();
 });
 
+await leg("a handed goal is listed for the person who has it now, on the Hub and in loki queue list, until they start it, and never for the one who had it before", async () => {
+  const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client;
+  tenants(db);
+  ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
+  const { handOver } = await import(join(CP, "server/routes/queue.ts"));
+  const { runQueue } = await import(join(ROOT, "loki-ts/src/commands/queue.ts"));
+  const goal = (id: string, by: string, state = "queued", at = new Date().toISOString()) => sq.query("insert into queue_items (id, kind, repo, ref, request, dedupe_key, state, created_at, updated_at, org_id) values (?, 'goal', 'acme/api', ?, ?, ?, ?, ?, ?, 'acme')")
+    .run(id, id, JSON.stringify({ by, local_goal: { agreement: { goal_sha256: "b".repeat(64) } } }), id, state, at, at);
+  const token = (userId: string) => ten.createToken(db, { orgId: "acme", name: `${userId}-handed`, userId }).token;
+  const alice = token("alice"), ada = token("ada");
+  const listed = async (tok: string) => ((await call(u, "GET", "/v1/queue/items?handed_to=me", { tok })).json.items as { id: string }[]).map((i) => i.id);
+  goal("h-past", "alice", "done", "2020-01-01T00:00:00.000Z");
+  goal("h-old", "alice", "queued", "2020-01-02T00:00:00.000Z");
+  eq(handOver(sq, "h-old", { to: "ada" }).status, 200, "alice to ada");
+  eq([await listed(ada), await listed(alice)], [["h-old"], []], "the receiver's, not the earlier holder's");
+  goal("h-new", "ada");
+  eq(await listed(ada), [], "started by the receiver");
+  eq(handOver(sq, "h-new", { to: "alice" }).status, 200, "back to alice before planning");
+  eq([await listed(alice), await listed(ada)], [["h-new"], []], "handed back, with older requests of the same text by alice");
+  let said = "";
+  const fetchImpl = (async (url: string, init: RequestInit) => u.app.fetch(new Request(url, { ...init, headers: { ...(init.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP)) as unknown as typeof fetch;
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9", LOKI_CONTROL_TOKEN: alice };
+  await runQueue(["list"], { lokiDir: join(T, "handed-cli"), out: (s: string) => { said += s; }, err: () => {}, control: { env, fetchImpl, cwd: T } });
+  ok(said.includes("Handed to you: acme/api (h-new), from ada"), `loki queue list with their own token: ${said}`);
+  goal("h-third", "alice");
+  for (const state of ["queued", "cancelled", "done"]) {
+    sq.query("update queue_items set state = ? where id = 'h-third'").run(state);
+    eq(await listed(alice), [], `started, then ${state}`);
+  }
+  u.close();
+});
+
 await leg("handed_to=me lists a goal for the person who has it now and nobody else, until they start it in that repository", async () => {
   const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client, k = tenants(db);
   const { handOver } = await import(join(CP, "server/routes/queue.ts"));
