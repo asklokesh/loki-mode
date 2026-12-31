@@ -57,6 +57,8 @@ const SYNC_MS = 5000, RETRY_MS = 60_000;
 interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string | null; token_ref: string | null; app_token_ref: string | null; bot_name: string | null; bot_id: string | null; last_test: string | null; real_at: string | null; by: string; at: string }
 const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread. It merges only a change that is VERIFIED with every line shown, for the commit it checked, when that person replies yes. It takes an answer to its own question in a thread only from a matched person who may answer on this Hub.";
 const CLIP = 4000;
+/** Said at the end of an answer that does not fit, so a part is never read as the whole. */
+const CUT = " ... (cut here: the answer is longer than can be shown)";
 export const MERGE = /^merge\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\s*$/i;
 const KEPT_MERGE = /^merge (\S+)#(\d+) @([0-9a-f]{40}) ([0-9a-f]{64})$/;
 const NO_PULL = "The Hub knows no pull request of this change in this repository.";
@@ -144,7 +146,10 @@ const askLoki = async (hub: MentionHub, m: { id: string; trace: string; text: st
   });
   await (hub.from === "chat" ? fromChat.run(true, job) : job());
   const done = getMessage(db, assistantId);
-  if (done?.status === "done" && done.text?.trim()) { hub.unanswered(null); await say(done.text, "answer"); return; }
+  if (done?.status === "done" && done.text?.trim()) {
+    const full = redactSecrets(done.text);
+    hub.unanswered(null); await say(full.length > CLIP ? `${full.slice(0, CLIP - CUT.length)}${CUT}` : full, "answer"); return;
+  }
   // the channel gets a plain sentence; the reason is read on the Hub
   const why = redactSecrets(done?.error ?? "the model gave no text").replace(/\s+/g, " ").slice(0, 300);
   hub.unanswered(why);

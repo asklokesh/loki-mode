@@ -195,8 +195,8 @@ const NOW_SENTENCE: Record<string, string> = {
   "Hand over": "Committing, signing the receipt and opening the pull request.",
 };
 
-const secsOf = (s: TimelineStage, now: number): number | null => {
-  const a = s.started_at ? Date.parse(s.started_at) : NaN, b = s.ended_at ? Date.parse(s.ended_at) : now;
+const secsOf = (s: TimelineStage, now: number, running: boolean): number | null => {
+  const a = s.started_at ? Date.parse(s.started_at) : NaN, b = s.ended_at ? Date.parse(s.ended_at) : running ? now : NaN; // a run that is over has no time still passing
   return Number.isFinite(a) && Number.isFinite(b) ? Math.max(0, (b - a) / 1000) : null;
 };
 
@@ -210,12 +210,14 @@ export function foldStages(stages: readonly TimelineStage[], running: boolean, c
   out.forEach((g, i) => {
     const ms = g.members;
     let secs = 0, measured = false;
-    for (const m of ms) { if (m.status === "skipped") continue; const x = secsOf(m, now); if (x !== null) { secs += x; measured = true; } }
+    for (const m of ms) { if (m.status === "skipped") continue; const x = secsOf(m, now, running); if (x !== null) { secs += x; measured = true; } }
     g.seconds = measured ? secs : null;
     if (running && i === at) g.status = "running";
     else if (running && i > at) g.status = "waiting";
     else if (ms.some((m) => m.status === "failed")) g.status = "failed";
     else if (ms.length > 0 && ms.every((m) => m.status === "skipped")) g.status = "skipped";
+    // a stage that never ended, in the last step the run got to, was cut: the step is not done. An earlier one (the tests written beside Plan) is passed by.
+    else if (!running && ms.some((m) => m.status === "started") && !out.slice(i + 1).some((x) => x.members.some((m) => m.status !== "skipped"))) g.status = "waiting";
     else if (ms.some((m) => m.status === "completed")) g.status = "done";
     else if (i === STAGES.length - 1 && prUrl && !running) g.status = "done";
     else g.status = "waiting";

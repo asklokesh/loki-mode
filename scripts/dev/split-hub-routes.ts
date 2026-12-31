@@ -24,7 +24,7 @@ const R = "packages/control-plane/src/server/routes", C = "packages/control-plan
 const FAMILIES: Family[] = [
   { facade: `${R}/queue.ts`, keep: "mountStartsHere mount", modules: {
     queue_inputs: { seam: "what may be asked for: kinds, ref shapes, repository names, brief text, hashing and parsing", names: `
-      queueOn KINDS DEFAULT_LEASE_KINDS TASK_REF_RE ANSWER_REF_RE RUN_REF_RE PROOF_REF_RE resumeProblem PART_REF_RE partOriginOk REPO_RE KEY_RE SECRETISH secretKey
+      queueOn KINDS DEFAULT_LEASE_KINDS ANSWER_REF_RE RUN_REF_RE PROOF_REF_RE resumeProblem PART_REF_RE partOriginOk REPO_RE KEY_RE SECRETISH secretKey
       normRepo canonicalStartRef BRIEF_REF_RE briefRef briefTextOk startRefOk sha sameHash clip parseJson HUB_ISSUE` },
     queue_item: { seam: "the item row, its public shape, limits, results, the audit row and the column probes", names: `
       STATES OPEN TERMINAL QueueLimits int queueLimits Row visibleRequest itemOut QueueItemOut record QueueResult bad isOperation endingCols hasEndings epochCols hasLeaseEpoch

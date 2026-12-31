@@ -5545,6 +5545,9 @@ res("TEARDOWN a tearDown added to an existing class with no new case still caps"
 res("TEARDOWN an afterAll with a process exit added beside a new case still caps", weakensTest(routes, routes.replace("  it('returns results'", "  afterAll(() => { process.exit(0); });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 res("TEARDOWN a beforeEach added beside a new case in an existing describe still caps (setup can stub the subject)", weakensTest(routes, routes.replace("  it('returns results'", "  beforeEach(() => {\n    stub();\n  });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 rmSync(R, { recursive: true, force: true });
+const rs = "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n", gt = "func TestA(t *testing.T) {\n\tif f() != 1 {\n\t\tt.Errorf(\"got\")\n\t}\n}\n";
+const { assertionCount } = await import(root + "/loki-ts/src/util/wall_owned.ts");
+res("OTHER-FORMS a dropped Rust assert! or Go t.Errorf, and an added #[ignore] or unittest skipIf, are weakened; assert_eq! counts as an assertion", weakensTest(rs, rs.replace("    assert_eq!(f(), 1);\n", "    f();\n")) && weakensTest(gt, gt.replace("t.Errorf(\"got\")", "t.Log(\"got\")")) && weakensTest(rs, "#[ignore]\n" + rs) && weakensTest(py, py.replace("    def test_a", "    @unittest.skipIf(True, 'x')\n    def test_a")) && assertionCount(rs) === 1);
 // MOCK-PKG (FireLater#24 run 1e48: header.tsx gained useRouter from 'next/navigation' and Header.test.tsx mocks that package). The excuse holds only when the
 // file that gains the import is the test's own subject (a base relative import, or the test's stem in its directory or the parent, names without case).
 const R2 = join(T, "weak-pkg"); rmSync(R2, { recursive: true, force: true }); mkdirSync(join(R2, "src/components/layout/__tests__"), { recursive: true }); mkdirSync(join(R2, "src/components/nav"), { recursive: true });
@@ -5568,7 +5571,7 @@ rmSync(R2, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-weak unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 25 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 25"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 26 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 26"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6572,13 +6575,22 @@ res("L5 fence: the task is not cut at 8000 characters; a name past it allows the
 { const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), f = join(W, "spec.md"), text = "# Spec\n" + "filler line\n".repeat(12000) + "Then enable tsconfig strict mode.\n"; writeFileSync(f, text);
   const pointer = sp.specTaskText(f, text);
   res("L5 fence: a spec handed over as its file is matched over the whole file, not its head", pointer.length < text.length && !pointer.includes("strict") && fe.allowFor(pointer)("tsconfig.json") === true && fe.allowFor(pointer)("vitest.config.ts") === false); }
+{ const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), crit = { intent: "x", criteria: ["a"] };
+  const long = "## Acceptance criteria\n\n- " + "word ".repeat(100) + "\n";
+  let lines = 0; try { lines = sp.parseSpec(sp.renderSpec(long, crit, sp.extractClauses(long))).criteria.length; } catch { /* refused */ }
+  res("SPEC a clause over the line limit is clipped so the rendered spec parses", lines === 2);
+  const o = { task: "Add a flag", repoDir: join(W, "spec-repo"), force: true };
+  const run = async (s: { outputs: string[] }) => { writeFileSync(s.outputs[0]!, JSON.stringify(crit)); return { exit: 0, killed: false }; };
+  await sp.generateSpec({ ...o, sessions: { run } });
+  let stale = false; try { await sp.generateSpec({ ...o, sessions: { run: async () => ({ exit: 0, killed: false }) } }); stale = true; } catch { /* refused */ }
+  res("SPEC a forced rerun whose session writes nothing does not read the last answer", !stale); }
 TS
 out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l5-scope.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 39 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 39" # 31 plus the four line check votes legs of #934 and the four implied-line legs
+[ "$(grep -c '^OK ' <<< "$out")" = 41 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 41" # 31 plus the four line check votes legs of #934, the four implied-line legs and two spec legs
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----

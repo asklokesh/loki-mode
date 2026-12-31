@@ -33,7 +33,7 @@ import { openProgramRecords, setProgramFields } from "../../../../../loki-ts/src
 import { DECIDE_ANSWER } from "../../../../../loki-ts/src/engine10/events.ts";
 import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked_answer.ts";
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
-import { captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
+import { agreementOwner, agreementTerms, captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
@@ -399,7 +399,8 @@ export function goalOutcomeView(raw: unknown, goal: string, now = Date.now()): R
   const observer = object(value.observer);
   const expectation = outcomeInput({ goal_sha256, request_ref, owner, metric, baseline, direction, target, window_seconds,
     ...(observer ? { observer: { public_key: observer.public_key, target: observer.target, environment: observer.environment,
-      min_samples: observer.min_samples, max_age_s: observer.max_age_s } } : {}) }, goal);
+      min_samples: observer.min_samples, max_age_s: observer.max_age_s } } : {}),
+    ...(value.terms !== undefined ? { terms: value.terms } : {}) }, goal);
   if (!expectation || (value.observer !== undefined && !observer) || id !== outcomeId(expectation)) return null;
   const { observer: configured, ...agreement } = expectation;
   const view: Rec = { ...agreement, id, observation: observation === "pending" ? "pending" : "unavailable" };
@@ -800,7 +801,7 @@ async function workspaceChecks(f: Found, id: string, target: string, ctx: RouteC
 }
 type Fail = { status: 404 | 409; code: string; error: string };
 /** The goal's record, found by its id in the folders this machine knows. The same goal text in two folders is two goals with one id: say which, never guess. */
-function locate(db: Db, repoDir: string, id: string, repo?: string, assigned?: (f: Found) => boolean): Found | Fail {
+export function locate(db: Db, repoDir: string, id: string, repo?: string, assigned?: (f: Found) => boolean): Found | Fail {
   const hits: Found[] = [], bad: Checkout[] = [];
   if (ID.test(id)) for (const c of goalCheckouts(db, repoDir)) {
     const path = join(c.dir, ".loki", "milestones", `${id}.json`), rec = readRecord(path);
@@ -2714,7 +2715,12 @@ export function registerPrograms(ctx: RouteCtx): void {
       .filter((part) => part.run_id).map((part) => contractOf(part.repo ?? ".") ?? part.repo ?? "."));
     const workspace_repos = declared.map(([alias, repo]) => read_only_repos.includes(repo) ? { repo, access: "read_only" as const }
       : { repo, access: "change" as const, work: started.has(alias) ? "started" as const : "no_work_yet" as const });
-    return bucketedGoal({ ...g, changes_repos, ...(workspace_repos.length ? { workspace_repos } : {}), ...(read_only_repos.length ? { read_only_repos } : {}), ...(outcome_breach ? { outcome_breach } : {}), repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
+    // The agreement follows the measured target: unconfirmed requests and records of another goal show neither.
+    const { goal_sha256: agreedGoal, approval: _approval, deadline_unread: _unread, ...terms } = record.agreement ?? { goal_sha256: undefined, approval: undefined };
+    const readable = currentGoal && (request === undefined || binding.hub_consent === "approved") && (record.agreement === undefined || (agreedGoal === goal_sha256 && agreementTerms(terms) !== null));
+    const start_agreement_state = !readable ? "unavailable" : record.agreement ? "recorded" : "none";
+    const agreement_owner = start_agreement_state === "recorded" ? agreementOwner(record.agreement!) : null;
+    return bucketedGoal({ ...g, ...(agreement_owner ? { agreement_owner } : {}), start_agreement_state, start_agreement: start_agreement_state === "recorded" ? record.agreement : null, changes_repos, ...(workspace_repos.length ? { workspace_repos } : {}), ...(read_only_repos.length ? { read_only_repos } : {}), ...(outcome_breach ? { outcome_breach } : {}), repo_folders, program_id: String(p.program_id), goal: String(p.goal), repo: c.name, origin: originSlug(c.dir), change_id: `program-${String(p.program_id)}` });
   };
 
   act.get("/v1/programs", async (c) => {

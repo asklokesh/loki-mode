@@ -135,25 +135,6 @@ print(model)
 PY
 }
 
-# Print full catalog for a provider as lines: <id>\t<tier>\t<alias?>
-# Useful for `loki provider models <name>` output.
-loki_list_models() {
-    local provider="${1:-claude}"
-    if [ ! -f "$LOKI_MODEL_CATALOG" ]; then
-        return 1
-    fi
-    python3 - "$LOKI_MODEL_CATALOG" "$provider" <<'PY'
-import json, sys
-catalog_path, provider = sys.argv[1], sys.argv[2]
-with open(catalog_path) as fh:
-    data = json.load(fh)
-p = data.get("providers", {}).get(provider, {})
-for m in p.get("models", []):
-    alias = m.get("alias", "")
-    print(f"{m.get('id','')}\t{m.get('tier','')}\t{alias}")
-PY
-}
-
 # LOKI_EFFORT knob (#346 slice 2). loki_provider_effort <provider> [model] [requested]
 # prints "<effort>|<flag>|<clamped_from>" and nothing when no effort is requested.
 # The catalog row (models[].effort, else providers.<p>.effort) decides: levels clamp

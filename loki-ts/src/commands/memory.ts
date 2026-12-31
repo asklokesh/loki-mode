@@ -37,7 +37,7 @@ function learningEntries(kind: string): Rec[] {
   return l.rows;
 }
 
-export async function runMemoryList(json = false): Promise<number> {
+async function runMemoryList(json = false): Promise<number> {
   const [patterns, mistakes, successes] = LEARNING_KINDS.map((k) => { const l = learned(k); if (l.dropped) process.stderr.write(`loki memory: ${l.dropped} damaged line(s) in ${k}.jsonl are not counted\n`); return l.unreadable ? null : l.rows.length; }) as [number | null, number | null, number | null];
   const rc = [patterns, mistakes, successes].includes(null) ? 1 : 0;
   if (rc) process.stderr.write(`loki memory: some learnings in ${LEARNINGS_DIR} cannot be read. Nothing was changed. Check that you own that folder and that its files are not damaged, then run this again.\n`);
@@ -164,14 +164,14 @@ async function runLearningsSub(sub: string, argv: readonly string[]): Promise<nu
   }
 }
 
-export interface MemoryHit { run_id: string; date: string; file: string; line: number; text: string }
+interface MemoryHit { run_id: string; date: string; file: string; line: number; text: string }
 
 const SEARCH_USAGE = "Usage: loki memory search <text> [--json]";
 
 const MAX_LINE_CHARS = 1024 * 1024;
 
 // Calls onLine as each line completes, reading 64 KB chunks. A line keeps at most MAX_LINE_CHARS (the rest is dropped), so memory stays bounded. Returns false when the file holds a NUL byte (binary).
-export function eachLine(abs: string, onLine: (line: string, no: number) => void): boolean {
+function eachLine(abs: string, onLine: (line: string, no: number) => void): boolean {
   const fd = openSync(abs, "r");
   try {
     const buf = Buffer.alloc(64 * 1024);
@@ -471,7 +471,7 @@ async function memoryCommand(argv: readonly string[]): Promise<number> {
           process.stdout.write(`Learned from ${k} reviewed PR(s), ${rounds} with a review round: ${t} added${pr ? `, ${pr} proposed (${PROPOSED_NOTE})` : ""}\n`);
           if (rows.unread) process.stdout.write(`${rows.unread} merged without review, not read for lessons.\n`);
           process.stdout.write(droppedSay(rows.reduce((a, r) => a + (r.dropped_before ?? 0), 0)));
-          return 0;
+          return rows.some((r) => r.error) ? 1 : 0; // a pull request that could not be read is a failure, the others are still learned from
         } catch (e) {
           if (e instanceof GhError) { process.stderr.write(`Error: ${e.message}\n`); return 1; }
           throw e;

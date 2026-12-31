@@ -14,6 +14,7 @@ import { receiptUsd } from "../providers/provider_cost.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, statSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
@@ -242,20 +243,22 @@ async function openProof(id: string | undefined): Promise<number> {
 
 // Mirror of loki_browser_allowed (autonomy/lib/browser-open.sh, S-103): never
 // open a browser from tests, CI, or a non-TTY run. Keep the two in step.
-export function browserOpenAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+function browserOpenAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.LOKI_NO_BROWSER === "1" || env.LOKI_NO_AUTO_OPEN === "1") return false;
   if (env.CI) return false;
   if (env.LOKI_TEST || env.BATS_VERSION || env.BATS_TEST_FILENAME || env.PYTEST_CURRENT_TEST) return false;
   return process.stdout.isTTY === true;
 }
 
-function confirm(question: string): Promise<boolean> {
+/** null when the input ended with no answer (no terminal, nothing piped). */
+function confirm(question: string): Promise<boolean | null> {
   return new Promise((resolve) => {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
+    rl.once("close", () => resolve(null));
     rl.question(question, (answer) => {
-      rl.close();
       const a = answer.trim().toLowerCase();
-      resolve(a === "y" || a === "yes");
+      resolve(a === "y" || a === "yes"); // before close(), which would settle it as unanswered
+      rl.close();
     });
   });
 }
@@ -476,8 +479,8 @@ async function bundleProof(argv: readonly string[]): Promise<number> {
 
 // gh present and authenticated, else print why and return false.
 async function ghReady(): Promise<boolean> {
-  const ghCheck = await run(["gh", "--version"], { timeoutMs: 5000 });
-  if (ghCheck.exitCode !== 0) {
+  const ghCheck = await run(["gh", "--version"], { timeoutMs: 5000 }).catch(() => null); // no gh on PATH: the spawn itself throws
+  if (ghCheck?.exitCode !== 0) {
     process.stderr.write(`${RED}gh CLI not found${NC}\n`);
     process.stderr.write("Install the GitHub CLI to publish a proof:\n");
     process.stderr.write("  brew install gh        # macOS\n");
@@ -505,7 +508,12 @@ async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, v
       process.stderr.write(`${RED}Share refused:${NC} ${b.error}\n`);
       return 1;
     }
-    const files = ["receipt.json", "events.jsonl", "pubkey.jwk", "VERIFY.md"].map((f) => join(bdir, f));
+    const names = ["receipt.json", "events.jsonl", "pubkey.jwk", "VERIFY.md"], files = names.map((f) => join(bdir, f));
+    const extra = readdirSync(bdir).filter((f) => !names.includes(f)); // screens and group/: a gist holds no folders, and verify fails without them
+    if (extra.length > 0) {
+      process.stderr.write(`${RED}Share refused:${NC} this run's receipt needs ${extra.join(", ")} beside it, and a gist cannot hold folders.\nWrite the whole bundle to send it another way: loki receipt bundle ${id} --out <dir>\n`);
+      return 1;
+    }
     const scan = await runSecureScan(bdir, { secretsEverywhere: true });
     if (!scan.ok || scan.findings.length > 0) {
       process.stderr.write(`${RED}Share refused:${NC} redaction scan ${scan.ok ? `found ${scan.findings.length} finding(s)` : `failed (${scan.error ?? "unknown"})`}\n`);
@@ -522,9 +530,12 @@ async function shareRun(id: string, receiptPath: string, skipConfirm: boolean, v
     process.stdout.write(`${BOLD}Publishing run '${id}' bundle as a ${visLabel} GitHub Gist${NC}\n\nWhat will be shared:\n`);
     for (const f of ["receipt.json", "events.jsonl", "pubkey.jwk (public key only)", "VERIFY.md"]) process.stdout.write(`  - ${f}\n`);
     process.stdout.write(`  - redaction scan: 0 findings\n\n`);
-    if (!skipConfirm && !(await confirm(`Publish this bundle to a ${visLabel} gist? [y/N] `))) {
+    const yes = skipConfirm || (await confirm(`Publish this bundle to a ${visLabel} gist? [y/N] `));
+    if (!yes) {
       process.stdout.write("Aborted. Nothing was published.\n");
-      return 0;
+      if (yes === false) return 0;
+      process.stderr.write("No answer on the input; pass --yes to publish without a question.\n");
+      return 1;
     }
     const args = ["gh", "gist", "create", ...files, "--desc", `Loki Mode receipt bundle ${id}`];
     if (visibility !== "") args.push(visibility);
@@ -839,7 +850,7 @@ export async function runProof(argv: readonly string[]): Promise<number> {
 
 // Exit code when the bash CLI never gave one (not found, spawn failed, killed
 // by a signal).
-export function noBashResultCode(sub: string): number {
+function noBashResultCode(sub: string): number {
   // chain is a verifier: no result means could not check (2), never 1 (a stage failed).
   return sub === "chain" ? 2 : 1;
 }
@@ -848,7 +859,7 @@ export function noBashResultCode(sub: string): number {
 // the full surface. Returns the child's exit code so a real failure stays a
 // real failure rather than being flattened to 0.
 function proofFallthroughToBash(sub: string, rest: string[]): number {
-  const here = new URL(".", import.meta.url).pathname;
+  const here = fileURLToPath(new URL(".", import.meta.url)); // .pathname keeps %20 for a space
   // dist/loki.js sits at loki-ts/dist/, src at loki-ts/src/commands/; walk up
   // until autonomy/loki is found so both layouts resolve.
   let dir = here;

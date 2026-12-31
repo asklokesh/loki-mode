@@ -11,25 +11,24 @@ Mode's provider abstraction so the same spec works with claude or opencode.
 
 Rules followed by this module:
 
-    - Standard library only (subprocess, pathlib, json, hashlib, base64,
-      os, shutil, re, typing).
+    - Standard library only (subprocess, pathlib, base64, os, shutil,
+      re, typing).
     - No emojis anywhere in prompts or generated scaffolds.
-    - Graceful degradation: when the provider CLI is unavailable or
-      fails, fall back to a deterministic template scaffold so callers
-      always receive usable code.
-    - SHA256 hash header is embedded in every artifact so callers can
-      detect when spec/token inputs change and regenerate.
+    - Graceful degradation: when the provider CLI is unavailable, fall
+      back to a deterministic template scaffold. A CLI that exits
+      non-zero is an error.
+    - SHA256 spec hash header is embedded in every generated artifact
+      (not in template fallbacks) so callers can detect a changed spec.
 
 The provider invocation: honor LOKI_PROVIDER, prefer timeout or
-gtimeout when available, return an empty string on failure so the
-caller may fall back to a template.
+gtimeout when available, return an empty string when the call cannot
+be made so the caller may fall back to a template, and raise when the
+CLI exits non-zero.
 """
 
 from __future__ import annotations
 
 import base64
-import hashlib
-import json
 import os
 import re
 import shutil
@@ -37,6 +36,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
+
+from magic.core.freshness import compute_spec_hash
 
 
 # Providers supported by the Loki Mode runtime. Any value outside this
@@ -102,10 +103,11 @@ class ComponentGenerator:
         tokens = design_tokens or {}
         prompt = self._build_react_prompt(spec, safe_name, tokens)
         body = self._invoke_provider(prompt)
-        if not body.strip():
+        fresh = bool(body.strip())
+        if not fresh:
             body = _fallback_react_component(safe_name, spec, tokens)
         cleaned = _strip_markdown_fences(body)
-        header = _hash_header("react", safe_name, spec, tokens)
+        header = _hash_header("react", safe_name, spec, fresh)
         return f"{header}\n{cleaned.rstrip()}\n"
 
     def generate_webcomponent(
@@ -126,10 +128,11 @@ class ComponentGenerator:
         tokens = design_tokens or {}
         prompt = self._build_webcomponent_prompt(spec, safe_name, tokens)
         body = self._invoke_provider(prompt)
-        if not body.strip():
+        fresh = bool(body.strip())
+        if not fresh:
             body = _fallback_webcomponent(safe_name, spec, tokens)
         cleaned = _strip_markdown_fences(body)
-        header = _hash_header("webcomponent", safe_name, spec, tokens)
+        header = _hash_header("webcomponent", safe_name, spec, fresh)
         return f"{header}\n{cleaned.rstrip()}\n"
 
     def generate_test(self, component_code: str, name: str, target: str) -> str:
@@ -144,10 +147,11 @@ class ComponentGenerator:
             resolved_target = "react"
         prompt = self._build_test_prompt(component_code, safe_name, resolved_target)
         body = self._invoke_provider(prompt)
-        if not body.strip():
+        fresh = bool(body.strip())
+        if not fresh:
             body = _fallback_test(safe_name, resolved_target)
         cleaned = _strip_markdown_fences(body)
-        header = _hash_header(f"test-{resolved_target}", safe_name, component_code, {})
+        header = _hash_header(f"test-{resolved_target}", safe_name, component_code, fresh)
         return f"{header}\n{cleaned.rstrip()}\n"
 
     def generate_from_screenshot(self, image_path: str, name: str) -> str:
@@ -180,8 +184,9 @@ class ComponentGenerator:
         """Call the selected provider CLI with the given prompt.
 
         Honors LOKI_PROVIDER, uses timeout or gtimeout when available,
-        and returns the empty string on any error so the caller can
-        fall back to a template.
+        and returns the empty string when the call cannot be made so the
+        caller can fall back to a template. A non-zero exit raises
+        RuntimeError.
         """
         provider = os.environ.get("LOKI_PROVIDER", self.provider).strip().lower()
         if provider not in _SUPPORTED_PROVIDERS:
@@ -211,8 +216,9 @@ class ComponentGenerator:
         except (subprocess.TimeoutExpired, OSError):
             return ""
 
-        if completed.returncode != 0 and not completed.stdout:
-            return ""
+        if completed.returncode != 0:
+            detail = (completed.stdout or completed.stderr or "").strip()[-400:]
+            raise RuntimeError(f"{provider} exited with code {completed.returncode}: {detail}")
 
         return completed.stdout or ""
 
@@ -455,18 +461,14 @@ def _summarize_tokens(tokens: Dict) -> str:
         return "  (tokens unavailable)"
 
 
-def _hash_header(kind: str, name: str, spec: str, tokens: Dict) -> str:
-    """Build a SHA256 freshness header for a generated artifact."""
-    payload = json.dumps(
-        {"kind": kind, "name": name, "spec": spec, "tokens": tokens},
-        sort_keys=True,
-        default=str,
-    ).encode("utf-8")
-    digest = hashlib.sha256(payload).hexdigest()
+def _hash_header(kind: str, name: str, spec: str, fresh: bool) -> str:
+    """Build the header for a generated artifact. The hash line is the one
+    magic.core.freshness reads; a template fallback gets none, so it stays stale."""
+    first = f"// LOKI-MAGIC-HASH: {compute_spec_hash(spec)}\n" if fresh else ""
     return (
-        f"// loki-magic: kind={kind} name={name} sha256={digest}\n"
-        "// Generated by magic/core/generator.py. Regenerate when the\n"
-        "// spec or design tokens change; the hash above detects drift."
+        f"{first}// loki-magic: kind={kind} name={name}\n"
+        "// Generated by magic/core/generator.py. Regenerated when the spec\n"
+        "// changes; a design token change needs --force."
     )
 
 
@@ -706,24 +708,20 @@ def generate_component(
     written = {}
     targets = {"react", "webcomponent"} if target == "both" else {target}
 
+    # Generate everything before any write: a failed call must not leave a
+    # fresh file behind while another requested output is missing.
+    outputs = []
     if "react" in targets and react_out:
         code = gen.generate_react(spec_text, name, tokens)
-        _P(react_out).parent.mkdir(parents=True, exist_ok=True)
-        _P(react_out).write_text(code)
-        written["react"] = react_out
+        outputs.append(("react", react_out, code))
+        if test_out:
+            outputs.append(("test", test_out, gen.generate_test(code, name, "react")))
     if "webcomponent" in targets and wc_out:
-        code = gen.generate_webcomponent(spec_text, name, tokens)
-        _P(wc_out).parent.mkdir(parents=True, exist_ok=True)
-        _P(wc_out).write_text(code)
-        written["webcomponent"] = wc_out
-    if test_out and "react" in written:
-        try:
-            test_code = gen.generate_test(open(written["react"]).read(), name, "react")
-            _P(test_out).parent.mkdir(parents=True, exist_ok=True)
-            _P(test_out).write_text(test_code)
-            written["test"] = test_out
-        except Exception:
-            pass
+        outputs.append(("webcomponent", wc_out, gen.generate_webcomponent(spec_text, name, tokens)))
+    for kind, out, content in outputs:
+        _P(out).parent.mkdir(parents=True, exist_ok=True)
+        _P(out).write_text(content)
+        written[kind] = out
     return written
 
 
@@ -736,6 +734,8 @@ def update_components(name: str = "", force: bool = False, project_dir: str = ".
     from magic.core.freshness import needs_regen
     specs_dir = _P(project_dir) / ".loki" / "magic" / "specs"
     gen_dir = _P(project_dir) / ".loki" / "magic" / "generated"
+    if name and not (specs_dir / f"{name}.md").is_file():
+        raise ValueError(f"no spec for component '{name}' in {specs_dir}")
     updated = []
     for spec_path in specs_dir.glob("*.md"):
         cname = spec_path.stem
@@ -743,13 +743,16 @@ def update_components(name: str = "", force: bool = False, project_dir: str = ".
             continue
         react_out = gen_dir / "react" / f"{cname}.tsx"
         wc_out = gen_dir / "webcomponent" / f"{cname}.js"
-        if force or needs_regen(spec_path, react_out) or needs_regen(spec_path, wc_out):
+        outs = {"react": react_out, "webcomponent": wc_out}
+        have = {k: p for k, p in outs.items() if p.exists()} or outs
+        stale = {k for k, p in have.items() if force or needs_regen(spec_path, p)}
+        if stale:
             generate_component(
                 name=cname,
                 spec_path=str(spec_path),
                 target="both",
-                react_out=str(react_out),
-                wc_out=str(wc_out),
+                react_out=str(react_out) if "react" in stale else "",
+                wc_out=str(wc_out) if "webcomponent" in stale else "",
                 test_out=str(gen_dir / "tests" / f"{cname}.test.tsx"),
                 project_dir=project_dir,
             )

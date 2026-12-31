@@ -28,7 +28,7 @@ setpgrp($pid, $pid);
 close $_ for $out_w, $err_w;
 my $gone = 0;
 for my $sig (qw(TERM INT HUP)) {
-    $SIG{$sig} = sub { kill 'KILL', -$pid; $gone = 1; };
+    $SIG{$sig} = sub { local $?; kill_all(); $gone = 1; };
 }
 
 # Every process of the command: its group and what its processes started, a group or session of their own included.
@@ -51,10 +51,17 @@ sub mine {
     return @mine;
 }
 
+# The list is taken first: once the group dies, a process with a group of its own has no parent left to be found by.
+sub kill_all {
+    my @before = grep { $_ != $pid } mine();
+    kill 'KILL', -$pid;
+    kill 'KILL', @before if @before;
+}
+
 my $began = time;
 sub stop {
     my ($bound, $limit, $say) = @_;
-    kill 'KILL', -$pid;
+    kill_all();
     for (1 .. 5) {    # a command that keeps starting processes is asked for again until none is left
         my @left = grep { $_ != $pid } mine();
         last unless @left;

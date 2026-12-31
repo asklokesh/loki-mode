@@ -125,11 +125,6 @@ export const reviewRulesBlock = (r: ReviewRules, part?: { text: string; k: numbe
 };
 /** A reviewer reason that rests on a review rule. */
 export const citesReviewRule = (reason: string): boolean => /\(review rule\)|\bREVIEW\.md\b/i.test(reason);
-/** A finding about something the repository's own files call trusted or out of scope. It is reported like any other. */
-export const outsideStatedScope = (reason: string): boolean => /\(outside the stated scope\)/i.test(reason);
-
-export interface RiskDecl { path: string; risk: number; why: string; line?: number }
-
 /** A whole line up to n characters; a longer one is cut on a word boundary and ends with an ellipsis (FC-PR-BODY-PUBLIC-HYGIENE). */
 export const capWhole = (t: string, n: number): string => { const s = t.replace(/\s+/g, " ").trim(); if (s.length <= n) return s; const cut = s.slice(0, n - 3), sp = cut.lastIndexOf(" "); return `${(sp > n / 2 ? cut.slice(0, sp) : cut).trimEnd()}...`; };
 /** FC-PR-BODY-PUBLIC-HYGIENE: one flag per top-level reviewer line; a header ending in ":" absorbs the more-indented lines under it, and a header with nothing under it is dropped (a dangling header is not a flag). */
@@ -197,9 +192,11 @@ export function readPrTemplate(repoDir: string): string | null {
 export interface ReceiptProof { testsPassed: boolean; testsAdded: boolean; receipt: boolean; verified: boolean }
 /** What the receipt proves; a checkbox is ticked only when its claim is true here. */
 export function receiptProof(verdict: string, outputs: Partial<Record<string, Record<string, unknown>>>, digest: string | null): ReceiptProof {
-  const checks = Array.isArray(outputs.verify?.["checks"]) ? (outputs.verify["checks"] as { result?: string }[]) : [];
+  const checks = Array.isArray(outputs.verify?.["checks"]) ? (outputs.verify["checks"] as { name?: string; result?: string }[]) : [];
   const wall = outputs.seal?.["wall_published"] as { files?: unknown } | undefined;
-  return { testsPassed: checks.length > 0 && checks.every((c) => c.result === "pass"), testsAdded: Array.isArray(wall?.files) && wall.files.length > 0, receipt: !!digest, verified: verdict === "VERIFIED" };
+  // a lint or typecheck pass is not a test pass: at least one of the checks has to be a test run
+  const ran = checks.some((c) => /^(?:(?:pytest|unittest|vitest|jest|npm|bun|node|go|cargo|maven|gradle|javac|dotnet|mocha|ava):|holdout$|full suite: )/.test(String(c.name)));
+  return { testsPassed: ran && checks.every((c) => c.result === "pass"), testsAdded: Array.isArray(wall?.files) && wall.files.length > 0, receipt: !!digest, verified: verdict === "VERIFIED" };
 }
 /** The section names of a pull request body, for its folds and for a template's headings. */
 export const SECTION = { proved: "What was asked, and what proved it", chosen: "What Loki decided on its own", reviewer: "What the reviewer found", notes: "Notes", evidence: "Pictures and recordings" } as const;

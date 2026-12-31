@@ -7,12 +7,11 @@ export interface InvokeOpts {
   provider: string;
   model?: string | null;
   mcpConfigPath: string;
-  jobDir: string;
   maxUsd: number;
   /** Replaces argv[0] (tests, or a pinned binary path). */
   bin?: string;
 }
-export type Invocation = { ok: true; argv: string[]; promptVia: "stdin" } | { ok: false; error: string };
+export type Invocation = { ok: true; argv: string[] } | { ok: false; error: string };
 
 export const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
 export const REFUSED = "Ask needs claude for now";
@@ -24,7 +23,6 @@ export function buildInvocation(o: InvokeOpts): Invocation {
   if (o.provider === "claude") {
     return {
       ok: true,
-      promptVia: "stdin",
       argv: [o.bin ?? "claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--disable-slash-commands",
         "--strict-mcp-config", "--mcp-config", o.mcpConfigPath,
         "--tools", "", "--allowedTools", ALLOWED_TOOLS, "--disallowedTools", DENIED_TOOLS,

@@ -325,6 +325,19 @@ jq_eq "maven, gradle, dotnet and none are detected from files" '[d["stackMaven"]
 jq_eq "a .cs test gets the dotnet runner only when the repo has it" '[d["cs"], d["csNoRunner"]]' '["dotnet", null]'
 jq_eq "C# and Java test files are test files, a source file is not" '[d["isCs"], d["isJava"], d["notTest"]]' '[true, true, false]'
 jq_eq "the dotnet install hint names the SDK" '".NET SDK" in d["hint"]' 'true'
+# A settings save that rewrites loki.yaml wraps long scalars and escapes quotes; the command read back is the one that was set.
+YW="$(bun -e '
+import { yamlKey } from "./loki-ts/src/util/yaml_key.ts";
+const folded = String.raw`verify:
+  test_command: bash ci/test.sh --reporter dot
+    --timeout 5
+`;
+const quoted = String.raw`verify:
+  test_command: "bash ci/test.sh -k \"a b\" # all"
+`;
+console.log([folded, quoted].map((t) => yamlKey(t, "verify", "test_command")).join(" | "));
+' 2>&1)"
+[ "$YW" = 'bash ci/test.sh --reporter dot --timeout 5 | bash ci/test.sh -k "a b" # all' ] && ok "yaml: a folded scalar is joined and a quoted one keeps its escaped quotes and its #" || bad "yaml folded/quoted scalar gave: $YW"
 
 # ---------------------------------------------------------------- unsupported stack leg (FR05)
 new_repo ruby "unsupported-ruby"

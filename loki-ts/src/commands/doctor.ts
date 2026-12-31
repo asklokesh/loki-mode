@@ -1175,7 +1175,7 @@ export async function numbersCheck(env: NodeJS.ProcessEnv = process.env, repoDir
     if (!hub) return null;
     const report = await Promise.race([d.checkLocal(repoDir, hub, { env, kit: await d.loadKit() }), new Promise<null>((r) => setTimeout(() => r(null), NUMBERS_CAP_MS).unref())]);
     if (!report) return { status: "warn", say: "Not checked in time", report: { checked_at: new Date().toISOString(), compared: 0, not_compared: 1, differences: [], say: "Not checked in time" } };
-    return { status: report.differences.length === 0 ? "pass" : "warn", say: report.say, report };
+    return { status: report.differences.length === 0 && report.say !== "Not compared" ? "pass" : "warn", say: report.say, report };
   } catch { return null; }
 }
 
