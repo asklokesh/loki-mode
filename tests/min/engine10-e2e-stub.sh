@@ -985,6 +985,10 @@ else
 fi
 
 
+# A pasted stack trace that no Wall reproduced (the Wall is off by default) is said on the record. Plant: seal.ts drops unreproducedAtSeal.
+PLAIN_TASK="$TASK"; TASK="$TASK"$'\n    at multiply (calc.ts:3:1)'; run_engine done; TASK="$PLAIN_TASK"
+grep -q 'was not reproduced: no Wall test failed on the base tree' "$RUNDIR/receipt.json" 2>/dev/null && ok "a pasted stack trace no Wall reproduced is said on the record" || bad "the record does not say the pasted stack trace was not reproduced"
+
 run_engine done
 [ "$RC" -eq 0 ] && ok "done run exits 0" || { bad "done run exited $RC"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "done run prints Outcome: VERIFIED" || bad "done run did not print Outcome: VERIFIED"
@@ -993,7 +997,7 @@ grep -q 'export function multiply' "$REPO/calc.ts" && ok "stub's change landed i
 # one row each, nothing else, and no second list. Plants: output.ts endOfRun prints the Next row twice; run_outputs.ts renderMainOutput adds formatSummary by default.
 DSUM="$(printf '%s\n' "$OUT" | sed -n '/^Outcome:/,$p')"; DHEAD="$(awk '/^(Loki 10 engine|model |cap |estimate:)/ && !done { n++; next } { done = 1 } END { print n + 0 }' <<< "$OUT")"
 DROWS="$(sed -E 's/:.*//' <<< "$DSUM" | tr '\n' ' ')"
-[ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Cost Details " ] && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for passed its checks$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
+[ "$DHEAD" -ge 1 ] && [ "$DHEAD" -le 3 ] && [ "$DROWS" = "Outcome Done Left Who Next Checked Holds for Cost Details " ] && grep -Eq '^Checked: +(not reviewed|review by ).*proved by ' <<< "$DSUM" && grep -Eq '^Holds for: +head [0-9a-f]{12} merged with main at [0-9a-f]{12}:' <<< "$DSUM" && grep -Eq '^Left: +nothing$' <<< "$DSUM" && grep -Eq '^Done: +the one thing asked for passed its checks$' <<< "$DSUM" && ok "D48: a done run starts with $DHEAD lines and ends with the label, the four lines, the cost and where the rest is" || { bad "D48: start lines $DHEAD, end rows '$DROWS'"; printf '%s\n' "$DSUM" | sed 's/^/    | /'; }
 grep -Eq '^Next: +Look at the change, then merge it: git merge loki/e10-' <<< "$DSUM" && ok "D48: with no pull request the one next step is the merge command of the run's branch" || bad "D48: Next reads '$(grep '^Next:' <<< "$DSUM")'"
 [ -n "$RUNDIR" ] && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["label"], r["ended"], len(r["left"]), r["who"])' "$RUNDIR/result.json" 2>/dev/null)" = "VERIFIED finished 0 you" ] && ok "D48: the result is stored beside the receipt once the run ends" || bad "D48: result.json reads '$(tr -d '\n' < "$RUNDIR/result.json" 2>&1 | cut -c1-200)'"
 # DEFAULT HEADER: a default run carries no session_mode on run.started and prints no Build line, so the D48 header above is unchanged.
@@ -7447,6 +7451,18 @@ res("short: a body with 17 things asked for is under 6 KB, starts with the resul
 const c = (signed: boolean, passport: unknown): string => rc.renderReceiptComment({ verdict: "NOT_PROVEN", draft: true, draftReason: "verdict NOT_PROVEN", notProven: [], receiptSha256: "ab".repeat(32), runId: ID, signed, passport, display: "TESTED" });
 res("signed: a signed record stays signed when the comment carries no copy of it; only a record with no signature is called not signed", c(true, { missing: "receipt holds local paths; passport not published" }).includes("The record of this run is signed") && !/not signed|unverified/i.test(c(true, { missing: "receipt holds local paths; passport not published" })) && c(false, { missing: "no receipt signing key on this machine" }).includes("The record of this run is not signed") && body.includes(`Check it with \`loki verify ${ID}\``), c(true, { missing: "receipt holds local paths" }));
 res("signed: the comment keeps the signed outcome a later start reads, beside the label people see, and says nothing a second time", /^- Outcome: NOT_PROVEN, shown as TESTED/m.test(c(true, null)) && !/## NOT PROVEN|PROVEN:/.test(c(true, null)), c(true, null));
+// lowered: the log's verdict was signed before the receipt was read down, and no status view repeats it
+{ const env = { HOME: join(D, "lhome"), LOKI_CONTROL: "0", LOKI_E10_REPO_DIR: join(D, "lrepo") }, rd = join(D, "lrepo", ".loki", "runs", ID), log = join(rd, "events.jsonl");
+  mkdirSync(rd, { recursive: true }); mkdirSync(join(env.HOME, ".loki", "dashboard"), { recursive: true });
+  writeFileSync(log, run({ verdict: "VERIFIED" }).map((e) => JSON.stringify(e)).join("\n") + "\n");
+  writeFileSync(join(rd, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", issue_acceptance: acc(1, 1) }));
+  writeFileSync(join(env.HOME, ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: { a: { path: env.LOKI_E10_REPO_DIR, name: "calc" } } }));
+  const want = ro.resultOfRun(rd, ID)!.label, lines: string[] = [], out: string[] = [], write = process.stdout.write;
+  await rs.followRun(log, true, new AbortController().signal, (x: string) => { lines.push(x); }, 20);
+  process.stdout.write = ((x: string) => { out.push(String(x)); return true; }) as typeof process.stdout.write;
+  try { await rs.runModernStatus(["--json"], env); } finally { process.stdout.write = write; }
+  const got = [rs.collectRuns(env, Date.now())[0]?.verdict, JSON.parse(out.join("")).outcome, JSON.parse(lines.at(-1)!).verdict];
+  res("lowered: loki runs, status --json and status --follow say the label the run reads as, not the verdict in its log", want !== "VERIFIED" && got.every((x) => x === want), [want, got]); }
 // late: the last check's end changes the one result where it stands
 const rd = join(D, "run"); mkdirSync(rd, { recursive: true }); writeFileSync(join(rd, "issue.json"), JSON.stringify({ repo: "acme/calc", number: 7 })); writeFileSync(join(rd, "status-comment.md"), "x");
 const first = bodyOf({ verdict: "VERIFIED", issue_acceptance: acc(2, 2), proof }, of(run({ verdict: "VERIFIED" }), { verdict: "VERIFIED", issue_acceptance: acc(2, 2), proof }, "running")), lastBad = { checks: [{ name: "full suite: api", result: "fail", attributed: true }, { name: "full suite: web", result: "fail", base_red: true }] };

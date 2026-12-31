@@ -5948,6 +5948,8 @@ await leg("K9 roll-up from the Changes: verdicts, PRs, tampered, waiting on a pe
   eq([s.changes.cost_usd, s.changes.known_usd, s.changes.cost_unknown_items, s.changes.partial_usd], [null, 4, 1, 0.4], "one unpriced: no total");
   eq([s.changes.verdicts.VERIFIED, s.changes.verdicts.BLOCKED, s.changes.verdicts.FAILED, s.changes.verdicts.TAMPERED, s.changes.pull_requests, s.changes.tampered], [1, 1, 1, 1, 1, 1], "verdicts");
   eq([s.waiting_on_person.total, (s.waiting_on_person.items as { ref: string }[])[0]!.ref], [1, "acme/api#2"], "waiting on a person");
+  D.exec("update changes set verdict = 'BLOCKED (unattested)' where request_ref = 'acme/api#2'");
+  eq(K.campaignStatus(db, id).body.waiting_on_person.total, 1, "a blocked run that is not attested still waits on a person");
   D.exec("update changes set cost_usd = 3 where request_ref = 'acme/api#3'");
   eq(K.campaignStatus(db, id).body.changes.cost_usd, 7, "all known: the total");
   const p = K.campaignItems(db, id, { limit: 2 }).body;

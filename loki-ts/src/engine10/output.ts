@@ -9,6 +9,21 @@ import { conflictReasonOf, summaryCost } from "./events.ts"; import { fourLines,
 const NAME_WIDTH = 12; // fits "implement" + padding to align the next column
 const STATUS_WIDTH = 8; // E-44: "skipped" plus one separating space (7 ran it into the duration)
 const LABEL_WIDTH = 12; // fits "NOT PROVEN:" + one space
+/** Whether a review ran and what proved the change, from the sealed record (closure.ts verificationStamp): one sentence for the terminal, the issue and
+ *  the pull request. A proof is named only under a label that still says the change is proved. null: nothing was sealed. */
+export function checkedWords(receipt: Record<string, unknown> | null, label: string): string | null {
+  if (!receipt) return null;
+  const v = receipt["verified_by"] as { ran?: unknown; proved_by?: unknown } | undefined;
+  if (!v || !Array.isArray(v.ran)) return "this record does not say whether a review ran or what proved the change";
+  const review = v.ran.find((x): x is string => typeof x === "string" && x.startsWith("review by "));
+  const given = label === "VERIFIED" || label === "ALREADY_SATISFIED";
+  return `${review ?? "not reviewed"}; ${given && typeof v.proved_by === "string" && v.proved_by !== "none" ? `proved by ${v.proved_by}` : given ? "no single check is recorded as the proof" : "no proof stands behind this label"}`;
+}
+/** The head and target a VERIFIED label holds for (merge_result.ts valid_for), once the merge there passed. A later recheck of a moved target replaces the sealed one. */
+export function holdsForWords(receipt: Record<string, unknown> | null, label: string): string | null {
+  const m = receipt?.["merge_check"] as { result?: unknown; valid_for?: unknown } | undefined;
+  return label === "VERIFIED" && m?.result === "pass" && typeof m.valid_for === "string" ? m.valid_for : null;
+}
 export interface StageLine {
   /** Elapsed run time (since run.started) when this line is printed. */
   clockS: number;
@@ -238,6 +253,7 @@ export function mergeLine(r: RunResult, headSha: string | null, draft: boolean):
 export function endOfRun(r: RunResult, o: { draft?: boolean; cost?: string; models?: string | null; more?: string | null; dashboard?: string | null; unsigned?: string | null; kept?: readonly string[]; merge?: string | null; numbers?: { said: readonly string[]; worse: readonly string[] } | null; /** under the label, never part of it */ note?: string | null } = {}): string[] {
   const row = (name: string, text: string): string => `${labelCol(name)}${plainLine(text, 600)}`, pad = " ".repeat(LABEL_WIDTH), left = leftLines(r.left); // the lines the Left row counts
   return [row("Outcome", r.label === "CANCELLED" ? "Stopped" : labelWords(r.label)), ...(o.note ? [`${pad}${plainLine(o.note, 300)}`] : []), ...(o.unsigned ? [row("Signed", o.unsigned)] : []), ...fourLines(r).flatMap(([name, text]) => [row(name, text), ...(name === "Left" && left.length > 1 ? [...left.slice(0, HOLD_LINES).map((l) => `${pad}${plainLine(lineAsk(l), 300)}`), ...(left.length > HOLD_LINES ? [`${pad}and ${left.length - HOLD_LINES} more`] : [])] : [])]),
+    ...(r.checked ? [row("Checked", r.checked)] : []), ...(r.holds_for ? [row("Holds for", r.holds_for)] : []),
     ...[...(o.numbers?.said ?? []), ...(o.numbers?.worse ?? [])].map((s) => row("Number", s)),
     ...(r.pr_url ? [`${row("PR", r.pr_url)}${o.draft ? " (draft)" : ""}`] : []), ...(o.merge ? [row("Merge", `when the rules of the branch pass: ${o.merge}`)] : []), row("Cost", o.cost ?? (r.cost_usd === null ? "not measured" : `$${r.cost_usd.toFixed(2)}`)), ...(o.models ? [row("Models", o.models)] : []), ...(o.dashboard ? [row("Dashboard", o.dashboard)] : []), ...(o.kept ?? []), ...(o.more ? [row("Details", o.more)] : [])];
 }

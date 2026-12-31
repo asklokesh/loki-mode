@@ -1283,6 +1283,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
             <p>{signedV ? <>The receipt says <b>{signedV.replace(/_/g, " ")}</b>, and that is what is {rc.signed ? "signed" : "recorded"}. </> : null}
               {signedV && shownLabel && shownLabel.toUpperCase() !== signedV.toUpperCase() ? <>{shownLabel} is how the Hub reads it for you. </> : null}
               The label is a reading of the receipt; every gate reads the signed verdict, never the label.</p>
+            <p>{rc.verified_by ? `Checks run: ${rc.verified_by.ran.join(", ") || "none"}. ${rc.verified_by.proved_by === null ? "No proof is claimed for this result." : rc.verified_by.proved_by === "none" ? "Nothing proved the change." : `Verified by: ${rc.verified_by.proved_by}.`}` : "What was run to check it is not recorded on this Hub."}</p>
             <div className="lk-line">
               <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id), r.pr_state?.state === "merged"))}>Verify the signature</Button>
               <Button disabled={busy} onClick={() => void run(async () => { await downloadReceipt(r.source_id, r.run_id); return null; })}>Download the receipt</Button>

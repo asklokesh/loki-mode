@@ -65,7 +65,7 @@ export interface TimelineStage { stage: string; started_at: string | null; ended
 export interface RunDetailResponse extends RunRow, Omit<RunStatement, "model"> {
   stages: TimelineStage[];
   stages_completed: string[];
-  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null; /** whose key sealed it, in one sentence; absent when no sentence is true of it */ signer_say?: string } | null;
+  receipt: { sha256: string | null; signed: boolean; verdict: string | null; path: string | null; /** whose key sealed it, in one sentence; absent when no sentence is true of it */ signer_say?: string; /** what ran before the label (the review among it) and what proved the change; null when this Hub does not hold the receipt, proved_by null when the result does not read proven */ verified_by?: { ran: string[]; proved_by: string | null } | null } | null;
   not_proven: string[];
   blocked_question?: string | null; // set when the run is BLOCKED on a question
 }

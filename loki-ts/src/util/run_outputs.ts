@@ -26,7 +26,7 @@ import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ex
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
 import { budgetHold, notOpenedNote, plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
-import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
+import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, quoteSafe, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations, wallFilesBack } from "./conflict_resume.ts";
 import { deepPid } from "./base_guard.ts";
 import { sourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -426,6 +426,26 @@ export function resumeModelInputs(provider: string, env: NodeJS.ProcessEnv = pro
   return { key, pin, sha256 };
 }
 
+/** The settings that decide which checks a run makes, by their real names, each with the values that mean something. A value outside its shape is not
+ *  recorded and never restored: the log never puts anything else into a worker's environment. */
+const CHECK_CONTROLS: readonly [name: string, shape: RegExp][] = [["LOKI_E10_WALL", /^(1|on|true|0|off|false|blind2?)$/i], ["LOKI_E10_WALL_ON_LEAN", /^(1|on|true|yes|0|off|false|no)$/i],
+  ["LOKI_E10_CASCADE_V0", /^(1|on|true|yes|0|off|false|no)$/i], ["LOKI_WALL_HOLDOUT_RATIO", /^(\d+\.?\d*|\.\d+)$/], ["LOKI_E10_REPRO", /^[01]$/], ["LOKI_E10_SELF_REVIEW", /^(1|on|always|0|off|false|no)$/i],
+  ["LOKI_REVIEW_PROVIDER", /^(claude|off|none|false|0)$/i], ["LOKI_REVIEW_DEFAULT", /^[01]$/], ["LOKI_XVENDOR_DEFAULT", /^(1|true|yes|on|0|off|false|no)$/i]];
+/** What of those was set, for run.started; empty when nothing was. */
+export function checkInputs(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return Object.fromEntries(CHECK_CONTROLS.flatMap(([k, shape]) => { const v = env[k]?.trim(); return v && shape.test(v) ? [[k, v]] : []; }));
+}
+const TURNS_OFF = /^(0|off|false|no|none)$/i;
+/** The environment of a resumed worker with the run's recorded check settings put back where this one says nothing. What this environment sets stays, and a
+ *  recorded "off" is not put back beside another setting here that turns the same check on. */
+export function resumeCheckEnv(recorded: unknown, current: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const saved = recorded && typeof recorded === "object" ? checkInputs(recorded as NodeJS.ProcessEnv) : {}, now = checkInputs(current);
+  const asksWall = ["LOKI_E10_CASCADE_V0", "LOKI_E10_WALL_ON_LEAN"].some((k) => now[k] && !TURNS_OFF.test(now[k]!));
+  const asksReview = ["LOKI_REVIEW_DEFAULT", "LOKI_XVENDOR_DEFAULT"].some((k) => now[k] && !TURNS_OFF.test(now[k]!));
+  const back = Object.entries(saved).filter(([k, v]) => !current[k]?.trim() && !(TURNS_OFF.test(v) && ((asksWall && k === "LOKI_E10_WALL") || (asksReview && k === "LOKI_REVIEW_PROVIDER"))));
+  return { ...current, ...Object.fromEntries(back) };
+}
+
 /** A resumed worker must send the original choice to the adapter. Never take a variable name or command from the log. */
 export async function resumeModelEnv(st: Record<string, unknown>, current: NodeJS.ProcessEnv): Promise<{ provider: string; model: string; env: NodeJS.ProcessEnv } | { error: string }> {
   const invalid = { error: "the run's provider or model record is incomplete or invalid" } as const;
@@ -545,7 +565,8 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     out(`loki: ${n} file${n === 1 ? "" : "s"} changed in this folder while the run was stopped; the run does not take ${n === 1 ? "it" : "them"} in as its own work\n`);
   }
   const { provider, model } = route, deep = st["deep"] === true;
-  const env: NodeJS.ProcessEnv = { ...route.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
+  const checkEnv = resumeCheckEnv(tl.events.findLast((e) => (e.type === "run.started" || e.type === "run.resumed") && e.data["check_env"] !== undefined)?.data["check_env"], route.env), checked = checkInputs(checkEnv);
+  const env: NodeJS.ProcessEnv = { ...checkEnv, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
   const eventsPath = join(repoDir, eventsRelPath(it.runId));
   const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan, recordAct }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void; recordAct?: (type: string, data: Record<string, unknown>) => void }) => {
     const gate = await prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
@@ -558,7 +579,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
-  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr });
+  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, ...(Object.keys(checked).length ? { check_env: checked } : {}), resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr });
   return exitCodeOf(res.outcome);
 }
 
@@ -826,7 +847,7 @@ export function controlRunLink(base: string | null | undefined, repoDir: string,
 }
 /** The one comment Loki keeps on the issue (FV-gh-steer-3): that it is working, then the result, word for word as the pull request shows it. */
 export function issueStatusBody(r: RunResult | null): string {
-  return `${[STATUS_MARKER, r ? resultBlock(r) : "Loki is working on this issue.", ...(r?.pr_url && /^https:/.test(r.pr_url) ? ["", `Pull request: ${r.pr_url}`] : [])].join("\n")}\n`;
+  return `${[STATUS_MARKER, r ? resultBlock(r) : "Loki is working on this issue.", ...(r?.checked ? ["", `Checked: ${quoteSafe(r.checked)}`] : []), ...(r?.holds_for ? [`Holds for: ${quoteSafe(r.holds_for)}`] : []), ...(r?.pr_url && /^https:/.test(r.pr_url) ? ["", `Pull request: ${r.pr_url}`] : [])].join("\n")}\n`;
 }
 /** Projector for the issue status comment: each call renders the body (that Loki is working, or the result it is given) and upserts it through `issue-comment --update`.
  *  Calls are serialised (two in flight would both see no comment and create twice) and an unchanged body is not re-posted. */

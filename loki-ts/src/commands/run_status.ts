@@ -266,7 +266,7 @@ async function probeConfiguredControl(env: NodeJS.ProcessEnv): Promise<string | 
 interface FollowLine { type: "stage" | "test" | "cost" | "next" | "run"; seq: number; ts: string; text: string; json: Record<string, unknown> }
 
 /** Pure: the follow line for one event, or null for event types follow does not show. cost carries usd_so_far, the sum of measured cost events up to and including this one. */
-function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | null {
+function followLine(e: EventEnvelope, usdSoFar: number, label?: string): FollowLine | null {
   const base = { seq: e.seq, ts: e.ts };
   if (e.type.startsWith("stage.") && e.stage !== null) {
     const what = e.type.slice(6);
@@ -283,7 +283,7 @@ function followLine(e: EventEnvelope, usdSoFar: number): FollowLine | null {
   const next = decisionLine(e);
   if (next) return { type: "next", ...base, text: next, json: { type: "next", ...base, event: e.type, ...e.data } };
   if (e.type === "run.completed") {
-    const verdict = typeof e.data.verdict === "string" ? e.data.verdict : "completed";
+    const verdict = label ?? (typeof e.data.verdict === "string" ? e.data.verdict : "completed");
     return { type: "run", ...base, text: `run completed: ${verdict}`, json: { type: "run", ...base, verdict } };
   }
   return null;
@@ -298,11 +298,12 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
     const rec = readRunPid(runDir);
     const ownerDead = rec !== null && !runOwnerAlive(runDir);
     let ended = false;
-    for (const e of readEvents(path)) {
+    const all = readEvents(path), end = runFinished(all) ? all.findLast((e) => e.type === "run.completed") : undefined;
+    for (const e of all) {
       if (e.seq <= last) continue;
       last = e.seq;
       if (e.type === "cost" && typeof e.data.usd === "number") usd += e.data.usd;
-      const l = followLine(e, usd);
+      const l = followLine(e, usd, e === end ? resultOfRun(runDir, basename(runDir))?.label : undefined); // the run's own end is said in the label every surface says
       if (l) write(json ? `${JSON.stringify(l.json)}\n` : `${l.text}\n`);
       if (e.type === "run.completed") ended = true;
       else if (reopens(e)) ended = false;
@@ -364,7 +365,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   }
   const s: ModernStatus = { ...summarize(hit.id, hit.events, root, now), control_plane_url: cp, control_plane_run_url: controlRunLink(cp, repoDir, hit.id) };
   const result = runFinished(hit.events) && !runOwnerAlive(join(root, hit.id)) ? resultOfRun(join(root, hit.id), hit.id) : null; // how it ended, as every surface says it
-  if (result?.label === "UNCHECKED") s.outcome = "UNCHECKED"; // the receipt is gone: the events' own verdict is not repeated
+  if (result && s.state !== "cancelled") s.outcome = result.label; // the events' verdict may have been lowered since: it is not repeated
   const next = json || result ? null : statusNextStep(repoDir, root, hit.id, hit.events); // SB-12: says what the next `loki start` will do with an interrupted or cancelled run
   // C2: the run's Change's deploys from .loki/delivery/events.jsonl, read only when the delivery settings file is present and valid
   const deploys = await (async () => {
@@ -509,7 +510,8 @@ export function collectRuns(env: NodeJS.ProcessEnv, nowMs: number): RunRow[] {
       const events = readEvents(eventsPath(root, id));
       if (events.length === 0) continue;
       const s = summarize(id, events, root, nowMs);
-      rows.push({ id, repo: proj.name, state: s.state, usd: s.cost_usd, verdict: fold(events).run.verdict ?? null });
+      const label = runFinished(events) && !runOwnerAlive(dir) ? resultOfRun(dir, id)?.label : undefined; // a finished run reads as `loki status` reads it
+      rows.push({ id, repo: proj.name, state: s.state, usd: s.cost_usd, verdict: label ?? fold(events).run.verdict ?? null });
     }
   }
   return rows.sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));

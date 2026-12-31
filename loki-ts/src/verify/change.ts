@@ -4,8 +4,11 @@
 import type { ChangeSearch } from "../engine10/stages/seal.ts";
 import { plainOf } from "../runner/crash.ts";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { looseCommit } from "../engine10/stages/verify.ts";
+import { baseDepsLinker, baseDepsView, mergeState } from "../util/base_guard.ts";
 import { judgeJsonOutcome } from "../runner/sdk_invoker.ts";
 import { resolveLabelModel } from "../util/claude_model.ts";
 import { label, type ProofBlock, proofBlock, type Verified } from "../util/label_gate.ts";
@@ -190,6 +193,43 @@ async function checksOf(d: Diff, report: (scope: ChangeSearch) => void, passedRu
   catch (e) {
     log(`the tests could not be run on ${d.mergeBase.slice(0, 12)}: ${(e as Error).message}`);
     return proofBlock([]);
+  }
+}
+
+// ---- the merge with a base that has moved on ----
+/** What lands is HEAD merged with the base tip. When the base holds commits HEAD lacks, the build and the tests run again on that merge, in a worktree of
+ *  its own; a merge that cannot be made or checked holds the label. */
+async function mergeGate(d: Diff, f: Findings): Promise<void> {
+  const top = git(["rev-parse", "--show-toplevel"]);
+  const at = `HEAD ${d.head.slice(0, 12)} merged with ${d.base} at ${d.baseTip.slice(0, 12)}`;
+  const held = (why: string): void => f.gate("merge_result", "inconclusive", "git", `${d.base} has moved on since this branch left it and ${why}, so nothing shows that the change holds there.`);
+  if (!top) return held("the repository could not be read");
+  const ms = mergeState(top, d.head, d.baseTip);
+  if (ms.state === false) return held(`the two do not merge (${ms.conflicts.length} conflicting file${ms.conflicts.length === 1 ? "" : "s"})`);
+  const commit = ms.state === true && ms.tree ? looseCommit(top, ms.tree, [d.baseTip, d.head], "loki: the merge result, for its checks") : null;
+  if (!commit) return held("the merge could not be built");
+  const root = mkdtempSync(join(tmpdir(), "loki-verify-merge-")), wt = join(root, "wt");
+  try {
+    if (git(["-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "--detach", wt, commit]) === null) return held("the merge could not be checked out");
+    const tree = join(wt, git(["rev-parse", "--show-prefix"]) ?? "");
+    const link = baseDepsLinker(wt, top), view = baseDepsView(wt, top);
+    for (const dir of new Set([wt, tree])) if (!link(dir)) view(dir);
+    const got = new Findings();
+    const c = { tree, top: wt, mergeBase: d.baseTip, names: d.names };
+    await buildGate(c, got);
+    await testsGate(c, got);
+    const red = got.rows.filter((r) => r.status === "fail").map((r) => r.gate);
+    if (red.length > 0) {
+      f.gate("merge_result", "fail", "git", `${red.join(" and ")} failed on ${at}`);
+      f.finding("High", "merge_result", "deterministic:merge", "", `The ${red.join(" and ")} check fails on ${at}. Update the branch from ${d.base} and run loki verify again.`);
+    }
+    else if (got.rows.some((r) => r.status === "inconclusive") || !got.rows.some((r) => r.gate === "tests" && r.status === "pass")) held("no test result could be confirmed on the merge of the two");
+    else f.gate("merge_result", "pass", "git", `build and tests checked on ${at}`);
+  }
+  finally {
+    git(["worktree", "remove", "--force", wt]);
+    rmSync(root, { recursive: true, force: true });
+    git(["worktree", "prune"]);
   }
 }
 
@@ -409,10 +449,11 @@ function checkFresh(out: string): number {
   if (!existsSync(path)) return no(`no evidence at ${path}; run 'loki verify' first`, "no evidence");
   const head = git(["rev-parse", "HEAD"]);
   if (!head) return no("not inside a git repository; cannot check freshness", "no git HEAD");
-  let subject: Partial<Evidence["subject"]> | undefined, recorded = "";
+  let subject: Partial<Evidence["subject"]> | undefined, recorded = "", onMerge = false;
   try {
     const kept = JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>;
     subject = kept.subject;
+    onMerge = Array.isArray(kept.deterministic_gates) && kept.deterministic_gates.some((g) => g?.gate === "merge_result" && g.status === "pass");
     if (typeof kept.verdict === "string" && /^[A-Z_]{1,20}$/.test(kept.verdict)) recorded = kept.verdict;
   }
   catch {
@@ -439,6 +480,10 @@ function checkFresh(out: string): number {
   if (dirtyFiles()) {
     log("freshness: worktree dirty since grade");
     process.stdout.write(`VERDICT: STALE (worktree modified since ${was}) -- re-run loki verify\n`);
+    return EXIT.BLOCKED;
+  }
+  if (recorded === "VERIFIED" && subject.merge_base_sha !== subject.base_sha && !onMerge) {
+    process.stdout.write("VERDICT: STALE (the base had moved past this branch and the record holds no check of the merge) -- re-run loki verify\n");
     return EXIT.BLOCKED;
   }
   // fresh says the record still applies, never that the change passed
@@ -485,6 +530,10 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   const stale = () => f.gate("checkout", "inconclusive", "git", "Keep the checkout clean and its base, HEAD and locked requirements fixed. Review git status and any spec lock before retrying.");
   if (d.resolved && !stable) stale();
   let gates = verdictOf(d, f, o.blockOn);
+  if (gates.verdict === "VERIFIED" && d.baseTip !== d.mergeBase) {
+    await mergeGate(d, f);
+    gates = verdictOf(d, f, o.blockOn);
+  }
   if (gates.verdict === "VERIFIED") log("every gate holds; running the tests on the code before the change");
   let search: ChangeSearch | undefined;
   const proof = gates.verdict === "VERIFIED" ? await checksOf(d, (s) => { search = s; }, f.rows.find((g) => g.gate === "tests" && g.status === "pass")?.runner) : null;

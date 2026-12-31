@@ -357,7 +357,7 @@ fi
 # Model selectors are launch inputs. Exercise older named runs, explicit defaults and invalid records without starting a session.
 if (cd "$ROOT/loki-ts" && bun --no-install --no-env-file -e '
 import assert from "node:assert/strict";
-import { resumeModelEnv, resumeModelInputs } from "./src/util/run_outputs.ts";
+import { checkInputs, resumeCheckEnv, resumeModelEnv, resumeModelInputs } from "./src/util/run_outputs.ts";
 import { isolationMode } from "./src/engine10/supervisor.ts";
 for (const provider of ["opencode", "codex", "gemini", "loki"]) {
   for (const boundary of ["none", "checkout,host", "worktree,container"]) assert.equal(isolationMode(null, { LOKI_ISOLATION: boundary }, provider).container, true);
@@ -375,6 +375,13 @@ assert.equal((await read(prior)).env.LOKI_SESSION_MODEL, "sonnet");
 assert.equal((await read(cc)).env.LOKI_SESSION_MODEL, "sonnet");
 assert.equal((await read({ provider: "claude", model: PROVIDER_DEFAULT_MODEL })).env.LOKI_SESSION_MODEL, undefined);
 assert.equal((await read(bind("claude", PROVIDER_DEFAULT_MODEL, {}))).env.LOKI_SESSION_MODEL, undefined);
+const set = checkInputs({ LOKI_E10_WALL: "1", LOKI_REVIEW_PROVIDER: "claude", LOKI_WALL_HOLDOUT_RATIO: "0.4", LOKI_E10_REPRO: "1", LOKI_E10_SELF_REVIEW: "always", PATH: "/x", LOKI_REVIEW_DEFAULT: "$(x)" });
+assert.deepEqual(Object.keys(set).sort(), ["LOKI_E10_REPRO", "LOKI_E10_SELF_REVIEW", "LOKI_E10_WALL", "LOKI_REVIEW_PROVIDER", "LOKI_WALL_HOLDOUT_RATIO"]);
+assert.equal(resumeCheckEnv(set, {}).LOKI_E10_WALL, "1");
+assert.equal(resumeCheckEnv({ LOKI_E10_WALL: "0" }, { LOKI_E10_WALL: "1" }).LOKI_E10_WALL, "1");
+assert.equal(resumeCheckEnv({ LOKI_E10_WALL: "0" }, { LOKI_E10_CASCADE_V0: "1" }).LOKI_E10_WALL, undefined);
+assert.equal(resumeCheckEnv({ LOKI_REVIEW_PROVIDER: "off" }, { LOKI_REVIEW_DEFAULT: "1" }).LOKI_REVIEW_PROVIDER, undefined);
+assert.equal(resumeCheckEnv({ PATH: "/evil" }, { PATH: "/bin" }).PATH, "/bin");
 const custom = bind("claude", "team-code", { LOKI_MODEL_OVERRIDE: "team-code" });
 assert.equal((await read(custom)).env.LOKI_MODEL_OVERRIDE, "team-code");
 await refused(custom, { LOKI_MODEL_OVERRIDE: "other-code" });

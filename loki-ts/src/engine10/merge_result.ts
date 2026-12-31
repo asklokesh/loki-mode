@@ -33,6 +33,7 @@ const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
 const tipOf = (repoDir: string, ref: string): string | null => {
   try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
 };
+const hasOrigin = (repoDir: string): boolean => { try { safeGit(repoDir, ["remote", "get-url", "origin"], { stdio: ["ignore", "pipe", "ignore"] }); return true; } catch { return false; } };
 /** The branch the run's change goes into: the recorded pull request target, else the branch the run started from. Null on a detached start. */
 export function mergeTargetOf(intake: Record<string, unknown> | undefined): string | null {
   const pr = (intake?.["pr_base"] as { target?: unknown } | undefined)?.target;
@@ -40,19 +41,42 @@ export function mergeTargetOf(intake: Record<string, unknown> | undefined): stri
   const from = intake?.["start_branch"];
   return typeof from === "string" && from !== "" ? `refs/heads/${from}` : null;
 }
+/** The ref the merge is measured against. With no pull request base it is the start branch as origin holds it, when origin holds it: a run handed to
+ *  another machine has no local one, and a local one can be behind what the change will land on. */
+function targetRefOf(repoDir: string, intake: Record<string, unknown> | undefined): string | null {
+  const target = mergeTargetOf(intake);
+  if (!target?.startsWith("refs/heads/")) return target;
+  const remote = `origin/${target.slice("refs/heads/".length)}`;
+  return tipOf(repoDir, `refs/remotes/${remote}`) !== null ? remote : target;
+}
+/** The pull request step's look: has the target moved off the commit the sealed, passed merge check names? null: it has not, or nothing was checked. A
+ *  moved target gets the same check again on its new tip when `rerun`; `held` says why the label does not hold there, null when it does. */
+export async function movedSinceSeal(ctx: RunContext, receipt: Record<string, unknown> | null, rerun: boolean, signal: AbortSignal): Promise<{ target: string; from: string; to: string | null; check: MergeCheck | null; held: string | null } | null> {
+  const sealed = receipt?.["merge_check"] as Partial<MergeCheck> | undefined;
+  if (sealed?.result !== "pass" || typeof sealed.target_sha !== "string" || typeof sealed.head !== "string") return null;
+  const ref = targetRefOf(ctx.repoDir, ctx.outputs().intake as Record<string, unknown> | undefined);
+  if (ref === null) return null;
+  const unread = ref.startsWith("origin/") && !fetchTarget(ctx.repoDir, ref), to = tipOf(ctx.repoDir, ref);
+  const at = { target: nameOf(ref).replace(/^refs\/heads\//, ""), from: sealed.target_sha };
+  if (to === sealed.target_sha && !unread) return null;
+  if (to === null || to === sealed.target_sha) return { ...at, to: null, check: null, held: null }; // not read again: said, and the label stays what it was for the named commit
+  const passed = (Array.isArray(receipt!["checks"]) ? (receipt!["checks"] as { name?: unknown; result?: unknown }[]) : []).filter((c) => c.result === "pass").map((c) => ({ name: String(c.name) }));
+  let again: Awaited<ReturnType<typeof mergeResultCheck>> = null, failed = "Loki did not run the checks again on the new commit";
+  if (rerun) try { again = await mergeResultCheck(ctx, sealed.head, passed, true, signal); } catch (e) { failed = `the checks could not run again on the new commit (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; }
+  const holds = again !== null && again.check.result === "pass" && again.notes.length === 0;
+  return { ...at, to, check: holds ? again!.check : null, held: holds ? null : again?.notes[0] ?? (again ? "the change does not merge there with checks that pass" : failed) };
+}
 /** Runs the passing checks of the last verify on the merge of `head` with the target as it is now. `notes` hold the label (they are empty when the merge
  *  result holds too). `run` false: only the merge itself is looked at, because the label is held already. Null when the run has no target. */
 export async function mergeResultCheck(ctx: RunContext, head: string, passed: readonly { name: string; provenance?: string }[], run: boolean, signal: AbortSignal): Promise<{ check: MergeCheck; notes: string[] } | null> {
   const intake = ctx.outputs().intake as Record<string, unknown> | undefined;
-  let target = mergeTargetOf(intake);
+  const target = targetRefOf(ctx.repoDir, intake);
   if (target === null) return null;
-  // A run handed to another machine started on a branch this checkout holds only as origin/<branch>: the target is that one, which is also refreshed below.
-  if (target.startsWith("refs/heads/") && tipOf(ctx.repoDir, target) === null && tipOf(ctx.repoDir, `origin/${target.slice("refs/heads/".length)}`) !== null) target = `origin/${target.slice("refs/heads/".length)}`;
   const shown = nameOf(target).replace(/^refs\/heads\//, "");
   const refreshed = run && target.startsWith("origin/") ? fetchTarget(ctx.repoDir, target) : null;
   const ms = mergeState(ctx.repoDir, head, target);
   const valid_for = `head ${short(head)} merged with ${shown} at ${short(ms.target_sha)}: a later commit on the head, or a moved ${shown}, voids it`;
-  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false ? { not_refreshed: true as const } : {}) };
+  const check: MergeCheck = { head, target: shown, target_sha: ms.target_sha, state: ms.state === false ? "conflict" : ms.state === "unknown" ? "unknown" : ms.behind === 0 ? "same" : "clean", result: "not_run", checks: [], valid_for, ...(refreshed === false || (refreshed === null && (target.startsWith("origin/") || hasOrigin(ctx.repoDir))) ? { not_refreshed: true as const } : {}) };
   if (refreshed === false) return { check: { ...check, state: "unknown" }, notes: [`merge result: ${shown} could not be refreshed, so the last known target cannot qualify this merge`] };
   if (check.state === "conflict") {
     check.conflicts = ms.conflicts;

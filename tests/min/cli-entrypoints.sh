@@ -239,7 +239,7 @@ gone_names="$(DOOR="$door" rb 'import { REGISTRY } from "./src/cli/registry.ts";
 doc_gone="$(cd "$ROOT" && for f in README.md docs/QUICKSTART.md docs/INSTALLATION.md; do grep -noE "loki ($gone_names)([ \`.,)]|$)" "$f" | sed "s|^|$f:|"; done | head -5 | tr '\n' ' ')"
 [ -z "$doc_gone" ] && ok "README, QUICKSTART and INSTALLATION name no renamed or removed command" || bad "docs name a command that is renamed or removed: $doc_gone"
 sed -n '/^Required:/,/^Needed for/p' "$ROOT/README.md" | grep -q 'Bun 1.3+' && ! sed -n '/^Optional:/,/^macOS/p' "$ROOT/README.md" | grep -q 'Bun' && ok "README lists Bun under Required, not Optional" || bad "README does not list Bun as required"
-qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }, issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
+qs_want="$(rb 'import { endOfRun } from "./src/engine10/output.ts"; import { runResultOf } from "./src/engine10/hold_labels.ts"; const ev = (type: string, data: object) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00Z", run: "r", type, stage: null, data }), url = "https://github.com/you/repo/pull/12"; process.stdout.write(endOfRun(runResultOf({ runId: "<run-id>", events: [ev("run.started", {}), ev("pr.opened", { url, draft: false }), ev("run.completed", { verdict: "VERIFIED", pr_url: url })], receipt: { verdict: "VERIFIED", run_id: "<run-id>", verified_by: { ran: ["1 targeted test file(s)", "no review"], proved_by: "a test the change did not touch, which fails on the base commit and passes on the change: t" }, proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }, issue_acceptance: [1, 2, 3].map((n) => ({ line: "line " + n, status: "met", evidence: "ran" })) } }), { cost: "$0.42", more: ".loki/review/HANDOFF.md" }).join("\n"))')"
 qs_have="$(sed -n '/<!-- generated:summary -->/,/<!-- \/generated -->/p' "$ROOT/docs/QUICKSTART.md" | sed '1,2d;$d' | sed '$d')"
 [ -n "$qs_want" ] && [ "$qs_have" = "$qs_want" ] && ok "the first-hour page shows exactly the result block the terminal prints (endOfRun)" || bad "QUICKSTART summary block differs from endOfRun: '$qs_have' vs '$qs_want'"
 ev_bad="$(rb 'import { REGISTRY, FEATURES, GLOBAL_FLAGS, evidenceOf } from "./src/cli/registry.ts"; const ok = ["real-run", "suite", "code-only"]; const out = []; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; if (!ok.includes(evidenceOf(c).cls) || !evidenceOf(c).basis) out.push(n); for (const f of c.flags ?? []) if (!ok.includes(evidenceOf(f).cls) || !evidenceOf(f).basis) out.push(n + " " + f.name); for (const s of c.subcommands ?? []) walk(s, n); }; REGISTRY.forEach((c) => walk(c, "")); for (const f of FEATURES) if (!ok.includes(f.evidence.cls) || !f.evidence.basis || !["live", "prev", "none"].includes(f.state)) out.push(f.part); console.log(out.join(" | "))')"
@@ -521,6 +521,27 @@ vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; p
     vcv main --no-llm > "$T/vc.late.own"; rc=$?
     [ "$rc" = 1 ] && [ "$(vcf 'd["verdict"], d["proof_search"]["existing"], d["proof_search"]["changed"]')" = "('CONCERNS', 8, 1)" ]
 ) && ok "VC2d the ninth unchanged test can prove a fix, and changing it removes that proof" || bad "VC2d ninth test or authorship: $(tail -3 "$T/vc.err")"
+# A base that moved on: the label is about HEAD merged with it, never HEAD alone.
+(
+    VC="$T/behind"; mkdir -p "$VC/src" "$VC/test"
+    git -C "$VC" init -q -b main
+    printf '.loki/\n' > "$VC/.gitignore"
+    printf '{"scripts":{"test":"node --test"}}\n' > "$VC/package.json"
+    printf 'exports.add = (a, b) => a - b;\n' > "$VC/src/add.js"
+    vc_test; vcc "a failing test"
+    git -C "$VC" checkout -qb fix
+    printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; vcc repair
+    git -C "$VC" checkout -q main
+    printf 'notes\n' > "$VC/notes.txt"; vcc "base moved, merge is sound"
+    git -C "$VC" checkout -q fix
+    vcv main --no-llm > "$T/vc.merge.ok" && [ "$(vcf 'd["verdict"], g["merge_result"]["status"]')" = "('VERIFIED', 'pass')" ] && vcv --check-fresh >/dev/null || exit 1
+    git -C "$VC" checkout -q main
+    printf 'const { test } = require("node:test");\nconst assert = require("node:assert");\nconst { add } = require("../src/add.js");\ntest("keeps the old order", () => { assert.equal(add(0, 2), -2); });\n' > "$VC/test/z.test.js"; vcc "base now relies on the old answer"
+    git -C "$VC" checkout -q fix
+    vcv --check-fresh >/dev/null; a=$?
+    vcv main --no-llm > "$T/vc.merge.red"; b=$?
+    [ "$a $b" = "2 2" ] && [ "$(vcf 'd["verdict"], g["tests"]["status"], g["merge_result"]["status"]')" = "('BLOCKED', 'pass', 'fail')" ]
+) && ok "VC2f a branch behind its base is checked on the merge with it: sound reads VERIFIED, a merge that breaks a test never does" || bad "VC2f behind base: $(tail -5 "$T/vc.err") $(tail -5 "$T/vc.merge.red" 2>/dev/null)"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
 grep -q '^VERDICT: FRESH .*the record reads VERIFIED$' "$T/vc.fresh" && ok "VC4a a fresh record says what it recorded" || bad "VC4a: $(tr '\n' '|' < "$T/vc.fresh")"
 vcv main --block-on critcal >/dev/null; [ $? = 64 ] && ok "VC4d a misspelled --block-on severity is refused, so it can never block nothing" || bad "VC4d --block-on critcal: $(tail -2 "$T/vc.err")"
