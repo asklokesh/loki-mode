@@ -127,6 +127,9 @@ export function zoektSearch(dir: string, env: NodeJS.ProcessEnv): TextSearch {
     search(ids, query, limit) {
       if (ids.length === 0) return [];
       if (!existsSync(shards)) return null;
+      // a repository with no shard was read where zoekt was not: zoekt would answer as if it held nothing, so it does not answer
+      const held = new Set(readdirSync(shards).map((f) => f.slice(0, f.lastIndexOf("_v"))));
+      if (ids.some((id) => !held.has(id))) return null;
       const quoted = `"${query.replace(/[\\"]/g, "\\$&")}"`;
       const out: Hit[] = [];
       for (let i = 0; i < ids.length && out.length < limit; i += ASKED_AT_ONCE) {
@@ -156,9 +159,12 @@ export function textSearchConformance(make: () => TextSearch, repoDir: string): 
   if (!s.available()) return [`${s.name}: not available here`];
   const word = "conformanceword" + String(Date.now() % 100000);
   const file = join(repoDir, "conformance-text.txt");
+  let committed = false;
   try {
     writeFileSync(file, `first line\nthe ${word} is here\n`);
     safeGit(repoDir, ["add", "conformance-text.txt"]);
+    safeGit(repoDir, ["-c", "user.name=loki", "-c", "user.email=loki@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "conformance"]); // an engine may read commits only
+    committed = true;
     s.index("conf-a", repoDir, null);
     const hit = s.search(["conf-a"], word, 10);
     if (hit === null || !hit.some((h) => h.path === "conformance-text.txt" && h.line === 2 && h.source_id === "conf-a")) bad.push(`${s.name}: a word in a file was not found at its line`);
@@ -171,7 +177,7 @@ export function textSearchConformance(make: () => TextSearch, repoDir: string): 
     bad.push(`${s.name}: ${(e as Error).message}`);
   } finally {
     rmSync(file, { force: true });
-    try { safeGit(repoDir, ["rm", "-q", "--cached", "--ignore-unmatch", "conformance-text.txt"]); } catch { /* not tracked */ }
+    try { if (committed) safeGit(repoDir, ["reset", "-q", "--soft", "HEAD~1"]); safeGit(repoDir, ["rm", "-q", "--cached", "--ignore-unmatch", "conformance-text.txt"]); } catch { /* not tracked */ }
   }
   return bad;
 }
