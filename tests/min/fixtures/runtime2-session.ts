@@ -20,7 +20,7 @@ delete process.env["LOKI_E10_RUN_ID"];
 delete process.env["LOKI_BOX_REQUIRE_ISOLATION"];
 
 const src = (p: string): string => join(root, "loki-ts", "src", p);
-const { runInBox, boxKey, boxRowsFile, TIDY, BOX_WORK } = await import(src("runner/box/session_box.ts"));
+const { runInBox, boxSessionMain, boxKey, boxRowsFile, TIDY, BOX_WORK } = await import(src("runner/box/session_box.ts"));
 const { boxEndMinutes } = await import(src("runner/box/open.ts"));
 const { boxIdFor } = await import(src("runner/box/labels.ts"));
 const { sessionExecutor } = await import(src("engine10/session.ts"));
@@ -184,9 +184,11 @@ try {
   // (d) abort
   {
     const dir = repo(join(work, "repo-d")), log: string[] = [], ac = new AbortController(), s = standIn("container", log), clk = clockFor();
-    let n = 0, gone: Promise<void> | null = null;
-    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo partial > partial.txt; sleep 30"] }), {
-      out: () => undefined, err: () => undefined, signal: ac.signal, store: null, now: clk.now,
+    let n = 0, gone: Promise<void> | null = null, out = "";
+    const logs = s.d.logs; // nothing is read until the stop, so what the session said is still in the box
+    s.d.logs = async (j: any, at: number) => (ac.signal.aborted ? logs(j, at) : { text: "", next: at });
+    const r = await runInBox(s.d, plan(dir, { command: ["sh", "-c", "echo partial > partial.txt; echo said; sleep 30"] }), {
+      out: (c: string) => { out += c; }, err: () => undefined, signal: ac.signal, store: null, now: clk.now,
       sleep: async (ms: number) => { await clk.sleep(ms); if (++n === 6) ac.abort(); },
       ending: (g: Promise<void>) => { gone = g; },
     });
@@ -195,6 +197,29 @@ try {
     check("abort: the job was stopped", s.procs.every((p) => p.exitCode !== null || p.signalCode !== null));
     check("abort: a last bundle was fetched and its work is in the folder", s.calls.fetched.some((p) => p.endsWith("/last")) && existsSync(join(dir, "partial.txt")), s.calls.fetched.join(","));
     check("abort: the box is deleted", s.calls.deleted.length === 1);
+    check("abort: what the session printed before the stop still comes out", out === "said\n", JSON.stringify(out));
+  }
+  { // a stop while the work goes in: the session command is never started
+    const dir = repo(join(work, "repo-d2")), ac = new AbortController(), s = standIn("container", []), clk = clockFor(), ran: string[] = [];
+    let gone: Promise<void> | null = null;
+    const run = s.d.run, put = s.d.put;
+    s.d.run = async (id: string, command: string[]) => { ran.push(command[3] ?? ""); return run(id, command); };
+    s.d.put = async (id: string, t: Uint8Array, to: string) => { await put(id, t, to); ac.abort(); };
+    const r = await runInBox(s.d, plan(dir), { out: () => undefined, err: () => undefined, signal: ac.signal, store: null, now: clk.now, sleep: clk.sleep, ending: (g: Promise<void>) => { gone = g; } });
+    await gone;
+    check("abort in setup: the result is stopped and the session never ran", r.state === "stopped" && !ran.includes("loki-session"), `${JSON.stringify(r)} ${ran.join(",")}`);
+    check("abort in setup: the box is deleted", s.calls.deleted.length === 1);
+  }
+  { // the command itself: a stop is answered here, not by cli.ts's exit. A folder with no checkout is refused before any box is asked for.
+    const dir = join(work, "no-git"), file = join(work, "plan-main.json"), owns = globalThis as Record<symbol, unknown>, key = Symbol.for("loki.ownsStopSignals");
+    mkdirSync(dir);
+    writeFileSync(file, JSON.stringify(plan(dir, { runDir: null })));
+    process.env["LOKI_BOX_PLAN_FILE"] = file;
+    await boxSessionMain([]);
+    check("command: box-session owns the stop signals", owns[key] === true);
+    delete process.env["LOKI_BOX_PLAN_FILE"];
+    delete owns[key];
+    for (const sig of ["SIGTERM", "SIGINT"] as const) process.removeAllListeners(sig);
   }
   // (e) lost job
   {

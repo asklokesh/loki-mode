@@ -16,13 +16,13 @@ import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
 import { knowledgeOn } from "../util/knowledge.ts";
-import { cardDir, mergedCard } from "./repomemory.ts";
+import { cardDir, mergedCard, repoRoot } from "./repomemory.ts";
 import { comparisonId } from "../metrics/compare_arms.ts";
 import { confirmItem, outsideTextsOf, recordMade, recordUsed, standingOf } from "../util/provenance.ts";
 import { learnedHere, loadLessons, recordUse } from "../util/pr_lessons.ts"; // used inside function bodies only
 import { withFileLockSync } from "../util/atomic.ts";
 
-export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_RUNS = ".loki-knowledge/runs", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
+export const KNOW_DIR = ".loki-knowledge", KNOW_INDEX = ".loki-knowledge/INDEX.md", KNOW_MD = ".loki-knowledge/KNOWLEDGE.md", SCHEMA = "loki.knowledge/1";
 export const MAX_FILE_BYTES = 65536, MAX_TEXT = 300, MAX_FILES = 500, READ_BUDGET_CHARS = 3000;
 export const KINDS = ["test", "setup", "run", "convention", "quirk", "map"] as const;
 export const SOURCES = ["code", "issue-text", "external"] as const;
@@ -200,17 +200,8 @@ const day = (d: Date): string => d.toISOString().slice(0, 10).replace(/-/g, "");
 
 export const FOLDER_WORDS = ["checked", "note", "review"] as const;
 export type FolderWord = (typeof FOLDER_WORDS)[number];
-export const FOLDER_CHECKED = ".loki-knowledge/checked", FOLDER_NOTES = ".loki-knowledge/notes", FOLDER_REVIEWS = ".loki-knowledge/reviews";
+export const FOLDER_CHECKED = ".loki-knowledge/checked", FOLDER_NOTES = ".loki-knowledge/notes";
 export interface FolderFile { path: string /* relative to .loki-knowledge/ */; word: FolderWord; subject: string; run: string | null; commit: string | null; restsOn: string[]; old: string | null; by: string | null; committed: boolean; revision: string; text: string /* "" in a list */ }
-export interface FolderApi {
-  openFolder(repoDir: string, runId: string, base?: string): { files: number; old: number; dropped: number };
-  takeNotes(repoDir: string, runId: string): { taken: string[]; putBack: string[]; masked: number };
-  listFolder(repoDir: string): FolderFile[];
-  readFolderFile(repoDir: string, path: string): FolderFile | null;
-  correctFolderFile(repoDir: string, path: string, text: string, by: string, revision?: string): FolderFile | FolderRefusal;
-  deleteFolderFile(repoDir: string, path: string, by: string, revision?: string): { deleted: true } | FolderRefusal;
-  moveOver(repoDir: string): { moved: number; from: string[] } | null; // null: already moved
-}
 type Head = Omit<FolderFile, "path" | "committed" | "revision"> & { symbols: string[] };
 type FolderRefusal = { refused: string; code?: "folder_file_changed" };
 const FOLDERS = ["checked", "notes", "reviews", "runs"];
@@ -886,8 +877,8 @@ export const pointerEdit = (_repoDir: string, _runDir: string, _f: string): bool
 /** `loki knowledge compact`: folds every code and external fact of the knowledge files at `ref` into INDEX.md and deletes the run files it folded,
  *  in the working tree (one change for a person to commit). A file holding an issue-text fact is never folded or deleted: issue-text facts are
  *  never compacted. Lossless: what readKnowledge keeps afterwards equals what it kept before. */
-export function compactKnowledge(repoDir: string, ref: string): { folded: number; removed: string[]; kept: string[] } {
-  const by = new Map<string, Fact>(), removed: string[] = [], kept: string[] = [];
+export function compactKnowledge(dir: string, ref: string): { folded: number; removed: string[]; kept: string[] } {
+  const repoDir = repoRoot(dir), by = new Map<string, Fact>(), removed: string[] = [], kept: string[] = [];
   for (const e of knowEntries(repoDir, ref).sort((a, b) => (a.path < b.path ? -1 : 1))) {
     const t = gitOut(repoDir, ["cat-file", "blob", e.blob]); if (t === null) { kept.push(e.path); continue; }
     const p = parseKnowFile(t);
@@ -918,8 +909,8 @@ export function renderKnowledgeShow(s: ReturnType<typeof knowledgeShow>): string
 }
 /** `loki knowledge on|off`: sets knowledge.write in loki.yaml (loki.yml when only that exists) in the working tree, for the user to commit. Keeps every other
  *  line; edits an existing write key in block or one-line flow form, else adds it under knowledge:, else appends a knowledge block. Returns the file. */
-export function setKnowledgeWrite(repoDir: string, on: boolean): { file: string; changed: boolean } {
-  const file = !existsSync(join(repoDir, "loki.yaml")) && existsSync(join(repoDir, "loki.yml")) ? "loki.yml" : "loki.yaml", abs = join(repoDir, file), v = on ? "true" : "false";
+export function setKnowledgeWrite(dir: string, on: boolean): { file: string; changed: boolean } {
+  const repoDir = repoRoot(dir), file = !existsSync(join(repoDir, "loki.yaml")) && existsSync(join(repoDir, "loki.yml")) ? "loki.yml" : "loki.yaml", abs = join(repoDir, file), v = on ? "true" : "false";
   let t = ""; try { t = readFileSync(abs, "utf8"); } catch { t = ""; }
   const lines = t.replace(/\r\n/g, "\n").split("\n"), k = lines.findIndex((l) => /^knowledge:/.test(l));
   let next: string;

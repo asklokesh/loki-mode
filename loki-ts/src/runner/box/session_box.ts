@@ -365,6 +365,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     created = true; // the box may exist even though the answer was lost; the end below stops and deletes it by id
     return await finish(result("refused", null, plain(e), null));
   }
+  if (io.signal.aborted) return await finish(result("stopped", null, null, null)); // a stop during the setup starts nothing more in the box
   // c. the wall probes: recorded and printed, never a reason to refuse yet
   try {
     const probes = await wallProbes(d, id, {});
@@ -382,7 +383,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     let out = "", off = 0;
     for (;;) {
       const s = await d.status(job);
-      const l = await d.logs(job, off);
+      const l = await d.logs(job, off, s.state !== "running");
       off = l.next;
       out += l.text;
       if (s.state === "exited") return { code: s.exit_code, out };
@@ -413,7 +414,8 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       }
     } catch { /* Missing post-checkout evidence leaves the Hub without a worker observation. */ }
   }
-  // e. the session
+  // e. the session: never started after a stop, which arrives as a flag nothing else reads before the watch below
+  if (io.signal.aborted) return await finish(result("stopped", null, null, null));
   let job: Job;
   try {
     job = await d.run(id, ["sh", "-c", WRAP, "loki-session", ...p.command], true);
@@ -424,9 +426,9 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   let offset = 0, lastCommit: string | null = null, n = 0, ck: { job: Job; dir: string } | null = null, bad = 0, lostSeen = 0, nextPulse = now() + PULSE_MS;
   const renewEveryMs = Math.max(1, p.endMinutes / 3) * 60_000;
   let nextRenew = now() + renewEveryMs, nextCk = p.checkpointEveryMs > 0 ? now() + p.checkpointEveryMs : Infinity;
-  const drain = async (): Promise<void> => {
+  const drain = async (last = false): Promise<void> => {
     for (;;) {
-      const l = await d.logs(job, offset);
+      const l = await d.logs(job, offset, last);
       if (l.text === "") return;
       io.out(l.text);
       offset = l.next;
@@ -463,7 +465,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       await drain();
       const s = await d.status(job);
       bad = 0;
-      if (s.state === "exited") { await drain(); exit = s.exit_code; break; }
+      if (s.state === "exited") { await drain(true); exit = s.exit_code; break; }
       if (s.state !== "lost") lostSeen = 0;
       else if (++lostSeen >= 3) { state = "lost"; break; } // one failed look at the box is not a lost box
     } catch (e) {
@@ -511,6 +513,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   // f. the end
   if (state === "stopped") {
     try { await withLimit(step(STOP, [], 15_000), 15_000); } catch { /* the box is deleted below */ }
+    try { await withLimit(drain(true), 5_000); } catch { /* what was printed last is not worth holding the stop for */ }
   }
   let head: string | null = null, whyNot: string | null = null;
   try {
@@ -569,6 +572,7 @@ export async function boxSessionMain(_args: string[]): Promise<number> {
   plan.endMinutes = plan.endMinutes >= 1 ? plan.endMinutes : boxEndMinutes();
   const ac = new AbortController(), parent = process.ppid;
   let gone: Promise<void> | null = null, saved: Promise<void> | null = null;
+  (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true; // cli.ts's blanket exit(130/143) stands down, so the work comes back and the box is removed
   for (const s of ["SIGTERM", "SIGINT"] as const) process.on(s, () => ac.abort());
   const rows = plan.runDir ? boxRowsFile(plan.runDir) : null;
   if (rows) { mkdirSync(dirname(rows), { recursive: true }); if (!existsSync(rows)) writeFileSync(rows, "", { mode: 0o600 }); chmodSync(rows, 0o600); }
@@ -577,9 +581,9 @@ export async function boxSessionMain(_args: string[]): Promise<number> {
     note: (row) => { if (rows) appendFileSync(rows, `${JSON.stringify(row)}\n`); },
   });
   if (saved) await (saved as Promise<void>); // this process holds the write, so it ends only when the write has
-  if (gone) await Promise.race([(gone as Promise<void>).then(() => realSleep(500)), realSleep(5000)]); // the box's end was asked for; give the client a moment to pass it on
+  if (gone) await (gone as Promise<void>); // the box and its disk are removed before this process ends; each driver call has its own limit
   if (r.why) process.stderr.write(`box session ${r.state}: ${r.why}\n`);
-  if (r.state === "stopped") return 143;
+  if (r.state === "stopped" || (ac.signal.aborted && r.state === "refused")) return 143; // a stop during the setup is a stop too
   if (r.state === "exited") return r.exit ?? 1;
   return 1;
 }

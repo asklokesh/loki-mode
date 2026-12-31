@@ -733,6 +733,13 @@ commitUnsealedWork(true, process.env.W, process.env, "e10-wipn", { base_sha: pro
 rm -f "$WC/yarn.lock"; git -C "$WC" checkout -q loki/e10-wipn 2>/dev/null
 WC2="$(wip_churn "regenerate pnpm-lock.yaml")"
 [ "$WC2" = "app.ts pnpm-lock.yaml  | " ] && ok "WIP commit: a lockfile the task names is committed" || bad "WIP named: [$WC2]"
+# editsWhileStopped (e10ext/preexisting_dirty.ts): a tracked folder removed whole while the run was stopped is still a person's edit
+SR="$T/stopped-rm"; mkdir -p "$SR/pkg/sub"; git -C "$SR" init -q -b main; printf 'a\n' > "$SR/pkg/sub/a.ts"; git -C "$SR" add pkg; git -C "$SR" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+SRO="$(W="$SR" ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const { editsWhileStopped } = await import(process.env.ROOT + "/loki-ts/src/e10ext/preexisting_dirty.ts"), { rmSync } = await import("node:fs");
+const stopped = Date.now(); Bun.sleepSync(100); rmSync(process.env.W + "/pkg", { recursive: true });
+console.log(JSON.stringify(editsWhileStopped(process.env.W, stopped, 0)?.tracked ?? null));' 2>&1)"
+[ "$SRO" = '{"pkg/sub/a.ts":"!deleted"}' ] && ok "resume: a tracked folder removed while the run was stopped is recorded as deleted by someone else" || bad "stopped folder removal: [$SRO]"
 # J2 LOKI_COMMIT_WALL (off by default, =1 publishes): the WIP commit of an unsealed end leaves the run's loki_wall_* file out and removes it from the tree (the sealed copy stays
 # in the run dir), like a run-created lockfile; =1 keeps the old exemption and commits it. A VERIFIED seal publishes no Wall child by default and records the kept files, hashes and rerun commands instead.
 WJ="$T/wipwall"; rm -rf "$WJ"; mkdir -p "$WJ" && git -C "$WJ" init -q -b main && git -C "$WJ" config user.name rs && git -C "$WJ" config user.email rs@example.invalid
@@ -2923,6 +2930,17 @@ console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/be
 [ "$PYC" = '1,2,true,true,true,false,0,__pycache__/again.cpython-312.pyc,true,true' ] \
     && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it, and an intake cache written over is named for the hold" \
     || bad "run bytecode gave: $PYC"
+# A runner config under a non-ASCII folder is read by its real name (planted: list the tree without -z: git quotes the path and no note is made).
+UPR="$T/utf8-cfg"; mkdir -p "$UPR/café"
+( cd "$UPR" && git init -q && git config user.name t && git config user.email t@example.invalid && printf 'module.exports = {};\n' > 'café/jest.config.js' && git add -- . && git commit -q -m base \
+  && printf 'module.exports = { setupFiles: ["<rootDir>/s.js"] };\n' > 'café/jest.config.js' && git commit -q -am head )
+UP="$(cd "$ROOT/loki-ts" && R="$UPR" bun -e '
+const rc = await import("./src/features/runner_config.ts");
+console.log(rc.runnerConfigNotes(process.env.R, "HEAD~1", "HEAD", ["café/jest.config.js"]).join(";"));
+' 2>&1)"
+[ "$UP" = 'runner config changed: café/jest.config.js (the run could mock the code under test)' ] \
+    && ok "runner config: a changed config under a non-ASCII folder is noted" \
+    || bad "non-ASCII runner config gave: $UP"
 # --- BUILDER ROUNDS: a round starts only for an item the builder can close, and "untouched" compares the tree before and after ------------------
 # Planted defects: builderCanClose answers true for a hold of a check or a person (2nd field); false for a failing check or a finding (1st); lineCheckFailed reads a line with no measurement as
 # failed (3rd field true first) or the proof script's hold starts a round with no failed check (2nd); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).
@@ -3535,4 +3553,33 @@ case "$(hgf net)" in unsure:the\ network:*|unsure:no\ network\ interface) ok "un
 case "$(hgf watcher)" in "hung:it is a watcher and waits for file changes") ok "hung command: a watcher run as a check (idle, kqueue or inotify watches, --watch) is hung and named" ;; *) bad "hung command: a watcher read '$(hgf watcher)'" ;; esac
 [ "$(hgf run)" = "hung true true bystander=true" ] && ok "hung command: run() stops only the recorded group, sets hung with silent and timedOut, and an idle process of another group lives on" || bad "hung command: run() read '$(hgf run)'"
 [ "$(hgf nogroup)" = "true true" ] && ok "unsure command: with no recorded group the old silence limit stops it, as before, and no hung verdict is made" || bad "unsure command: no-group leg read '$(hgf nogroup)'"
+# start --attempts (runner/attempts.ts): the winner's patch keeps the bytes and reaches every folder, also from a subfolder and
+# with diff.noprefix set.
+mkdir -p "$T/att/repo/sub"
+printf 'caf\351\n' > "$T/att/repo/sub/a.txt"; printf 'one\n' > "$T/att/repo/top.txt"
+git -C "$T/att/repo" init -q -b main; git -C "$T/att/repo" config user.name rs; git -C "$T/att/repo" config user.email rs@example.invalid
+git -C "$T/att/repo" add sub/a.txt top.txt; git -C "$T/att/repo" commit -q -m base; git -C "$T/att/repo" config diff.noprefix true
+att="$(LOKI_DIR="$T/att/loki" bun -e 'const { productionDeps } = await import(process.argv[1] + "/loki-ts/src/runner/attempts.ts");
+const { readFileSync, writeFileSync } = await import("node:fs");
+const repo = process.argv[2] + "/repo", wt = process.argv[2] + "/wt/attempt-1", deps = productionDeps(repo + "/sub", async () => 0, async () => 0, { noPr: true });
+const base = deps.baseSha();
+deps.createWorktree(wt, base);
+writeFileSync(wt + "/sub/a.txt", Buffer.from("caf\xe9 two\n", "latin1")); writeFileSync(wt + "/top.txt", "two\n");
+try { deps.applyWinner(wt, base); console.log(`bytes=${readFileSync(repo + "/sub/a.txt").toString("hex")} top=${readFileSync(repo + "/top.txt", "utf8").trim()}`); }
+catch (e) { console.log("apply threw"); }
+deps.removeWorktree(wt);' "$ROOT" "$T/att" 2>&1)"
+[[ "$att" == *"bytes=636166e92074776f0a top=two"* ]] && ok "attempts: the winner applies byte for byte, outside the subfolder too, with diff.noprefix set" || bad "attempts: apply: $att"
+
+# onboard org (runner/org_scan.ts): a stop removes the clones folder although cli.ts exits on the same signal.
+mkdir -p "$T/orgstop/bin"
+printf '#!/bin/sh\nprintf %s '\''[{"nameWithOwner":"o/r","isArchived":true}]'\''\n' "'%s'" > "$T/orgstop/bin/gh"; chmod +x "$T/orgstop/bin/gh"
+for leg in SIGINT:130 SIGTERM:143; do
+    mkdir -p "$T/orgstop/${leg%:*}"
+    TMPDIR="$T/orgstop/${leg%:*}" PATH="$T/orgstop/bin:$PATH" LOKI_DIR="$T/orgstop/loki" bun -e 'for (const [s, c] of [["SIGINT", 130], ["SIGTERM", 143]]) process.on(s, () => { if (globalThis[Symbol.for("loki.ownsStopSignals")] !== true) process.exit(c); });
+const { scanOwner } = await import(process.argv[1] + "/loki-ts/src/runner/org_scan.ts");
+await scanOwner("o", { onListed: async () => { process.kill(process.pid, process.argv[2]); await new Promise((r) => setTimeout(r, 5000)); } });' "$ROOT" "${leg%:*}" >/dev/null 2>&1
+    rc=$?
+    [ "$rc" = "${leg#*:}" ] && ! compgen -G "$T/orgstop/${leg%:*}/loki-org-*" >/dev/null \
+        && ok "onboard org: ${leg%:*} removes the clones folder and exits ${leg#*:}" || bad "onboard org: ${leg%:*} rc=$rc left: $(ls "$T/orgstop/${leg%:*}")"
+done
 finish

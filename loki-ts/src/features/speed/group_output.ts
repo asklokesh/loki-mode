@@ -1,5 +1,4 @@
-// D61 slice 14: group events and the terminal unit table. Pure rendering plus a small renderer: on a TTY the
-// table repaints in place every 2s, otherwise one plain line is printed per unit status change. Single-run
+// D61 slice 14: group events and unit lines. Pure rendering plus a small renderer: one plain line per unit status change. Single-run
 // output never touches this module. Group events: group.started {group_id, units:[{unit_id, deps}]} and group.unit {group_id, unit_id, status, stage, elapsed_s}.
 import type { EventEnvelope } from "../../engine10/types.ts";
 import { formatDuration } from "../../engine10/output.ts";
@@ -30,51 +29,14 @@ export function foldGroup(events: EventEnvelope[]): UnitRow[] {
 }
 /** `unit u1 done seal 2m05s` */
 export const formatUnitLine = (u: UnitRow): string => `unit ${u.id} ${u.status} ${u.stage} ${formatDuration(u.elapsedS)}`;
-/** Fixed-column table, no trailing newline. Column width is the longest cell plus 2, never below the minimum. */
-export function formatUnitTable(units: UnitRow[]): string {
-  const cells = [["UNIT", "STATUS", "STAGE", "TIME", "DEPS"], ...units.map((u) => [u.id, u.status, u.stage, formatDuration(u.elapsedS), u.deps.join(",") || "-"])];
-  const mins = [6, 9, 8, 7];
-  const w = mins.map((m, i) => Math.max(m, ...cells.map((c) => c[i]!.length + 2)));
-  return cells.map((c) => c.map((s, i) => (i < 4 ? s.padEnd(w[i]!) : s)).join("")).join("\n");
-}
-export interface GroupRendererOpts {
-  write: (s: string) => void;
-  isTTY: boolean;
-  intervalMs?: number;
-  setTimer?: (fn: () => void, ms: number) => unknown;
-  clearTimer?: (t: unknown) => void;
-}
-export function createGroupRenderer(o: GroupRendererOpts) {
-  const setT = o.setTimer ?? ((fn, ms) => {
-    const t = setInterval(fn, ms);
-    (t as { unref?: () => void }).unref?.();
-    return t;
-  });
-  const clearT = o.clearTimer ?? ((t) => clearInterval(t as ReturnType<typeof setInterval>));
-  let units: UnitRow[] = [];
-  let timer: unknown = null;
-  let painted = 0;
+export function createGroupRenderer(o: { write: (s: string) => void }) {
   const seen = new Map<string, string>();
-  const paint = (): void => {
-    if (units.length === 0) return;
-    const table = formatUnitTable(units);
-    o.write((painted ? `\x1b[${painted}A\x1b[J` : "") + table + "\n");
-    painted = units.length + 1;
-  };
   return {
     update(next: UnitRow[]): void {
-      units = next;
-      if (o.isTTY) return;
       for (const u of next) {
         const key = `${u.status}|${u.stage}`;
         if (seen.get(u.id) !== key) { seen.set(u.id, key); o.write(formatUnitLine(u) + "\n"); }
       }
-    },
-    start(): void {
-      if (o.isTTY && timer === null) timer = setT(paint, o.intervalMs ?? 2000);
-    },
-    stop(): void {
-      if (timer !== null) { clearT(timer); timer = null; paint(); }
     },
   };
 }

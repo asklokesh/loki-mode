@@ -166,6 +166,15 @@ const fileOnMain = (p: string): string => git(bare, "show", `main:${p}`);
 await leg("O3 the gitops target conforms against a bare repository on this machine", async () => {
   eq(await deployConformance(gitopsDeploy, request(fresh(), gspec()), { snapshot: remoteSnap }), [], "conformance");
 });
+await leg("O3b a repository address with a user name in it is compared as it is, not as it is printed", async () => {
+  const bare3 = join(T, "config3.git"), home = join(T, "ssh-home"), ssh = join(T, "fake-ssh.sh");
+  git(T, "init", "--quiet", "--bare", "-b", "main", bare3);
+  mkdirSync(home, { recursive: true });
+  writeFileSync(ssh, '#!/bin/sh\nshift\neval "$1"\n', { mode: 0o755 });
+  writeFileSync(join(home, ".gitconfig"), `[user]\n\tname = Loki Test\n\temail = loki-test@example.invalid\n[core]\n\tsshCommand = ${ssh}\n[ssh]\n\tvariant = simple\n`);
+  const done = await gitopsDeploy.deploy(request(fresh(), gspec({ repo: `ssh://git@example.invalid${bare3}` }), { env: { ...process.env, HOME: home } }));
+  yes(done.ok && !done.note.includes("git@"), `the deploy is sent and the address is not repeated: ${JSON.stringify(done)}`);
+});
 await leg("O4 plan lists the files and the image change and commits nothing; the same deploy twice is one commit; rollback is a new commit", async () => {
   const bare2 = join(T, "config2.git");
   git(T, "init", "--quiet", "--bare", "-b", "main", bare2);

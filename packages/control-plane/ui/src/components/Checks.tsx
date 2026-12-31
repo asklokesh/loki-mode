@@ -302,8 +302,8 @@ function Detail({ r, fresh, checked, now, onClose }: { r: CheckRow; fresh: boole
         <p className="lk-facts"><Result state={state} /></p>
         <p className="lk-f2">{r.repo} #{pr.number}{!fresh ? ". Last recorded result. Refresh to inspect current evidence." : ""}</p>
       </div>
-      {proof ? <ReviewDetails key={proof} path={proof} pr={pr} /> : <ReviewComparison pr={pr} stale={stale} />}
-      {proof && <SignedProof key={proof} path={proof} />}
+      {proof ? <ReviewDetails key={`review ${proof}`} path={proof} pr={pr} /> : <ReviewComparison pr={pr} stale={stale} />}
+      {proof && <SignedProof key={`proof ${proof}`} path={proof} />}
       {t.lead.map((l, i) => (l.trim() ? <p key={i} className="lk-text"><Text s={why.length ? l.replace(/ The reason is under Why\.$/, "") : l} /></p> : null))}
       {unchecked.map((x, i) => <p key={`u${i}`} className="lk-text"><Text s={withoutCommand(`O${x.slice(1)}`, t)} /></p>)}
       {why.length ? <section className="lk-field"><h3 className="lk-label">Why</h3><p className="lk-text"><Text s={withoutCommand(why[0]!, t)} />{why.length > 1 ? ` (${why.length - 1} more under Details)` : ""}</p></section> : null}
@@ -355,7 +355,7 @@ const names = (rs: readonly string[]): string => { const l = rs.length > 3 ? [..
 
 export interface ChecksViewProps {
   /** Repositories known by owner/name; null while they load. */ known: string[] | null; knownError?: string | null;
-  /** The list of repositories is still loading, though some are known already. */ listing?: boolean; /** Kept for older callers: the panel stands over the list on a phone by itself. */ narrow?: boolean;
+  /** The list of repositories is still loading, though some are known already. */ listing?: boolean;
   /** The ones a person added on this page. */ added?: readonly string[]; reads: Reads; query?: Readonly<Record<string, string>>; now?: number;
   onFilter?: (q: Record<string, string | null>) => void; onRefresh?: () => void; onAdd?: (repo: string) => void; onRemove?: (repo: string) => void;
   /** The address of the page this list is drawn on: a repository page draws it under its own Checks tab. */ at?: string;

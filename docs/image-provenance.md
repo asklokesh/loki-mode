@@ -14,7 +14,7 @@ delivers is worse than none, because it is exactly what an auditor will test.
 | Artifact | Signature | SBOM |
 |---|---|---|
 | Container image (`asklokesh/loki-mode`) | first release after v8.5.2 | first release after v8.5.2 through v11.17.98 |
-| npm tarball (`loki-mode`) | v7.4.10 and later | v7.4.10 through v11.17.98 |
+| npm tarball (`loki-mode`) | v7.4.10 and later; after v11.17.98 only GitHub build provenance, best effort | v7.4.10 through v11.17.98 |
 
 **Releases after v11.17.98 carry no CycloneDX image attestation.** The release
 workflow was cut to the minimum that publishes, and that attestation was removed
