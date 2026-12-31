@@ -603,7 +603,8 @@ loki_parse_json_file() {
     done
     local emitted
     emitted="$(_LOKI_CFG_JSON="$file" _LOKI_CFG_MAP="$map_str" python3 -c '
-import json, os, sys
+import sys; sys.path = [p for p in sys.path if p] # modules come from Python, not the working folder
+import json, os
 
 def get_nested(d, key):
     cur = d
@@ -862,7 +863,7 @@ loki_config_unknown_keys() {
     # either parser the walk no-ops and YAML validates as it did before -- a
     # missing parser must not invent a verdict.
     local scratch_json=""
-    if [ "$fmt" = "yaml" ] && ! python3 -c "import yaml" >/dev/null 2>&1; then
+    if [ "$fmt" = "yaml" ] && ! python3 -c "import sys; sys.path = [p for p in sys.path if p]; import yaml" >/dev/null 2>&1; then
         loki_config_yq_ok || return 2
         scratch_json="$(mktemp "${TMPDIR:-/tmp}/loki-cfg-uk.XXXXXX")" || return 2
         if ! yq eval -o=json '.' "$file" > "$scratch_json" 2>/dev/null; then
@@ -875,7 +876,8 @@ loki_config_unknown_keys() {
     for mapping in "${LOKI_CONFIG_MAP[@]}"; do map_str+="${mapping%%:*}"$'\n'; done
 
     _LOKI_UK_FILE="$file" _LOKI_UK_FMT="$fmt" _LOKI_UK_MAP="$map_str" python3 -c '
-import json, os, sys
+import sys; sys.path = [p for p in sys.path if p] # modules come from Python, not the working folder
+import json, os
 
 path = os.environ["_LOKI_UK_FILE"]
 fmt = os.environ["_LOKI_UK_FMT"]
@@ -1150,7 +1152,8 @@ _loki_cfg_json_emit() {
     local map_str="" mapping
     for mapping in "${LOKI_CONFIG_MAP[@]}"; do map_str+="$mapping"$'\n'; done
     _LOKI_CFG_JSON="$file" _LOKI_CFG_MAP="$map_str" python3 -c '
-import json, os, sys
+import sys; sys.path = [p for p in sys.path if p] # modules come from Python, not the working folder
+import json, os
 def get_nested(d, key):
     cur = d
     for p in key.split("."):
