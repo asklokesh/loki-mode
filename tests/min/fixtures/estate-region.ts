@@ -22,10 +22,10 @@ const cases = [{ case: "a" }, { case: "b" }];
 const same = [line("a", "1"), line("b", "2")];
 
 /** A stand-in from these lines, and the sides it was asked to run, in order. */
-function region(name: string, production: unknown, old: string[], next: string[], planted: Record<string, string[]> = {}): { dir: string; runner: RegionRunner; ran: string[] } {
+function region(name: string, production: unknown, old: string[], next: string[], planted: Record<string, string[]> = {}, commit = "0".repeat(40)): { dir: string; runner: RegionRunner; ran: string[] } {
   const dir = join(resolve(work!), name);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "region.json"), JSON.stringify({ name, production }));
+  writeFileSync(join(dir, "region.json"), JSON.stringify({ name, production, commit }));
   writeFileSync(join(dir, "old.jsonl"), old.join("\n"));
   writeFileSync(join(dir, "new.jsonl"), next.join("\n"));
   for (const [wrong, lines] of Object.entries(planted)) {
@@ -88,12 +88,16 @@ git("commit", "-q", "--allow-empty", "-m", "base");
 const head = git("rev-parse", "HEAD");
 const list = join(resolve(work), "cases.jsonl");
 writeFileSync(list, cases.map((c) => JSON.stringify(c)).join("\n"));
-const proven = region("proven", false, same, same, { caught: wrong });
+const proven = region("proven", false, same, same, { caught: wrong }, head);
 const compare = (commit: string): Promise<number> => main(["region", "compare", "--cases", list, "--stand-in", proven.dir, "--commit", commit, "--repo", repo]);
 const at = (commit: string): string => join(recordDir(repoId(repo)), "region", `${commit}.json`);
 const codes = [await compare(head), await compare(sha), await compare(head.slice(0, 12))];
 const kept = existsSync(at(head)) ? (JSON.parse(readFileSync(at(head), "utf8")) as { commit?: string; unchanged?: boolean; stand_in?: boolean }) : {};
 leg(codes[0] === 0 && kept.commit === head && kept.unchanged === true && kept.stand_in === true, "a proof is kept for the commit, and says it ran on a stand-in");
 leg(codes[0] === 0 && codes[1] !== 0 && codes[2] !== 0 && !existsSync(at(sha)) && !existsSync(at(head.slice(0, 12))), "an unknown or short commit writes nothing");
+const stale = region("stale", false, same, same, { caught: wrong });
+const code = await main(["region", "compare", "--cases", list, "--stand-in", stale.dir, "--commit", head, "--repo", repo]);
+const other = JSON.parse(readFileSync(at(head), "utf8")) as { commit?: string; unchanged?: boolean; cases_sha256?: string };
+leg(code !== 0 && other.unchanged === false && other.commit === sha && /^[0-9a-f]{64}$/.test(other.cases_sha256 ?? ""), "a region running another commit is not shown unchanged");
 
 process.exit(failed ? 1 : 0);

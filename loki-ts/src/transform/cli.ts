@@ -38,6 +38,7 @@ export const USAGE = `Usage:
   loki modernize region compare --cases FILE --stand-in DIR [--commit SHA [--repo DIR]] [--json]
                                                                  compare recorded cases on the old and new code of a test region; exit 0 only when equal.
                                                                  Only a stand-in exists: files in DIR (region.json, old.jsonl, new.jsonl), no real region is called.
+                                                                 With --commit, region.json must name that commit as "commit".
                                                                  --commit, a full commit of --repo (default: this folder): also run each wrong version in
                                                                  DIR/planted/<name>.jsonl, keep the proof for that commit, and exit 0 only when equal and each is caught
   loki modernize retire plan <plan.json>                         a plan to retire a system: the users to move, the data kept and removed. Nothing is torn down or deleted
