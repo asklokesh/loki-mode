@@ -34,10 +34,18 @@ const NAMED_ONLY = /^(?:utility|missing-.*|supplied-copybook|dataset|temporary-d
 const CARRIES: ReadonlySet<string> = new Set(["includes", "calls", "runs"]);
 const ALIASES = /^(?:view|materialized-view|synonym)$/;
 /** A table a DDL line creates, alters or drops. */
-const DDL_TABLE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z_$#@][\w$#@.]*)/gi;
+const DDL_TABLE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?((?:"[^"\n]+"|[A-Za-z_$#@][\w$#@]*)(?:\.{1,2}(?:"[^"\n]+"|[\w$#@]+))*)/gi;
+/** The ids a reader may give the name: an unquoted part is upper-cased; some dialects keep a quoted one as written and some upper-case it, so both are
+ *  looked for, and only one that something names is listed. */
+const tableIds = (name: string): string[] => {
+  const parts = name.match(/"[^"]+"|[^."]+/g) ?? [], bare = (p: string): string => (p.startsWith('"') ? p.slice(1, -1) : p.toUpperCase());
+  return [...new Set([parts.map(bare).join("."), parts.map((p) => bare(p).toUpperCase()).join(".")])];
+};
 /** Endings and text of a mainframe library member, for a file no reader opens. */
 const CARDS = /^\.(?:ctl|ctc|card|cards|parm|parms|prm|sysin|src|mbr|clist)$/i;
-const PLAIN = /^(?:\..*|.*file|LICEN[CS]E|COPYING|NOTICE|README|CHANGELOG|AUTHORS|CONTRIBUTORS|CODEOWNERS|VERSION|OWNERS|gradlew|mvnw)$/i;
+const PLAIN = /^(?:\..*|LICEN[CS]E|COPYING|NOTICE|README|CHANGELOG|AUTHORS|CONTRIBUTORS|CODEOWNERS|VERSION|OWNERS|gradlew|mvnw)$/i;
+/** Makefile, Dockerfile and their like. The lower-case ending is meant: an upper-case CUSTFILE is a library member. */
+const TOOL_FILE = /^[A-Za-z]*file$/;
 const MAINFRAME = /^\/\/(?:[A-Z0-9$#@.]{1,17}\s+(?:JOB|EXEC|DD|PROC)\b|\s+(?:EXEC\s+PGM=|DD\s+\w+=))|\b(?:IDENTIFICATION|PROCEDURE)\s+DIVISION\b|\bPIC(?:TURE)?\s+S?[X9]\(|^\s*(?:SORT|MERGE)\s+FIELDS=|^\s*DSN\s+SYSTEM\(/m;
 /** Prose that may quote a member: never taken for one. */
 const PROSE = /\.(?:md|mdx|markdown|rst|adoc|html?)$/i;
@@ -99,7 +107,7 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
     const lost = f.status === "deleted" && was === null;
     if (isDocument(f.path) && !lost) continue;
     const ddl = claimedIn({ systems: [{ kind: "sql", facts: { units: [], links: [], fields: [], unread: [] } }] }, f.path) ? `${f.added}\n${f.removed}`.replace(/--.*$/gm, "") : "";
-    for (const m of ddl.matchAll(DDL_TABLE)) say("sql", m[1]!.replace(/\.+$/, "").toUpperCase(), "table", f.path, f.status === "deleted" ? "deleted" : "modified");
+    for (const m of ddl.matchAll(DDL_TABLE)) for (const id of tableIds(m[1]!)) say("sql", id, "table", f.path, f.status === "deleted" ? "deleted" : "modified");
     if (!lost) continue;
     const stem = basename(f.path, extname(f.path)).toUpperCase();
     const programs = [stem, ...[...f.removed.matchAll(/\bPROGRAM-ID\s*\.?\s+['"]?([A-Z0-9$#@_-]+)/gi)].map((m) => m[1]!.toUpperCase())];
@@ -145,7 +153,7 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
     const opened = new Set([...found.map((f) => f.unit.file), ...unread.map((u) => u.file)]);
     for (const f of here) {
       if (opened.has(f.path) || claimedIn(now, f.path)) continue;
-      const ext = extname(f.path), member = CARDS.test(ext) || (ext === "" && !PLAIN.test(basename(f.path)));
+      const ext = extname(f.path), member = CARDS.test(ext) || (ext === "" && !PLAIN.test(basename(f.path)) && !TOOL_FILE.test(basename(f.path)));
       if (!PROSE.test(ext) && ((member && !isDocument(f.path)) || MAINFRAME.test(textOf(root, f.path)))) unread.push({ kind: "cobol", file: f.path, line: null, why: "no reader opens this file" });
     }
   }

@@ -63,6 +63,11 @@ const alter = tree("alter", { ...db2Files, "ddl/m1.sql": "ALTER TABLE PAY.EMP AD
 const altered = reachOf(alter.dir, alter.files.filter((f) => f !== "ddl/emp.sql"), [changed("ddl/m1.sql", "added", "ALTER TABLE PAY.EMP ADD PAY_GRADE CHAR(2);\n")], null);
 leg("an ALTER TABLE with no CREATE in the tree still reaches the programs", !!unitOf(altered, "PAY.EMP")?.dependents.some((d) => d.id === "program:PAYRUN"), altered);
 
+const quotedSql = 'ALTER TABLE "pay".."emp" ADD PAY_GRADE CHAR(2);\n';
+const quoted = tree("quoted", { ...db2Files, "ddl/m2.sql": quotedSql });
+const byQuoted = reachOf(quoted.dir, quoted.files.filter((f) => f !== "ddl/emp.sql"), [changed("ddl/m2.sql", "added", quotedSql)], null);
+leg("a table altered under a quoted name still reaches the programs", !!unitOf(byQuoted, "PAY.EMP")?.dependents.some((d) => d.id === "program:PAYRUN"), byQuoted);
+
 const calls = tree("calls", {
   "src/SUB.cbl": program("SUB", "       PROCEDURE DIVISION.", "           GOBACK."),
   "src/MAIN.cbl": program("MAIN", "       PROCEDURE DIVISION.", "           CALL 'SUB'.", "           GOBACK."),
@@ -75,6 +80,9 @@ const paths = ["SRC/PAYCALC", "SRC/PAYNEW.txt", "ctl/SORT01.ctl", "notes.txt", "
 const shut = reachOf(loose.dir, loose.files, paths.map((p) => changed(p)), null);
 const listed = shut.unread.map((u: { file: string }) => u.file);
 leg("a member no reader opens is listed as not read and needs a yes", paths.slice(0, 3).every((p) => listed.includes(p) && shut.needs_yes.some((n: { why: string; what: string }) => n.why === "not_read" && n.what === p)), shut);
+const lib = tree("lib", { ...db2Files, "SRC/CUSTFILE": "  REPRO INFILE(IN) OUTFILE(OUT)\n", "Makefile": "all:\n\ttrue\n" });
+const libUnread = reachOf(lib.dir, lib.files, ["SRC/CUSTFILE", "Makefile"].map((p) => changed(p)), null).unread.map((u: { file: string }) => u.file);
+leg("an extensionless member named like a file is listed, a build file is not", libUnread.includes("SRC/CUSTFILE") && !libUnread.includes("Makefile"), libUnread);
 leg("an ordinary document in a mainframe tree is not listed", !listed.includes("notes.txt") && !listed.includes("README.md"), listed);
 const web = tree("web", { "db/a.sql": "CREATE TABLE T (ID INTEGER);\n", "bin/run": "echo hi\n" });
 leg("a tree with no mainframe source lists no unopened member", reachOf(web.dir, web.files, [changed("bin/run")], null).unread.length === 0);
