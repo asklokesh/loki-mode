@@ -1498,6 +1498,9 @@ ht_o="$(ht "$HT/repo" '"$L" stop --graceful')"
 grep -q '"cancel"' "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>/dev/null && [[ "$ht_o" == *$'\nrc=0' ]] && ok "stop --graceful writes the stage-boundary cancel request for the active Loki 10 run" || bad "stop --graceful: $ht_o / $(cat "$HT/repo/.loki/runs/e10-20260101T000000Z-help/control-request.json" 2>&1)"
 (cd "$ROOT/loki-ts" && bun -e 'const { generateKeyPairSync } = require("node:crypto"); process.stdout.write(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }))' > "$HT/key.pem")
 ht_k1="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" receipt key")"; ht_k2="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/key.pem' \"\$L\" keys export")"
+printf junk > "$HT/bad.pem"
+ht_k3="$(ht "$HT/repo" "LOKI_RECEIPT_SIGNING_KEY_FILE='$HT/bad.pem' \"\$L\" keys export")"
+[[ "$ht_k3" != *"no signing key found"* && "$ht_k3" == *"rc=66" ]] && ok "keys export: a key that is set and refused is not reported as none found" || bad "keys export with a bad key file: $ht_k3"
 [[ "$ht_k1" == *'"kty":"OKP"'*$'\nrc=0' ]] && [ "$ht_k1" = "$ht_k2" ] && ok "receipt key prints the same public JWK as keys export" || bad "receipt key: $ht_k1 / keys export: $ht_k2"
 # route.sh sourced as bin/loki sources it, under /bin/bash (3.2 on macOS): --bg becomes engine10's --detach, and
 # the bare issue forms classify and rewrite as engine10 reads them.
