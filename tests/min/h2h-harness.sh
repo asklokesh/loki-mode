@@ -1165,6 +1165,7 @@ SCOREBAD
 # (the 15% leg fails); validate_pool() drops the differential-run test (the planted-fault leg fails); cmd_run() leaves the work directory
 # behind (the clean-up leg fails).
 CU="$T/custody"; CK="$T/custody-key"; mkdir -p "$CU/benchmarks/sets" "$CU/half" "$CU/pool/p" "$CK"
+chmod 700 "$CK"  # the runs' HOME: custody refuses one its group can write, which a umask of 002 would make
 cp benchmarks/sets/custody.py "$CU/benchmarks/sets/custody.py"
 printf '{"sets": {}}\n' > "$CU/benchmarks/sets/MANIFEST.json"
 printf 'set\tdecision\tdate\ttag\tmanifest_sha256\n' > "$CU/benchmarks/sets/SPENT.tsv"
@@ -1277,6 +1278,7 @@ PASSPY
 check "custody candidate: explicit approval, exact inputs, one use and independent scoring" python3 -IB - "$ROOT" "$T" <<'CANDIDATE'
 import hashlib, io, json, os, pathlib, runpy, shutil, subprocess, sys, tarfile
 root, t = map(pathlib.Path, sys.argv[1:])
+os.umask(0o077)  # custody requires private owner folders whatever the caller's umask
 repo = t / "cu-candidate"
 sets = repo / "benchmarks/sets"
 sets.mkdir(parents=True)
