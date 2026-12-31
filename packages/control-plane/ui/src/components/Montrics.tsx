@@ -11,7 +11,7 @@ import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { getPools, type PoolsAnswer } from "../lib/teams";
-import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
+import { decisionsCsvPath, figureSay, getStages, getTarget, improvedSay, removeTarget, ruleSay, scopeSay, setTarget, type CompareRead, type OutsideRead, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
 import { Bars, Columns, Tile, Tiles } from "./Chart";
@@ -274,9 +274,10 @@ function Counted({ text, runs }: { text: string; runs: RunRef[] }) {
 const kindSay = (k: HeldKind["kind"]): string => CAP(k.replace(/[_-]+/g, " "));
 /** What the outside said of Loki's holds and of its Verified, by Loki version; then two versions over the same work. */
 export function Outside({ page, onFilter }: { page: MontricsPage; onFilter: (k: string, v: string) => void }) {
-  const o = page.outside, c = page.compare;
+  const o = page.outside as OutsideRead | undefined, c = page.compare as CompareRead | undefined;
+  const [failed, setFailed] = useState("");
   if (!o || !c) return null;
-  const d = o.definitions;
+  const d = o.definitions, x = o.decisions, scope = x?.scope, improved = improvedSay(c);
   const pick = (key: "va" | "vb", label: string, value: string | null) => <div className="lk-line"><span>{label}</span><Segmented label={`${label} version`} value={value ?? ""} options={c.versions.slice(0, 4).map((v) => ({ value: v, label: v }))} onChange={(v) => onFilter(key, v)} /></div>;
   const said = (label: string): string => CAP(label.replace(/_/g, " ").toLowerCase());
   return (
@@ -290,12 +291,29 @@ export function Outside({ page, onFilter }: { page: MontricsPage; onFilter: (k: 
         </div>))}
       {o.verified_taken_back.map((v) => <div key={v.version ?? ""} className="lk-sm"><Counted text={`${versionName(v.version)}: ${v.n} of ${v.of} Verified changes taken back or repaired`} runs={v.runs} /></div>)}
       <p className="lk-f3 lk-sm">{d.wrong_holds.name}: {d.wrong_holds.rule} {d.right_holds.name}: {d.right_holds.rule}</p>
+      {x ? <div className="lk-sm">
+        <p>{d.wrong_approvals?.name ?? "Wrong approvals"}: {figureSay(x.wrong_approvals)}</p>
+        <p>{d.wrong_holds_of_correct?.name ?? "Wrong holds"}: {figureSay(x.wrong_holds)}</p>
+        <p className="lk-f2">Undecided: {x.undecided}</p>
+        {scope ? <>
+          <p className="lk-f3">{scopeSay(scope)}</p>
+          <Button onClick={() => { setFailed(""); downloadMontricsCsv(decisionsCsvPath(scope), "decisions.csv").catch((e: Error) => setFailed(e.message)); }}>Export these figures</Button>
+          {failed ? <p role="alert">{failed}</p> : null}
+        </> : null}
+      </div> : null}
       {c.versions.length > 1 ? <>
         <h3>Compare two versions</h3>
         {pick("va", "Earlier", c.a)}{pick("vb", "Later", c.b)}
         <p className="lk-sm">{c.flipped.length} of {c.both} pieces of work finished by both Loki {c.a} and Loki {c.b} read differently.</p>
         <ul className="lk-sm">{c.flipped.map((f) => <li key={f.a.run + f.b.run}>{f.title}: <RunLink r={f.a} text={`${c.a} ${said(f.a.label)}`} />, <RunLink r={f.b} text={`${c.b} ${said(f.b.label)}`} /></li>)}</ul>
         <p className="lk-f3 lk-sm">{d.flipped.rule}</p>
+        {improved === null ? null : <>
+          <p className="lk-sm">{improved}</p>
+          {c.missing?.length ? <ul className="lk-sm">{c.missing.map((m) => <li key={m.run.run}>{m.title}: no finished run of {m.lacks === "a" ? c.a : c.b}, <RunLink r={m.run} text="the other run" /></li>)}</ul> : null}
+          {c.shrunk?.length ? <ul className="lk-sm">{c.shrunk.map((f) => <li key={f.a.run + f.b.run}>{f.title}: <RunLink r={f.b} text={`${c.b}`} /> did not run {f.lost.join(", ")}</li>)}</ul> : null}
+          {c.checks_unknown?.length ? <ul className="lk-sm">{c.checks_unknown.map((f) => <li key={f.a.run + f.b.run}>{f.title}: check list not recorded</li>)}</ul> : null}
+          {c.rule ? <p className="lk-f3 lk-sm">{c.rule}</p> : null}
+        </>}
       </> : null}
     </div>
   );

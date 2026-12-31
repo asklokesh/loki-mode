@@ -1712,3 +1712,10 @@ export const targets = sqliteTable("targets", {
   by: text("by").notNull(),
   at: text("at").notNull(),
 });
+// The packages of a repository's scans, for version drift (server/drift_facts.ts).
+export const holePackages = sqliteTable("hole_packages", {
+  orgId: text("org_id").notNull(), repo: text("repo").notNull(), ecosystem: text("ecosystem").notNull(), name: text("name").notNull(),
+  version: text("version").notNull(), file: text("file").notNull(), firstSeen: text("first_seen").notNull(), scanId: text("scan_id").notNull(),
+}, (t) => [primaryKey({ columns: [t.orgId, t.repo, t.file, t.ecosystem, t.name, t.version] })]);
+// A limit a person set on the cost of one accepted change. No row: no limit.
+export const costLimits = sqliteTable("cost_limits", { orgId: text("org_id").primaryKey(), usd: real("usd").notNull(), by: text("by").notNull(), at: text("at").notNull() });
