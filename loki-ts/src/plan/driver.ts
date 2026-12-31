@@ -1,6 +1,7 @@
 // The goal driver: one goal delivered as round after round of ordinary runs (`loki start --program`). New file: it was the program part of
 // commands/issues_run.ts; plan/ owns a goal from its frozen lines to its ledger (record.ts the file on disk, planner.ts the plans, orders.ts the graph of work
 // orders and its checks, pack.ts what each order starts with, ledger.ts what is shown and the label).
+import { noLocalPaths, quoteSafe } from "../engine10/hold_labels.ts";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
@@ -895,7 +896,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (capLeft() <= 0) return hold(capReason());
     if (!p.rec.frozen && !p.rec.waves.length) { // the agreement, before the first paid call; a goal already under way keeps what it has
       const route = ag.startRoute(env, !!linked), signed = rg.planOutcomeState(p);
-      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner) });
+      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner), limits: ag.limitWords(o.capUsd ?? 0) });
       const under = await ag.approveStart(made, { env, route, ask: askPerson, out: d.out, prior: p.rec.agreement });
       if (!under) { wantedNow("stopped", "stopped by the person at the agreement"); say("stopped before anything was spent"); return EXIT_WAIT; }
       p.rec.agreement = under; rg.writeProgram(p.path, p.rec);
@@ -930,7 +931,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       saveLedger();
       const open = (p.rec.asks ?? []).filter((q) => q.kind === "question" && !q.answered);
       if (open.length && askPerson) {
-        for (const q of open) q.answered = { at: rg.nowIso(), text: (await askPerson(`${q.text}\nYour answer: `)).trim() || "no answer; Loki goes on with its own choice" };
+        for (const q of open) { // a number is kept as the choice it names, so the record says what was chosen
+          const said = (await askPerson(`${q.text}\nYour answer (a number or your own words; Enter takes Loki's choice): `)).trim();
+          const named = /^\d+$/.test(said) ? new RegExp(`[(;] ?${said}\\. (.*?)(?=; \\d+\\. |; with no answer)`).exec(q.text)?.[1] : undefined;
+          q.answered = { at: rg.nowIso(), text: named ?? (said || "no answer; Loki goes on with its own choice") };
+        }
         for (const q of open) p.rec.answers.push({ wave: 1, at: q.answered!.at, source: "the terminal", text: `${q.text} -> ${q.answered!.text}`, applied: true });
         rg.writeProgram(p.path, p.rec);
       } else if (open.length) return hold(`it waits for your answer before it plans: ${open.map((q) => q.text).join(" | ")}. Answer with: loki answer --text "<your answer>", then run loki start; a start without an answer goes on with Loki's own choice`);
@@ -2275,6 +2280,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
     ...(w.multi ? ["### Repositories", ...w.multi.map((x) => `- ${x.trim()}`), ""] : []),
     "### Parts",
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${labelWords(oneLineText(x.outcome))}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
+    ...((a) => (a.length ? ["### Agreement", ...a.map((l) => `- ${quoteSafe(noLocalPaths(l, repoDir))}`), ""] : []))(rec.agreement ? ag.agreementPrLines({ ...ag.makeAgreement({ goal }), limits: rec.agreement.limits, approval: rec.agreement.approval }) : []), // the goal's own words only: signed terms stay off a pull request
     "### Goal lines",
     ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
     ...deliveryNotes(rec, (repo, path) => { const r = repo === co.HOME_REPO ? { path: repoDir, branch: rec.branch } : rec.repos?.[repo]; try { return r?.branch ? safeGit(r.path, ["show", `${r.branch}:${path}`]) : null; } catch { return null; } }),

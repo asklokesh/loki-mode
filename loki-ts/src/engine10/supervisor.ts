@@ -965,9 +965,10 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   // The agreement this run starts under, asked of a person at the terminal before anything is paid for. A long goal is asked by its driver (plan/driver.ts).
   const toDriver = program || linkedProgram || (!isIssue && process.env.LOKI_NO_RESUME !== "1" && existsSync(join(repoDir, ".loki", "milestones")) && !!(await import("../plan/record.ts")).openProgramFor(repoDir, task));
   let agreement: import("../plan/record.ts").Agreement | undefined;
+  const timeLimit = () => { const sized = deep ? null : resolveRunCapS(repoDir, cap.usd <= 0, env), dlS = deep ? deadlineCapS(env) : undefined; return { sized, capS: sized?.capS ?? (dlS === undefined ? deepCapS(env) : Math.min(deepCapS(env), dlS)) }; }; /* NO-DEFAULT-BUDGET: --deep has no 2700 s cap unless budgets are on; RUN-DEADLINE: a deep run honors the outer deadline too */
   const agree = async (goal: string): Promise<boolean> => {
     const ag = await import("../plan/agreement.ts"), route = ag.startRoute(process.env);
-    const made = ag.makeAgreement({ goal, requester: ag.requesterOf(process.env, repoDir, route) });
+    const made = ag.makeAgreement({ goal, requester: ag.requesterOf(process.env, repoDir, route), limits: process.env.LOKI_UNIT_ID ? undefined : ag.limitWords(cap.usd, timeLimit().capS) }); // a unit's limits are set after this
     const under = await ag.approveStart(made, { env: process.env, route, ask: json || !ag.statesTerms(made) ? null : ag.terminalAsk(process.env), out: (s) => void (json ? process.stderr : process.stdout).write(s) });
     if (!under) { process.stdout.write("loki: the agreement was not approved; nothing was run\n"); noteRefusal("other"); return false; }
     agreement = under; return true;
@@ -1061,7 +1062,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   const t0 = Date.now();
   const eventsPath = join(repoDir, eventsRelPath(runId));
   const viewDone = liveView({ repoDir, eventsPath, provider, json, verbose });
-  const sized = deep ? null : resolveRunCapS(repoDir, cap.usd <= 0, env), dlS = deep ? deadlineCapS(env) : undefined, capS = sized?.capS ?? (dlS === undefined ? deepCapS(env) : Math.min(deepCapS(env), dlS)); /* NO-DEFAULT-BUDGET: --deep has no 2700 s cap unless budgets are on */ // RUN-DEADLINE: a deep run honors the outer deadline too
+  const { sized, capS } = timeLimit();
   applyCapEnv(env, capS, sized); // FC-21b: starts at DEFAULT_CAP_S; the worker resizes once after plan from plan-scope.json unless the cap is fixed
   const statusStep = noPr || !isIssue || !ISSUE_RE.test(task) ? undefined : (await import("../util/run_outputs.ts")).issueStatusProjector({ pushSh: (await import("./stages/pr.ts")).DEFAULT_PUSH_SH, env, origin: readOriginUrl(repoDir), runDir, issueRef: task }), stopPlan = statusStep ? tail(eventsPath, (e) => { if (e.type === "stage.completed" && e.stage === "plan" && e.data["already_satisfied"] !== true) void statusStep(); }, { intervalMs: 500 }) : () => {};
   let refusedAs: PreflightBlocker = "other"; // AN-08
@@ -1071,7 +1072,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
     runId, repoDir, env, localHubOriginItem, capS, capCeilingS: sized?.ceilingS, talks: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: olg.publishNote("gh_unauthenticated", undefined, localGh).replace(/^publish: /, "") } : localReason === "host_not_ready" ? { noPrReason: localSay } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
-      ...(agreement ? { agreement: { goal_sha256: agreement.goal_sha256, approval: agreement.approval } } : {}),
+      ...(agreement ? { agreement } : {}), // the whole agreement, so a Hub and a later look read the owner, limits and disputes
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(localReason ? { no_pr: localReason } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
       ...(isIssue && /^rq-\d{14}-[a-f0-9]{8}$/.test(env.LOKI_HUB_ISSUE_REQUEST ?? "") ? { hub_issue_request: env.LOKI_HUB_ISSUE_REQUEST } : {}),
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
