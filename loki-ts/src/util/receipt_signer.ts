@@ -102,7 +102,12 @@ export function loadSigningKey(generate = true): KeyObject | null {
         sweepStaleTmp(dirname(file), new RegExp(`${escapeRegex(basename(file))}\\.[0-9a-f]{12}\\.tmp`)); // a killed generator's key temp, age-judged
         const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`; // random, so a stale temp never blocks creation
         writeFileSync(tmp, generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }), { flag: "wx", mode: 0o600 });
-        try { linkSync(tmp, file); } catch (l) { if ((l as NodeJS.ErrnoException).code !== "EEXIST") throw l; } finally { unlinkSync(tmp); }
+        try { linkSync(tmp, file); } catch (l) {
+          const c = (l as NodeJS.ErrnoException).code;
+          if (c === "EPERM" || c === "ENOTSUP" || c === "EOPNOTSUPP") { // no hard links on this filesystem: an exclusive create, which never replaces a key
+            try { writeFileSync(file, readFileSync(tmp), { flag: "wx", mode: 0o600 }); } catch (w) { if ((w as NodeJS.ErrnoException).code !== "EEXIST") throw w; }
+          } else if (c !== "EEXIST") throw l;
+        } finally { unlinkSync(tmp); }
         pem = readFileSync(file);
       }
     }

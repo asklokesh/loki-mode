@@ -1506,6 +1506,17 @@ const shadow = u.noticeOnRun("11.212.1", { ...base, fetcher, cacheFile: process.
 console.log(JSON.stringify({ first, second, third, nextDay, sameDay, off, shadow, calls, lines: out.length, line: out[0], shadowLine: out[2].startsWith("Loki Mode 99.0.0 is installed at ") }));' 2>&1 | tail -1)"
 nr_want='{"first":false,"second":true,"third":false,"nextDay":true,"sameDay":false,"off":false,"shadow":true,"calls":3,"lines":3,"line":"Loki Mode 11.220.0 is available; you are running 11.212.1. Update: npm i -g loki-mode  (or bun install -g loki-mode). LOKI_NO_UPDATE_CHECK=1 turns this off.\n","shadowLine":true}'
 [ "$nr" = "$nr_want" ] && ok "newer-release notice: never waits on the registry, one line at most once a day, off with LOKI_NO_UPDATE_CHECK=1, a shadowed copy named first" || bad "newer-release notice: $nr"
+# A failed fetch keeps the notice's shownAt record, and a cache stamped in the future is not taken as fresh.
+ucf="$(cd "$ROOT/loki-ts" && UC="$T/update-fail.json" bun -e '
+const u = await import("./src/util/update_check.ts");
+const { writeFileSync, readFileSync } = await import("node:fs");
+const f = process.env.UC, put = (o) => writeFileSync(f, JSON.stringify(o));
+put({ checkedAt: 1000, latest: "11.220.0", shownAt: 2000 });
+await u.resolveLatest(1000 + 2 * 86400000, async () => null, f);
+const kept = JSON.parse(readFileSync(f, "utf-8")).shownAt;
+put({ checkedAt: 9e12, latest: "11.220.0" });
+console.log(kept + " " + await u.resolveLatest(5000, async () => "11.230.0", f));' 2>&1 | tail -1)"
+[ "$ucf" = "2000 11.230.0" ] && ok "update check: a failed fetch keeps shownAt; a future checkedAt is fetched again" || bad "update check failure/clock leg gave: $ucf"
 nr_wired="$(grep -c 'await runNotice()' "$ROOT/loki-ts/src/cli.ts")"
 [ "$nr_wired" = "3" ] && ok "newer-release notice is wired into start, engine10 (loki start) and control serve" || bad "runNotice calls in cli.ts: $nr_wired (want 3)"
 

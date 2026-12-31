@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "./paths.ts";
-import { isClaudeModel, ROLE_FLAG_ENV, roleModel } from "./claude_model.ts";
+import { isClaudeModel, ROLE_FLAG_ENV } from "./claude_model.ts";
 import { uncalibrated } from "./company_endpoints.ts";
 import { adapterIdentity, adapterNameOf, isolationTier, sessionIsolationTier } from "../runner/providers.ts";
 import { sessionRuntime } from "../runner/box/open.ts";
