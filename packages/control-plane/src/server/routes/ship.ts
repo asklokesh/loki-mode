@@ -32,6 +32,7 @@ import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { canStart, originOk } from "./start.ts";
 import { repoDirsOf } from "./workspace.ts";
+import { reposSeen, serviceRecord } from "../service_record.ts";
 import { ownerHere } from "./work.ts";
 import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts";
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
@@ -1601,6 +1602,14 @@ export function mount(ctx: RouteCtx): void {
   const asked = (c: Context): string | null => c.req.query("repo") || null;
   // Served wherever the Hub's token is the gate, not only on this machine: a person who is not at the Hub's machine reads what it recorded (the repositories of
   // their organisation only, with no act offered that needs the machine: doorsOf says whose machine it is). Without a token, only this machine may read it.
+  ctx.app.get("/v1/ship/services", async (c) => {
+    const reader = currentActor();
+    if (!ctx.peerIsLoopback(c) && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);
+    c.header("Cache-Control", "private, no-store");
+    const mine = reposSeen(ctx.db, repositories(ctx.repoDir, null), reader)
+      .filter((r) => !reader || reader.kind === "owner" || publicShipOrigin(r.dir, r.key.slice(r.key.indexOf("/") + 1).toLowerCase()));
+    return c.json(await serviceRecord(mine));
+  });
   ctx.app.get("/v1/ship/history", (c) => {
     const at = ctx.peerIsLoopback(c), reader = currentActor();
     if (!at && !ctx.token) return c.json({ error: "only this machine may read its own ship record" }, 403);

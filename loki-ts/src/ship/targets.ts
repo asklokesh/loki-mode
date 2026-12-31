@@ -37,6 +37,40 @@ export interface ServiceSpec {
 }
 /** Where failing request traces are read from: an address read with GET, or an export file in the repository. */
 export interface TracesSpec { url?: string; file?: string }
+export interface ServiceReading {
+  owner: string | null;
+  recovery: { plan: string; exercised_at: string | null } | null;
+  review_at: string | null;
+  /** due: the date has come. unreadable: a date is written that is not one. */
+  review: "due" | "later" | "missing" | "unreadable";
+  missing: ("owner" | "budget" | "cost source" | "availability target" | "recovery plan" | "recovery exercise" | "review date")[];
+}
+/** A date as written (YYYY-MM-DD, or with a time) in ms; null when it is not a calendar date. */
+function dateOf(v: string | undefined): number | null {
+  if (!v || !/^\d{4}-\d{2}-\d{2}($|T)/.test(v)) return null;
+  const day = Date.parse(`${v.slice(0, 10)}T00:00:00Z`), at = Date.parse(v);
+  return Number.isFinite(day) && Number.isFinite(at) && new Date(day).toISOString().startsWith(v.slice(0, 10)) ? at : null;
+}
+/** What a target says about who answers for its service. A part that is absent, or a date that cannot be true, is listed as missing. */
+export function serviceReading(t: TargetSpec, now: number = Date.now()): ServiceReading {
+  const s = t.service ?? {};
+  const exercised = dateOf(s.recovery?.exercised_at), reviewAt = dateOf(s.review_at);
+  const review = !s.review_at ? "missing" : reviewAt === null ? "unreadable" : reviewAt <= now ? "due" : "later";
+  const missing: ServiceReading["missing"] = [];
+  if (!s.owner?.trim()) missing.push("owner");
+  if (!s.budget) missing.push("budget");
+  if (!s.budget?.url || !s.budget.field) missing.push("cost source");
+  if (!t.availability) missing.push("availability target");
+  if (!s.recovery) missing.push("recovery plan");
+  if (exercised === null || exercised > now) missing.push("recovery exercise");
+  if (review === "missing" || review === "unreadable") missing.push("review date");
+  return {
+    owner: s.owner?.trim() || null,
+    recovery: s.recovery ? { plan: s.recovery.plan, exercised_at: exercised !== null && exercised <= now ? s.recovery.exercised_at! : null } : null,
+    review_at: s.review_at ?? null, review, missing,
+  };
+}
+
 export interface ReportKeys { sender: string; receiver: string }
 export interface TargetSpec {
   name: string;
