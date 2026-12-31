@@ -1244,6 +1244,8 @@ await leg("974 plan: the plan of a waiting goal is lines to change or drop, a ti
 });
 
 // ---- the Hub fix release: one number of what waits, the start line, the pages that tell the truth ----
+// The period around what ship() dates (2026-12-20). A Montrics request with none reads the last 30 days of the real clock.
+const SHIPPED = "from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z";
 await leg("hub fix needs: items over all pages, the total, counts.needs and Waiting on people of Montrics are one number at the start, after a mark, an answer and a seen", async () => {
   process.env.LOKI_APPS_DIR = join(T, "apps");
   const app = join(T, "apps", "todo-app");
@@ -1263,7 +1265,7 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
     return counted;
   };
   const { forgetFacts } = await import(join(CP, "server/montrics_facts.ts"));
-  const listed = async (m: string): Promise<string[]> => (await h.ask("GET", `/v1/montrics/rows?measure=${m}`)).json.rows.map((r: any) => r.run_id).sort();
+  const listed = async (m: string): Promise<string[]> => (await h.ask("GET", `/v1/montrics/rows?measure=${m}&${SHIPPED}`)).json.rows.map((r: any) => r.run_id).sort();
   const begun = { type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } };
   await h.ship("src-n", "e10-ask", [begun, { type: "stage.completed", stage: "implement", data: { exit: "spec_conflict", spec_conflict_reason: "Two formats are named.", spec_conflict_question: { summary: "Which way?", choices: ["CSV", "JSON"], decidable: true } } }, { type: "run.completed", data: { verdict: "SPEC_CONFLICT", cost_usd: 1 } }]);
   await h.ship("src-n", "e10-edited", [begun, { type: "run.completed", data: { verdict: "VERIFIED", cost_usd: 1 } }]);
@@ -1427,7 +1429,7 @@ await leg("hub fix held deploy: the Montrics tile says how many held deploys are
   ok(w.n === 2 && w.note.endsWith("; 1 held deploy is counted in Needs you, not here"), w.note);
   eq([(await note("?repo=acme/held")).includes("held deploy"), (await note("?repo=acme/other")).includes("held deploy"), (await note("", h.person("vic", "viewer"))).includes("held deploy")], [true, false, false], "by repository, and to nobody who has no such card");
   // the same record feeds Montrics' own deploy figures and the Needs you list: one deploy, one card, and never a part of what waits
-  const page = (await h.ask("GET", "/v1/montrics")).json, needs = (await h.ask("GET", "/v1/needs")).json, work = (await h.ask("GET", "/v1/work")).json.counts;
+  const page = (await h.ask("GET", `/v1/montrics?${SHIPPED}`)).json, needs = (await h.ask("GET", "/v1/needs")).json, work = (await h.ask("GET", "/v1/work")).json.counts;
   eq([page.deploys.made.n, page.deploys.held.n, needs.items.filter((n: any) => n.title === "web in production").length, work.held_deploys, needs.total, work.needs], [1, 1, 1, 1, w.n, w.n], "one held deploy, counted once");
   h.close();
 });

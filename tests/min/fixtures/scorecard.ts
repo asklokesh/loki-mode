@@ -45,7 +45,10 @@ await leg("SC2 'not shown worse' is said only when the bound is at or below the 
 });
 
 // ---------- one repository with history ----------
-const NOW = new Date("2026-12-21T00:00:00Z");
+// Today, not a fixed day: the CLI legs here and OUT3 in outcome-metrics.sh read the real clock, so what is young must stay young.
+const DAY = 86_400_000;
+const NOW = new Date(Math.floor(Date.now() / DAY) * DAY);
+const ago = (days: number, h = 0): string => new Date(NOW.getTime() - days * DAY + h * 3_600_000).toISOString().replace(".000Z", "Z");
 const dir = join(T, "score");
 mkdirSync(dir, { recursive: true });
 let day = 1;
@@ -107,7 +110,7 @@ seed({ id: "r03", path: "src/c.js", label: "VERIFIED", usd: 2, after: true, fail
 seed({ id: "r04", path: "src/d.js", label: "PARTIAL", usd: 2, asks: [30, 50] }); // sealed before 12.1.0: counted with r05
 seed({ id: "r05", path: "src/e.js", label: "NOT_PROVEN", usd: 2, edit: "edited" });
 seed({ id: "r06", path: "docs/f.md", label: "VERIFIED", usd: 1 });
-seed({ id: "r07", path: "docs/g.md", label: "VERIFIED", usd: 1, merged: "2026-12-15T00:00:00Z" });
+seed({ id: "r07", path: "docs/g.md", label: "VERIFIED", usd: 1, merged: ago(6) });
 seed({ id: "r08", path: "docs/h.md", label: "VERIFIED", usd: null, state: "closed" });
 seed({ id: "r09", path: "src/i.js", label: "VERIFIED", state: "open" });
 seed({ id: "r10", path: "src/j.js", label: "VERIFIED", unread: true });
@@ -115,9 +118,9 @@ commit("src/squashed.js", "Loki's change, squashed by the host (#10)");
 const human = commit("src/person.js", "a person's change (#90)");
 commit("docs/person.md", "a person's document");
 commit("src/person.js", `Revert "a person's change (#90)"\n\nThis reverts commit ${human}.`);
-commit("src/young.js", "too young to judge", "2026-12-18T00:00:00Z");
-const young = commit("src/young2.js", "young and taken back", "2026-12-18T01:00:00Z");
-commit("src/young2.js", `Revert "young and taken back"\n\nThis reverts commit ${young}.`, "2026-12-18T02:00:00Z");
+commit("src/young.js", "too young to judge", ago(3));
+const young = commit("src/young2.js", "young and taken back", ago(3, 1));
+commit("src/young2.js", `Revert "young and taken back"\n\nThis reverts commit ${young}.`, ago(3, 2));
 const card = await sc.scorecard(dir, process.env, NOW);
 const line = (c: string) => card.lines.find((l: { category: string }) => l.category === c);
 
@@ -166,7 +169,7 @@ await leg("SC-P1 with no Loki row the card shows people's record of 180 days, ma
     g(when, "add", "a.js");
     g(when, "commit", "-qm", msg);
   }
-  const cold = await sc.scorecard(at2, process.env, NOW);
+  const cold = await sc.scorecard(at2, process.env, new Date("2026-12-21T00:00:00Z")); // its own clock: the history above and the expected day are fixed
   eq([cold.closed, cold.lines, cold.people_record.merged, cold.people_record.reverted, cold.people_record.since.slice(0, 10)], [0, [], 2, 0, "2026-06-24"], "cold card");
   const text = sc.renderScorecard(cold);
   yes(text.includes("people's own record, not Loki's") && text.includes("Nothing of Loki's has settled here yet."), text);
