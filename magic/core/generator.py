@@ -708,22 +708,20 @@ def generate_component(
     written = {}
     targets = {"react", "webcomponent"} if target == "both" else {target}
 
+    # Generate everything before any write: a failed call must not leave a
+    # fresh file behind while another requested output is missing.
+    outputs = []
     if "react" in targets and react_out:
         code = gen.generate_react(spec_text, name, tokens)
-        # Before any write: a failed test call must not leave a fresh component.
-        test_code = gen.generate_test(code, name, "react") if test_out else ""
-        _P(react_out).parent.mkdir(parents=True, exist_ok=True)
-        _P(react_out).write_text(code)
-        written["react"] = react_out
+        outputs.append(("react", react_out, code))
+        if test_out:
+            outputs.append(("test", test_out, gen.generate_test(code, name, "react")))
     if "webcomponent" in targets and wc_out:
-        code = gen.generate_webcomponent(spec_text, name, tokens)
-        _P(wc_out).parent.mkdir(parents=True, exist_ok=True)
-        _P(wc_out).write_text(code)
-        written["webcomponent"] = wc_out
-    if test_out and "react" in written:
-        _P(test_out).parent.mkdir(parents=True, exist_ok=True)
-        _P(test_out).write_text(test_code)
-        written["test"] = test_out
+        outputs.append(("webcomponent", wc_out, gen.generate_webcomponent(spec_text, name, tokens)))
+    for kind, out, content in outputs:
+        _P(out).parent.mkdir(parents=True, exist_ok=True)
+        _P(out).write_text(content)
+        written[kind] = out
     return written
 
 
