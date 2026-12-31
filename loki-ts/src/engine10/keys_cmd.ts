@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createPublicKey, type KeyObject } from "node:crypto";
 import { kidOf, loadSigningKey } from "./stages/seal.ts";
+import { signingKeyProblem } from "../util/receipt_signer.ts";
 /** Strips `--pubkey <file>` or `--pubkey=<file>`; an unknown option, a missing, empty, unreadable or repeated key, or more than one run-id is an error (caller exits 2). */
 export function takePubkey(args: readonly string[]): { args: string[]; pubkey?: KeyObject; error?: string } {
   let file = "";
@@ -19,7 +20,7 @@ export async function main(args: readonly string[]): Promise<number> {
   const extra = args[0] === "export" && args.length > 1;
   const priv = args[0] === "export" && !extra ? loadSigningKey(false) : null;
   if (args[0] !== "export" || extra || !priv) {
-    process.stderr.write(args[0] === "export" && !extra ? "loki keys export: no signing key found (run a sealed build first or set LOKI_RECEIPT_SIGNING_KEY_FILE)\n" : (extra ? `loki keys export: unexpected argument ${args[1]}\n` : "") + "Usage: loki keys export\nPrint the receipt-signing PUBLIC key as a JWK with its kid. Use: loki verify --pubkey <file> <receipt|run-id>\n");
+    process.stderr.write(args[0] === "export" && !extra ? `loki keys export: ${signingKeyProblem() ?? "no signing key found (run a sealed build first or set LOKI_RECEIPT_SIGNING_KEY_FILE)"}\n` : (extra ? `loki keys export: unexpected argument ${args[1]}\n` : "") + "Usage: loki keys export\nPrint the receipt-signing PUBLIC key as a JWK with its kid. Use: loki verify --pubkey <file> <receipt|run-id>\n");
     return extra ? 2 : args[0] === "export" ? 66 : args[0] === "--help" || args[0] === "-h" ? 0 : 2;
   }
   const pub = createPublicKey(priv), { kty, crv, x } = pub.export({ format: "jwk" });
