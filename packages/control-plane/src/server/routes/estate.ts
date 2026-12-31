@@ -34,10 +34,10 @@ const shownOf = (s: { words: string; repos: string[] }): string => createHash("s
 type Row = { repo: string; key: string; value: string; evidence: string; at: string };
 /** The row that keeps a repository in the list when it has no version, or not all of it was read. No rule names this key, so it meets none. */
 const MARK = "repo:read";
-/** The last reading of a checkout failed: what was read before stays, and the repository says so. */
+/** The last reading of a checkout failed: what was read before stays, with what it could not read, and the repository says so. */
 function markFailed(sqlite: Database, org: string, repo: string, at: string): void {
   sqlite.transaction(() => {
-    sqlite.query("delete from estate_rows where org_id = ? and repo = ? and key = ?").run(org, repo, MARK);
+    if (sqlite.query("update estate_rows set value = 'failed', at = ? where org_id = ? and repo = ? and key = ?").run(at, org, repo, MARK).changes) return;
     sqlite.query("insert into estate_rows (org_id, repo, key, value, evidence, scan_id, at) values (?, ?, ?, 'failed', '', ?, ?)").run(org, repo, MARK, `scan-${randomBytes(8).toString("hex")}`, at);
   })();
 }

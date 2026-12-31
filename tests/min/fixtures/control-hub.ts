@@ -4261,6 +4261,10 @@ await leg("versions: a repository with none read is listed, counts as not read a
     got = (await call(t, "/v1/estate")).json;
     const failed = got.rows.filter((r: { failed?: boolean }) => r.failed);
     eq([failed.length, got.rules[0].not_read, got.say.includes("1 could not be read.")], [1, 2, true], "the folder that could not be read is listed");
+    sql.query("update estate_rows set evidence = 'abap: a part' where repo = ? and key = 'repo:read'").run(failed[0].repo);
+    estateTick(sql, new Date(Date.now() + 7 * 3_600_000));
+    got = (await call(t, "/v1/estate")).json;
+    eq(got.rows.find((r: { repo: string }) => r.repo === failed[0].repo)?.not_read, "abap: a part", "a later failed reading keeps what was not read");
   } finally {
     if (was === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP; else process.env.LOKI_CONTROL_ALLOW_TMP = was;
   }
