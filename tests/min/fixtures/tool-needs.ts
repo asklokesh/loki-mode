@@ -9,6 +9,7 @@ const { createApp } = await import(join(CP, "server/app.ts"));
 const { toolNeeds } = await import(join(CP, "server/tool_needs.ts"));
 const { operationId } = await import(join(CP, "server/tool_effects.ts"));
 const { sending } = await import(join(CP, "server/routes/tools.ts"));
+const { awayStore } = await import(join(CP, "server/actor.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 
 const OWNER = "tool-needs-owner-token", ARG = "argument-that-stays-private", ANSWER = "answer-that-stays-private";
@@ -48,7 +49,7 @@ await leg("an admin sees one card for each unsure call, oldest first, with no ar
   eq(got.map((n) => n.id), [`tool:${older}`, `tool:${newer}`], "ids");
   eq([got[0].title, got[0].kind, got[0].link, got[0].run], ["Did create_ticket on tickets happen?", "hold", "#run/s/r", { source_id: "s", run_id: "r" }], "the card");
   eq(got[1].run, null, "no run without both ids");
-  eq(got[0].actions.map((a: any) => [a.id, a.label, a.body, a.confirm]), [["tool_done", "It happened", { verdict: "done" }, null], ["tool_not_done", "It did not happen", { verdict: "not_done" }, "The same call may be sent again."]], "actions");
+  eq(got[0].actions.map((a: any) => [a.id, a.label, a.body, a.confirm]), [["tool_done", "It happened", { verdict: "done", at: got[0].at }, null], ["tool_not_done", "It did not happen", { verdict: "not_done", at: got[0].at }, "The same call may be sent again."]], "actions");
   eq([ARG, ANSWER].some((s) => JSON.stringify(got).includes(s)), false, "nothing of the call");
 });
 await leg("a member, a service, an agent, a run token and another organisation get no card", async () => {
@@ -64,13 +65,22 @@ await leg("a removed tool server is named as removed", async () => {
 });
 await leg("a call with no recorded end says it may still arrive and sends the second yes", async () => {
   db.query("update tool_calls set ms = null where id = ?").run(newer);
-  const no = (await cards(admin))[1].actions[1];
-  eq([no.body, no.confirm.startsWith("No end of this send is recorded")], [{ verdict: "not_done", confirm_unfinished: true }, true], "the not_done press");
+  const card = (await cards(admin))[1], [yes, no] = card.actions;
+  eq([no.body, no.confirm.startsWith("No end of this send is recorded")], [{ verdict: "not_done", at: card.at, confirm_unfinished: true }, true], "the not_done press");
+  eq([card.why.includes("may still be on its way"), yes.confirm?.startsWith("No end of this send is recorded")], [true, true], "the done press asks first");
   db.query("update tool_calls set ms = 5 where id = ?").run(newer);
 });
 await leg("a call still being sent has no card", async () => {
   sending.add(newer);
   try { eq((await cards(admin)).map((n) => n.id), [`tool:${older}`], "while sending"); } finally { sending.delete(newer); }
+});
+await leg("through the away address the card stands and says where it is decided", async () => {
+  const got = awayStore.run(true, () => toolNeeds({ sqlite: db, db: hub.db } as never, { kind: "user", label: "ana", orgId: "acme", tokenId: "t", userId: "ana", role: "admin", scopes: ["org:admin"], repos: null, company: null }));
+  eq([got.length, got[0].actions.every((a: any) => typeof a.instead === "string")], [2, true], "away");
+});
+await leg("a press for an earlier send decides nothing", async () => {
+  eq((await api("POST", `/v1/tools/calls/${older}/decide`, admin, { verdict: "done", at: "2026-01-01T00:00:00.000Z" })).status, 409, "stale press");
+  eq((await cards(admin)).length, 2, "both still wait");
 });
 await leg("done and not_done each take the card off the next read", async () => {
   const press = async (id: string, verdict: string) => eq((await api("POST", `/v1/tools/calls/${id}/decide`, admin, { verdict })).status, 200, verdict);
