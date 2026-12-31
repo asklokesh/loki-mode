@@ -352,7 +352,6 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   // A signed withdrawal before activation is not a new owner. Suppress only
   // the exact matching reservation, leaving any uncertain start visible.
   const held = lines.filter(withdrawn);
-  const unstarted = new Set<ReadLine>();
   for (const l of lines.filter(isMove)) {
     if (l.kind === "deploy" && l.data["end"] === "started" && !l.data["data"] &&
         held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment && h.commit === l.commit &&
@@ -360,13 +359,13 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
           h.data["program_move"] === l.data["program_move"] && h.data["target_sha256"] === l.data["target_sha256"] &&
           h.data["phased"] === l.data["phased"] && h.data["phase_effects"] === l.data["phase_effects"] &&
           h.data["retained"] === (out.get(`${l.target} ${l.environment}`)?.deploy ?? null) &&
-          lines.indexOf(h) > lines.indexOf(l) && lines.filter(x => x.id === l.id).length === 2)) { unstarted.add(l); continue; }
+          lines.indexOf(h) > lines.indexOf(l) && lines.filter(x => x.id === l.id).length === 2)) continue;
     const n = nowOf(l);
     const taken = l.kind === "accept" ? out.get(`${l.target} ${l.environment}`) : undefined; // the deploy that put it there stays the one it is known by
     if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: taken?.deploy ?? l.id, at: taken?.at ?? l.at, verified: false, rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
   }
   // A withdrawn attempt put nothing anywhere, so it says nothing about whether a build was verified.
-  const made = lines.filter(l => !withdrawn(l) && !unstarted.has(l));
+  const made = lines.filter(l => !held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment));
   return [...out.values()].map(s => s.commit ? { ...s, verified: shippedVerified(made, s.commit) } : s).sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
 
