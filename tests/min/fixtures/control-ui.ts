@@ -928,7 +928,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   await leg("service: GET /v1/service and /health name the wrapper", async () => {
     const s = mk();
     const j = await (await s.t.app.request("http://127.0.0.1:47999/v1/service", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
-    eq(Object.keys(j).sort(), ["at_login", "failed", "installed_version", "keeper_pid", "latest_version", "pid", "restarts", "started_at", "stopped", "supervised", "version"], "fields");
+    eq(Object.keys(j).sort(), ["at_login", "failed", "health", "installed_version", "keeper_pid", "latest_version", "pid", "restarts", "started_at", "stopped", "supervised", "version"], "fields");
     eq([j.keeper_pid, j.supervised, j.pid], [4242, true, process.pid], "values");
     const h = await (await s.t.app.request("http://127.0.0.1:47999/health", { headers: { host: "127.0.0.1:47999" } }, peer)).json() as Record<string, unknown>;
     eq([h.keeper_pid, h.supervised], [4242, true], "health");

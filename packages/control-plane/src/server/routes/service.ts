@@ -7,6 +7,7 @@ import { helperStartsHub, inContainer, unattendedFiles } from "../../../../../lo
 import { audit } from "../audit.ts";
 import { readService, writeService } from "../../shipper/discover.ts";
 import { originOk } from "./start.ts";
+import { hubNow } from "../hub_health.ts";
 import type { RouteCtx } from "./index.ts";
 
 /** The youngest a server may be and still be asked to restart or stop: a page cannot loop restarts faster than this. */
@@ -24,9 +25,9 @@ export function mount(ctx: RouteCtx): void {
   const { app, act, db, local } = ctx, svc = ctx.service;
   const supervised = (): boolean => typeof svc?.keeperPid === "number";
   let asked = false; // a restart or stop already accepted: the server is on its way out
-  app.get("/v1/service", (c) => {
+  app.get("/v1/service", async (c) => {
     const st = svc?.stateFile ? readService(svc.stateFile) : null;
-    return c.json({ pid: process.pid, keeper_pid: svc?.keeperPid ?? null, supervised: supervised(), ...(ctx.versions?.() ?? { version: "unknown", installed_version: "unknown", latest_version: null }), started_at: svc ? new Date(svc.startedAt).toISOString() : null, restarts: st?.restarts ?? [], stopped: null, failed: st?.failed ?? null, at_login: atLogin() });
+    return c.json({ pid: process.pid, keeper_pid: svc?.keeperPid ?? null, supervised: supervised(), ...(ctx.versions?.() ?? { version: "unknown", installed_version: "unknown", latest_version: null }), started_at: svc ? new Date(svc.startedAt).toISOString() : null, restarts: st?.restarts ?? [], stopped: null, failed: st?.failed ?? null, at_login: atLogin(), health: (await hubNow(ctx)).facts });
   });
   // The /v1/start guards plus one: an Origin, when a browser sends one, must be this very host (a page on another localhost port is refused too).
   const guard = async (c: Context, kind: string): Promise<Response | null> => {
