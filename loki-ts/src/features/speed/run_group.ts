@@ -117,7 +117,8 @@ type StoredUnit = Unit & { spec?: string; done?: boolean; base?: string };
 const sliceSha = (criteria: { text: string }[]): string => sha256(JSON.stringify(criteria.map((c) => c.text)));
 
 /** Newest .loki/groups/<gid>/dag.json of this milestone whose spec_sha256 equals specSha, or null. With `rev` (a revised spec) it must instead carry the
- *  same spec path and milestone, the same non-fix unit ids, and at least one unit with identical items: ids u1..uN alone are the same in every milestone. */
+ *  same spec path and milestone, the same non-fix unit ids, and at least one unit with identical items: ids u1..uN alone are the same in every milestone.
+ *  The group whose loki/group-<gid> branch is checked out needs no identical item: a new group would take that unverified tip as its base. */
 function findResumable(repoDir: string, specSha: string, milestone: string | null, rev?: { specPath: string | null; units: Unit[] }): { gid: string; stored: Record<string, unknown> } | null {
   const root = join(repoDir, ".loki", "groups");
   let names: string[] = [];
@@ -130,7 +131,7 @@ function findResumable(repoDir: string, specSha: string, milestone: string | nul
     if (rev) {
       const own = (d["units"] as Partial<FixUnit>[]).filter((u) => !u.fixKind);
       if (d["milestone"] !== milestone || d["spec_path"] !== rev.specPath || JSON.stringify(own.map((u) => u.id)) !== JSON.stringify(rev.units.map((u) => u.id))) continue;
-      if (!own.some((u, i) => JSON.stringify(u.items) === JSON.stringify(rev.units[i]!.items))) continue;
+      if (!own.some((u, i) => JSON.stringify(u.items) === JSON.stringify(rev.units[i]!.items)) && git(repoDir, ["symbolic-ref", "--short", "-q", "HEAD"]) !== `loki/group-${gid}`) continue;
     } else if (d["spec_sha256"] !== specSha || (d["milestone"] !== undefined && d["milestone"] !== milestone)) continue; // two milestones can share a body
     let at = 0; try { at = statSync(p).mtimeMs; } catch { continue; }
     if (!best || at > best.at || (at === best.at && gid > best.gid)) best = { gid, stored: d, at };

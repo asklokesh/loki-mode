@@ -4638,9 +4638,12 @@ const seen = [], group = async (dag, ctx) => { seen.push({ dag, ctx }); await ru
 await maybeRunGroup("./prd.md", process.cwd(), env, { group, seal, stderr: () => {}, listFiles: () => [], select: () => [] });
 const one = seen[0];
 await runGroup(launch, one.dag, { ...one.ctx, spec: one.ctx.spec + "\nA note.", say: () => {} });
-console.log([ids.length, ids[0] === ids[1], ids[0] === ids[2]].join(" "));
+Bun.spawnSync(["git", "checkout", "-q", "-b", "loki/group-" + ids[0]]); // as a failed suite leaves it
+const edited = { ...one.dag, units: one.dag.units.map((u) => ({ ...u, items: u.items.map((x) => x + " now") })) };
+await runGroup(launch, edited, { ...one.ctx, spec: one.ctx.spec.replace("add alpha", "add alpha now"), say: () => {} });
+console.log([ids.length, ids[0] === ids[1], ids[0] === ids[2], ids[0] === ids[3]].join(" "));
 ' 2>&1)"
-if [ "$res" = "3 false true" ]; then ok "milestones: milestone 2 gets its own group, and a revised milestone 1 still resumes its own"; else bad "milestones: group resume across milestones gave $(printf '%s' "$res" | tail -3 | tr '\n' ' ')"; fi
+if [ "$res" = "4 false true true" ]; then ok "milestones: milestone 2 gets its own group, and a revised milestone 1 still resumes its own, its items edited on its checked-out branch too"; else bad "milestones: group resume across milestones gave $(printf '%s' "$res" | tail -3 | tr '\n' ' ')"; fi
 
 # ---- Unused size helpers stay out ----
 if grep -q "concernsData" "$ROOT/loki-ts/src/engine10/sizing.ts"; then bad "judged-size: concernsData is back with no caller"; else ok "judged-size: concernsData stays deleted"; fi
