@@ -2479,6 +2479,13 @@ await leg("#992 retention: kept by default; an admin sets days per kind; a recor
 const numberBody = (goal: string, more: Record<string, unknown> = {}) => ({ source: "bi", numbers: [{ goal, metric: "signups", value: 5, measured_at: new Date().toISOString() }], ...more });
 const numberKey = (goal: string, more: Record<string, unknown> = {}) => ({ goal, metric: "signups", source: "bi", ...more });
 const numbersOf = async (t: App, tok: string) => ((await call(t, "GET", "/v1/montrics", { tok })).json.company as { rows: { goal: string }[] }).rows.map((r) => r.goal).sort();
+await leg("the owner's page names every organisation, one with no work too, and an organisation's admin is given no other's name", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const named = async (tok: string) => Object.keys(((await call(u, "GET", "/v1/montrics", { tok })).json.names as { orgs: Record<string, string> }).orgs);
+  const owners = await named(OWNER);
+  eq([owners.includes("acme"), owners.includes("beta")], [true, true], "the owner reads whose limits are whose");
+  eq((await named(k.ada.token)).includes("beta"), false, "no other organisation's name");
+});
 await leg("a company's own numbers: an org:admin token and a signed-in admin send and remove them, also on a Hub other machines reach; a runs:read token, a held admin and a sibling organisation are refused", async () => {
   const { openSession } = await import(join(CP, "db/people.ts")), { setCompanyMember } = await import(join(CP, "db/company.ts"));
   for (const loopbackOnly of [true, false]) {

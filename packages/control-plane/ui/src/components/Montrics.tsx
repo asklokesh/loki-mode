@@ -412,7 +412,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
   // team budgets and workers are read for the caller's own organisation only, so another organisation's page does not borrow them
   // whoami names the caller's organisation, the owner's too: the page's filter list holds only organisations with work, so its length cannot say this
   const own = !org || (who?.org ? who.org === org : owner && orgs.length < 2);
-  const several = orgs.length > 1 || (!!who?.org && [...orgs, org].some((o) => !!o && o !== who.org));
+  const several = orgs.length > 1 || Object.keys(names ?? {}).length > 1 || (!!who?.org && [...orgs, org].some((o) => !!o && o !== who.org));
   // spending limits too, except that the Hub's owner may read a named organisation's: for anyone else ?org is not honoured
   const askCaps = admin && (owner || own);
   useEffect(() => {
