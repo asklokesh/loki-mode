@@ -10,7 +10,7 @@ import { MAX_TURNS_EXIT } from "../runner/worker_proc.ts";
 import { defaultCacheRoot, readJson, writeJson } from "../engine10/cache.ts";
 import { capToRunTier } from "../runner/model_rank.ts";
 import { armTimer, defaultBudgetsOn, STAGE_BUDGETS, type RunContext, type SessionResult } from "../engine10/types.ts";
-import { MANIFESTS, manifestModel } from "../runner/repo_profile.ts";
+import { DOTNET_PROJECT, MANIFESTS, manifestModel } from "../runner/repo_profile.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { recordRunShape } from "../util/run_shape.ts";
 import { committedModelHash, computeKey, gather, isGitTracked, isSingleDirectory, shallowDirs, type Gathered } from "./gather.ts";
@@ -126,7 +126,7 @@ function readAnswer(answerPath: string, summary: string | undefined): unknown {
 export function hasNestedManifest(repoDir: string): boolean {
   try {
     const names = new Set<string>(MANIFESTS);
-    return safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").some((p) => p.includes("/") && names.has(p.slice(p.lastIndexOf("/") + 1)));
+    return safeGit(repoDir, ["ls-files", "-z"], { maxBuffer: 256 * 1024 * 1024 }).split("\0").some((p) => p.includes("/") && (names.has(p.slice(p.lastIndexOf("/") + 1)) || DOTNET_PROJECT.test(p)));
   } catch {
     return true;
   }
