@@ -53,14 +53,14 @@ export function LookFirst({ kind, id, about }: { kind: LookKind; id: string; abo
       {err ? <Note tone="bad">{err}</Note> : null}
       {unread ? <Unread what="The last look could not be read." details={unread} retry={load} /> : null}
       {!unread && look === undefined ? <div className="lk-f3 lk-sm" role="status">Reading the last look.</div> : null}
-      {look ? <div className="lk-field">
+      <div role="status">{look ? <div className="lk-field">
         <div className="lk-f3 lk-sm">{look.by} asked <Time at={look.at} />.{look.commit ? ` Read the checkout at commit ${look.commit.slice(0, 12)}, with what is not committed there.` : ""}</div>
         {look.state === "running" ? <div>{look.why ?? "Looking..."}</div> : <>
           {look.answer ? <div style={{ whiteSpace: "pre-wrap" }}>{look.answer}</div> : null}
           {look.state === "failed" ? <Note tone="bad">{look.why ?? "It could not look."}</Note> : null}
           <div className="lk-f3 lk-sm">{typeof look.usd === "number" ? `Cost $${look.usd.toFixed(2)}` : "Cost not measured"}</div>
         </>}
-      </div> : null}
+      </div> : null}</div>
     </div>
   );
 }
@@ -93,7 +93,7 @@ function Accept({ p, repos, title, fixedRepo, send, onClose, onDone }: { p: Prop
       {p.feedback && p.repo ? <p>Review the redacted example for <strong>{p.repo}</strong>, release <code className="lk-long">{p.feedback.release}</code>. Approval queues this example for incident <code className="lk-long">{p.feedback.incident}</code>.</p>
         : p.repo ? <p>These signals came from a source that is about {p.repo}.</p> : null}
       {fixedRepo ? null : repos.length ? <Field label="Repository">{(f) => <Select id={f.id} label="Repository" value={repo} placeholder="Choose a repository" onChange={pick} options={[{ value: "", label: "Choose a repository" }, ...repos.map((r) => ({ value: r, label: r }))]} />}</Field> : <TextField label="Repository (owner/name)" kind="code" value={repo} onChange={(e) => pick(e.target.value)} />}
-      {cost && shown ? <pre style={{ whiteSpace: "pre-wrap" }}>{shown.brief}</pre> : null}
+      {cost && shown ? <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{shown.brief}</pre> : null}
       {cost && shown && p.feedback ? <Note>Approval requests an extra check that can take more time. An unchanged test must fail on the original code and pass after the fix. A newly added test alone leaves the customer outcome unconfirmed.</Note> : null}
       {cost ? <Note tone="ok">{cost}</Note> : null}
       {err ? <Note tone="bad">{err}</Note> : null}

@@ -85,7 +85,7 @@ function NumbersForRepo({ repo }: { repo?: string }) {
       {said ? <Note>{said}</Note> : null}
       {rows.length === 0 ? <Empty small title="No metric watched here">{data.sources.length && mutating ? "Choose a source and enter a query to watch." : "Ask the Hub owner to configure a metrics source and watch."}</Empty> : null}
       {rows.map((w) => (
-        <div key={w.id} className="lk-block" data-testid="watched-number">
+        <div key={w.id} className="lk-block" data-testid="watched-number" role="group" aria-label={w.line}>
           {phone && w.before !== null && w.after !== null ? <Tiles flat><Tile label="Before" value={w.before} /><Tile label="After" value={w.after} /></Tiles> : null}
           <span className="lk-long">{w.reads_at ? w.line.replace(w.reads_at, clock(w.reads_at)) : w.line}</span>
           {repo ? null : <span className="lk-f3 lk-long">{w.repo}</span>}
