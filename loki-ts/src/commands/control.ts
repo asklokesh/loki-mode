@@ -100,11 +100,11 @@ Commands:
                                  (\`loki control holes help\`)
   holes import <file.sarif> --repo R | imported | fix-imported KEY... --yes
                                  Findings of other scanners: bring them in, list them, start fixes
-  chat people | test | status | door | manifest
+  chat people | match <chat user> <person> | unmatch <chat user> | test | status | door | manifest
                                  Who in chat is which person, how the chat door is connected, and whether it answers
   playbooks list | save <run> [--name NAME] | write <name> <file> | run <name> --repo R --goal G --yes | remove <name> | restore <name>
                                  Saved ways of doing a piece of work
-  tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name>
+  tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | rule <name> --writes on|off | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name> [--forget]
                                  The company's tools that runs may call
   signals feedback FILE.json        Propose a follow-up for a consented payment incident report
   signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID

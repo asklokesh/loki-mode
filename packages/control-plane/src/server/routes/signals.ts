@@ -964,9 +964,11 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.delete("/v1/signals/sources/:id", (c) => {
     const org = orgNow(), no = off(c, org) ?? personOnly(c);
     if (no) return no;
-    const src = sourceOf(c.req.param("id"));
+    // a removed source may still have its secret kept here, so forgetting reaches it too
+    const forget = c.req.query("forget") === "1";
+    const src = forget ? (sqlite.query("select * from signal_sources where id = ?").get(c.req.param("id")) as Src | null) : sourceOf(c.req.param("id"));
     if (!src || src.org_id !== org) return c.json({ error: "No such source.", code: "not_found" }, 404);
-    if (c.req.query("forget") === "1") {
+    if (forget) {
       const g = keyGate(ctx, c), no = g ? null : keepKey((src.secret_ref ?? "").slice(4), null);
       if (g) return g;
       if (no) return c.json({ error: no, code: "not_kept" }, 409);
@@ -975,7 +977,8 @@ export function mount(ctx: RouteCtx): void {
     }
     sqlite.query("update signal_sources set removed_at = ? where id = ?").run(new Date().toISOString(), src.id);
     act("signal.source.remove", src.name, org);
-    return sources(c, org, `Removed ${src.name}. Its address now refuses every post.`);
+    const kept = keyKept((src.secret_ref ?? "").slice(4));
+    return sources(c, org, `Removed ${src.name}. Its address now refuses every post.${kept ? " Its secret is still kept on this Hub until you forget it in Settings, Connections, Signals." : ""}`);
   });
 
   ctx.app.post("/v1/signals/sources/:id/test", (c) => {

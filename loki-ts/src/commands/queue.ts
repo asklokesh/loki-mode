@@ -40,7 +40,7 @@ import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageRe
 import { runnerIdentity, runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
 import * as work from "../util/runner_work.ts";
 import { TOOL_DOOR_ENV, toolDoorFor } from "../mcp/door_proxy.ts";
-import { ENDING_PLAIN, endingOf, spreadMs } from "../runner/endings.ts";
+import { lastSaid, neverStarted, verdictWord, ENDING_PLAIN, endingOf, spreadMs } from "../runner/endings.ts";
 import { providerCause, sdkAuthCause } from "../runner/retry_class.ts";
 import { openIntents } from "../engine10/publisher.ts";
 import { deliverNote, isNote } from "../util/steer_inbox.ts";
@@ -402,14 +402,15 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
         res = { rc: 1, output: `runner threw: ${e instanceof Error ? e.message : String(e)}` };
       }
       const prUrl = prIn(res.output);
-      const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
+      const verdict = verdictWord(res), refused = neverStarted(res);
       const row: DigestRow = {
         ref: item.ref,
         position,
         verdict,
         pr: prUrl,
         cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", // spent (below) stays the measured figure only
-        note: g.ok ? "" : `governor unreadable (${g.reason}); proceeded`,
+        // why it ended, when no sealed verdict says so
+        note: [refused !== null ? `${refused} (still queued)` : res.rc !== 0 && !res.verdict ? lastSaid(res.output) : "", g.ok ? "" : `governor unreadable (${g.reason}); proceeded`].filter(Boolean).join("; "),
       };
       rows.push(row);
       if (typeof res.costUsd === "number") spent += res.costUsd;
@@ -421,9 +422,9 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
           /* forecast history is best effort */
         }
       }
-      // Processed items leave the queue whether they passed or failed; the digest keeps the record.
+      // Processed items leave the queue whether they passed or failed; the digest keeps the record. One that never started stays queued.
       remaining = remaining.filter((r) => r.ref !== item.ref);
-      dropQueued(d, [item]); // the file as it is now, so an add, remove or clear made during the run stands
+      if (refused === null) dropQueued(d, [item]); // the file as it is now, so an add, remove or clear made during the run stands
       d.onResult?.({ ref: item.ref, res, row, seconds: (Date.now() - t0) / 1000 });
     }
   };
@@ -669,7 +670,7 @@ export interface ControlInject {
   owner?: string;
   loginAnswer?: () => { loggedIn: string; method?: string; expiresAt?: string }; // tests: stands in for the provider command line's own sign-in answer
 }
-type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; provider_reconciliation?: boolean; provider_review?: boolean; not_before?: string | null; ending?: string | null };
+type CpItem = { last_error?: string | null; id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; provider_reconciliation?: boolean; provider_review?: boolean; not_before?: string | null; ending?: string | null };
 
 const goalOnlyItem = (item: CpItem): boolean => item.kind === "goal" ||
   (item.request !== null && item.request !== undefined && Object.hasOwn(item.request, "local_goal"));
@@ -1042,7 +1043,14 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
   const goals = await openItems(cp, repo, "queued,leased", "goal");
   if (typeof goals === "string") { d.err(`loki queue list: the Control Plane goal queue answered ${goals}\n`); return 1; }
   const items = goals.length ? [...starts, ...goals].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) : starts;
-  if (items.length === 0) { d.out(`queue is empty (Control Plane ${cp.url})\nnext: loki queue add <issue...>  (owner/repo#N, #N or an issue URL)\n`); return 0; }
+  // what stopped for good is no longer open work: its reason is still told, the newest five that nothing open replaces
+  const gone = await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", state: "failed", limit: "200", ...(repo ? { repo } : {}) })}`).catch(() => null);
+  const ended = gone?.status === 200 && (gone.body.items as unknown[] | undefined)?.length ? await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", state: "done,cancelled", limit: "200", ...(repo ? { repo } : {}) })}`).catch(() => null) : null;
+  const later = ended?.status === 200 ? (ended.body.items as CpItem[] | undefined) ?? [] : [];
+  const failedLines = (gone?.status === 200 ? (gone.body.items as CpItem[] | undefined) ?? [] : []).filter((f) => !items.some((i) => i.ref === f.ref && i.repo === f.repo) && !later.some((l) => l.ref === f.ref && l.repo === f.repo && l.created_at > f.created_at))
+    .slice(0, 5)
+    .map((f) => `${f.ref}: failed: ${f.last_error ?? "no reason was recorded"}\n`).join("");
+  if (items.length === 0) { d.out(`${failedLines}queue is empty (Control Plane ${cp.url})\nnext: loki queue add <issue...>  (owner/repo#N, #N or an issue URL)\n`); return 0; }
   const now = d.now();
   const expired = (item: CpItem) => item.state === "leased" && goalRecoveryHold(item) &&
     !!item.lease_expires_at && Date.parse(item.lease_expires_at) <= now.getTime();
@@ -1058,6 +1066,7 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
     else if (it.ending === "held" && it.held_reason) d.out(`${it.ref}: held: ${it.held_reason}  (loki queue unhold ${it.id}${it.provider_reconciliation ? " --reconcile" : ""})\n`);
     else if (it.ending === "not_now" && it.not_before) d.out(`${it.ref}: not now; back about ${it.not_before}\n`);
   }
+  if (failedLines) d.out(failedLines);
   const running = rows.filter((r) => r.status === "running").length;
   const expiredCount = rows.filter(r => r.status === "expired").length;
   d.out(`${rows.length - running - expiredCount} queued, ${running} running${expiredCount ? `, ${expiredCount} expired worker leases` : ""} (Control Plane ${cp.url})\n`);
@@ -1887,10 +1896,10 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         continue;
       }
       const prUrl = prIn(res.output);
-      const verdict = res.verdict || (res.rc === 0 ? "COMPLETED (no proof verdict)" : `FAILED (exit ${res.rc})`);
+      const verdict = verdictWord(res);
       const result = { rc: res.rc, verdict, pr: prUrl, cost_usd: typeof res.costUsd === "number" ? res.costUsd : null, run_id: res.runId ?? null };
       let fin = { status: 0, body: {} as Record<string, unknown> };
-      const why = res.output.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").pop() ?? "";
+      const why = neverStarted(res) ?? (res.output.replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").pop() ?? "");
       // section 3 and 4: the end of an item is decided by rule from what the run left: a run that is done completes, one that failed fails, one that
       // could not go on for now is handed back with a time, one a person must look at is held. Only a failed one counts against the three tries.
       const tail = res.output.replace(ANSI_RE, "").trim().split("\n").slice(-12).join("\n").slice(-2000);
@@ -1939,7 +1948,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       free();
       last = dec.ending === "not_now" ? 75 : dec.ending === "held" || dec.ending === "unknown" ? 77 : res.rc;
       if (typeof res.costUsd === "number") spent += res.costUsd;
-      const row: DigestRow = { ref: item.ref, verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", note: g.ok ? "" : `governor unreadable (${g.reason}); proceeded` };
+      const row: DigestRow = { ref: item.ref, verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", note: [dec.ending === "failed" && !res.verdict ? lastSaid(res.output) : dec.ending === "done" || dec.ending === "failed" ? "" : dec.reason, g.ok ? "" : `governor unreadable (${g.reason}); proceeded`].filter(Boolean).join("; ") };
       rows.push(row);
       d.onResult?.({ ref: item.ref, res, row, seconds: (Date.now() - t0) / 1000 });
       if (once) break;

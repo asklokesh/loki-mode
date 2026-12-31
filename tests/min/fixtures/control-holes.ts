@@ -1016,6 +1016,12 @@ await leg("signals of one cause are one incident with one start", async () => {
     eq(back.incident.choices.find((x: { id: string }) => x.id === "repair").instead, null, "reported again after the repair ended, so a person may start another");
     const joined = (await api(g, "POST", "/v1/signals", p, [{ id: "j1", source: "desk", text: "paging breaks", kind: "error" }])).json;
     eq([joined.added, joined.proposals, joined.unplaced], [1, 1, 1], "a signal without repository or deployment does not join the scoped incident");
+    // a removed source keeps its secret until a person forgets it, and can still be told to
+    const gone = (await api(g, "DELETE", `/v1/signals/sources/${src.id}`, p)).json;
+    ok(/still kept on this Hub/.test(gone.say), "the removal says the secret is kept");
+    eq([(await send("paging breaks")).status, gone.sources[0].removed, gone.sources[0].secret_from], [404, true, "kept here"], "removed: the address refuses");
+    const forgot = await api(g, "DELETE", `/v1/signals/sources/${src.id}?forget=1`, p, {});
+    eq([forgot.status, forgot.json.sources[0].secret_from], [200, "missing"], "the secret of a removed source is forgotten");
   } finally { deliveryIo.run = run; g.stop(); }
 });
 // Plants: signals.ts take() dropping a repeated id without last_at (the second post then reads as well again); decide sending live: true for a change that is not live.
@@ -1149,6 +1155,17 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     eq((await api(l, "PUT", "/v1/switches/chat", OWNER, { on: true })).status, 200, "chat on");
     person(l, org, "ann", "admin"); person(l, org, "bob", "admin");
     for (const [u, p] of [["U1", "ann"], ["U2", "bob"]]) eq((await api(l, "PUT", "/v1/chat/people", OWNER, { chat_user: u, person: p })).status, 200, "matched");
+    const { chatCmd } = await import(join(ROOT, "loki-ts/src/commands/chat.ts")), cli = (...args: string[]) => chatCmd(args, { ...env, LOKI_CONTROL_TOKEN: OWNER }, { url: l.url });
+    eq([await cli("match", "U9", "bob"), await cli("unmatch", "U9"), await cli("unmatch", "U9")], [0, 0, 1], "match and unmatch from the command line; removing nobody is said");
+    // a question said in a thread, for work that does not wait on it any more (answered or ended elsewhere), is closed there once
+    // only what was said since this Hub first posted: the mark is put an hour back, and a question from before it gets no later word
+    sqlite.query("insert into chat_seen(org_id, adapter, event_id, at) values(?, 'stand-in', 'followups-since', ?) on conflict(org_id, adapter, event_id) do update set at = excluded.at").run(org, new Date(Date.now() - 3_600_000).toISOString());
+    for (const [id, kind, say] of [["chl_old", "start", "start main/site older question"], ["chl_old:ask:000000000000:say", "say", "Loki has a question"]])
+      sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values(?, ?, 'stand-in', 'C0PUBLIC', '7.7', 'U1', 'ann', ?, ?, 'gone', 'gone', 't', ?)").run(id!, org, kind!, say!, new Date(Date.now() - 7_200_000).toISOString());
+    for (const [id, kind, say] of [["chl_ask", "start", "start main/site old question"], ["chl_ask:ask:000000000000:say", "say", "Loki has a question"]])
+      sqlite.query("insert into chat_lines(id, org_id, adapter, channel, thread, chat_user, person, kind, text, work, item_id, trace_id, at) values(?, ?, 'stand-in', 'C0PUBLIC', '8.8', 'U1', 'ann', ?, ?, 'gone', 'gone', 't', ?)").run(id!, org, kind!, say!, new Date().toISOString());
+    await said(/^Loki is no longer waiting on the question above/);
+    eq(sqlite.query("select id from chat_lines where id like 'chl_old%:closed:say'").all(), [], "nothing for the older question");
     await chat.mention(l.url, { user: "U1", text: "start main/other fix the page", thread: "1.1" });
     ok(/^Nothing was started\. main\/other has no folder .* add it under Repositories/.test(await said(/main\/other/)), "no folder: said with the next step");
     await chat.mention(l.url, { user: "U1", text: "start main/site fix the page", thread: "2.2" }); await said(/^Plan: start work on main\/site/);

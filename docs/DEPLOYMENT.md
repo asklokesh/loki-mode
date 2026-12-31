@@ -1955,7 +1955,8 @@ For a settlement the receiver adds `"status":"settled"`. Sign each ordered tuple
 `[id,status_or_null,outcome_sha256]`. For an unsettled order provide exactly `id`
 and `status` with `pending`, `failed` or `unknown`, and sign `[id,status,null]`.
 Missing receiver orders stay unknown. Multiple results for one order count as a
-duplicate. A reused event ID, invalid signature, partial sender or stale observation
+duplicate. When the sender report matches the approved intake and the receiver report does not, the
+answer names each order that is not settled once as approved, by the first 12 characters of its ID. A reused event ID, invalid signature, partial sender or stale observation
 cannot establish a clear batch. Recovery also needs a new customer check on each
 of the same two installations.
 

@@ -171,7 +171,7 @@ export function cliAnswer(r: { exit: number | null; stdout: string; stderr: stri
  *  until its record shows the host let go. Judged from when the held arm was written, so a permission given back does not revive it. */
 async function withdrawPressed(db: Db, env: NodeJS.ProcessEnv, run: typeof runCollect, bin: string): Promise<void> {
   const sqlite = db.$client;
-  const asked = sqlite.query("select distinct target, org_id org, detail from actions where kind = 'delivery.merge_asked' and org_id is not null").all() as { target: string; org: string; detail: string }[];
+  const asked = sqlite.query("select target, org_id org, detail from actions where kind = 'delivery.merge_asked' and org_id is not null group by target, org_id, detail order by min(id)").all() as { target: string; org: string; detail: string }[];
   let folders: ListedDelivery[] | undefined;
   for (const row of asked) {
     try {
