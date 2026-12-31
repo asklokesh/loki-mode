@@ -392,38 +392,24 @@ export function ToastHost({ children }: { children?: ReactNode }) {
 export interface NavEntry { id: string; label: string; icon: IconId; href: string; count?: number | null }
 const Waits = ({ e }: { e: NavEntry }) => (e.count || e.count === null ? <Count n={e.count} say="need you" /> : null);
 /** The class names nav, w and n (and main, skip, gsearch and app below) are second names: the legs in tests/min find the frame by them. No rule but .skip is written for them. */
-export function SideBar({ quietNew = false, entries, current, onNew, recent = [], onStop, stopped, more, org, note, person, onFold }: {
+export function SideBar({ quietNew = false, entries, current, onNew, onStop, stopped, more, person }: {
   entries: readonly NavEntry[]; current: string; /** absent: this viewer cannot put work in, and the button is not drawn */ onNew?: () => void; /** the page holds the one filled button itself, so New work is an outline */ quietNew?: boolean;
-  /** the last pieces of work */ recent?: readonly { id: string; title: string; href: string }[];
   /** asks to stop everything; absent: nothing is drawn */ onStop?: () => void; /** a stop is in force */ stopped?: boolean; more: MenuItem[];
-  /** its name is on hover; menu: only for a person with more than one organisation */ org?: { name: string; menu?: MenuItem[] };
-  /** one quiet line above the person: a newer release is out */ note?: { text: string; href: string };
-  person?: { name: string; role: string; menu: MenuItem[] }; onFold?: () => void;
+  person?: { name: string; role: string; menu: MenuItem[] };
 }) {
-  const rows = recent.filter((r) => r.href);
   return (
     <aside className="lk-side" aria-label="Navigation" data-testid="side-bar">
-      <div className="lk-brand"><Logo />
-        <b className="lk-word lk-wordmark" title={org?.name}>Loki</b>
-        {org?.menu ? <MenuButton bare="lk-org lk-word" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton> : null}
-        <span className="lk-grow lk-word" />{onFold ? <span className="lk-word"><IconButton label="Fold the side bar" icon="fold" small onClick={onFold} /></span> : null}</div>
-      {onNew ? <button type="button" className={cx("lk-new", quietNew && "is-quiet")} title="New work" aria-label="New work" onClick={onNew}><Icon id="plus" /><span className="lk-word">New work</span></button> : null}
+      <div className="lk-brand"><Logo /></div>
+      {onNew ? <button type="button" className={cx("lk-btn lk-new", !quietNew && "lk-main")} title="New work" aria-label="New work" onClick={onNew}><Icon id="plus" /></button> : null}
       <nav className="lk-nav nav" aria-label="Pages">
-        {entries.map((e) => <a key={e.id} href={e.href} title={e.label} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span className="lk-grow lk-word w">{e.label}</span><Waits e={e} /></a>)}
-        {rows.length ? (
-          <div className="lk-recent">
-            <p className="lk-group">Recent</p>
-            {rows.map((r) => <a key={r.id} className="lk-sub" href={r.href} title={r.title || "Work with no title"}><span className="lk-cut">{r.title || "Work with no title"}</span></a>)}
-          </div>
-        ) : null}
+        {entries.map((e) => <a key={e.id} href={e.href} title={e.label} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span className="w lk-sr">{e.label}</span><Waits e={e} /></a>)}
       </nav>
       <div className="lk-foot">
-        {note ? <a className="lk-update lk-word" href={note.href}>{note.text}</a> : null}
         {!onStop ? null : stopped
-          ? <a className="lk-stop is-on" href={href.settings("runners")} title="Everything is stopped"><Icon id="stop" /><span className="lk-word">Everything is stopped</span></a>
-          : <button type="button" className="lk-stop" title="Stop everything" aria-label="Stop everything" onClick={onStop}><Icon id="stop" /><span className="lk-word">Stop everything</span></button>}
-        <MenuButton bare={cx("lk-who", current === "more" && "is-current")} items={more} ariaLabel="More"><Icon id="more" /><span className="lk-grow lk-word">More</span></MenuButton>
-        {person ? <MenuButton bare="lk-who" items={person.menu} ariaLabel={`Your menu, ${person.name}`}><span className="lk-face lk-big" aria-hidden="true">{person.name.slice(0, 1).toUpperCase()}</span><span className="lk-grow lk-cut lk-word">{person.name}</span><span className="lk-xs lk-f3 lk-word">{person.role}</span></MenuButton> : null}
+          ? <a className="lk-btn lk-stop" href={href.settings("runners")} title="Everything is stopped"><Icon id="stop" /></a>
+          : <button type="button" className="lk-btn lk-stop" title="Stop everything" aria-label="Stop everything" onClick={onStop}><Icon id="stop" /></button>}
+        <MenuButton bare={cx("lk-who", current === "more" && "is-current")} items={more} ariaLabel="More"><Icon id="more" /></MenuButton>
+        {person ? <MenuButton bare="lk-who" items={person.menu} ariaLabel={`Your menu, ${person.name}`}><span className="lk-face lk-big" aria-hidden="true">{person.name.slice(0, 1).toUpperCase()}</span></MenuButton> : null}
       </div>
     </aside>
   );
@@ -450,7 +436,7 @@ export function PhoneBar({ entries, current, onNew, more }: { entries: readonly 
   return (
     <nav className="lk-phone" aria-label="Main" data-testid="phone-bar">
       {entries.map((e) => <a key={e.id} className="lk-place" href={e.href} aria-current={current === e.id ? "page" : undefined}><Icon id={e.icon} /><span>{e.label}</span><Waits e={e} /></a>)}
-      {onNew ? <button type="button" className="lk-place lk-new" onClick={onNew}><Icon id="plus" /><span>New</span></button> : null}
+      {onNew ? <button type="button" className="lk-place lk-btn lk-main lk-new" onClick={onNew}><Icon id="plus" /><span>New</span></button> : null}
       <MenuButton bare={cx("lk-place", more.current && "is-current")} sheet="lk-more" search={false} items={items} ariaLabel="More"><Icon id="more" /><span>More</span></MenuButton>
     </nav>
   );
