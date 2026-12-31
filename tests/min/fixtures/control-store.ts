@@ -321,7 +321,7 @@ await leg("loki control copy moves a file store into an empty database: every ro
   const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
   const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 2 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
   const a = openReadOnly(file), { sqlite: b, db } = openDb(url);
-  for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
+  for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}${t === "actions" ? " where kind != 'hub.queue_settings'" : ""}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
   const { audit } = await import(join(CP, "server/audit.ts")); eq(audit(db, { kind: "after.copy", result: "ok" }), true, "a new action is numbered after the copied ones");
   a.close(); b.close(); const again = run(); eq([again.exitCode, /already holds runs/.test(String(again.stderr))], [1, true], "a second copy"); ok(existsSync(file), "the file stays");
 });

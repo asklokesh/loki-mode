@@ -87,6 +87,7 @@ await leg("counts are equal, the file is left stopped, the database does not car
   eq(tables.map((t) => count(url, t)), before, "rows in the database");
   const [stop, ...more] = openStops(file);
   eq([stop?.kind, more.length, halted(file)], ["all", 0, true], "the file is stopped");
+  ok(/^stp_[0-9a-f]{16}$/.test(stop!.id), `the Hub can lift it: ${stop!.id}`);
   ok(stop!.reason.startsWith(`This Hub's data was copied to ${pgLabel(url)} on `), stop!.reason);
   ok(r.out.includes(`loki control stop --fleet --lift ${stop!.id}`), "how to lift it is printed");
   ok(/keeps every row and is stopped[^\n]*\n$/.test(r.out), "the last line says so");
@@ -113,6 +114,7 @@ await leg("the stop can be lifted on the file, and a halt set before the copy st
     const id = openStops(file)[0]!.id;
     read(file, (s) => ok(liftStop(s, id, "ana"), "lifted"));
     eq([openStops(file), halted(file)], [[], was], name);
+    if (was) read(file, (s) => eq(queueSettings(s).reason, "set by a person", "their reason stays"));
   }
 });
 await leg("a store kept in another folder: both folders are named with where to move them, and no file is copied", async () => {

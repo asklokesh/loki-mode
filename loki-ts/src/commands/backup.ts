@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPgUrl, openDb, openReadOnly, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { isPgUrl, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
@@ -19,7 +19,7 @@ import { hubHeaders } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { readPlain, sha256Of, verifyFiles } from "./export_verify.ts";
-import { defaultPort, liveControlPlane, storeAt } from "./control.ts";
+import { hubAnswers, storeAt } from "./control.ts";
 
 const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID] [--files-only]\n       loki control backup <file> --check   (offline: the copy and its files against their checksums)\n";
 const RESTORE_USAGE = "Usage: loki control restore <file> [--org ID --into COPY [--dry-run]]\n       loki control restore --loaded    (after loading a database server dump, before the Hub starts)\n";
@@ -286,23 +286,6 @@ function restoreFiles(folder: string, home: string, paths: readonly string[]): v
   }
   out(`Put back ${put} files${kept ? `; ${kept} were there already and were left as they are` : ""}. Run folders stay readable in ${join(folder, "runs")}.`);
   if (refused.length) out(`Could not put back:\n${refused.map((p) => `  ${p}`).join("\n")}`);
-}
-
-/** True when a Hub that uses this store, or one that does not say which it uses, answers on this computer. */
-async function hubAnswers(env: NodeJS.ProcessEnv, store: string): Promise<boolean> {
-  if (!env["LOKI_CONTROL_URL"] && (await liveControlPlane(env, { replace: false }))) return true;
-  let port = env["LOKI_CONTROL_PORT"] || String(defaultPort(env));
-  if (env.LOKI_CONTROL_URL) {
-    try {
-      const u = new URL(env.LOKI_CONTROL_URL);
-      if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && u.port) port = u.port;
-    } catch { /* the configured port still needs checking */ }
-  }
-  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return true;
-  try {
-    const h = (await (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })).json()) as { service?: string; db?: string | null };
-    return h.service === "loki-control" && (!h.db || h.db === storeLabel(store));
-  } catch { return false; }
 }
 
 const hashOf = (file: string): string => {

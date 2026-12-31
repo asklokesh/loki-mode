@@ -20,7 +20,7 @@ import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/cont
 import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE, tokenExpired } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { installRoot } from "../util/paths.ts";
 import { parseOnce, signedRecordProblem } from "../util/receipt_signer.ts";
-import { createPublicKey, randomUUID, type KeyObject } from "node:crypto";
+import { createPublicKey, randomBytes, type KeyObject } from "node:crypto";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord, withGate } from "../util/repo_record.ts";
 import { folderLockPath, inContainer, processStartTime, runLockOn } from "../util/run_pid.ts";
@@ -2107,15 +2107,17 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
 /** The file's rows now live in a database: stop everything in the file, so its queue and standing jobs do not start the same work a second time
  *  (as commands/backup.ts stopCopy, without ending sign-ins; RESTORED_BY would end open sign-in links). */
 function stopMoved(file: string, why: string): string {
-  const { sqlite } = openDb(file), id = randomUUID();
+  const { sqlite } = openDb(file), id = `stp_${randomBytes(8).toString("hex")}`; // the shape the lift route takes
   try {
     sqlite.transaction(() => {
       // lifting this stop takes the halt off only when no one else had set it
       const ours = !queueSettings(sqlite).halted || !!sqlite.query("select 1 from stops where kind = 'all' and lifted_at is null and json_extract(reached, '$.halt_set')").get();
       sqlite.query("insert into stops (id, kind, target, org_id, reason, stopped_by, stopped_at, reached, lifted_at, lifted_by) values (?, 'all', '*', null, ?, 'loki control copy', ?, ?, null, null)")
         .run(id, why, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: ours }));
-      const r = setQueueSettings(sqlite, { halt: true, reason: why });
-      if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
+      if (ours) { // a halt someone else set stays as it is, with their reason
+        const r = setQueueSettings(sqlite, { halt: true, reason: why });
+        if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
+      }
     }).immediate();
   } finally { sqlite.close(); }
   return id;
@@ -2150,8 +2152,11 @@ async function copy(args: string[], env: NodeJS.ProcessEnv): Promise<number> {
     if (differ.length) return failed(`the file and ${label} differ. ${differ.join("; ")}. ${unusable}`);
   } catch (e) {
     const why = (e as Error).message.split("\n")[0];
-    return failed(rows ? `the rows were copied to ${label} but could not be counted, so whether they match the file is unknown: ${why}. ${unusable}` : `nothing was copied: ${why}`);
+    const again = /already holds runs/.test(why ?? "") ? ". If an earlier copy into it was interrupted, this file was not stopped: run a Hub on the database or on the file, never both" : "";
+    return failed(rows ? `the rows were copied to ${label} but could not be counted, so whether they match the file is unknown: ${why}. ${unusable}` : `nothing was copied: ${why}${again}`);
   } finally { source?.close(); target?.sqlite.close(); }
+  // a Hub may have started while the rows were copied: what it wrote would be in the file only
+  if (await hubAnswers(env, from)) return failed(`a Hub started during the copy, so ${label} may lack what it wrote and ${from} is not stopped. Stop it: loki control stop. ${unusable}`);
   const n = (t: string): number => rows[t] ?? 0;
   out(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${label}.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve`);
   // a Hub on a database reads pictures, receipts and proof pages from HOME/.loki/control, not from beside a file (server/routes/artifacts.ts seenHome)
