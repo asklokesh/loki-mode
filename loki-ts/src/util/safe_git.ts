@@ -84,7 +84,35 @@ export const safeGitEnv = (base: NodeJS.ProcessEnv = process.env, allowToken = f
  *  (the global-scope residual is FC-25c). Enumeration runs hardened and token-free. Fails closed: an unreadable config throws. */
 const configEnumTimeoutMs = (): number => { const n = Number(process.env.LOKI_SAFE_GIT_CONFIG_TIMEOUT_MS); return Number.isFinite(n) && n > 0 ? n : 30_000; };
 export const driverKeys = (repoDir: string): string[] => repoKeysMatching(repoDir, DRIVER_KEY_RE);
+
+/** One look: a synchronous check asks git the same question of the same checkout several times over, each time as a new program. Inside sameLook a read
+ *  is asked once and its answer handed on; the next look asks again, so nothing is remembered past the check that asked. A command that may write drops
+ *  every answer. Only for a check that returns at once: an answer must never cross an await. */
+let look: Map<string, unknown> | null = null;
+export function sameLook<T>(check: () => T): T {
+  if (look) return check();
+  look = new Map();
+  try { return check(); } finally { look = null; }
+}
+const PURE_READS: ReadonlySet<string> = new Set(["rev-parse", "check-ref-format", "merge-base", "show-ref", "for-each-ref", "cat-file", "ls-tree", "status"]);
+/** The key an answer is kept under, or null when this call is not remembered. A call that is not a plain read forgets what was kept. */
+function lookKey(how: string, repoDir: string, args: readonly string[], env: NodeJS.ProcessEnv, extra: unknown): string | null {
+  if (!look) return null;
+  const i = cmdIndex(args), verb = args[i] ?? "", rest = args.slice(i + 1);
+  const read = PURE_READS.has(verb) || (verb === "config" && rest.some((a) => a === "--get" || a === "--get-regexp" || a === "--list")) ||
+    (verb === "symbolic-ref" && rest.filter((a) => !a.startsWith("-")).length === 1 && !rest.includes("--delete") && !rest.includes("-d"));
+  if (!read) { look.clear(); return null; }
+  return JSON.stringify([how, repoDir, args, extra, Object.entries(env).filter(([k]) => k === "HOME" || k.startsWith("GIT_")).sort()]);
+}
+
 export function repoKeysMatching(repoDir: string, keyRe: string): string[] {
+  const key = look ? JSON.stringify(["keys", repoDir, keyRe]) : null, held = key === null ? undefined : look!.get(key) as string[] | undefined;
+  if (held) return [...held];
+  const found = readKeys(repoDir, keyRe);
+  if (key !== null) look?.set(key, found);
+  return [...found];
+}
+function readKeys(repoDir: string, keyRe: string): string[] {
   const r = spawnSync("git", [...SAFE_GIT_CONFIG, "config", "--includes", "--show-scope", "-z", "--get-regexp", keyRe], { cwd: repoDir, env: safeGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: configEnumTimeoutMs(), killSignal: "SIGKILL" });
   if (r.error) throw r.error; // a timeout surfaces as ETIMEDOUT here, so a hung git config fails closed // a timeout surfaces as ETIMEDOUT here, so a hung git config fails closed
   if (r.status === 1) return []; // no match
@@ -205,12 +233,17 @@ function noteOverflow(repoDir: string, args: readonly string[], limit: number): 
 /** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync: a call that overflows maxBuffer (default SAFE_GIT_MAX_BUFFER) says so on stderr and throws ENOBUFS, never returns a cut or empty string. */
 export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitOpts = {}): string {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts, maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER;
+  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout") ? null : lookKey("text", repoDir, args, env ?? process.env, [maxBuffer, repoDrivers, userHooks]);
+  const held = key === null ? undefined : look!.get(key) as string | undefined;
+  if (held !== undefined) return held;
   let out: string | Buffer;
   try { out = execFileSync("git", safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env), { stdio: ["ignore", "pipe", "ignore"], ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken), encoding: "utf8" }); } catch (e) {
     if ((e as { code?: string }).code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
     throw e;
   }
-  return typeof out === "string" ? out : "";
+  const text = typeof out === "string" ? out : "";
+  if (key !== null) look?.set(key, text);
+  return text;
 }
 
 export interface SafeGitSpawnOpts extends Omit<SpawnSyncOptions, "cwd" | "env">, SafeGitKeep {
@@ -224,12 +257,17 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts?: SafeGitSpawnOpts): SpawnSyncReturns<Buffer>;
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts: SafeGitSpawnOpts = {}): SpawnSyncReturns<string | Buffer> {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts;
+  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout" && k !== "encoding") ? null
+    : lookKey("spawn", repoDir, args, env ?? process.env, [rest.maxBuffer, rest.encoding, repoDrivers, userHooks]);
+  const held = key === null ? undefined : look!.get(key) as SpawnSyncReturns<string | Buffer> | undefined;
+  if (held) return held;
   let argv: string[];
   try { argv = safeGitArgs(args, allowToken, repoDir, { repoDrivers, userHooks }, env ?? process.env); } catch (e) {
     return { pid: 0, output: [], stdout: "", stderr: "", status: null, signal: null, error: e as Error };
   }
   const maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER, r = spawnSync("git", argv, { ...rest, maxBuffer, cwd: repoDir, env: safeGitEnv(env ?? process.env, allowToken) });
   if ((r.error as { code?: string } | undefined)?.code === "ENOBUFS") noteOverflow(repoDir, args, maxBuffer);
+  if (key !== null && !r.error && r.status !== null) look?.set(key, r);
   return r;
 }
 

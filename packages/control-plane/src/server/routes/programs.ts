@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 //
 // Guards: registered on `act` only (a non-loopback bind never has these routes), the real loopback peer, same-origin for a browser (a plain GET here starts a
 // process), JSON for the actions, and the owner's scope (auth.ts ROUTE_SCOPES declares them machine).
+import { sameLook } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
@@ -1664,9 +1665,10 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   if (!host || host !== ghHost(env) || members.some(m => m.host !== host)) return;
   const grant = { ...pin, composite_sha256: canonical, writer_terminal_sha256, approval_sha256, members };
   let receiver: PairedReceiverRead | undefined;
-  const eligible = () => hash(setups(policies())) === configuration &&
+  // Asked before every write and many times between: each asking looks at the checkouts again, and within it each git question is put once.
+  const eligible = () => sameLook(() => hash(setups(policies())) === configuration &&
     recordDir(repoId(root), env) === home && !!authority(pin) && (!receiver || receiver.current()) &&
-    (!required || required.current());
+    (!required || required.current()));
   const inspected = protectedWriterGroup(groups, grant, "inspect", eligible);
   if (!inspected) return;
   const { receipt_sha256: protected_sha256, receipt: { members: protected_members } } = inspected;
@@ -1837,7 +1839,9 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
             if (!r || (r.stage !== 0 && r.stage !== 3)) return false;
           }
           const authority = requestHistory(sqlite, home, context, prior, () => currentObservation(receipt));
-          return authority?.state === "confirmed" || authority?.state === "awaiting_window";
+          // An identical retry of the window already in the journal imports nothing: its pending receipt is what the retry restores.
+          return authority?.state === "confirmed" || authority?.state === "awaiting_window" ||
+            (authority?.state === "pending" && authority.kind === "window" && sample.record === prior.measurement.record);
         })
         : undefined);
       const before = await read();
@@ -2130,7 +2134,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     reviews[environment] = approval.review_sha256;
     if (environment === "preview") {
       if (merged || ensureSub(home, "writer-groups") !== groups) return;
-      merged = protectedWriterGroup(groups, grant, "advance", () => authorized() && eligible());
+      merged = protectedWriterGroup(groups, grant, "advance", () => sameLook(() => authorized() && eligible()));
     }
     if (!merged || merged.receipt_sha256 !== protected_sha256 || !current(pin)) return;
     const moved = await deployProgram(root, { ...ask, by: "owner" }, env, current);
