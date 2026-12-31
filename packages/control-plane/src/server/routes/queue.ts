@@ -37,7 +37,7 @@ import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
 import { heldTo } from "../../db/company.ts";
 import { REPO_LEFT, GOAL_REVIEW, RETAINED_GOAL, consentWithdrawn, onlyBeforeRecords, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { browserEnded, isLoopbackHost, tenancyOn } from "../auth.ts";
-import { campaignTick } from "./campaigns.ts";
+import { campaignTick, dropStopped } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, recordRoundWait, retainedCompositeDigest, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, retainedReceiverBytesMatch, startBrief, type WorkerOutput } from "./start.ts";
@@ -1679,6 +1679,7 @@ function sweepExpired(sqlite: Database, now: string, except: string | null = nul
       clip(`lease held by ${e.lease_owner ?? "?"} expired (attempt ${attempts} of ${e.max_attempts})`, 500), e.id);
     record(sqlite, now, "expire", e.id, give ? "failed" : "requeued", { owner: e.lease_owner, attempts, max_attempts: e.max_attempts });
   }
+  for (const e of expired) dropStopped(sqlite, e.id, now);
 }
 
 /** The lease pick's clause (one ? for now): no newer provider-wait hand-back of this item whose not_before is still ahead (queue.release rows, deferred). */
@@ -2164,6 +2165,8 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(o.org !== undefined ? ["org_id = ?"] : []),
       ...(hasTable(sqlite, "stops") ? [NOT_STOPPED] : []), // a stopped scope hands out nothing, also what is queued after the stop
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
+      // an item handed back after its campaign was stopped or paused does not run again while the campaign is (a stopped one's is cancelled, dropStopped)
+      ...(hasTable(sqlite, "campaign_items") ? ["not exists (select 1 from campaign_items ci join campaigns c on c.id = ci.campaign_id where ci.queue_item_id = queue_items.id and ci.state = 'queued' and c.state in ('stopped', 'paused'))"] : []),
       ...(scoped ? ["id = ? and ref = ? and trace_id = ? and attempts = 0 and lease_epoch = 0 and lease_owner is null and lease_actor is null and leased_at is null and lease_token_sha256 is null and lease_expires_at is null and held_cause is null and result is null and finished_at is null and last_error is null",
         "not exists (select 1 from actions where org_id=queue_items.org_id and target=queue_items.id and (kind in ('queue.lease','queue.hold','queue.complete') or (kind like 'goal.%' and kind not in ('goal.paired_reserved','goal.receiver_scope'))))"] :
         [`not ${RETAINED_GOAL}`]),
@@ -4269,6 +4272,7 @@ export function release(sqlite: Database, id: string, b: { payment_pin?: unknown
     record(sqlite, now, "release", id, "requeued", { owner: r.lease_owner, reason: typeof b.reason === "string" ? clip(b.reason, 300) : null });
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
+  if (out.status === 200) dropStopped(sqlite, id, now);
   return out;
 }
 
@@ -4292,6 +4296,7 @@ export function hold(sqlite: Database, id: string, b: { lease_token?: unknown; l
     record(sqlite, now, "hold", id, "held", { owner: r.lease_owner, cause: b.cause, reason, ...(typeof b.stage === "string" ? { stage: b.stage } : {}) });
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
+  if (out.status === 200) dropStopped(sqlite, id, now);
   return out;
 }
 
@@ -4321,7 +4326,8 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
     }
     sqlite.query("update queue_items set held_reason = null, held_cause = null, held_at = null, not_now_since = null, losses = 0, lease_expires_at = null, updated_at = ? where id = ?").run(now, id);
     record(sqlite, now, "unhold", id, "queued", { by: o.by ?? actorLabel(), was: r.held_cause, at: now });
-    out = { status: 200, body: { say: "It is back in the queue. Loki goes on with it when its turn comes.", item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+    const dropped = dropStopped(sqlite, id, now);
+    out = { status: 200, body: { say: dropped ? "Its campaign is stopped, so it was cancelled and will not run." : "It is back in the queue. Loki goes on with it when its turn comes.", item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
   return out;
 }
