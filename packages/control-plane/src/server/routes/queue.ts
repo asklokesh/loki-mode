@@ -60,8 +60,6 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look", "proof"] as const;
 /** What a lease takes when it names no kinds: never a stored task item of the removed instruction campaigns. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
-/** The ref of a stored task item of the removed instruction campaigns. */
-export const TASK_REF_RE = /^task:cmp-[0-9a-f-]{36}:[0-9]{1,5}$/;
 /** HUB-QUEUE: an answer item's ref: answer:<run id> (the run id shape control.ts accepts). */
 export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 /** #955: a run handed from another machine to a runner: ref run:<run id>, request.resume says where its branch and record are on origin. The runner goes

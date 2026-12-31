@@ -204,7 +204,7 @@ function tick(sqlite: Database, id: string, now: string, lim: QueueLimits): void
   if (!c) return;
   reconcile(sqlite, c, now);
   if (c.state !== "running") return;
-  if (c.kind === "instruction") { stopNow(sqlite, c, now, "replaced by loki wide", true); return; }
+  if (c.kind === "instruction") { stopNow(sqlite, c, now, "replaced by loki wide", false); return; }
   const count = (state: string): number => (sqlite.query("select count(*) n from campaign_items where campaign_id = ? and state = ?").get(c.id, state) as { n: number }).n;
   const failed = count("failed");
   if (c.stop_after_failures !== null && failed >= c.stop_after_failures) { stopNow(sqlite, c, now, `stopped after ${failed} failed item${failed === 1 ? "" : "s"} (stop_after_failures ${c.stop_after_failures})`, false); return; }
@@ -389,6 +389,15 @@ export function mount(ctx: RouteCtx): void {
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
   const id = (c: { req: { param: (n: string) => string } }) => c.req.param("id");
+  // A stored running instruction campaign is stopped now: with only its task items waiting no worker leases, so no pump would reach it.
+  try {
+    sqlite.transaction(() => {
+      const old = sqlite.query("select id from campaigns where state = 'running' and kind = 'instruction'").all() as { id: string }[];
+      for (const r of old) tick(sqlite, r.id, new Date().toISOString(), queueLimits());
+    }).immediate();
+  } catch (e) {
+    process.stderr.write(`loki-control: a stored instruction campaign was not stopped: ${e instanceof Error ? e.message : String(e)}\n`);
+  }
   app.get("/v1/campaigns", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listCampaigns(sqlite, { name: q.name, state: q.state, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.post("/v1/campaigns", async (c) => send(c, await guard(c, (b) => createCampaign(sqlite, b))));
   app.get("/v1/campaigns/:id", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => campaignStatus(sqlite, id(c), { failed_cursor: q.failed_cursor, waiting_cursor: q.waiting_cursor }))); });
