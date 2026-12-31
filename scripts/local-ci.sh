@@ -8,11 +8,13 @@
 #   LOCAL_CI_ONLY=hygiene,pack-contents bash scripts/local-ci.sh    run a subset
 #   LOCAL_CI_JOBS=1 bash scripts/local-ci.sh     one test at a time (default 4 at a time)
 #   bash scripts/local-ci.sh --jobs 8            8 at a time, each with its own HOME and temp folder; suites in ALONE run by themselves
-#   bash scripts/local-ci.sh --failed            only what was red or did not run in the last round (not the whole gate)
+#   bash scripts/local-ci.sh --failed            only what was red or did not run when last run (not the whole gate)
 #
-# Each suite leaves <name>.result and <name>.log in LOCAL_CI_RESULTS (default under ~/.loki-dev/local-ci; a shard
-# uses its result dir). A suite that did not run, was stopped or printed no count is "not run": the round is red.
-# A full round also writes times.txt there. Copy it into each shard's result dir (or name it in LOCAL_CI_TIMES),
+# Each run leaves <name>.result and <name>.log in a run.* folder of its own under LOCAL_CI_RESULTS (default under
+# ~/.loki-dev/local-ci; a shard uses its result dir). A suite that did not run, was stopped or printed no count is
+# "not run": the round is red. --failed reads last/<name>.result there, which full, shard and --failed runs write
+# (LOCAL_CI_ONLY runs do not). A full round also writes times.txt in LOCAL_CI_RESULTS.
+# Copy it into each shard's result dir (or name it in LOCAL_CI_TIMES),
 # the same file on every machine and for --shard-check, to spread the longest suites first; without it, by name.
 #
 # Split over N machines. Every machine checks out the same commit, clean, and every command of one round
@@ -225,16 +227,17 @@ if [ "${1:-}" = --enterprise-supplement ]; then
     fi
     supplement=1
 fi
-# Where results and logs stay after the run: a shard uses its result dir. round.txt, which --failed reads, is
-# always in the home of results, so a shard round is known there too. Outside the checkout, or the tree is dirty.
+# Where results and logs stay after the run: a shard uses its result dir, any other run a folder of its own, so two
+# rounds never share a log. last/, which --failed reads, is always in the home of results, one file per suite, so a
+# shard is known there too and replaces only its own suites. Outside the checkout, or the tree is dirty.
 home_results="${LOCAL_CI_RESULTS:-${HOME:-}/.loki-dev/local-ci/$(basename "$ROOT")-$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)}"
 case "$home_results" in /*) ;; *) home_results="$CALLER_DIR/$home_results" ;; esac
 case "$home_results/" in "$ROOT"/*) echo "local-ci: put LOCAL_CI_RESULTS outside the checkout" >&2; exit 2 ;; esac
-if ! mkdir -p "$home_results" 2>/dev/null || ! [ -w "$home_results" ]; then
+if ! mkdir -p "$home_results/last" 2>/dev/null || ! [ -w "$home_results/last" ]; then
     echo "local-ci: cannot write to $home_results: --failed will not know this round" >&2
     home_results=""
 fi
-results="$home_results"
+results=""
 if [ -n "$shard" ]; then
     results="$shard_dir"
     [ -n "$times_file" ] || { [ ! -f "$shard_dir/times.txt" ] || times_file="$shard_dir/times.txt"; }
@@ -242,24 +245,22 @@ fi
 
 selected=("${TESTS[@]}")
 if [ "$only_failed" = 1 ]; then
-    if [ -z "$home_results" ] || [ ! -s "$home_results/round.txt" ]; then
+    if [ -z "$home_results" ] || [ -z "$(find "$home_results/last" -name '*.result' -print -quit)" ]; then
         echo "local-ci: --failed needs a last round, and none is recorded in ${home_results:-the results folder}" >&2
         exit 2
     fi
-    last_full="$(sed -n 1p "$home_results/round.txt")"
-    last_dir="$(sed -n '2s/^results=//p' "$home_results/round.txt")"
-    last=" $(sed -n '3,$p' "$home_results/round.txt" | tr '\n' ' ')"
     head_now="$(git rev-parse HEAD 2>/dev/null || true)"
     selected=()
     elsewhere=0
     for t in "${TESTS[@]}"; do
-        if [ "$last_full" != full=yes ]; then case "$last" in *" $t "*) ;; *) continue ;; esac; fi
-        if [ "$(shard_field status "$last_dir/$t.result")" != pass ]; then selected+=("$t")
-        elif [ "$(shard_field commit "$last_dir/$t.result")" != "$head_now" ]; then elsewhere=$((elsewhere + 1)); fi
+        file="$home_results/last/$t.result"
+        [ -f "$file" ] || continue
+        if [ "$(shard_field status "$file")" != pass ]; then selected+=("$t")
+        elif [ "$(shard_field commit "$file")" != "$head_now" ]; then elsewhere=$((elsewhere + 1)); fi
     done
     [ "$elsewhere" = 0 ] || echo "local-ci: --failed: $elsewhere suites passed at another commit and are not run again"
     if [ "${#selected[@]}" -eq 0 ]; then
-        echo "local-ci: --failed: nothing was red or unrun in the last round; nothing ran"
+        echo "local-ci: --failed: no recorded suite is red or unrun; nothing ran"
         exit 0
     fi
     echo "local-ci: --failed: ${selected[*]}"
@@ -320,8 +321,10 @@ if [ -z "${LOCAL_CI_ONLY:-}" ] && [ "$only_failed" = 0 ]; then
         shard_record running || exit 2
         trap 'suite_record "$?"' EXIT
     fi
-    # A full script list can still skip most of a script. Do not count such a
-    # run as release evidence, even if every selected check would pass.
+fi
+# A full script list can still skip most of a script. Do not count such a run as release
+# evidence, or let --failed clear a red suite with it, even if every selected check would pass.
+if [ -z "${LOCAL_CI_ONLY:-}" ]; then
     for filter in SHIP_LEGS RUNNER_LEGS SAY_LEGS OW_ONLY OW_LEG; do
         if [ -n "${!filter:-}" ]; then
             echo "local-ci: $filter narrows the full suite. Unset it or use LOCAL_CI_ONLY for a diagnostic run." >&2
@@ -337,15 +340,17 @@ write_result() { # write_result <suite> <status> <exit> <passed> <failed> <skipp
     printf 'name=%s\nstatus=%s\nexit=%s\npassed=%s\nfailed=%s\nskipped=%s\nseconds=%s\ncommit=%s\nrun=%s\nlog=%s\n' \
         "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$run_commit" "$run_id" "$8" >"$results/$1.result.new" &&
         mv "$results/$1.result.new" "$results/$1.result" || echo "local-ci: could not save the result of $1" >&2
+    # A subset run is a diagnostic: it never changes what --failed owes.
+    [ -z "${LOCAL_CI_ONLY:-}" ] && [ -n "$home_results" ] || return 0
+    cp "$results/$1.result" "$home_results/last/$1.result.$$" && mv "$home_results/last/$1.result.$$" "$home_results/last/$1.result" ||
+        echo "local-ci: could not record the result of $1 for --failed" >&2
 }
+if [ -z "$shard" ] && [ -n "$home_results" ]; then
+    results="$(mktemp -d "$home_results/run.$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")" || exit 2
+fi
 # Every chosen suite is "not run" until it reports, so a round that stops here or later cannot leave an old pass.
 if [ -n "$results" ]; then
     for t in "${selected[@]}"; do write_result "$t" not-run - - - - - "-"; done
-fi
-if [ -n "$home_results" ]; then
-    full=no
-    [ "${#selected[@]}" -ne "${#TESTS[@]}" ] || full=yes
-    printf '%s\n' "full=$full" "results=${results:-none}" "${selected[@]}" >"$home_results/round.txt" || exit 2
 fi
 
 # Build loki-ts/dist once, serially, before any test runs it (parallel tests must not race a build).
@@ -476,13 +481,12 @@ done
 order=(${shared[@]+"${shared[@]}"} ${alone[@]+"${alone[@]}"})
 first_alone="${#shared[@]}"
 
-kept="${results:-$out}" # each run writes its log in its own folder, so two rounds never share one
+kept="${results:-$out}"
 slot=0
 # With --jobs, a suite gets its own HOME and temp folder. What lib.sh and the suites read from the real HOME
 # before they replace it (toolchains, the npm cache) is named first, so it is still found.
 own_home() {
     mkdir -p "$out/j$slot/h" "$out/j$slot/t" || return 1
-    [ -n "${CARGO_HOME:-}" ] || [ ! -d "${HOME:-}/.cargo" ] || export CARGO_HOME="$HOME/.cargo"
     [ -n "${RUSTUP_HOME:-}" ] || [ ! -d "${HOME:-}/.rustup" ] || export RUSTUP_HOME="$HOME/.rustup"
     [ -n "${npm_config_cache:-}" ] || [ -z "${HOME:-}" ] || export npm_config_cache="$HOME/.npm"
     export HOME="$out/j$slot/h" TMPDIR="$out/j$slot/t"
@@ -637,7 +641,7 @@ check_runtime after || exit 2
 if [ -n "$results" ] && [ -z "$shard" ] && [ -z "${LOCAL_CI_ONLY:-}" ] && [ "$only_failed" = 0 ]; then
     for t in "${selected[@]}"; do
         [ "$(shard_field status "$results/$t.result")" = not-run ] || printf '%s %s\n' "$t" "$(shard_field seconds "$results/$t.result")"
-    done >"$results/times.txt"
+    done >"${home_results:-$results}/times.txt"
 fi
 end_table
 if [ "${#failed[@]}" -gt 0 ]; then

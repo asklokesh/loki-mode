@@ -88,7 +88,7 @@ function ci(args: string[], extra: Record<string, string> = {}): { code: number 
   return { code: r.status, out: `${r.stdout}${r.stderr}` };
 }
 const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
-const field = (suite: string, key: string): string => read(join(results, `${suite}.result`)).match(new RegExp(`^${key}=(.*)$`, "m"))?.[1] ?? "";
+const field = (suite: string, key: string): string => read(join(results, "last", `${suite}.result`)).match(new RegExp(`^${key}=(.*)$`, "m"))?.[1] ?? "";
 const ranSuites = (): string => read(ran).split("\n").filter(Boolean).sort().join(" ");
 
 let failed = 0;
@@ -114,9 +114,17 @@ check(
   `status=${field("nocount", "status")} ${first.out}`,
 );
 
+ci([], { CI_FIXED: "1", LOCAL_CI_ONLY: "red" });
+const narrowed = ci(["--failed"], { CI_FIXED: "1", SHIP_LEGS: "J2" });
+check(
+  "--failed refuses an inner test filter and runs nothing",
+  narrowed.code === 2 && narrowed.out.includes("SHIP_LEGS") && ranSuites() === "",
+  `exit=${narrowed.code} ran=${ranSuites()} ${narrowed.out}`,
+);
+
 const again = ci(["--failed"], { CI_FIXED: "1" });
 check(
-  "--failed after a red round runs only the red and unrun suites",
+  "--failed after a red round and a subset pass still runs every red and unrun suite",
   again.code === 0 && ranSuites() === "nocount red" && field("red", "status") === "pass" && field("nocount", "status") === "pass",
   `exit=${again.code} ran=${ranSuites()} ${again.out}`,
 );
