@@ -622,6 +622,7 @@ if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin
 const argv = Bun.argv.slice(2), started = performance.now();
 let code = 0;
 try {
+  if (argv[0] === "ask" || argv[0] === "control" || argv[0] === "dashboard") await (await import("./util/funnel.ts")).beginFirstUse(argv);
   await followRun(argv);
   code = await dispatch(argv);
 } catch (e) {
