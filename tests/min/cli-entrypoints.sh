@@ -2211,5 +2211,40 @@ bc_ins="$(cd "$ROOT/loki-ts" && HOME="$bc_home" bun --no-env-file --config=/dev/
 const { rmSync } = await import("node:fs"), home = process.env.HOME!, o = { home, version: "1", env: {}, fpath: [] }, f = home + "/.local/share/bash-completion/completions/loki";
 const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status, autoInstall({ ...o, force: true }).status, await Bun.file(f).exists());' 2>&1)"
 [ "$bc_ins" = "installed current installed true" ] && ok "completions asked for by name are written again when the file is gone" || bad "completion install gave: $bc_ins"
+# Statements the docs once made that the code does not support do not come back. Plant: put any one of these lines' text back in its page.
+stale=""
+while IFS='|' read -r f old; do grep -Fq -- "$old" "$ROOT/$f" && stale="$stale [$f: $old]"; done <<'STALE'
+docs/cost-controls.md|LOKI_CONFIG_DUMP=1 loki start
+docs/TOOL-INTEGRATION.md|the MCP memory tools
+docs/DEPLOYMENT.md|--move ID \\
+docs/DEPLOYMENT.md|being added by another lane
+docs/DEPLOYMENT.md|A 200 response does not mean a build started
+docs/DEPLOYMENT.md|(not yet live)
+docs/air-gapped.md|unless `LOKI_IMAGE` names your registry image
+docs/dev/architecture-reference.md|specialist added to code review pool
+docs/dev/architecture-reference.md|LOKI_E10_NRD_BUDGET_S
+docs/COMPONENTS.md|Reviewer council and verdict logic
+docs/COMPONENTS.md|Efficiency and reward metrics
+docs/ARCHITECTURE.md|Efficiency and reward metrics
+docs/ARCHITECTURE.md|~100 cmd_ functions
+docs/network-security.md|egress to only the AI API endpoints
+docs/network-security.md|com.docker.network.bridge.enable_icc: "false"
+docs/network-security.md|for unexpected traffic patterns
+docs/audit-logging.md|read proof pages from earlier
+docs/security-controls.md|send code only to model endpoints an admin listed
+docs/security-controls.md|Every action in the Hub has a name
+docs/INCIDENT-RUNBOOK.md|`loki verify <run id>` on the reporter's receipt
+docs/image-provenance.md|v7.4.10 and later | v7.4.10 through
+docs/v10/GUIDE.md|BUDGET_LIMIT=5
+docs/v10/GUIDE.md|loki start --simple prd.md
+docs/v10/GUIDE.md|the implement time budget goes
+docs/v10/GUIDE.md|formatSummary
+docs/v10/GUIDE.md|renderReviewerBody
+docs/v10/GUIDE.md|README.md's Loki 10 section
+docs/alternative-installations.md|The API-key path is unavailable
+docs/INSTALLATION.md|**Montrics**
+STALE
+grep -Fq 'Splunk <token>' "$ROOT/docs/siem-integration.md" || stale="$stale [docs/siem-integration.md: the Splunk secret form is not said]"
+[ -z "$stale" ] && ok "corrected doc statements stay corrected" || bad "a doc says again what the code does not support:$stale"
 
 finish

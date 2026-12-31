@@ -150,8 +150,8 @@ loki verify --pubkey pubkey.jwk <run id or receipt.json>
 `verify.sh` in an `--audit` archive runs `LOKI_AUDIT_VERIFIER` if set, else an
 installed `loki`, and requires the key id in `LOKI_AUDIT_EXPECT_KID` (or
 `--expect-kid`) when given. See [environment-variables.md](environment-variables.md).
-`loki receipt list` and `loki receipt show` read proof pages from earlier
-releases (`.loki/proofs/<id>/`), not `.loki/runs/`.
+`loki receipt list` and `loki receipt show <run id>` read
+`.loki/runs/<run id>/receipt.json`.
 
 ## 3. Hub actions (`GET /v1/audit`)
 
