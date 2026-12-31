@@ -1897,6 +1897,12 @@ parts_d="$(ht "$T/parts" 'HOME="'"$T"'/parts/home" LOKI_PARTS_ROOT="'"$T"'/parts
 [[ "$parts_d" == *"cannot be removed"*$'\nrc=1' ]] && ok "loki doctor --parts <default part> --off is refused" || bad "doctor --parts default --off: $parts_d"
 # ---- parts legs end ----
 
+# ---- tool catalog leg ----
+mkdir -p "$T/tools/home"
+if tc="$(env HOME="$T/tools/home" bun "$ROOT/tests/min/fixtures/tool-catalog.ts" "$ROOT" "$T/tools/work" 2>&1)" && [[ "$tc" == *"ok: every file loads"* ]]; then
+    ok "tool catalog: every file loads, a bad file is named, an address takes only a plain value"
+else bad "tool catalog fixture: $tc"; fi
+
 # ---- source checkout leaves the installed Hub alone ----
 # From a source checkout, while instance.json names another install that exists, Loki starts no Hub, stops none and rewrites no record; --from-source or
 # LOKI_CONTROL_FROM_SOURCE=1 is as before; no record starts as before; `control serve --help` prints help and leaves nothing. Throwaway HOME, a port that is not 47821.
