@@ -3239,6 +3239,7 @@ await leg("what is said after a removal or an upgrade is what happened", async (
   let said = "";
   eq(ten.runTenancyCommand(db, ["org", "repos", own, "--remove", "me/solo"], { out: (x: string) => { said += x; }, err: () => {} }), 0, "removed");
   ok(said.includes("1 open item(s) for them stay with this organisation and still run"), `the owner's work is not held: ${said}`);
+  ok(said.includes("Their past runs, changes and figures stay with this organisation.") && !said.includes("Hub owner's organisation"), `nothing left or came back: ${said}`);
   tenants(db);
   ten.withdrawConsent(db, "acme", "alice", "recorded before this Hub kept withdrawals");
   eq(ten.onlyBeforeRecords(sq, "acme", "alice", at), true, "only the upgrade boundary");
@@ -3452,6 +3453,46 @@ await leg("a repository removed while the other organisation's worker runs the o
   eq(Q.heartbeat(sq, "q-o", { lease_token: leased.lease_token, lease_epoch: leased.lease_epoch }).status, 409, "that worker is refused");
   eq([Q.lease(sq, { owner: "w" }, { org: own }).body.item, Q.lease(sq, { owner: "w2" }, {}).body.item], [null, null], "no second run");
   eq(sq.query("select kind, org_id from actions where target = 'q-o' and kind = 'queue.hold'").all(), [{ kind: "queue.hold", org_id: own }], "and it is recorded");
+  u.close();
+});
+
+// The page's disconnect (DELETE /v1/orgs/:id/repos) says where the owner's work is once the repository is theirs again.
+const disconnect = async (u: ReturnType<typeof mk>, org: string, repo: string, tok: string = OWNER) => {
+  const r = await call(u, "DELETE", `/v1/orgs/${org}/repos?repo=${encodeURIComponent(repo)}`, { tok, body: {} });
+  return { ...r, remains: (r.json?.remains ?? []) as string[] };
+};
+const OPEN_BACK = "open item(s) for them are under the Hub owner's organisation, not held,", HELD_BACK = "held item(s) for them are under the Hub owner's organisation", GOES_BACK = "when they were assigned goes back to it.";
+
+await leg("disconnecting an assigned repository gives the owner's queued item back and counts it as open and not held", async () => {
+  const { u, sq, own, cli } = await solo();
+  cli("--add", "me/solo");
+  const r = await disconnect(u, "beta", "me/solo");
+  eq(r.status, 200, r.text);
+  eq(sq.query("select org_id, state, held_reason from queue_items").all(), [{ org_id: own, state: "queued", held_reason: null }], "the item is the owner's");
+  ok(r.remains.some((l) => l.startsWith(`1 ${OPEN_BACK}`)) && !r.remains.some((l) => l.includes(HELD_BACK)), JSON.stringify(r.remains));
+  ok(r.remains.at(-1)!.includes(GOES_BACK), `the closing line: ${r.remains.at(-1)}`);
+  u.close();
+});
+
+await leg("disconnecting an assigned repository with a leased item leaves it held under the owner and counts it as held", async () => {
+  const { u, sq, own, cli } = await solo();
+  const Q = await import(join(CP, "server/routes/queue.ts"));
+  cli("--add", "me/solo");
+  eq(Q.lease(sq, { owner: "beta-worker" }, { org: "beta" }).body.item?.id, "q-o", "beta's worker has it");
+  const r = await disconnect(u, "beta", "me/solo");
+  eq(r.status, 200, r.text);
+  eq(sq.query("select org_id, state, held_cause from queue_items").all(), [{ org_id: own, state: "queued", held_cause: "unknown_act" }], "held under the owner");
+  ok(r.remains.some((l) => l.startsWith(`1 ${HELD_BACK}`)) && !r.remains.some((l) => l.includes(OPEN_BACK)), JSON.stringify(r.remains));
+  u.close();
+});
+
+await leg("only the Hub's owner disconnects a repository, and with nothing returned no line speaks of the owner's items", async () => {
+  const u = mk({ token: OWNER, tenancy: true }), k = tenants(u.db);
+  const refused = await disconnect(u, "beta", "beta/web", k.bob.token);
+  eq([refused.status, refused.json.code, ten.orgRepos(u.db, "beta")], [403, "scope_missing", ["beta/web"]], "that organisation's own admin token");
+  const r = await disconnect(u, "beta", "beta/web");
+  eq([r.status, ten.orgRepos(u.db, "beta")], [200, []], r.text);
+  ok(r.remains.length > 0 && !r.remains.some((l) => l.includes(OPEN_BACK) || l.includes(HELD_BACK)), JSON.stringify(r.remains));
   u.close();
 });
 

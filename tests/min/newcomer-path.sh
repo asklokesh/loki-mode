@@ -908,11 +908,11 @@ for (const minutes of [9, 11]) {
   assert.deepEqual(read("decision"), { outcome: "decision", minutes, verdict: "VERIFIED" });
 }' "$ROOT" "$T" && ok "first PR: local minutes, distinct outcomes and one decision" || bad "first PR funnel"
 
-# The first words after an install and a first start's offers to fix: each driver prints ok/bad lines and exits 1 on any bad.
+# The first words after an install (fixtures/first-words.ts) and a first start's offers to fix (fixtures/first-start-fix.ts).
 for d in first-words first-start-fix; do
     mkdir -p "$T/$d-home"
     out="$(HOME="$T/$d-home" bun --no-env-file "$ROOT/tests/min/fixtures/$d.ts" 2>&1)"; rc=$?
-    [ "$rc" = 0 ] && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
+    [ "$rc" = 0 ] && grep -q '^ok ' <<< "$out" && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
 done
 
 finish
