@@ -1,6 +1,6 @@
 // What a stop of a goal would leave, read when a person is asked to confirm the stop. It only reads; stopping never waits for it.
 import { useEffect, useState } from "react";
-import { getIfStopped, type IfStopped } from "../client/goals";
+import { getIfStopped, type IfStopped } from "../lib/goals";
 import { safeHttpsHref } from "../lib/model";
 import { usd } from "../lib/pages";
 import { Loading, Note } from "./Status";

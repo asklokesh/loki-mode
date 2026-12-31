@@ -1,5 +1,5 @@
 import "./home-guard.ts";
-// Driver for what a stop of a goal would leave (packages/control-plane/ui: components/StopEffects.tsx, client/goals.ts getIfStopped, and StepIn in components/Goals.tsx).
+// Driver for what a stop of a goal would leave (packages/control-plane/ui: components/StopEffects.tsx, lib/goals.ts getIfStopped, and StepIn in components/Goals.tsx).
 // New file: no fixture draws the answer of GET /v1/programs/:id/if-stopped on screen. Fixed answers and a stubbed fetch; no server, no network.
 // There is no DOM here: StopEffects is run with React's own hook slot filled by two hooks of this file, and the dialog of StepIn is read as source text only.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". Usage: HOME=<throwaway> bun stop-effects.ts <repo root>
@@ -11,7 +11,7 @@ const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/s
 const React = await import(join(ui, "node_modules/react/index.js"));
 const { createElement } = React;
 const se = await import(join(ui, "src/components/StopEffects.tsx"));
-const { getIfStopped } = await import(join(ui, "src/client/goals.ts"));
+const { getIfStopped } = await import(join(ui, "src/lib/goals.ts"));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
