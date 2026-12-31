@@ -693,7 +693,7 @@ function mountLearning(ctx: RouteCtx): void {
     return { ...got, say: got.say.replaceAll(id, "The note") };
   };
   ctx.app.post("/v1/learning/lessons/:id/try", (c) => act(c, "learning.lesson.try", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "try", by))));
-  for (const what of ["accept", "refuse"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
+  for (const what of ["accept", "refuse", "replay", "keep"] as const) ctx.app.post(`/v1/learning/lessons/:id/${what}`, (c) => act(c, `learning.lesson.${what}`, () => c.req.param("id") ?? "", (dir, id, by) => byName(id, learningIo.decide(dir, id, what, by))));
   ctx.app.post("/v1/learning/lessons/:id/take-back", (c) => act(c, "learning.lesson.take_back", () => c.req.param("id"), (dir, id, by) => byName(id, learningIo.decide(dir, id, "take_back", by))));
   // a review's note: a person's yes or no to the words shown, bound to them; an edited note is read again first
   const onNote = (c: Context, kind: string, done: (dir: string, id: string, body: Record<string, unknown>) => Said): Promise<Response> => {
