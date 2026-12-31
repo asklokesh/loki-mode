@@ -30,8 +30,9 @@ and a restore. The compose override keeps the store on a named volume, adds a
 read-only root filesystem and drops privileges, and documents the same backup
 and restore; it takes the token from `.env` and adds no network policy. They run one
 Control Plane on a SQLite file; a Postgres store with several Hubs uses the Hub chart
-(docs/control-plane-container.md). The profiles were rendered and linted, not
-installed on a real cluster. Details:
+(docs/control-plane-container.md). `deploy/helm/cluster.py check` says what blocks an install or
+upgrade without changing the cluster; `bundle` and `load` carry images and chart
+where there is no route out. Details:
 [deploy/helm/README.md](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)
 and [docs/air-gapped.md](https://github.com/asklokesh/loki-mode/blob/main/docs/air-gapped.md).
 
@@ -55,11 +56,11 @@ Check the features you need and set the corresponding environment variables.
 export LOKI_TRACE_ENDPOINT="http://localhost:4318"
 export LOKI_TRACE_HEADERS="x-team=loki"
 
-# Or write the same spans to a folder as OTLP JSON lines
+# Or write the spans to a folder
 export LOKI_TRACE_FILE="$HOME/loki-traces"
 ```
 
-**What you get:** a span for the run, one per stage, session, model call, tool and check. A span the collector could not take is kept and sent at the next `loki start`. The Hub also shows a run's trace with no collector. Names, times, cost and labels only, never a task, a file path or a command's text. Details: docs/environment-variables.md.
+**What you get:** a span for the run, one per stage, session, model call, tool and check. A span the collector could not take is kept and sent at the next `loki start`. The Hub also shows a run's trace with no collector. Spans never hold a task, a file path or a command's text. Details: docs/environment-variables.md.
 
 ### Policy Engine
 
@@ -96,6 +97,8 @@ loki policy check pr
 | `LOKI_TRACE_HEADERS` | -- | Its login headers, kept out of every session |
 | `LOKI_TRACE_FILE` | -- | A folder that gets the same spans as OTLP JSON lines |
 | `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
+| `LOKI_GITHUB_ACCESS` | -- | `repo` refuses a GitHub sign-in known to reach further than the repository |
+| `LOKI_HUB_REGION` | -- | The region a Hub's database is in, for pinned organisations |
 | `LOKI_TENANCY` | -- | `0` turns off organisations, roles, sign-in and scoped API tokens (on by default) |
 
 ### Audit
@@ -109,8 +112,7 @@ a `loki receipt bundle --audit` archive (see Environment Variables).
 
 ### Sign-in
 
-Set with `loki enterprise sign-in set <org> oidc|saml`, not with environment variables (docs/authentication.md). `LOKI_OIDC_ISSUER` and
-`LOKI_OIDC_CLIENT_ID` enable nothing.
+Set with `loki enterprise sign-in set <org> oidc|saml`, not environment variables (docs/authentication.md).
 
 ### Integrations
 
@@ -125,18 +127,6 @@ Set with `loki enterprise sign-in set <org> oidc|saml`, not with environment var
 | `LOKI_SLACK_WEBHOOK_URL` | -- | Slack webhook URL |
 | `TEAMS_SECURITY_TOKEN` | -- | Teams outgoing webhook security token (`loki trigger` `/teams`) |
 | `LOKI_TEAMS_WEBHOOK_URL` | -- | Teams webhook URL for run notices |
-
-## SDKs
-
-Install the official SDKs for programmatic access:
-
-```bash
-# Python (zero dependencies, Python 3.10+)
-pip install loki-mode-sdk
-
-# TypeScript (zero dependencies, Node.js 18+)
-npm install loki-mode-sdk
-```
 
 ## Next Steps
 

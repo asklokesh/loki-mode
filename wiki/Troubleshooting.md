@@ -71,33 +71,23 @@ loki start ./prd.md
    claude auth login
    ```
 
-2. **Check provider:**
+2. **Check provider** (needs Bun):
    ```bash
    loki provider show
    loki provider info claude
    ```
 
-### Retry Settings Have No Effect
-
-`LOKI_MAX_RETRIES`, `--max-retries` and `loki reset` belonged to the removed legacy loop. Run `loki status` to see how a run ended, then start it again.
-
 ### Session Stuck
-
-**Symptom:** Session not progressing.
 
 **Solutions:**
 
 1. **Check status:**
    ```bash
    loki status
+   loki status --follow   # follow the run
    ```
 
-2. **Follow the run:**
-   ```bash
-   loki status --follow
-   ```
-
-3. **Force stop and restart:**
+2. **Force stop and restart:**
    ```bash
    loki stop
    loki start ./prd.md
@@ -106,6 +96,10 @@ loki start ./prd.md
 ### Rate Limited
 
 At a provider usage limit the run waits and goes on by itself once the limit resets; `loki status` says it is waiting.
+
+### Hub Stopped After a Postgres Failover
+
+A running Hub that finds records lost stops until a person runs `loki control stop --fleet --lift <stop id>`. A Hub restarted after the failover cannot tell.
 
 ---
 

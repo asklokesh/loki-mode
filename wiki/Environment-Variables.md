@@ -39,6 +39,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | `LOKI_CONTROL_AUTOSTART` | on | `0`: `loki start` neither starts nor revives the dashboard; `loki dashboard` still does |
 | `LOKI_CONTROL_RESTART_MAX` | `5` | Crashes allowed in 10 minutes before `loki control serve` stops restarting its server; `0` never restarts |
 | `LOKI_CONTROL_RESTART_BACKOFF_MS` | `1000` | First restart delay, doubled each time up to 30 seconds |
+| `LOKI_HUB_REGION` | unset | Region of this Hub's database; organisations pinned elsewhere are refused |
 
 `loki start` brings the dashboard up when none is running. A stop (`loki control stop`, `loki dashboard stop`, Stop in Settings) is kept until the next `loki start` or `loki dashboard`. See [docs/control-plane-migration.md](https://github.com/asklokesh/loki-mode/blob/main/docs/control-plane-migration.md).
 
@@ -176,19 +177,11 @@ Removed with the legacy loop: nothing reads `LOKI_PARALLEL_MODE`, `LOKI_MAX_WORK
 
 ## GitHub Integration
 
-These belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them.
+`LOKI_GITHUB_IMPORT`, `_PR`, `_SYNC`, `_REPO`, `_LABELS`, `_MILESTONE`, `_ASSIGNEE`, `_LIMIT` and `_PR_LABEL` belonged to the removed legacy loop. `loki github status` still prints some of them; a `loki start` run does not act on them.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LOKI_GITHUB_IMPORT` | `false` | Import issues as tasks |
-| `LOKI_GITHUB_PR` | `false` | Create PR on completion |
-| `LOKI_GITHUB_SYNC` | `false` | Sync status to issues |
-| `LOKI_GITHUB_REPO` | - | Override repo (owner/repo) |
-| `LOKI_GITHUB_LABELS` | - | Filter by labels |
-| `LOKI_GITHUB_MILESTONE` | - | Filter by milestone |
-| `LOKI_GITHUB_ASSIGNEE` | - | Filter by assignee |
-| `LOKI_GITHUB_LIMIT` | `100` | Max issues to import |
-| `LOKI_GITHUB_PR_LABEL` | - | Label for PRs |
+| `LOKI_GITHUB_ACCESS` | unset | `repo` refuses a run when the sign-in is known to reach beyond the repository, or its reach cannot be read; a fine-grained token states none and is not refused |
 
 ---
 

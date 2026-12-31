@@ -2,7 +2,7 @@
 
 ## What is in this release and what is not
 
-Each item below is new, and each is off by default behind the switch named, except the Change graph, which is always on and only adds data, and organisations, which are on by default. None of it has run against a real ServiceNow, Jira, Linear, GitHub review, Kubernetes cluster or other outside system: it was checked with stub tests and an independent code review only.
+Each item below is off by default behind the switch named, except the Change graph, which is always on and only adds data, and organisations, which are on by default. None of it has run against a real ServiceNow, Jira, Linear, GitHub review, Kubernetes cluster or other outside system.
 
 - Change graph: runs carry a `change_id`, and the Control Plane answers `GET /v1/changes`. Always on, additive.
 - Policy decisions for `pr`, `deploy` and `merge`, each decision recorded, with signed local approvals and a `github_review` approval source. On only when a policies file names the action.
@@ -109,15 +109,15 @@ The Control Plane serves the `/v1/*` API: runs, their events and live stream, ch
 
 ### Work queue (`LOKI_QUEUE=control`)
 
-New in this release, off by default, and exercised against stub runs only (no model run is started by its tests). With `LOKI_QUEUE` unset nothing below happens: `loki queue` keeps its file queue (`.loki/issue-queue.json`) byte for byte, the trigger server keeps its in-memory queue, and the Control Plane does not mount `/v1/queue`.
+Off by default. With `LOKI_QUEUE` unset nothing below happens: `loki queue` keeps its file queue (`.loki/issue-queue.json`) byte for byte, the trigger server keeps its in-memory queue, and the Control Plane does not mount `/v1/queue`.
 
 **Turn it on:** start the Control Plane with `LOKI_QUEUE=control loki control serve`, and set `LOKI_QUEUE=control` (plus `LOKI_CONTROL_URL` and `LOKI_CONTROL_TOKEN` when the server is not this machine's) wherever `loki queue` or the trigger server runs (`loki runner start` sets it by itself, docs/runner.md).
 
-**What it does:** `loki queue add|list|remove|clear|run` use the store, scoped to the checkout's repository (its GitHub origin; a checkout with none is a repository of its own). `loki queue work` is a worker: it takes its checkout's lock, leases one item, runs `loki start <issue>` with the same runner `loki queue run` uses, renews its lease while the run lasts, and completes or fails the item. `loki queue work --once` does one item (the Helm one-shot consumer). Trigger server jobs (`/jobs`, Slack, Linear, Jira, Teams) are queued in the store, so a job accepted before a restart still runs after it.
+**What it does:** `loki queue add|list|remove|clear|run` use the store, scoped to the checkout's repository (its GitHub origin; a checkout with none is a repository of its own). `loki queue work` is a worker: it takes its checkout's lock, leases one item, runs `loki start <issue>` with the same runner `loki queue run` uses, renews its lease while the run lasts, and completes or fails the item. `loki queue work --once` does one item (the Helm one-shot consumer). Trigger server jobs (`/jobs`, Slack, Linear, Jira, Teams) are stored and survive a restart.
 
 **Caps:** at most `LOKI_QUEUE_MAX_ACTIVE` (4) items run at once across every worker on the store, and `LOKI_QUEUE_MAX_ACTIVE_PER_REPO` (1) per repository. One queue worker runs in a checkout at a time; a second run of one repository needs its own checkout. The caps cover only work leased from the store: `loki start`, `loki issues run`, `loki workspace run` and the other run commands keep their own limits.
 
-**Delivery is at least once.** An item can run twice when: a worker or trigger server is killed (SIGKILL) while its run goes on, and the item's lease then expires and another worker runs it; a worker cut off from the store for a whole lease stops its run, but a run started by a trigger server is not stopped; a replay arrives after the retention window (`LOKI_QUEUE_RETENTION_DAYS`, 30 days); the store took an item but its answer was lost, the item was put in the file queue, and `loki queue run` ran it from the file while the store was away (the next `loki queue` command that reaches the store cancels the store's copy if it has not started; one that already started runs twice). A run refused because another loki run is active in the checkout is handed back to the queue, not failed.
+**Delivery is at least once.** An item can run twice when: a worker or trigger server is killed (SIGKILL) while its run goes on, and the item's lease then expires and another worker runs it; a worker cut off from the store for a whole lease stops its run, but a run started by a trigger server is not stopped; a replay arrives after the retention window (`LOKI_QUEUE_RETENTION_DAYS`, 30 days); the store took an item but its answer was lost, the item was put in the file queue, and `loki queue run` ran it from the file while the store was away (the next `loki queue` command that reaches the store cancels the store's copy if it has not started; one that already started runs twice). A run refused because another loki run is active in the checkout is handed back to the queue, not failed. A restarted runner reports a run that already ended; an item whose lost run may have pushed or opened a pull request is held for a person, when the Hub got that record.
 
 **Moving the file queue is one way:** with the switch on, items left in `.loki/issue-queue.json` move into the store on the next `loki queue` command and leave the file once stored. Turning the switch off does not bring them back.
 
@@ -141,7 +141,7 @@ New in this release, off by default, and exercised against stub runs only (no mo
 
 ### Delivery record (`~/.loki/delivery.json`)
 
-New in this release, off by default, and exercised against a stub deploy CLI and a stub `gh` only (no real deploy and no real GitHub call in its tests). With no `delivery.json` (in `LOKI_DATA_DIR`, else `~/.loki`) nothing below happens: `loki deploy`, `loki deploy status`, `loki rollback` and `loki status` print what they printed before, and no `gh` call is made. A file that does not validate turns everything off and says why on one stderr line.
+Off by default. With no `delivery.json` (in `LOKI_DATA_DIR`, else `~/.loki`) nothing below happens: `loki deploy`, `loki deploy status`, `loki rollback` and `loki status` print what they printed before, and no `gh` call is made. A file that does not validate turns everything off and says why on one stderr line.
 
 **The keys:** `"record_deploys": true` puts every deploy `loki deploy --execute` runs on its Change. `"repos": {"owner/name": {"provider": "github_actions", "workflow": "deploy.yml", "environment": "production"}}` turns on the pipeline watch for that repository.
 
@@ -153,11 +153,11 @@ New in this release, off by default, and exercised against a stub deploy CLI and
 
 **Where it goes:** the Control Plane shipper sends `.loki/delivery/events.jsonl` with the run logs. `GET /v1/changes/:id` lists each deploy with `source` and `signed`; `loki status` lists the deploys of the shown run's Change.
 
-**Limits of this release:** GitHub Actions only; Harness and Jenkins are not built. Only the final status of a deploy is recorded (no `started` event). `loki rollback deploy` prints the rollback command and records nothing; the rollback that is recorded is the automatic one `loki deploy --execute --auto-rollback` runs.
+**Limits of this release:** GitHub Actions only; Harness and Jenkins are not built. Only the final status of a deploy is recorded (no `started` event). `loki rollback deploy` prints the rollback command and records nothing; the rollback that is recorded is the automatic one `loki deploy --execute --auto-rollback` runs. Separately, `loki deploy recovery --target T --environment E --on --by NAME` lets a named approver turn on take-back of a failed deploy (`local`, or `command` with `serving`; off until then; with a database it also reverses that release's migrations).
 
 ### SDKs
 
-Official Python and TypeScript SDKs with zero external dependencies. Clients for the Control Plane's run, event and audit endpoints (not the whole `/v1` API), with structured error handling.
+Python and TypeScript SDKs, dependency-free, for the Control Plane's run, event and audit endpoints (not the whole `/v1` API).
 
 **Install:** `pip install loki-mode-sdk` or `npm install loki-mode-sdk`
 
