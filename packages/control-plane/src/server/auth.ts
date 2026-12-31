@@ -186,6 +186,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   // known holes (routes/holes.ts): a scan comes in as scorecards do; a decision is a person's, and the route refuses an agent's or a service's credential
   ["PUT", "/v1/holes/scans", "runs:write"], ["GET", "/v1/holes", "runs:read"], ["GET", "/v1/holes/groups", "runs:read"],
   ["POST", "/v1/holes/scan", "work:start"], ["POST", "/v1/holes/fix", "work:start"], ["POST", "/v1/holes/:key/decide", "runs:write"],
+  ["GET", "/v1/holes/drift", "machine"], ["PUT", "/v1/montrics/cost-limit", "machine"], ["DELETE", "/v1/montrics/cost-limit", "machine"],
+  ["GET", "/v1/goals/:id/challenges", "machine"], ["POST", "/v1/goals/:id/challenges", "machine"], ["POST", "/v1/goals/:id/challenges/:challenge/resolve", "machine"], ["POST", "/v1/goals/:id/runbook-proposals/:miss/decide", "machine"],
   ["GET", "/v1/holes/rule", "org:read"], ["PUT", "/v1/holes/rule", "org:admin"], ["GET", "/v1/holes/report", "org:read"],
   ["DELETE", "/v1/company/members/:user", "org:read"],
   ["PUT", "/v1/org/members/:user/scope", "org:admin"],

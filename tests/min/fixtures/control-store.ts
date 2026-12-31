@@ -707,6 +707,21 @@ const connections = async (store: string): Promise<void> => {
 };
 await fileLeg("connections to outside tools: a token opens only for its organisation and name, a stale version writes nothing, a sign-in is taken once", () => connections(join(T, "connect.db")));
 await leg("connections to outside tools on Postgres: the same", () => connections(database()));
+// A company's own numbers (routes/montrics.ts): send, read and remove are the same on a file and on Postgres.
+const numbers = async (store: string, name: string) => {
+  const a = createApp({ dbPath: store, token: "owner-token", answerDir: join(T, name) });
+  const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+    const r: Response = await a.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", authorization: "Bearer owner-token", ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const rows = async (): Promise<number[]> => ((await call("GET", "/v1/montrics")).body.company?.rows ?? []).map((r: { value: number }) => r.value);
+  const put = await call("PUT", "/v1/montrics/business", { source: "crm", numbers: [{ goal: "g-1", metric: "signups", value: 7, measured_at: "2026-01-01" }] });
+  const read = await rows();
+  const gone = await call("DELETE", "/v1/montrics/business", { goal: "g-1", metric: "signups", source: "crm" });
+  eq([put.status, read, gone.status, await rows()], [200, [7], 200, []], "send, read, remove");
+};
+await fileLeg("a company's numbers are sent, read and removed", () => numbers(join(T, "numbers.db"), "answers-numbers"));
+await leg("a company's numbers on Postgres: the same", () => numbers(database(), "answers-numbers-pg"));
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

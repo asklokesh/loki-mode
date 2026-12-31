@@ -83,7 +83,7 @@ export function callsIn(path: string, content: string): WorkflowCall[] {
     const m = USES.exec(uses);
     if (!m) return; // a local path, a container image, or an expression
     const name = id.replace(/[^\w-]/g, "");
-    const reads = name ? [...scope.matchAll(new RegExp(`\\b${job ? "needs" : "steps"}\\.${name}\\.outputs\\.([\\w-]+)|\\bjobs\\.${job ? name : "(?!)"}\\.outputs\\.([\\w-]+)`, "g"))].map((r) => (r[1] ?? r[2])!.toLowerCase()) : [];
+    const reads = name ? [...scope.matchAll(new RegExp(`\\b(?:${job ? "needs" : "steps"}\\.${name}|jobs\\.${job ? name : "(?!)"})\\.outputs(?:\\.|\\[\\s*')([\\w-]+)`, "g"))].map((r) => r[1]!.toLowerCase()) : []; // outputs.name or outputs['name']
     out.push({ repo: m[1]!.toLowerCase(), target: m[2]!.replace(/^\//, ""), ref: m[3]!, path, line: lineFor(uses), job, with: keys(node.with),
       secrets: node.secrets === "inherit" ? "inherit" : keys(node.secrets), reads: [...new Set(reads)] });
   };
