@@ -648,7 +648,10 @@ function mountLearning(ctx: RouteCtx): void {
       said.people_say = `What people's own changes show could not be read: ${why(e)}`;
       if (!parts) checksUnread(e);
     }
-    if (parts) try { checks = (await learningIo.checks(dir, parts.rows)) ?? undefined; } catch (e) { checksUnread(e); }
+    if (parts) try {
+      const got = await learningIo.checks(dir, parts.rows);
+      checks = got ? { ...got, rows: got.rows.map((x) => ({ ...x, name: cleanQuoted(x.name, 600) })) } : undefined;
+    } catch (e) { checksUnread(e); }
     // a viewer reads and nothing else, so no button is offered to them
     const a = currentActor(), can_act = !a || a.kind === "owner" || (a.kind === "user" && a.scopes.includes("work:start"));
     if (!can_act) {

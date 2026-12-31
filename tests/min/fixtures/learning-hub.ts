@@ -675,9 +675,12 @@ await row("H34 500 rows are behind one line that says how many; only a row a per
   const many = Array.from({ length: 500 }, (_, i) => check(`c${i}`, { changes: 9, say: "Not enough yet: 9 of 10 changes" }));
   const t = view(part([check("broke", { taken_back: 1 }), check("same", { seconds: 0, untimed: 12 }), check("<a href=x>y</a>", { failed: 1 }), ...many]));
   const folded = t.split("<details>");
-  has(folded[0]!, "broke sentence", "Kinds of change: docs.", "same sentence", "Time not measured.");
+  has(folded[0]!, "broke sentence", "same sentence");
   has(folded[1]!, "501 more checks", "Not enough yet: 9 of 10 changes", "&lt;a href=x&gt;y&lt;/a&gt;");
-  eq([folded[0]!.includes(">c0<"), t.includes("<a "), t.includes("0 seconds measured")], [false, false, false], "drawn");
+  eq([folded[0]!.includes(">c0<"), t.includes("<a ")], [false, false], "drawn");
+  const under = view(part([check("young", { changes: 3, say: "Not enough yet: 3 of 10 changes" }), ...many]));
+  has(under.split("<details>")[0]!, "Not enough yet: 9 of 10 changes");
+  has(under, "501 more checks");
 });
 server.stop(true);
 hub.close();

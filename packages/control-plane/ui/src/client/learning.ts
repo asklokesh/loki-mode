@@ -5,18 +5,15 @@ export const CHECK_MIN = 10;
 
 export interface CheckValue {
   /** text from a repository */
-  name: string;
-  runs: number; passed: number; failed: number; not_run: number;
-  /** the sum of the runs that had a measured time */
-  seconds: number;
-  /** runs with no measured time */
-  untimed: number;
+  name: string; runs: number; passed: number; failed: number; not_run: number;
+  /** the measured time of its runs; `untimed` runs have none */
+  seconds: number; untimed: number;
+  /** pull requests it told apart */
   told_apart: number;
-  /** merged pull requests whose last run passed it */
-  changes: number;
-  stood: number; taken_back: number; repaired: number; too_early: number; not_read: number;
-  kinds: string[];
-  say: string;
+  /** merged pull requests whose last run passed it, and what became of them */
+  changes: number; stood: number; taken_back: number; repaired: number; too_early: number; not_read: number;
+  /** the kinds of the changes taken back or repaired */
+  kinds: string[]; say: string;
 }
 
 export interface ChecksPart { rows: CheckValue[]; receipts_read: number; receipts_not_read: number; complete: boolean }
