@@ -282,16 +282,13 @@ const projectStatus: ToolDef = {
   name: "loki_project_status",
   description: "Get the current project status including RARV cycle state, agent activity, and task progress.\nUse it for the broad picture: RARV cycle state, agent activity and task counts. Do not use it for the raw phase (use loki_state_get), quality gates (use loki_quality_report) or token metrics (use loki_agent_metrics).",
   params: [],
-  untrusted: ["orchestrator", "project"],
+  untrusted: ["orchestrator"],
   readOnly: true,
   run: () => {
     const status: Rec = {};
     const orch = safePathJoin(".loki", "state", "orchestrator.json");
     if (existsSync(orch))
       status["orchestrator"] = loadJson(orch);
-    const proj = safePathJoin(".loki", "state", "project.json");
-    if (existsSync(proj))
-      status["project"] = loadJson(proj);
     const qp = queuePath();
     if (existsSync(qp)) {
       const tasks: Rec[] = (loadJson(qp) as Rec)["tasks"] ?? [];

@@ -24,7 +24,7 @@ The table covers the writable stdio server. A read-only server or a server using
 | loki_metrics_efficiency | project | yes | .loki/metrics (tool-usage.jsonl, result-cost-*.json) | kept |
 | loki_complete_task | project | no | none: answers one line that names loki_v10_status | removed, name kept |
 | loki_start_project | project | no | none: answers one line that names loki_v10_run | removed, name kept |
-| loki_project_status | project | yes | .loki/state/orchestrator.json, project.json, task-queue.json | kept |
+| loki_project_status | project | yes | .loki/state/orchestrator.json, task-queue.json | kept |
 | loki_agent_metrics | project | yes | .loki/metrics/efficiency and token-economics.json | kept, token_economics has no writer |
 | loki_checkpoint_restore | project | no | .loki/state/checkpoints (runner/checkpoint.ts) | kept |
 | loki_quality_report | project | yes | .loki/state/quality-gates.json, council-results.json, metrics/coverage.json | kept, council has no writer |

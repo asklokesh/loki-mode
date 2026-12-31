@@ -12,11 +12,11 @@ import { parseRemote, isStrayRun, repoId, runHome } from "../util/repo_record.ts
 import { isVerifyRunId, latestVerifyRun } from "../verify/command.ts";
 import { summarize } from "../commands/run_status.ts";
 import { resultOfRun } from "../util/run_outputs.ts";
-import { readEvents as readEnvelopes } from "../engine10/events.ts";
+import { partialCost, readEvents as readEnvelopes } from "../engine10/events.ts";
 import { onlyWallPublish } from "../util/seal_drift.ts";
 import { safeGit, safeGitRun } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
-import { readBlocked, type BlockedRun } from "../features/blocked_answer.ts";
+import { MAX_ANSWER, readBlocked, type BlockedRun } from "../features/blocked_answer.ts";
 import { lateReason, liveCheck, runDirEvents, writeDirective, type Ev } from "../util/steer_inbox.ts";
 import { readIntentRevisions, STEER_MAX_BYTES, type IntentRevision } from "../util/steer.ts";
 import { verifyRunPid } from "../util/run_pid.ts";
@@ -57,7 +57,7 @@ export function runEnv(): NodeJS.ProcessEnv {
  *  of the person's own cap and what is left of the company's. A run in a clone does not have the person's saved provider or uncommitted loki.yaml, so both
  *  are handed to it. "nomodel" (verify-pr) spends nothing: only the refusal applies. The spend is read, never reserved: runs started together can together
  *  pass the cap. */
-export async function companyRules(repo: string, child: "here" | "clone" | "nomodel" = "here"): Promise<{ refusal: string | null; env: NodeJS.ProcessEnv }> {
+export async function companyRules(repo: string, child: "here" | "clone" | "nomodel" = "here", recorded?: string): Promise<{ refusal: string | null; env: NodeJS.ProcessEnv; left?: number | null }> {
   const env: NodeJS.ProcessEnv = {}, refuse = (refusal: string) => ({ refusal, env: {} });
   const { resolveRunProvider } = await import("../runner/state.ts");
   const saved = resolveRunProvider(undefined, process.env, repo);
@@ -69,7 +69,7 @@ export async function companyRules(repo: string, child: "here" | "clone" | "nomo
   if (process.env["LOKI_CONTROL_TOKEN"]) { // without it the run reads this person's own sign-in itself
     const { holdToEndpoints } = await import("../e10ext/budget_cap.ts");
     const { inferProvider } = await import("../util/one_line_goal.ts");
-    const provider = inferProvider(process.env, saved.source !== "default")?.provider ?? saved.provider;
+    const provider = recorded ?? inferProvider(process.env, saved.source !== "default")?.provider ?? saved.provider; // a run that goes on keeps its own
     const { hub, refused } = await holdToEndpoints(repo, { ...process.env }, { provider });
     const refusal = hub.stop ?? refused;
     if (refusal !== null)
@@ -86,7 +86,7 @@ export async function companyRules(repo: string, child: "here" | "clone" | "nomo
   const caps = [own.usd, left ?? 0].filter((usd) => usd > 0);
   if (caps.length)
     env["LOKI_BUDGET_LIMIT"] = String(Math.min(...caps));
-  return { refusal: null, env };
+  return { refusal: null, env, left };
 }
 const notStarted = (why: string): Rec => ({ error: `run not started: ${why}`, code: "company_rule" });
 
@@ -302,6 +302,8 @@ export function asRead(runDir: string, runId: string, verdict: unknown): Rec | n
 /** The folder `runs` sits in is a .loki of a checkout or a worktree; its parent is what the readers of a run take. Null for the repository's record, where
  *  a run whose worktree is gone is kept: nothing can be answered or directed there. */
 const checkoutOf = (lokiDir: string): string | null => (basename(lokiDir) === ".loki" ? dirname(lokiDir) : null);
+/** Runs this server has started `loki answer` for and whose child has not ended: the run takes a while to say it goes on. */
+const answering = new Set<string>();
 /** What a person can still tell the run in `root`: answer its question, direct it, or neither and why. loki_v10_status shows what loki_v10_tell then does. */
 function tellWay(root: string, id: string): { way: "answer" | "direct" | null; why: string | null; blocked: BlockedRun | null; ev: Ev[] } {
   const runDir = join(root, id), ev = runDirEvents(runDir), checkout = checkoutOf(dirname(root));
@@ -310,8 +312,12 @@ function tellWay(root: string, id: string): { way: "answer" | "direct" | null; w
   const done = ev.findLastIndex((e) => e.type === "run.completed"), resumed = ev.findLastIndex((e) => e.type === "run.resumed");
   if (resumed > done && done >= 0 && verifyRunPid(runDir, id).ok)
     return no("the run is going on again after an answer");
+  if (answering.has(runDir))
+    return no("an answer is on its way to the run");
   if (blocked && done > resumed)
     return verifyRunPid(runDir, id).ok ? no("the run is going on again already") : { way: "answer", why: null, blocked, ev };
+  if (resumed > done && done >= 0)
+    return no("the run went on after an answer and is not running now");
   const live = liveCheck(runDir, id, ev);
   if (!live.ok)
     return no(live.error);
@@ -352,9 +358,25 @@ export async function v10Tell(runId: string, repoPath: string, text: string): Pr
     const body = text.replace(/\r\n?/g, "\n").replace(/^(?=## Operator directive)/gm, "> ");
     if (Buffer.byteLength(body) > STEER_MAX_BYTES - 512) // room for the header line: a larger inbox is never read and refuses the run
       return { error: `the direction is over ${STEER_MAX_BYTES - 512} bytes; nothing was sent` };
-    const w = writeDirective(dirname(at.root), body, name || process.env["USER"] || "", "mcp");
+    const w = writeDirective(dirname(at.root), body, name || process.env["USER"] || "", `mcp@${id}`); // addressed: a later run drops it unread
     return w.ok ? { did: "directed", run_id: id, rev: w.rev } : { error: w.error, code: w.code };
   }
+  if (text.trim().length > MAX_ANSWER)
+    return { error: `the answer is over ${MAX_ANSWER} characters; nothing was sent` };
+  // held from here: a second call while the rules are asked or the child prepares would answer twice
+  answering.add(runDir);
+  const release = (): void => { answering.delete(runDir); };
+  let held = false;
+  try {
+    return await answerRun(repo, id, runDir, text, told.ev, (proc) => { held = true; proc.on("exit", release); proc.on("error", release); });
+  }
+  finally {
+    if (!held)
+      release();
+  }
+}
+
+async function answerRun(repo: string, id: string, runDir: string, text: string, ev: readonly Ev[], started: (proc: ReturnType<typeof spawn>) => void): Promise<Rec> {
   let logDir: string;
   try {
     logDir = inProject(join(repo, ".loki")); // a link here would put the log outside the project
@@ -362,9 +384,19 @@ export async function v10Tell(runId: string, repoPath: string, text: string): Pr
   catch (e) {
     return { error: (e as Error).message };
   }
-  const rules = await companyRules(repo);
+  const first = ev.find((e) => e.type === "run.started")?.data as Rec | undefined, limit = Number(first?.["max_cost_usd"]);
+  const rules = await companyRules(repo, "here", typeof first?.["provider"] === "string" ? first["provider"] : undefined);
   if (rules.refusal !== null)
     return notStarted(rules.refusal);
+  // a run that goes on keeps the limit it started with, over LOKI_BUDGET_LIMIT, and one with none stays without: it is not started when what it may
+  // still spend (its limit less what it has spent) is more than what is left of the company's cap, or has no bound
+  if (typeof rules.left === "number") {
+    if (!(limit > 0))
+      return notStarted(`This run has no spend limit of its own and $${rules.left} is left of the company's cap.`);
+    const more = Math.round((limit - partialCost(readEnvelopes(join(runDir, "events.jsonl")), false, dirname(dirname(runDir))).usd) * 100) / 100;
+    if (more > rules.left)
+      return notStarted(`This run may still spend $${more} and $${rules.left} is left of the company's cap.`);
+  }
   const resumes = (): number => runDirEvents(runDir).filter((e) => e.type === "run.resumed").length, before = resumes();
   mkdirSync(logDir, { recursive: true });
   const logPath = join(logDir, `answer-mcp-${Date.now()}.log`);
@@ -381,6 +413,7 @@ export async function v10Tell(runId: string, repoPath: string, text: string): Pr
   closeSync(fd);
   let spawnError: string | null = null;
   proc.on("error", (e) => { spawnError = e.message; });
+  started(proc);
   proc.unref();
   const deadline = Date.now() + RUN_ID_WAIT_MS;
   while (resumes() === before && Date.now() < deadline) { // a refused answer exits at once: say so instead of "answered"
@@ -392,6 +425,9 @@ export async function v10Tell(runId: string, repoPath: string, text: string): Pr
       return { error: `loki answer exited ${proc.exitCode ?? proc.signalCode} before the run went on. Log tail:\n${logTail(logPath)}`, log_path: logPath };
     await sleep(100);
   }
+  // exit 0 with no resume: the answer was recorded for a program, or there was nothing left to go on with; the log says which
+  if (resumes() === before && proc.exitCode === 0)
+    return { did: "no_resume", run_id: id, resumed: false, log_path: logPath, message: `loki answer ended and the run did not go on. Log tail:\n${logTail(logPath)}` };
   // resumed false: loki answer was started and has not said yet that the run goes on; its log does
   return { did: "answered", run_id: id, pid: proc.pid, log_path: logPath, resumed: resumes() > before };
 }
@@ -449,10 +485,10 @@ export function v10Status(runId: string, repoPath: string): Rec {
     }
   }
   const result: Rec = { run_id: id, phase: done ? "done" : [...open].sort().join("+") || "starting", done, verdict, cost_usd: sawCost && !unmeasured ? usd : null, events: events.length };
-  const told = tellWay(at.root, id), checkout = checkoutOf(dirname(at.root)), since = Date.parse(String(events[0]?.["ts"]));
+  const told = tellWay(at.root, id), live = liveCheck(join(at.root, id), id, told.ev).ok, checkout = checkoutOf(dirname(at.root)), since = Date.parse(String(events[0]?.["ts"]));
   // directions are read from the folder's own record; a run kept in the repository record has none to read, which is unknown, not none
-  Object.assign(result, { run_dir: join(at.root, id), can_tell: told.way, why_not: told.why, directions: checkout && Number.isFinite(since) ? readIntentRevisions(checkout, since).filter((r: IntentRevision) => !done || r.at <= Date.parse(String(events.at(-1)?.["ts"]))) : null });
-  if (told.blocked || verdict === "SPEC_CONFLICT")
+  Object.assign(result, { run_dir: join(at.root, id), can_tell: told.way, why_not: told.why, directions: checkout && Number.isFinite(since) ? readIntentRevisions(checkout, since).filter((r: IntentRevision) => live || r.at <= Date.parse(String(events.at(-1)?.["ts"]))) : null });
+  if (told.way === "answer" || verdict === "SPEC_CONFLICT")
     result["blocked_question"] = told.blocked?.question || question || "see the receipt";
   const logged = readEnvelopes(eventsPath);
   if (logged.length) {
@@ -704,7 +740,7 @@ const v10Tell_: ToolDef = {
     { name: "text", type: "string", required: true, description: "The answer to the run's question, or the direction for it" },
     { name: "run_id", type: "string", default: "", description: "Run id (e10-...); defaults to the newest run" },
   ],
-  untrusted: ["error"],
+  untrusted: ["error", "message"],
   log: ["repo_path", "run_id"],
   run: (a) => v10Tell(String(a["run_id"]), String(a["repo_path"]), String(a["text"])),
 };
