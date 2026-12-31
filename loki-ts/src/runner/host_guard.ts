@@ -14,7 +14,7 @@ import { appendFileSync, chmodSync, lstatSync, mkdirSync, realpathSync, statSync
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { REPO_ROOT } from "../util/paths.ts";
+import { absoluteEntries, REPO_ROOT } from "../util/paths.ts";
 import { envWithPwd, killWithChildren } from "./worker_proc.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts";
 import { allowFor, appendDenial, fenceDenied, fenceEnabled, harnessOutputs } from "../util/config_fence.ts";
@@ -50,7 +50,7 @@ const realFile = (p: string): string | null => {
  *  scratch (a file the session can rewrite). */
 const which = (name: string, env: NodeJS.ProcessEnv, inside: readonly string[]): string => {
   for (const PATH of [LOOKUP_PATH, env["PATH"] ?? ""]) {
-    const p = Bun.which(name, { PATH }), r = p && isAbsolute(p) ? realFile(p) : null;
+    const p = Bun.which(name, { PATH: absoluteEntries(PATH) }), r = p ? realFile(p) : null;
     if (r && !inside.some((d) => within(r, d))) return r;
   }
   return "";
