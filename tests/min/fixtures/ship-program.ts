@@ -30,9 +30,16 @@ const { runDeployCli } = await import(src("ship/cli.ts"));
 const { sealProgramComposite } = await import(src("util/composite_seal.ts"));
 
 const REHEARSAL = process.argv[4] === "--incident-rehearsal";
+const share = REHEARSAL ? null : /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env["SHIP_PART"] ?? ""); // as ship.ts: every k-th leg from the p-th, each one named
+let listed = 0;
 const lines: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
   if (REHEARSAL && !name.startsWith("P51 ")) return;
+  if (share) {
+    lines.push(`LEG_LISTED ${name}`);
+    if (listed++ % Number(share[2]) !== Number(share[1]) - 1) return;
+    lines.push(`LEG_RAN ${name}`);
+  }
   process.stderr.write(`LEG ${new Date().toISOString().slice(11,19)} ${lines.at(-1)?.slice(0,300) ?? ""} || ${name}\n`);
   try {
     await f();
