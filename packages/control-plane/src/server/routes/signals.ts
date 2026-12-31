@@ -229,7 +229,9 @@ export function mount(ctx: RouteCtx): void {
       if (last && sentAt(last) > p.well_at) return { state: "not yet", say: `Not well yet: ${last.source} sent this again at ${when(sentAt(last))}.` };
       // one incident holds several problems: it is well when each of them was reported resolved, or fired before a person confirmed it
       const confirmed = (sqlite.query("select ts from actions where kind = 'proposal.well' and target = ? and org_id is ? order by id desc limit 1").get(p.id, org || null) as { ts: string } | null)?.ts;
-      const open = new Set(firing.filter((s) => !(confirmed && sentAt(s) <= confirmed) && !mine.some((r) => r.state === RESOLVED && r.key === s.key && r.source === s.source && r.at >= sentAt(s))).map((s) => JSON.stringify([s.source, s.key]))).size;
+      const late = new Set((sqlite.query("select detail from actions where kind = 'proposal.late' and target = ? and org_id is ?").all(p.id, org || null) as { detail: string | null }[])
+        .map((r) => { try { return String((JSON.parse(r.detail ?? "") as { signal?: unknown }).signal); } catch { return ""; } }));
+      const open = new Set(firing.filter((s) => !(confirmed && sentAt(s) <= confirmed && !late.has(s.id)) && !mine.some((r) => r.state === RESOLVED && r.key === s.key && r.source === s.source && r.at >= sentAt(s))).map((s) => JSON.stringify([s.source, s.key]))).size;
       return open ? { state: "not yet", say: `Not well yet: ${count(open, "problem")} of this incident ${open === 1 ? "was" : "were"} not reported resolved.` } : { state: "well", say: p.well_say };
     }
     const source = last?.source ?? mine[0]?.source ?? "The sender";
@@ -783,10 +785,11 @@ export function mount(ctx: RouteCtx): void {
             sqlite.query("update proposals set repo = null where id = ?").run(pid); // two signals disagree: a person chooses
           } else cameBack(have, s.at);
         }
-        // one that arrives after a person confirmed it well is not one they saw, whatever time it carries: it is heard now
+        // one that arrives after a person confirmed it well is not one they saw, whatever time it carries
         const unseen = !resolved && !!sqlite.query("select 1 from actions where kind = 'proposal.well' and target = ? and org_id is ? and ts >= ?").get(pid, org || null, s.at);
-        sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure, last_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null, unseen ? now : null);
+        sqlite.query("insert into signals (id, org_id, source, customer, text, count, proposal_id, stand_in, at, kind, key, release, state, measure) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+          .run(id, org, source, s.customer ? short(s.customer, 120) : null, text, s.count, pid, standIn(source) ? 1 : 0, s.at, s.kind ?? null, key, s.release ? short(s.release, 80) : null, s.state ?? null, s.measure ? JSON.stringify({ ...s.measure, name: short(s.measure.name, 80), unit: s.measure.unit ? short(s.measure.unit, 40) : null }) : null);
+        if (unseen) act("proposal.late", pid, org, { signal: id });
         if (!resolved && isIncident(s) && !repo && have?.kind !== "incident") unplaced++; // one that joined an incident by its key or words is not lost
         touched.add(pid);
         added++;
@@ -1131,7 +1134,7 @@ export function mount(ctx: RouteCtx): void {
       const at = new Date().toISOString(), by = actorLabel();
       sqlite.query("update proposals set well_at = ?, well_say = ?, updated_at = ? where id = ?").run(at, `${by} confirmed it is well at ${when(at)}.`, at, id);
       act("proposal.well", id, org, { by });
-      return answer(c, org, "Recorded. A later signal opens the incident again.");
+      return answer(c, org, "Recorded. A later signal reads as not well again.");
     }
     if (b.act === "expect") {
       // the statement is a person's, about a repository they may act on
