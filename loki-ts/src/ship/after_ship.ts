@@ -183,7 +183,11 @@ export function paymentFinding(boundary: string, team: string | null, orders: re
 }
 
 export interface PaymentIncident {
+  /** The first signed report after the latest failure in which every charge matched its order, withdrawn by a later one that does not say so. Absent: not known. */
+  contained_at?: string;
   recovered_at?: string;
+  /** How many times a new failure followed a signed recovery. */
+  returns?: number;
   deploy_id?: string;
   id: string; release: string; outcome: "payment_reconciliation"; team: string; target: string; environment: string; opened: string; deadline: string; orders: string[];
 }
@@ -249,7 +253,17 @@ export function paymentIncidents(recordDir: string, repoKey: string, scope?: Pay
       continue;
     }
     if (act === "watched") watched.set(line.id, watched.has(line.id) ? null : line);
-    if (act === "reported" && digest(boundary)) reports.set(boundary, line);
+    if (act === "reported" && digest(boundary)) {
+      reports.set(boundary, line);
+      const failure = failures.get(boundary), row = incidents.get(hash(["payment-reconciliation", incidentKey, boundary]));
+      // A later report that does not say every order matched (no team to name it to, say) ends an earlier containment.
+      if (row && !row.recovered_at && line.data.payment_expectation && line.data.payment_clear !== true) delete row.contained_at;
+      if (row && failure && line.data.payment_clear === true && !finding && line.data.deploy === failure.data.deploy &&
+          line.commit === row.release && line.target === row.target && line.environment === row.environment &&
+          Number(line.data.generation) > Number(failure.data.generation) &&
+          Date.parse(String(at)) > Date.parse(String(failure.data.payment_observed_through)) &&
+          isDeepStrictEqual(line.data.payment_expectation, failure.data.payment_expectation)) row.contained_at ??= line.at;
+    }
     if (act === "payment_recovered" && digest(boundary)) {
       const row = incidents.get(hash(["payment-reconciliation", incidentKey, boundary]));
       // A signed recovery can be replayed or its supporting records can be removed.
@@ -332,7 +346,8 @@ export function paymentIncidents(recordDir: string, repoKey: string, scope?: Pay
     const deployment = matched.length === 1 ? matched[0]!.id : undefined;
     if (scope && (!deployment || team !== scope.team)) throw new Error("The payment finding does not match a signed deployment and team in this enrollment.");
     const deploy_id = !prior || prior.deploy_id === deployment ? deployment : undefined;
-    incidents.set(id, { id, ...(deploy_id ? { deploy_id } : {}), release: line.commit, outcome: "payment_reconciliation", team, target: line.target, environment: line.environment, opened,
+    const returns = (prior?.returns ?? 0) + (prior?.recovered_at ? 1 : 0);
+    incidents.set(id, { id, ...(returns ? { returns } : {}), ...(deploy_id ? { deploy_id } : {}), release: line.commit, outcome: "payment_reconciliation", team, target: line.target, environment: line.environment, opened,
       deadline: new Date(Date.parse(opened) + 3600000).toISOString(), orders: [...new Set([...(prior?.orders ?? []), ...orders])].sort() });
   }
   return [...incidents.values()];

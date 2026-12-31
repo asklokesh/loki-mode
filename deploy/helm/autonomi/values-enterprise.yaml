@@ -178,15 +178,11 @@ security:
     #       matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
     ingressFrom:
       - podSelector: {}
-    # The Control Plane calls nothing outside. Egress: port 53 to any destination
-    # (DNS), and pods in this namespace. With controlplane.database.existingSecret and a database outside this
+    # The Control Plane calls nothing outside. Egress: the cluster's DNS
+    # (clusterDNS: true, see values.yaml), and pods in this namespace. With controlplane.database.existingSecret and a database outside this
     # namespace, add a rule for its address and port, or no Hub becomes ready.
     egress:
-      - ports:
-          - port: 53
-            protocol: UDP
-          - port: 53
-            protocol: TCP
+      - clusterDNS: true
       - to:
           - podSelector: {}
 

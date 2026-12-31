@@ -449,12 +449,14 @@ function hold(rec: WideRecord, deps: WideDeps, why: string): void {
 const restsNow = (ctx: RouteCtx, rec: WideRecord): boolean => (rec.stage === "done" || rec.stage === "stopped"
   ? Date.now() - (lastDone.get(rec.id) ?? 0) < DONE_EVERY_MS : ctx.act !== ctx.app && (rec.stage === "pilot" || rec.stage === "rolling"));
 
-async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<void> {
+/** `stopped`: this Hub is closing, so its database may be gone. A pass then takes no further move, and what fails from then on is not written on the change: the
+ *  next Hub reads it again. */
+async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef, stopped: () => boolean): Promise<void> {
   const before = load(ref);
   if (!before || restsNow(ctx, before)) return;
   const got = await locked(ref, `hub:${process.pid}`, async () => {
     const rec = load(ref);
-    if (!rec || restsNow(ctx, rec)) return;
+    if (stopped() || !rec || restsNow(ctx, rec)) return;
     if (rec.stage === "done" || rec.stage === "stopped") lastDone.set(rec.id, Date.now());
     if (rec.stage === "scoping") {
       const rd = readerFor(ctx, rec);
@@ -463,8 +465,9 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<vo
     if (rec.held?.kind === "waits_merge") prSoon(ctx.db, (rec.held.waits ?? []).flatMap((x) => x.pr_url ?? []));
     // a pass yields between moves, so a long change never keeps the Hub from answering
     try {
-      while (await step(rec, deps)) await new Promise<void>((r) => setImmediate(r));
+      while (await step(rec, deps)) { await new Promise<void>((r) => setImmediate(r)); if (stopped()) break; }
     } catch (e) {
+      if (stopped()) { note(rec.id, e); return; } // said, never written on the change
       if (rec.stage !== "scoping") throw e;
       hold(rec, deps, `The repositories could not be read: ${redactSecrets((e as Error)?.message ?? String(e)).slice(0, 300)}`);
     }
@@ -473,7 +476,7 @@ async function driveOne(ctx: RouteCtx, deps: WideDeps, ref: WideRef): Promise<vo
 }
 
 /** One pass over every open wide change on this machine, taking each record's lock; called every 5 seconds and never twice at once. */
-export async function drive(ctx: RouteCtx, deps: WideDeps): Promise<void> {
+export async function drive(ctx: RouteCtx, deps: WideDeps, stopped: () => boolean = () => false): Promise<void> {
   if (driving) { again = true; return; }
   driving = true;
   try {
@@ -482,9 +485,10 @@ export async function drive(ctx: RouteCtx, deps: WideDeps): Promise<void> {
       let refs: WideRef[] = [];
       try { refs = allRefs(); } catch (e) { note("list", e); }
       for (const ref of refs) {
-        try { await driveOne(ctx, deps, ref); } catch (e) { note(ref.id, e); }
+        if (stopped()) break;
+        try { await driveOne(ctx, deps, ref, stopped); } catch (e) { note(ref.id, e); }
       }
-    } while (again);
+    } while (again && !stopped());
   } finally { driving = false; }
 }
 
@@ -498,10 +502,11 @@ function note(id: string, e: unknown): void {
 
 /** Starts the driver's timer: the first pass now, then every 5 seconds. Outside any request's actor, so a person's reading rights are never the Hub's. */
 export function startDriver(ctx: RouteCtx, deps: WideDeps): { kick: () => void; stop: () => void } {
-  const run = (): void => { void actorStore.exit(() => drive(ctx, deps)).catch((e) => note("driver", e)); };
+  let closed = false;
+  const run = (): void => { if (!closed) void actorStore.exit(() => drive(ctx, deps, () => closed)).catch((e) => note("driver", e)); };
   const timer = setInterval(run, PAGE_MS);
   timer.unref();
   const first = setTimeout(run, 0);
   first.unref();
-  return { kick: run, stop: () => { clearInterval(timer); clearTimeout(first); } };
+  return { kick: run, stop: () => { closed = true; clearInterval(timer); clearTimeout(first); } };
 }

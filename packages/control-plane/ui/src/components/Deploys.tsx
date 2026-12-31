@@ -1163,7 +1163,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
       {noPlace.length ? <h2>Apps with no place yet</h2> : null}
       {placed ? <Note tone="ok">{placed}</Note> : null}
       {noPlace.map((n) => (
-        <div key={n.repo} className="lk-field">
+        <div key={n.repo} className="lk-field lk-long">
           <p><a className="lk-link" href={href.repo(n.repo)}>{nameOf(n)}</a> needs a place to run.</p>
           {canDecide ? <SetUpPlace repo={n.repo} name={nameOf(n)} onDone={(say) => { setPlaced(say); onDecided(); }} /> : <p className="lk-f2 lk-sm">Ask the Hub owner to set up a place on the Hub computer.</p>}
         </div>

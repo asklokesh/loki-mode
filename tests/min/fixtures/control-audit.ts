@@ -338,7 +338,10 @@ await leg("goal planning is held before it spends and settled to what it cost, w
   const h = await planHold(repo, "k", { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER }, Infinity, { fetchImpl });
   eq(["limit" in h && h.limit, held()], [10, []], "no limit of its own: held to what is left, nothing set aside");
   if ("settle" in h) await h.settle(1.5);
-  eq([held(), caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date(), undefined, { group: "prog-k" }).left_usd], [[1.5], 8.5], "what it cost stays counted, for the goal's own parts too"); t.close();
+  eq([held(), caps.checkCaps(t.db, { person: "mia", repo: "acme/api" }, new Date(), undefined, { group: "prog-k" }).left_usd], [[1.5], 8.5], "what it cost stays counted, for the goal's own parts too");
+  const lost = await planHold(repo, "u", { HOME: t.dir, LOKI_ACTOR: "mia", LOKI_CONTROL_URL: "http://hub", LOKI_CONTROL_TOKEN: OWNER }, 4, { fetchImpl });
+  if ("settle" in lost) await lost.settle(null);
+  eq(held().sort(), [1.5, 4], "a cost nobody measured keeps what was set aside"); t.close();
 });
 await leg("the start check sets nothing aside, so a dispatch, a practice or a refused start holds nothing; the hold is taken for the run that spends and lowers its limit", async () => {
   const t = mk(); orgs(t); const repo = join(t.dir, "checkout"); mkdirSync(repo, { recursive: true }); for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) Bun.spawnSync(["git", "-C", repo, ...a]);

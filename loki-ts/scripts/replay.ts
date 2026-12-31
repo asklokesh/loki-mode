@@ -1,5 +1,5 @@
 // Replays stored run folders through one exported function and prints what it returns. No model, no network, and the run folders are never written:
-// the function gets copies in a temp folder, sockets and fetch throw, PATH holds only the system folders, and HOME and every key are gone.
+// the function gets copies in a temp folder, sockets and fetch throw, PATH holds only the system folders without gh and the agents, and HOME and every key are gone.
 //   bun loki-ts/scripts/replay.ts <module>#<export> <run folder>... [--args a,b,c] [--outcomes <outcomes.jsonl>]
 // <module> is relative to loki-ts/src ("engine10/hold_labels.ts#runResultOf"). --args names what to pass, in order (default: run). Of the last run folder:
 //   run          { runId, dir, events, receipt, mergeState }
@@ -12,7 +12,7 @@
 // Exit 0 printed, 1 the function threw, 2 usage, 3 a run folder changed while it ran. New file: scripts/measure-run.sh reads another log (the old runner's).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,7 +20,7 @@ import { basename, dirname, join, resolve } from "node:path";
 const usage = (why: string): never => { process.stderr.write(`replay: ${why}\nusage: bun loki-ts/scripts/replay.ts <module>#<export> <run folder>... [--args a,b,c] [--outcomes <file>]\n`); process.exit(2); };
 const stamp = (dir: string): string => { const h = createHash("sha256"); for (const f of (readdirSync(dir, { recursive: true }) as string[]).sort()) { const s = lstatSync(join(dir, f)); h.update(`${f}\0${s.mode}\0`); if (s.isFile()) h.update(readFileSync(join(dir, f))); } return h.digest("hex"); };
 
-const CHILD = "--in-child";
+const CHILD = "--in-child", SYSTEM = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"], KEPT_OUT = ["gh", "claude", "codex", "opencode", "gemini"];
 if (process.argv[2] !== CHILD) {
   const [target, ...rest] = process.argv.slice(2), dirs: string[] = []; let args = "run", outcomes = "";
   for (let i = 0; i < rest.length; i++) { if (rest[i] === "--args") args = rest[++i] ?? ""; else if (rest[i] === "--outcomes") outcomes = resolve(rest[++i] ?? ""); else dirs.push(resolve(rest[i]!)); }
@@ -29,7 +29,14 @@ if (process.argv[2] !== CHILD) {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "loki-replay-"))), before = dirs.map(stamp); let rc = 1;
   try {
     const copies = dirs.map((d, i) => { const c = join(tmp, "runs", String(i), basename(d)); cpSync(d, c, { recursive: true }); return c; });
-    const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: join(tmp, "home"), TMPDIR: tmp, GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_NOSYSTEM: "1", LOKI_TELEMETRY_DISABLED: "true", DO_NOT_TRACK: "1", LOKI_NO_UPDATE_CHECK: "1" };
+    // on many Linux machines gh is a system tool: then the function gets links to the other system tools instead
+    let path = SYSTEM;
+    if (SYSTEM.some((d) => KEPT_OUT.some((n) => existsSync(join(d, n))))) {
+      const bin = join(tmp, "bin"); mkdirSync(bin);
+      for (const d of SYSTEM) if (existsSync(d)) for (const n of readdirSync(d)) if (!KEPT_OUT.includes(n) && !existsSync(join(bin, n))) try { symlinkSync(join(d, n), join(bin, n)); } catch { /* the folder before had it */ }
+      path = [bin];
+    }
+    const env = { PATH: path.join(":"), HOME: join(tmp, "home"), TMPDIR: tmp, GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_NOSYSTEM: "1", LOKI_TELEMETRY_DISABLED: "true", DO_NOT_TRACK: "1", LOKI_NO_UPDATE_CHECK: "1" };
     rc = spawnSync(process.execPath, [import.meta.path, CHILD, target!, args, outcomes, ...copies], { env, cwd: tmp, stdio: ["ignore", "inherit", "inherit"] }).status ?? 1;
   } finally { rmSync(tmp, { recursive: true, force: true }); }
   dirs.forEach((d, i) => { if (stamp(d) !== before[i]) { process.stderr.write(`replay: ${d} changed while the function ran\n`); rc = 3; } });

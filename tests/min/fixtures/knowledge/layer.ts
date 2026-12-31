@@ -986,6 +986,7 @@ const ATLASSIAN = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@
   const rpc = (method: string, params: unknown) => ({ jsonrpc: "2.0", id: 1, method, params });
   put(home, { "bin/loki": `#!/bin/bash\necho "$* $LOKI_CONTROL_DB" > "${home}/asked"\nsleep 1\necho '[{"ok":false}]'\nexit 1\n` });
   chmodSync(join(home, "bin/loki"), 0o755);
+  mkdirSync(join(home, ".loki/control"), { recursive: true }); // createApp makes no folder for its store
   const hub = createApp({ dbPath: join(home, ".loki/control/control.db"), token: "t0ken", loopbackOnly: true, repoDir: tmp, startBin: join(home, "bin/loki") });
   const tools = await (await call(hub.app, rpc("tools/list", {}))).json();
   cell("mcp_offers_two_read_only_tools", tools.result.tools.map((t: any) => t.name).join() === "knowledge_find,knowledge_map" && tools.result.tools.every((t: any) => t.annotations.readOnlyHint === true), tools);

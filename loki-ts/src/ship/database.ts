@@ -1,6 +1,7 @@
 // The database of an environment (#1008): created the same way in preview, staging and production through one provider of the adapters (Postgres is the
 // open default), with a yes for the target first, its address kept in the secrets broker and its creation in the ship record.
-import { adapterRefusal, DATABASE_ADAPTERS } from "./adapters/index.ts";
+import { adapterRefusal, databaseAdapter } from "./adapters/index.ts";
+import { loopbackOnly } from "./adapters/postgres.ts";
 import { appendShip, newShipId, readShip, sessionProblem, shipFile, standings, type Environment } from "./ledger.ts";
 import { actAt, changedSince, databaseLine, moveJournal, rehearsalMatches, running, unconfirmedDatabase, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { digest, rehearsalDigest, type DatabaseProvider } from "./providers.ts";
@@ -11,7 +12,7 @@ import { sendShip } from "../trace/send.ts";
 import { putSecret, stepSecrets, type Step } from "./secrets.ts";
 import { policyRefusal, productionPolicy, type TargetSpec } from "./targets.ts";
 
-export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database && Object.hasOwn(DATABASE_ADAPTERS, t.database.provider) ? DATABASE_ADAPTERS[t.database.provider]! : null);
+export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database ? databaseAdapter(t.database) : null);
 
 /** Resolve the approved target again at the write boundary, including the exact old reader. */
 export function targetCurrent(repoDir: string, target: TargetSpec): () => boolean {
@@ -28,8 +29,10 @@ export function targetCurrent(repoDir: string, target: TargetSpec): () => boolea
 export async function migrationReady(p: Place, target: TargetSpec, environment: Environment, migrations: readonly Migration[]): Promise<boolean> {
   const provider = databaseProvider(target);
   const id = databaseLine(p.lines, target.name, environment)?.data["id"];
+  // Only a Postgres rehearsal needs an address to read its queue; a SQLite one is a file here.
+  const secrets = target.database?.engine ? stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "migrations", p.env, p.now()) : {};
   return !!provider && typeof id === "string" &&
-    !!await drainReadiness(provider, { recordDir: p.recordDir, target, environment, secrets: {}, targetCurrent: targetCurrent(p.repoDir, target) }, id, migrations);
+    !!await drainReadiness(provider, { recordDir: p.recordDir, target, environment, secrets, targetCurrent: targetCurrent(p.repoDir, target) }, id, migrations);
 }
 
 const APP_SECRET_S = 86_400;
@@ -56,6 +59,8 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   const request = { recordDir: p.recordDir, target, environment: a.environment, secrets: stepSecrets(place, target, "migrations", p.env, p.now()) };
   const op = { id: newShipId(p.now()), kind: "database", target: target.name, environment: a.environment, commit: null, by: a.by } as const;
   const data = { provider: provider.name, rehearsal: provider.rehearsal, target_sha256: yesTo(target).setup, ...actAt(p, null) };
+  // Said before the record says a database may exist: a bad address is refused here, where nothing was contacted.
+  if (target.database!.engine) try { loopbackOnly(request); } catch (e) { return { refused: [(e as Error).message] }; }
   // An interrupted provider call may have provisioned a billable database. A missing response must not allow another call.
   const blocked = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal" && provider.rehearsal);
@@ -80,6 +85,7 @@ export async function rebindDatabase(p: Place, a: { target: string; environment:
   if (session) return session;
   const t = p.policy.targets.find((x) => x.name === a.target && x.environments.includes(a.environment));
   if (!t || t.provider !== "rehearsal" || t.database?.provider !== "rehearsal") return "Only an existing local rehearsal database and rehearsal target can be confirmed here.";
+  if (t.database.engine) return "Only a SQLite rehearsal database can be confirmed here.";
   if (yesTo(t).setup !== a.setup) return "The target differs from the reviewed configuration.";
   if (!approversOf(p.policy, "production-data").includes(a.by)) return "A named production-data approver for this team must confirm the baseline.";
   const approval = yesLine(p.lines, t, a.environment, null);
