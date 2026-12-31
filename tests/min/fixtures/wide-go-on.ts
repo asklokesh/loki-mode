@@ -2,6 +2,7 @@ import "./home-guard.ts";
 // Go on after a stop, and the hold after an owner's no, where a person acts: `loki wide` with a Hub and with none, routes/wide.ts and the Stop block of the
 // page. New file: tests/min/fixtures/wide.ts is another change's. The records are written by hand, so no company, no model and no run is needed.
 // Run with a throwaway HOME: bun wide-go-on.ts <repo root>. Prints PASS: / FAIL: lines.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -71,6 +72,7 @@ async function cli(args: string[], env: Record<string, string> = {}): Promise<{ 
 }
 
 // ===== the Hub =====
+mkdirSync(join(HOME, ".loki", "control"), { recursive: true, mode: 0o700 }); // `loki control start` makes this folder; createApp is handed a path in one that exists
 const app = (loopbackOnly: boolean): any => createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", owner: "me", loopbackOnly, repoDir: HOME, startBin: "loki", spawnImpl: async () => ({ pid: 0 }) as never, answerDir: join(HOME, "answers") });
 const hub = app(true), reached = app(false);
 const local = { requestIP: () => ({ address: "127.0.0.1" }) };

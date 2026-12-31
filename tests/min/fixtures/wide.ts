@@ -408,6 +408,7 @@ const tn = await import(`${cp}/db/tenancy.ts`);
 const scratch = join(co, "hub");
 mkdirSync(scratch, { recursive: true });
 const spawnImpl = async () => ({ pid: 0 }) as never;
+mkdirSync(join(HOME, ".loki", "control"), { recursive: true }); // createApp makes no folder for its store
 const hub = createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", tenancy: true, loopbackOnly: true, owner: "me", repoDir: join(REPOS, "svc-01"), startBin: "loki", spawnImpl, answerDir: join(scratch, "answers") }) as any;
 tn.createOrg(hub.db, { id: "red" });
 const svc = tn.createToken(hub.db, { orgId: "red", name: "svc", role: "operator" }).token;
