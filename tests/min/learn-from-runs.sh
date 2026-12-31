@@ -1125,6 +1125,12 @@ res="$(HOME="$T/update-head/home" bun "$ROOT/tests/min/fixtures/update-head.ts" 
 while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ *) bad "update: ${l#FAIL }" ;; esac; done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" = 25 ] || bad "update: expected 25 legs: $(tail -5 <<< "$res")"
 
+# Why and how questions (fixtures/address-answer.ts): answered from the run's record, with no run.
+mkdir -p "$T/address-answer/home"
+res="$(HOME="$T/address-answer/home" bun "$ROOT/tests/min/fixtures/address-answer.ts" "$ROOT" "$T/address-answer" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "answer: ${l#PASS }" ;; FAIL\ *) bad "answer: ${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 11 ] || bad "answer: expected 11 legs: $(tail -5 <<< "$res")"
+
 # MERGED-IN (util/base_guard.ts mergedIn): the real engine on a pull request branch, started as `loki address` starts it. The branch adds multiply() with a test. Main
 # gains a file with a test, a CI file, a test setting and a dropped assertion, all of them holds when they are read as the run's own. mi <name> <main also changes calc.ts: 1 or 0>
 # <what the session does after its git merge> -> the receipt's verdict | own files | what holds it; MI_REC is the receipt.
