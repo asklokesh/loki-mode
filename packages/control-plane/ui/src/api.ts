@@ -1461,7 +1461,7 @@ export function matchesGoalLookup(inbox: GoalAssignmentInbox, item?: string): bo
     const completed = inbox.completed_assignment;
     if (!completed || matches.length || inbox.recovery_unavailable || inbox.recent_unavailable ||
         completed.item_id !== item || typeof completed.repo !== "string" ||
-        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/.test(completed.repo) ||
+        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/(?!\.\.?$)[a-z0-9_.-]{1,100}$/.test(completed.repo) ||
         typeof completed.program_id !== "string" || !/^[a-f0-9]{16}$/.test(completed.program_id) ||
         ![completed.assignment_sha256, completed.result_sha256].every(v => typeof v === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(v)) ||
         typeof completed.finished_at !== "string") return false;

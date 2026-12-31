@@ -970,6 +970,8 @@ await leg("G8assign owner inbox shows exact offers and holds stale or ambiguous 
   const finished = selected(completedInbox);
   has(finished, "Worker finish recorded"); has(finished, "Review original worker result");
   hasNot(finished, "unavailable for review"); hasNot(finished, "Review retained evidence");
+  // a repository name may begin with a dot (org/.github); the Hub accepts it, so its finished assignment is confirmed
+  has(selected({ ...completedInbox, completed_assignment: { ...completed, repo: "acme/.github" } }), "Worker finish recorded");
   for (const response of [{ ...completedInbox, recovery: [heldOutput] },
     { ...completedInbox, completed_assignment: { ...completed, item_id: "q-wrong" } },
     { ...completedInbox, completed_assignment: { ...completed, repo: "attacker.test/acme/api" } },
