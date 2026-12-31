@@ -7,6 +7,7 @@
 # Before that it drops another repository's GIT_DIR settings and hands `runner start|listen` their secrets over a descriptor.
 #===============================================================================
 set -euo pipefail
+_loki_fronted="${loki_front_done:-}"; unset loki_front_done # set once by _loki_front_door below, never left for a child
 
 # Resolve script directory (handles symlinks like the bash CLI does).
 _resolve_path() {
@@ -486,6 +487,42 @@ _loki_bun_command() {
 if [ "${LOKI_LEGACY_BASH:-0}" = "1" ] || [ "${LOKI_LEGACY_BASH:-}" = "true" ]; then
     _loki_bun_command "${1:-}" || _loki_bash_or_refuse "$@"
 fi
+
+# The front door (loki-ts/src/front): at a terminal, plain words, a link, a file or nothing become the command they mean, which then runs here from the top as
+# if it had been typed. Never without a terminal on both ends, in CI or inside a build session, so a script is untouched; with no bun, or when the front
+# door fails, the command goes on as typed. Commands on the Bun list skip it unless a sentence follows them (SENTENCE_WORD in front/understand.ts).
+_loki_front_door() {
+    [ -z "$_loki_fronted" ] && [ -t 0 ] && [ -t 1 ] && [ -z "${CI:-}${LOKI_E10_STAGE:-}${LOKI_AGENT_ROLE:-}" ] || return 0
+    [ "${LOKI_LANDING:-0}" != "1" ] && [ "${LOKI_HELP_ONLY:-0}" != "1" ] || return 0
+    local a b out rc=0
+    local -a got=()
+    case "${1:-}" in
+        --why) ;; # only as the first word: other commands have a --why of their own
+        help|--help|-h) [ "$#" = 1 ] || return 0 ;;
+        -*) return 0 ;;
+        answer) [ "$#" -gt 1 ] || return 0 ;;
+        undo) case "$#:${2:-}" in 1:|*:the|*:my|*:this|*:that|*:it|*:last|*:everything) ;; *) return 0 ;; esac ;;
+        *)
+            if [ "$#" -gt 0 ] && _loki_bun_command "$1"; then
+                case "${2:-}" in the|a|an|my|this|that|it|all|everything|last|what|how|why|is|are|now|me|please) ;; *) return 0 ;; esac
+            fi ;;
+    esac
+    b="$(_loki_bun)"
+    [ -n "$b" ] || return 0
+    # descriptor 3 carries the answer; the front door's own output and its question go to the terminal
+    { out="$("$b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal front "$@" 3>&1 1>&4)" || rc=$?; } 4>&1
+    [ "$rc" -lt 128 ] || exit "$rc" # Ctrl-C at the question: nothing is started
+    while IFS= read -r a; do printf -v a '%b' "$a"; got+=("$a"); done <<< "$out"
+    [ "${#got[@]}" -ge 2 ] && [ "${got[${#got[@]}-1]}" = "." ] || return 0
+    unset "got[${#got[@]}-1]"
+    case "${got[0]}" in
+        done) exit "${got[1]:-0}" ;;
+        on) GH_HOST="${got[1]:-}" loki_front_done=1 exec "$SCRIPT_PATH" "${got[@]:2}" ;;
+        run) loki_front_done=1 exec "$SCRIPT_PATH" "${got[@]:1}" ;;
+    esac
+    return 0
+}
+_loki_front_door "$@"
 
 # ROLE-MODELS: the hook autonomy/route.sh calls for an engine10 dry-run (_route_role_preview). Args: the provider, then the KEY=VALUE role
 # settings of this call. Prints the per-role lines (rc 0), or the refusal on stderr (rc 2); rc 3 when there is no Bun or no TS entry.

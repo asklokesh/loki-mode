@@ -18,6 +18,21 @@ legacy` was removed (it exits 2 with a removal message), and later the
 previous loop itself: `--engine legacy` and `LOKI_ENGINE=legacy` are refused
 (see Routing below).
 
+## Plain words at a terminal
+
+With a terminal on both ends, `bin/loki` first asks `loki-ts/src/front` what
+the words mean, prints one line saying what it will do, and runs the command
+they stand for. Work becomes `loki start`, a question `loki ask` (no model
+call), "check my changes" `loki verify`, "undo that" the undo plan, "release
+it" the advice of `loki deploy` with nothing released. A sentence that fits
+none of these gets one question; an empty reply starts nothing and exits 2.
+`loki` alone prints what needs you now and the next step; the Hub is `loki
+dashboard`. `loki --why <words>` prints the reading, the command and the choices Loki works
+out (provider, code host, result, spend limit) with the reason for each, and
+starts nothing. Without a terminal, in CI, inside a build session or with
+`LOKI_LEGACY_BASH=1`, none of this applies and every form behaves as below.
+Quote a sentence that holds `?`, `*`, `'` or `#`: the shell reads those first.
+
 ## Routing
 
 Argument order and input form never change the engine. Flags are normalized
