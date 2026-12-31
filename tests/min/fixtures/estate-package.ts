@@ -162,4 +162,46 @@ await leg("an include change gives a shared row", async () => {
   return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: { why: string }) => row.why === "shared") &&
     got.m.lists.some((l: { path: string }) => l.path === "reach.json");
 });
+// ---------- what the person who carries it can rely on ----------
+
+// Plants: change_package.ts without the check lines, the way_back statement or README.txt; unitsIn without companion files; SYSTEM_PART unread rows.
+const SF = commit({ "sfdx-project.json": JSON.stringify({ sourceApiVersion: "60.0", packageDirectories: [{ path: "force-app" }] }),
+  "force-app/main/default/triggers/T.trigger": "trigger T on Account (before insert) {}\n",
+  "force-app/main/default/triggers/T.trigger-meta.xml": "<ApexTrigger><status>Inactive</status></ApexTrigger>\n",
+  "force-app/main/default/staticresources/pay.js": "1\n" });
+const SF2 = commit({ "force-app/main/default/triggers/T.trigger-meta.xml": "<ApexTrigger><status>Active</status></ApexTrigger>\n",
+  "force-app/main/default/staticresources/pay.js": "2\n", "extra/classes/X.cls": "public class X {}\n" });
+await leg("the package names the checks that did not run, the way back and what no reader read", async () => {
+  const dir = fresh();
+  const first = await deployed(dir, SF);
+  const got = await deployed(dir, SF2);
+  const readme = readFileSync(join(got.ref, "README.txt"), "utf8");
+  return first.m.not_done.some((w: string) => w.includes("every file of the repository")) &&
+    got.m.not_done.includes("no Apex test and no validation deploy ran in a Salesforce org for this package") &&
+    got.m.not_done.some((w: string) => w.includes("outside the packageDirectories") && w.includes("extra/classes/X.cls")) &&
+    got.m.way_back[1].includes("no earlier release is recorded") && readme.includes(got.m.way_back[1]) &&
+    got.m.unread.some((u: { file: string }) => u.file.endsWith("staticresources/pay.js")) && got.note.includes("read README.txt there (");
+});
+await leg("a changed -meta.xml is its component", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, SF));
+  const got = await deployed(dir, SF2);
+  return JSON.parse(readFileSync(join(got.ref, "reach.json"), "utf8")).units.some((u: { id: string }) => u.id === "trigger:T");
+});
+await leg("an ABAP object the change added is named for the way back", async () => {
+  const before = commit({ ".abapgit.xml": "<x/>\n", "src/zcl_old.clas.abap": "a\n" });
+  const after = commit({ "src/zcl_old.clas.abap": "b\n", "src/zcl_new.clas.abap": "n\n" });
+  const dir = fresh();
+  await p.deploy(request(dir, before));
+  const got = await deployed(dir, after);
+  const row = got.m.way_back.find((w: string) => w.includes("delete by hand"));
+  return !!row && row.includes("CLAS ZCL_NEW") && !row.includes("ZCL_OLD");
+});
+await leg("a package is kept when other bytes are written into its folder", async () => {
+  const dir = fresh();
+  await p.deploy(request(dir, A));
+  await p.deploy(request(dir, B));
+  await p.rollback(request(dir, A));
+  return existsSync(join(dir, "packages/erp/staging", `${A}.before-1`, "manifest.json"));
+});
 rmSync(T, { recursive: true, force: true });

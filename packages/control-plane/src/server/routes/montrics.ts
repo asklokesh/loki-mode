@@ -376,7 +376,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     check: lastCheck(db),
     rule: ruleFor(db, a.view, p),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
-    names: f.names ?? { orgs: {}, teams: {} },
+    // whoever sees the whole Hub gets every organisation's name, with work or without: the limits say whose they are when there are several
+    names: a.view ? f.names ?? { orgs: {}, teams: {} } : { teams: f.names?.teams ?? {}, orgs: Object.fromEntries(db.select({ id: orgs.id, name: orgs.name }).from(orgs).all().map((o) => [o.id, o.name || o.id])) },
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
   };

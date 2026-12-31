@@ -31,7 +31,7 @@ import { currentActor } from "../actor.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
 import { checkMany, childEnv, hubEnv, localIssueBatchPin, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts, type LocalIssueBatchPin } from "../spawn.ts";
-import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
+import { accessOf, addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
@@ -1706,8 +1706,8 @@ export function mount(ctx: RouteCtx): void {
     const repo = (body as { repo?: unknown } | null)?.repo;
     if (typeof repo !== "string") return refuse(400, "Name the repository as owner/name, then press Add again.");
     const r = await addRepo(db, ctx.ghImpl ?? cloneGh, repo);
-    audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error });
-    return r.ok ? c.json({ repo: r.repo, folder: r.folder }) : c.json({ error: r.error }, r.status);
+    audit(db, { kind: "repo.add", target: repo.slice(0, 200), result: r.ok ? "added" : "refused", detail: r.ok ? "cloned" : r.error.replace(/, at .*(?=\. Rename)| The folder is .*$/, "") }); // the folder the two 'press Add again' sentences name stays out of the record
+    return r.ok ? c.json({ repo: r.repo, folder: r.folder, searchable: r.searchable, access: await accessOf(ctx.ghImpl ?? defaultGh, r.repo) }) : c.json({ error: r.error }, r.status);
   });
 
   // GET /v1/repos/remote?source=&run= or ?repo=<folder name>: whether this folder has a repository on a code host. POST {source, run or repo, name}: makes a

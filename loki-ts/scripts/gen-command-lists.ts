@@ -100,7 +100,7 @@ if (mode === "inline") {
     PASS: "PASS. Files were scanned with no blocking finding.",
     FAIL: "FAIL. At least one blocking finding.",
     NO_ROOT: "The scan root is missing or is not a directory.",
-    INCONCLUSIVE: "INCONCLUSIVE. No files were scanned.",
+    INCONCLUSIVE: "INCONCLUSIVE. No files were scanned, or one could not be read.",
     USAGE: "Unsupported option or invalid arguments.",
   });
 } else if (mode === "settings") {
