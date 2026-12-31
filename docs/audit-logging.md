@@ -233,6 +233,22 @@ returns counts by action and by actor over the last N days. The export below
 actions and policy decisions, oldest first. `loki audit stream add` sends the same records to a webhook or a syslog collector as they come. Both are in
 [siem-integration.md](siem-integration.md).
 
+## The signed access statement
+
+`GET /v1/audit/statement` returns a file for an auditor: who may do what in one organisation today. Only the Hub owner is answered. Name the
+organisation with `?org=ID`.
+
+The file holds the roles and what each may do, the people and what each is held to, keys without their secrets, sign-in, retention, model
+endpoints, the region pin, how many people of a company over the organisation read it (by role, not by name), the organisation's record streams
+(each address as far as its host), how many streams of the whole Hub also receive its records, the stops in force, and a count and chain hash of the audit records. A part that could not be read
+says `unread` with the reason. It is never shown as an empty list.
+
+The Hub signs the file with its signing key. When it has none, the file says `signed: false` with `why`, and no key is made.
+
+Check a saved file with `loki control audit check FILE [--pubkey PEM]`. Use `--pubkey` on a machine other than the Hub. It exits 0 when the signature
+holds, 1 when the file was edited, is unsigned or is signed by an unknown key, and 2 for a usage error. The signature shows the file is as this Hub
+wrote it, no more.
+
 ## Gaps
 
 - Rows are kept until an organisation's admin sets a retention (`loki enterprise retention <org> --audit DAYS`); each prune is a row of its own, and
