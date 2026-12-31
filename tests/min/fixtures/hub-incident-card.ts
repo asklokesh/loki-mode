@@ -38,4 +38,4 @@ for (const none of [undefined, []]) {
 }
 const viewer = card(ids.map((id) => step(id)), false);
 // reading the timeline is the one press a viewer has; every press that decides something is gone
-ok(ids.every((id) => viewer.includes(`say-${id}`)) && (viewer.match(/<button[^>]*>.*?<\/button>/g) ?? []).map((x) => x.replace(/<[^>]+>/g, "")).join("|") === "Show the timeline", `a viewer: ${viewer}`);
+ok(ids.every((id) => viewer.includes(`say-${id}`)) && (viewer.match(/<button\b/g) ?? []).length === 1 && viewer.includes(">Show the timeline</button>"), `a viewer: ${viewer}`);
