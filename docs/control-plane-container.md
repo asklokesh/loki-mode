@@ -44,6 +44,7 @@ loki control serve
 - Every Hub on one database needs the same `LOKI_CONTROL_TOKEN` and the same trusted receipt keys, so each judges a run the same way.
 - With Helm: `--set database.existingSecret=<secret with LOKI_CONTROL_DB> --set replicas=2`. No pod then mounts the volume claim; add
   `--set persistence.enabled=false` on a new install, and on an older one only once the file is copied, since Helm then deletes the claim and the file in it.
+- Every Hub on one database needs the same secrets key (`LOKI_SECRET_HOME`): with Helm, `--set secretHome.existingClaim=<ReadWriteMany claim>`.
 - What stays with one Hub: a checkout belongs to the machine it is on, so stop, retry and steer of a run work on the Hub of that machine or through the work
   queue.
 - Back it up as you do your other databases.

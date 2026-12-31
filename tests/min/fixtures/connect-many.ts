@@ -10,7 +10,7 @@ import { standInCompany } from "../../../loki-ts/src/integrations/git_plain.ts";
 import { codeHostSays } from "../../../loki-ts/src/integrations/code_hosts.ts";
 import { githubAdapter } from "../../../loki-ts/src/integrations/github.ts";
 import { addListed, diskSentence, headline, listPlace, ManyRefusal, placeKind, records, relist, unfinished, type ManyDeps } from "../../../loki-ts/src/knowledge/connect_many.ts";
-import { openLayer, type Knowledge } from "../../../loki-ts/src/knowledge/knowledge.ts";
+import { Knowledge, openLayer } from "../../../loki-ts/src/knowledge/knowledge.ts";
 
 const line = (ok: boolean, d: string): string => `${ok ? "OK" : "NO"} ${d}`;
 const argv = process.argv.slice(2);
@@ -137,6 +137,67 @@ const all = await Promise.all([
     const seen: string[] = [];
     const fin = await addListed(k, rec.id, (r) => seen.push(r.name), deps);
     say(names(k).length === 34 && fin.done_at !== null && seen.length === 30, "sign-in: after sign-in the same act finishes the other 30");
+  }),
+
+  // ---- connected, but not read: the same act tries it again. Plant: placed() calling every connected row "already" ----
+  scenario("unread", async ({ k, env, w, say }) => {
+    const root = join(w, "root"), one = join(root, "one");
+    mkdirSync(one, { recursive: true }); writeFileSync(join(one, "a.ts"), "export const a = 1;\n");
+    for (const a of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c"]]) spawnSync(real, ["-C", one, ...a]);
+    const read = k.sync.bind(k);
+    k.sync = (async (source: Parameters<typeof read>[0]) => ({ source, ok: false, note: "planted", items: 0, differences: null })) as unknown as typeof k.sync;
+    const first = await addListed(k, (await listPlace(k, root, { deps: { env } })).id, () => {}, { env });
+    k.sync = read;
+    const again = await listPlace(k, root, { deps: { env } });
+    const states = again.rows.map((r) => r.state).join();
+    const done = await addListed(k, again.id, () => {}, { env });
+    say(first.rows[0]?.state === "failed" && states === "to_add" && done.rows[0]?.state === "added" && k.store.sources()[0]?.commit_sha !== null, `unread: a row that was not read is tried again (${first.rows[0]?.state}, ${states}, ${done.rows[0]?.state})`);
+  }),
+
+  // ---- what is served about a connected repository, its documents and its tickets ----
+  // Plants: code_index.ts keeping the rows of a changed file whose indexer failed; drift.ts without hadFunction; connect_tracker.ts with note null whatever was cut.
+  scenario("served", async ({ k, w, bin, cases, say }) => {
+    const repo = join(w, "orders"), flag = join(cases, "indexer-fails");
+    const g = (...a: string[]) => spawnSync(real, ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a]);
+    const put = (path: string, text: string) => { mkdirSync(join(repo, "src"), { recursive: true }); writeFileSync(join(repo, path), text); g("add", "-A"); g("commit", "-q", "-m", "c"); };
+    mkdirSync(repo, { recursive: true }); g("init", "-q");
+    writeFileSync(join(repo, "package.json"), '{ "name": "@acme/api", "version": "1.0.0" }\n');
+    put("src/customer.ts", 'export interface Customer {\n  id: string;\n  name: string;\n}\nexport function findCustomer(id: string): Customer {\n  return { id, name: "a" };\n}\n');
+    writeFileSync(join(bin, "scip-typescript"), `#!/bin/sh\n[ -e "${flag}" ] && exit 1\nwhile [ $# -gt 0 ]; do [ "$1" = --output ] && out="$2"; shift; done\ncp "${join(import.meta.dir, "knowledge", "api.scip")}" "$out"\n`, { mode: 0o755 });
+    const s = k.connect(repo);
+    await k.sync(s);
+    const defined = (): number => k.find("symbol", "findCustomer").code.filter((c) => c.match === "symbol").length;
+    const before = defined();
+    put("src/customer.ts", "export const gone = 1;\n");
+    writeFileSync(flag, "");
+    await k.sync(k.store.source(s.id)!);
+    say(before === 1 && defined() === 0, `served: a failed indexer leaves no line that is gone (${before}, ${defined()})`);
+
+    put("src/remove.ts", "export function removeOrder(): void {}\n");
+    put("src/remove.ts", "export const kept = 1;\n");
+    await k.sync(k.store.source(s.id)!);
+    const answer = (body: unknown): Response => new Response(JSON.stringify(body));
+    const env = { JIRA_BASE_URL: "https://acme.atlassian.net", JIRA_EMAIL: "a@example.invalid", JIRA_API_TOKEN: "not-a-real-token", LINEAR_API_KEY: "not-a-real-key" };
+    const adf = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x" }] }] };
+    const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
+      const u = new URL(url);
+      if (u.hostname === "api.linear.app") {
+        return answer({ data: String(init?.body).includes("viewer") ? { viewer: { id: "ann" }, organization: { users: { nodes: [] } }, teams: { nodes: [{ id: "t", private: true, members: { nodes: [{ id: "ann" }] } }] } }
+          : { issues: { nodes: [{ identifier: "ENG-1", title: "Queue", description: "queue", url: "https://linear.app/a/issue/ENG-1", updatedAt: "2026-03-01T00:00:00Z", state: { name: "Todo" }, comments: { nodes: [], pageInfo: { hasNextPage: true } } }], pageInfo: { hasNextPage: false } } } });
+      }
+      if (u.pathname.endsWith("/myself") || u.pathname.endsWith("/user/current")) return answer({ accountId: "ann" });
+      if (u.pathname.endsWith("/permission/search")) return answer([{ accountId: "ann" }]);
+      if (u.pathname.endsWith("/memberof")) return answer({ results: [] });
+      if (u.pathname.includes("/space/")) return answer({ permissions: [] });
+      if (u.pathname.endsWith("/content/search")) return answer({ results: [{ id: "8", title: "Order removal", body: { storage: { value: "<p>Orders are removed by <code>removeOrder()</code></p>" } }, version: { when: "2030-01-05T00:00:00Z" }, _links: { webui: "/pages/8" }, ancestors: [], restrictions: { read: { restrictions: { user: { results: [] }, group: { results: [] } } } } }] });
+      return answer({ isLast: true, issues: [{ key: "SHOP-1", fields: { summary: "Currency", description: adf, updated: "2026-03-01T10:00:00.000+0000", status: { name: "Done" }, comment: { total: 40, comments: [] } } }] });
+    };
+    const far = new Knowledge(k.store, k.index, { env, fetch });
+    await far.sync(far.connect("confluence:ENG"));
+    const lost = far.drift();
+    say(lost.length === 1 && lost[0]!.reasons[0]!.includes("removeOrder()"), `served: a document naming only a removed function is reported (${lost.length})`);
+    const linear = await far.sync(far.connect("linear:ENG")), jira = await far.sync(far.connect("jira:SHOP"));
+    say(String(linear.note).includes("not every comment was read on ENG-1") && String(jira.note).includes("not every comment was read on SHOP-1"), `served: comments that were not read are named (${linear.note}; ${jira.note})`);
   }),
 
   // ---- no space at row 8 ----

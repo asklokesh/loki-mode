@@ -1,5 +1,5 @@
 // The agreement a goal was started under, as the goal read sends it. What was not given says so; a condition nobody has read is unknown.
-import { agreementOwner, conditionState, NOT_GIVEN, spanWords, standingOf, type Agreement, type AgreementCondition, type Readings } from "../lib/agreement";
+import { agreementOwner, conditionState, NOT_GIVEN, spanWords, standingOf, type Agreement, type AgreementCondition, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { FactList, Note } from "./Status";
 
 const VIA = { terminal: "the terminal", queue: "the queue", webhook: "a webhook", hub: "the Hub" } as const;
