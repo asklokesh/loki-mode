@@ -180,10 +180,50 @@ It changes nothing: it reads the cluster, renders with `helm --dry-run=server`, 
   from the running manifest to the new one. That is close to what `helm upgrade` sends, not identical;
 - for an upgrade: a move to an older chart or Hub image version, a claim or Secret the upgrade would delete, a Hub record that would be left behind (another
   claim or another file on it; another database Secret is a `WARN`, because the addresses are not read), keys kept inside the
-  running pod, a changed token, values of the running release that this upgrade would not set, and, with `--copy`, that your copy matches its checksum.
+  running pod, a changed token, values of the running release that this upgrade would not set, and, with `--copy`, that your copy matches its checksum;
+- the cluster's DNS: `STOP` when a NetworkPolicy the chart makes does not reach the pods behind `kube-system/kube-dns` (or, without that service,
+  `openshift-dns/dns-default`; RKE2's CoreDNS is found too), the address of a `node-local-dns` cache, or another address the nodes give pods to ask (read from each
+  kubelet, which needs `get` on `nodes/proxy`; without it that is `NOT CHECKED`). See [Cluster DNS](#cluster-dns).
 
 It cannot read a version from a digest or from a tag that is not one, so it says `NOT CHECKED` when such a Hub image changes. It cannot see whether every node can pull the images, whether NetworkPolicy is enforced, or whether an outside database answers. Your account needs to
 read Secrets in the namespace (Helm keeps releases there); `check` prints key names only.
+
+## Cluster DNS
+
+With `security.networkPolicy.enabled=true`, every rule the chart writes for port 53 names the cluster's DNS pods only: those labelled
+`k8s-app: kube-dns` in `kube-system`, which is also CoreDNS's label. `values-enterprise.yaml` and `values-airgap.yaml` ask for the same rule with
+`- clusterDNS: true` in their egress lists.
+
+If your cluster answers names elsewhere, set `security.networkPolicy.dns`. Its `to` replaces the default and its `port` (53) is the port on the
+DNS pod. It also applies to the box gate and to `worker.privateServices`. OpenShift:
+
+```yaml
+security:
+  networkPolicy:
+    dns:
+      to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: openshift-dns}}
+          podSelector: {matchLabels: {dns.operator.openshift.io/daemonset-dns: default}}
+      port: 5353
+```
+
+With a node-local DNS cache, list every address its `-localip` names (in iptables mode that is also the `kube-dns` Service's address,
+`10.96.0.10` below) and keep the DNS pods:
+
+```yaml
+security:
+  networkPolicy:
+    dns:
+      to:
+        - ipBlock: {cidr: 169.254.20.10/32}
+        - ipBlock: {cidr: 10.96.0.10/32}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {k8s-app: kube-dns}}
+```
+
+Where the nodes give pods a cloud or node address instead (GKE Cloud DNS, AKS LocalDNS), add an `ipBlock` for the address the check names.
+
+An egress list you wrote yourself (`egress`, `workerEgress`, `receiverEgress`) is used as written. Write `- clusterDNS: true` in it to use this setting. The Control Plane chart (`control-plane/`) has no NetworkPolicy.
 
 ## Upgrade
 
@@ -703,7 +743,7 @@ TLS. Rendered with `helm template` only; never installed on a real cluster.
   falling back to runc.
 - `worker.resources` sets the worker requests and limits.
 - With `security.networkPolicy.enabled=true` and `workerEgress` empty, worker
-  egress is denied except DNS, the Hub, and TCP 443 to public addresses (the
+  egress is denied except the cluster's DNS, the Hub, and TCP 443 to public addresses (the
   model provider and the git host). A NetworkPolicy matches addresses, not host
   names, so pin exact hosts with an egress proxy and your own `workerEgress`.
 - `pdb` keeps a minimum available during voluntary disruptions such as node
@@ -761,7 +801,7 @@ them without a refusal.
 - (refused, `profile.allow.networkPolicyOff`) A NetworkPolicy is on. As set by
   the profile it admits only pods in the release namespace
   (`security.networkPolicy.ingressFrom`) and lets the Control Plane reach only
-  port 53 (DNS, any destination) and that namespace; those rules are not
+  the cluster's DNS ([Cluster DNS](#cluster-dns)) and that namespace; those rules are not
   themselves refused if you change them.
 - (refused, `profile.allow.writableRootFilesystem`) A read-only root filesystem
   for the Control Plane container only (`controlplane.containerSecurityContext`),
@@ -850,7 +890,7 @@ Independent workers <------ claim and renew via Hub API   |
 - Configure your gateway, TLS and network policies. The inherited defaults admit
   same-namespace clients and permit DNS and same-namespace outbound traffic.
   For an external database add its actual destination and port to
-  `security.networkPolicy.egress`, retaining required DNS rules. Restrict
+  `security.networkPolicy.egress`, keeping `- clusterDNS: true`. Restrict
   `ingressFrom` to the gateway and worker sources. Verify enforcement in the cluster.
 - Connect [separately managed workers](#worker-only-install) with scoped worker tokens, `LOKI_CONTROL_URL`,
   `LOKI_QUEUE=control` and `loki queue work`. Without workers, requests wait.

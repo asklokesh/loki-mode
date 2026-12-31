@@ -14,6 +14,7 @@ nothing. It exits 0 when nothing it can see is in the way, 1 when something is, 
 import argparse
 import base64
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -365,6 +366,139 @@ def leaf_paths(value, prefix=""):
     return {prefix} if prefix else set()
 
 
+DNS_SERVICES = (("kube-system", "kube-dns"), ("kube-system", "rke2-coredns-rke2-coredns"), ("openshift-dns", "dns-default"))  # most, RKE2, OpenShift
+
+
+def selects(selector, labels):
+    if any(labels.get(k) != v for k, v in (selector.get("matchLabels") or {}).items()):
+        return False
+    for e in selector.get("matchExpressions") or []:
+        have, op = labels.get(e["key"]), e["operator"]
+        ok = {"In": have in (e.get("values") or []), "NotIn": have not in (e.get("values") or []),
+              "Exists": e["key"] in labels, "DoesNotExist": e["key"] not in labels}.get(op, False)
+        if not ok:
+            return False
+    return True
+
+
+def reaches(rule, place, own):
+    """Whether one egress rule of a policy in namespace own lets a DNS question (UDP and TCP) through to place."""
+    ports = rule.get("ports")
+    if ports:
+        for proto in ("UDP", "TCP"):
+            if not any((p.get("protocol") or "TCP") == proto and
+                       (p.get("port") in (None, place["port"], place.get("port_name")) or
+                        (isinstance(p.get("port"), int) and p["port"] <= place["port"] <= p.get("endPort", p["port"]))) for p in ports):
+                return False
+    peers = rule.get("to")
+    if not peers:
+        return True
+    for peer in peers:
+        block = peer.get("ipBlock")
+        if block:
+            def inside(cidr, ip):
+                return ipaddress.ip_address(ip) in ipaddress.ip_network(cidr, strict=False)
+            if place.get("ip") and inside(block["cidr"], place["ip"]) and not any(inside(c, place["ip"]) for c in block.get("except") or []):
+                return True
+            continue
+        if place.get("labels") is None:  # an address on the node: no selector names it
+            continue
+        spaces, pods = peer.get("namespaceSelector"), peer.get("podSelector")
+        if (place["namespace"] == own if spaces is None else selects(spaces, place["namespace_labels"])) and (pods is None or selects(pods, place["labels"])):
+            return True
+    return False
+
+
+def dns_places(r, kube):
+    """Where this cluster's pods ask names: the pods behind its DNS service, and a node-local cache's addresses."""
+    def read(*what):
+        got = run(kube + ["get", *what, "-o", "json"])
+        if got.returncode:
+            return None, "" if "NotFound" in got.stderr else got.stderr.strip() or "the read failed"
+        return json.loads(got.stdout or "{}"), ""
+
+    places, service_ips = [], set()
+    for namespace, name in DNS_SERVICES:
+        service, why = read("service", name, "-n", namespace)
+        if why:
+            r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: service {namespace}/{name}: {why}")
+            return []
+        selector = ((service or {}).get("spec") or {}).get("selector")
+        if not selector:
+            continue
+        port = next((p for p in service["spec"].get("ports") or [] if p.get("port") == 53), None)
+        pods, why = read("pods", "-n", namespace, "-l", ",".join(f"{k}={v}" for k, v in sorted(selector.items())))
+        if port is None or not (pods or {}).get("items"):
+            r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: no pod or port 53 found behind {namespace}/{name}" + (f": {why}" if why else ""))
+            return []
+        service_ips.add(service["spec"].get("clusterIP"))
+        space, _ = read("namespace", namespace)
+        space_labels = {**(((space or {}).get("metadata") or {}).get("labels") or {}), "kubernetes.io/metadata.name": namespace}
+        target = port.get("targetPort") or 53
+        for pod in pods["items"]:
+            number, port_name = target, None
+            if isinstance(target, str):
+                port_name = target
+                number = next((p["containerPort"] for c in pod["spec"]["containers"] for p in c.get("ports") or [] if p.get("name") == target), None)
+            if number is None:
+                r.unchecked(f"that the NetworkPolicy reaches the cluster's DNS: port {target} is not named on pod {pod['metadata']['name']}")
+                return []
+            places.append({"what": f"the DNS pods of {namespace}/{name} on port {number}", "namespace": namespace, "namespace_labels": space_labels,
+                           "labels": pod["metadata"].get("labels") or {}, "ip": (pod.get("status") or {}).get("podIP"), "port": number, "port_name": port_name})
+        break
+    cache, why = read("daemonset", "node-local-dns", "-n", "kube-system")
+    if why:
+        r.unchecked(f"whether a node-local DNS cache answers the pods: {why}")
+    elif cache:
+        args = [x for c in cache["spec"]["template"]["spec"]["containers"] for x in c.get("args") or []]
+        local = [ip.strip() for flag, value in zip(args, args[1:]) if flag == "-localip" for ip in value.split(",") if ip.strip()]
+        if not local:
+            r.unchecked("the address of the node-local DNS cache: its daemonset names no -localip")
+        places += [{"what": f"the node-local DNS cache at {ip} port 53", "ip": ip, "port": 53} for ip in local]
+    if not places:
+        r.unchecked("that the NetworkPolicy reaches the cluster's DNS: no DNS service found (" + ", ".join("/".join(s) for s in DNS_SERVICES) + ")")
+        return []
+    # What each node writes into its pods: a cloud or node DNS service answers at an address no Service or daemonset shows.
+    known = service_ips | {p["ip"] for p in places if p.get("labels") is None}
+    nodes, why = read("nodes")
+    names = [n["metadata"]["name"] for n in (nodes or {}).get("items") or []]
+    other = set()
+    for node in names:
+        got = run(kube + ["get", "--raw", f"/api/v1/nodes/{node}/proxy/configz"])
+        if got.returncode:
+            why = got.stderr.strip() or "the read failed"
+            break
+        other |= set((json.loads(got.stdout).get("kubeletconfig") or {}).get("clusterDNS") or []) - known
+    if why or not names:
+        r.unchecked(f"which DNS address the nodes give their pods (needs get on nodes and nodes/proxy): {why or 'no node listed'}")
+    places += [{"what": f"{ip} port 53, which the nodes give pods to ask", "ip": ip, "port": 53} for ip in sorted(other)]
+    return places
+
+
+def check_dns(r, a, kube, new, values):
+    """STOP when a policy the chart makes opens a DNS port and still does not reach the place this cluster answers names."""
+    asked = int(((((values.get("security") or {}).get("networkPolicy") or {}).get("dns") or {}).get("port")) or 53)
+    policies = [o for o in new if o.get("kind") == "NetworkPolicy" and any(
+        p.get("port") in (53, asked) for rule in (o.get("spec") or {}).get("egress") or [] for p in rule.get("ports") or [])]
+    if not policies:
+        return
+    places = dns_places(r, kube)
+    if not places:
+        return
+    missed = {}
+    for o in policies:
+        own = o["metadata"].get("namespace") or a.namespace
+        for place in places:
+            if not any(reaches(rule, place, own) for rule in o["spec"]["egress"]):
+                missed.setdefault(place["what"], []).append(o["metadata"]["name"])
+    for what, names in missed.items():
+        r.missing(f"the cluster's DNS is at {what}, which NetworkPolicy {', '.join(sorted(set(names)))} does not reach: name that place in "
+                  "security.networkPolicy.dns.to and dns.port, and write `- clusterDNS: true` in egress lists of your own "
+                  "(deploy/helm/README.md, Cluster DNS)")
+    if not missed:
+        r.ok("the NetworkPolicy reaches the cluster's DNS: " + "; ".join(sorted({p["what"] for p in places})))
+
+
 def cmd_check(a):
     r = Report()
     kube = ["kubectl", "--context", a.context]
@@ -481,6 +615,7 @@ def cmd_check(a):
             r.warn("before Kubernetes 1.31 a build that can only fail is retried up to the Job's backoffLimit")
 
         old = check_upgrade(r, a, helm, current, release, new, objects_of) if current else None
+        check_dns(r, a, kube, new, release.get("config") or {})
 
         if not ns_absent and not unknown:
             try_objects(r, a, kube, new, old, tmp, helm)
