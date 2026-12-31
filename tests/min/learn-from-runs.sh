@@ -471,6 +471,10 @@ case "$bo" in *untrusted-org-knowledge*) bad "org: a block appeared with nothing
 [ -e "$HOME/.loki/knowledge" ] && bad "org: a plain brief made a knowledge folder" || ok "org: a plain brief makes no knowledge folder"
 ing="$(lk "$T" knowledge add "$ORGWEB" && lk "$T" knowledge add "$ORGCALC")"; irc=$?
 [ "$irc" = 0 ] && ok "org: loki knowledge add connects two repositories" || bad "org: add exit $irc: $ing"
+# Plants: knowledge.ts add without its next line; ask.ts saying "no passage" where nothing was read.
+has "org: loki knowledge add says how to ask" "$ing" "Next: loki knowledge find text <words> --source"
+mkdir -p "$T/nodocs" && git -C "$T/nodocs" init -q -b main
+has "ask: a folder with no document says none was read, and what reads code" "$(lk "$T/nodocs" ask "where is the total rounded")" "No document was found here to read"
 b1="$(lk "$ORGCALC" memory brief --task "store cents in calc.ts")"
 has "org: the brief names the caller and the line that declares it" "$b1" "caller: web uses @acme/calc of this repository [web package.json:5]"
 has "org: the brief carries the decision that matches the task" "$b1" "3. Use integer cents for money (Accepted)"

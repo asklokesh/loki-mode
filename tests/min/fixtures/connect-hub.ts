@@ -141,6 +141,8 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   say("C4 a repository a person disconnected is not connected again on its own", after.connected === 0 && !store.sources().some((s) => s.location === nine[0]), after);
   const listedAgain = await listPlace(k, dirname(nine[0]!), { dry: true });
   const row = listedAgain.rows.find((r) => r.folder === nine[0]);
+  const { listedRepos } = await import(`${cp}/server/repos.ts`);
+  say("C4 a disconnected repository is not listed", !listedRepos(db).some((r) => r.realpath === nine[0]) && listedRepos(db).length > 0, listedRepos(db).map((r) => r.name));
   say("C4 adding the folder that holds it leaves a disconnected repository out", row?.state === "skipped" && row.why?.startsWith("you disconnected it") === true, row);
   k.connect(nine[0]!);
   say("C4 adding it again ends the disconnect", !k.disconnected(nine[0]!) && store.sources().some((s) => s.location === nine[0]), store.sources().map((s) => s.name));
@@ -169,6 +171,15 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
   release(); await first;
   const third = await add("acme/slow");
   say("C6 a clone that is running or unfinished is not called a repository", !second.ok && /still cloning/.test(second.error) && !third.ok && /not finished/.test(third.error), { second, third });
+  // Plants: repos.ts without the folder in the two "press Add again" sentences.
+  say("C6 the unfinished copy is named by its folder", !third.ok && third.error.includes(slow), third);
+  // Plants: accessOf answering without asking the host, or asking the second question twice.
+  const { accessOf } = await import(`${cp}/server/repos.ts`);
+  const asked: string[] = [];
+  const classic = async (argv: string[]) => { asked.push(argv.join(" ")); return { code: 0, stdout: 'HTTP/2 200\r\nx-oauth-scopes: repo\r\n\r\n{"permissions":{"push":true,"pull":true}}', stderr: "" }; };
+  const access = await accessOf(classic, "acme/storefront");
+  say("C7 an add says how far the sign-in reaches, and how to narrow it", !!access && access.wider.length === 1 && /gh auth login/.test(access.narrow) && asked.length === 1, { access, asked });
+  say("C7 a sign-in the host did not describe is not called narrow", (await accessOf(async () => ({ code: 1, stdout: "", stderr: "no" }), "acme/storefront")) === null, asked);
   writeFileSync(join(slow, "a.txt"), "a\n"); git("add", "a.txt"); git("commit", "-q", "-m", "one");
   const fourth = await add("acme/slow");
   say("C6 a clone that finished late is added", fourth.ok && clones === 1, fourth);

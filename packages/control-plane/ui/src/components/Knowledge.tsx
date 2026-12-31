@@ -101,7 +101,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
   else if (err?.status === 409) body = <><Empty icon="clock" title="Checked too long ago" action={<Button kind="main" busy={busy !== null} onClick={() => onSync(null)}>Read them again</Button>}>Who may read these sources was checked too long ago, so nothing is shown until it is checked again.</Empty><details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{err.message}</pre></details>{said}</>;
   else if (err && !facts) body = <ErrorNote what={err.message} who="The Hub may be down." action={<Button onClick={onRetry}>Try again</Button>} />;
   else if (!sources || !facts) body = <Loading what="Reading what is known" rows={5} />;
-  else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. Connect one in Settings, Connections.</Empty>;
+  else if (sources.length === 0) body = <Empty icon="book" title="Nothing to learn from yet">Loki has not been connected to a folder or a place such as a code host to learn from. <a href={href.hub("repos")}>Add a repository</a>.</Empty>;
   else body = (
     <>
       <div className="lk-pad">
@@ -145,7 +145,7 @@ export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCop
     getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
     return () => { live = false; };
   }, [p.repo, p.open, again, exactLearning]);
-  const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : null;
+  const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Add its repository to read this. <a href={href.hub("repos")}>Open Repositories</a></> : null;
   return (
     <FoldLine label="What Loki knows" state={!exactLearning && n ? `${n} source${n === 1 ? "" : "s"} read` : null}
       quiet={exactLearning ? undefined : quiet} open={p.open} onToggle={p.onToggle}>
@@ -217,7 +217,7 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     setMsg({ t: "Reading the sources again. A large repository can take some minutes.", bad: false });
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
-  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.settings("connections")}>Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
+  if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.hub("repos")}>Open Repositories</Button>}>Add its repository, and Loki reads its facts from there.</Empty>;
   return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
     bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }
