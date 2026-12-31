@@ -203,7 +203,8 @@ export function Accessibility({ kept, build }: { kept: KeptAccessibility; build:
   return (
     <section className="lk-field" aria-label="Accessibility" data-testid="accessibility">
       <h3>Accessibility</h3>
-      {other ? <p>This build was not checked. The last reading was of {last.build ? `build ${short(last.build)}` : "a build that was not recorded"}.</p> : null}
+      {other ? <p>This build was not checked. The last reading was of {last.build ? `build ${short(last.build)}` : "a build that was not recorded"}.</p> : <>
+      <p className="lk-f2">Read on {day(last.at)}.</p>
       {!read ? <p>Accessibility was not checked: no page was read.</p> : <>
         {compared === null ? <p className="lk-f2">There is no earlier build to compare with.</p> :
           fresh.length ? <><p>New since the build before:</p>{list(fresh, "New findings")}</> : <p>Nothing new since the build before.</p>}
@@ -211,6 +212,7 @@ export function Accessibility({ kept, build }: { kept: KeptAccessibility; build:
           fresh.length ? null : <p>No findings on the {read} page{s(read)} read.</p>}
       </>}
       {unread.length ? <p className="lk-long">Not read: {unread.map((p) => (p.note ? `${p.page} (${p.note})` : p.page)).join(", ")}</p> : null}
+      </>}
       <p>An automatic check cannot judge:</p>
       <ul>{cannot_judge.map((x) => <li key={x}>{x}</li>)}</ul>
     </section>

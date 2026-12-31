@@ -44,7 +44,7 @@ say("new findings come first, the others are folded with their count, and what n
 const unread = draw({ ...kept, last: reading("bbbbbbbbbb", "not_read", []), before: null, compared: null });
 say("no page read is not checked, never no findings", unread.includes("Accessibility was not checked: no page was read.") && !unread.includes("No findings") && unread.includes("Not read: / (the address did not answer)"), unread);
 const stale = draw(kept, "cccccccccc");
-say("a reading of another build says this build was not checked", stale.includes("This build was not checked. The last reading was of build bbbbbbb."), stale);
+say("a reading of another build says this build was not checked, and passes nothing", stale.includes("This build was not checked. The last reading was of build bbbbbbb.") && !stale.includes("Nothing new") && !stale.includes("No findings") && !stale.includes("img."), stale);
 
 // The Hub: each current place carries the reading, null where there is none, and a secret in a note does not leave it.
 const repo = join(T, "repo");
@@ -55,7 +55,7 @@ const { shipRecordDir, appendShip, newShipId } = await import(join(ROOT, "loki-t
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
 const record = shipRecordDir(repo), secret = `ghp_${"a1".repeat(18)}`;
 for (const target of ["web", "api"]) appendShip(record, { id: newShipId(new Date()), kind: "deploy", at: new Date().toISOString(), environment: "production", target,
-  commit: "b".repeat(40), by: "owner", data: { end: "accepted", checks: { ...base, numbers: [{ ...num, note: `the monitor refused ${secret}` }] } } });
+  commit: "b".repeat(40), by: "owner", data: { end: "accepted", now: { commit: "b".repeat(40), state: "live", healthy: true, url: null }, checks: { ...base, numbers: [{ ...num, note: `the monitor refused ${secret}` }] } } });
 const file = A.accessibilityFile(record, JSON.stringify(["web", "production"]));
 mkdirSync(dirname(file), { recursive: true });
 writeFileSync(file, JSON.stringify({ v: 1, last: { ...reading("b".repeat(40), "read", []), pages: [{ page: "/", state: "read", note: `token=${secret}`, unjudged: 0, unstyled: false }] }, before: null }));
@@ -64,6 +64,8 @@ try {
   const res = await hub.app.fetch(new Request("http://127.0.0.1/v1/ship/history", { headers: { host: "127.0.0.1", authorization: "Bearer own" } }), { requestIP: () => ({ address: "127.0.0.1" }) });
   const body = await res.text(), places = (JSON.parse(body).repos?.[0]?.environments ?? []) as { target: string; accessibility: { last: { build: string } } | null }[];
   say("each place carries its accessibility reading or null", places.find((p) => p.target === "web")?.accessibility?.last.build === "b".repeat(40) && places.find((p) => p.target === "api")?.accessibility === null, places);
+  const kepts = JSON.stringify(places.find((p) => p.target === "web")?.accessibility ?? null);
+  say("a secret in the kept reading is redacted", kepts.includes("[REDACTED") && !kepts.includes(secret), kepts.slice(0, 200));
   say("a secret in a note is redacted", body.includes("[REDACTED") && !body.includes(secret), body.slice(0, 200));
 } finally {
   hub.close?.();
