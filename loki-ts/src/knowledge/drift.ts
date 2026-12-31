@@ -19,12 +19,14 @@ interface Checkout {
   files: string[];
   /** Every file its history removed; read once, and only when a document names a file that is not there. */
   gone: () => readonly string[];
+  /** Whether a name was a function here, asked of the history once each. */
+  had: Map<string, boolean>;
 }
 const checkouts = (store: KnowledgeStore): Checkout[] => store.sources().filter((s) => s.kind === "code").flatMap((source) => {
   try {
     let gone: string[] | null = null;
     const removed = (): string[] => safeGit(source.location, ["log", "--no-renames", "--diff-filter=D", "--name-only", "--format=", "-z", "HEAD"]).split("\0").map((f) => f.trim()).filter(Boolean);
-    return [{ source, files: safeGit(source.location, ["ls-files", "-z"]).split("\0").filter(Boolean), gone: () => (gone ??= removed()) }];
+    return [{ source, had: new Map<string, boolean>(), files: safeGit(source.location, ["ls-files", "-z"]).split("\0").filter(Boolean), gone: () => (gone ??= removed()) }];
   } catch {
     return []; // the checkout is gone: nothing can be said about it
   }
@@ -36,6 +38,18 @@ function hasWord(c: Checkout, word: string): boolean {
     return false;
   }
 }
+/** A function of this name was defined at some commit: a name that no code has now is still about this repository. */
+function hadFunction(c: Checkout, name: string): boolean {
+  const seen = c.had.get(name);
+  if (seen !== undefined) return seen;
+  let had = false;
+  const pattern = `(function|def|func|fn)[[:space:]]+${name.replace(/\$/g, "\\$")}([^A-Za-z0-9_$]|$)`;
+  try {
+    had = safeGit(c.source.location, ["log", "-1", "--format=%H", "-E", `-G${pattern}`, "HEAD"]).trim() !== "";
+  } catch { /* history that cannot be read shows nothing */ }
+  c.had.set(name, had);
+  return had;
+}
 function changedAfter(c: Checkout, path: string, date: string): boolean {
   const last = Number(safeGit(c.source.location, ["log", "-1", "--format=%ct", "--", path]).trim()) * 1000;
   return last > Date.parse(date);
@@ -46,6 +60,7 @@ function reasonsFor(doc: ItemRow, repos: readonly Checkout[]): string[] {
   const out: string[] = [];
   const missing: string[] = [];
   let ours = false;
+  const lost: string[] = [];
   const named = (c: Checkout, path: string) => (f: string): boolean => f === path || f.endsWith(`/${path}`) || `${c.source.name.split("/").at(-1)}/${f}` === path;
   for (const path of new Set([...doc.body.matchAll(PATH)].map((m) => m[1]!))) {
     const at = repos.flatMap((c) => c.files.filter(named(c, path)).map((f) => ({ c, f })));
@@ -61,9 +76,12 @@ function reasonsFor(doc: ItemRow, repos: readonly Checkout[]): string[] {
   }
   for (const name of new Set([...doc.body.matchAll(CALL)].map((m) => m[1]!))) {
     if (repos.some((c) => hasWord(c, name))) ours = true;
-    else out.push(`it names ${name}(), which no connected repository has`);
+    else {
+      lost.push(name);
+      out.push(`it names ${name}(), which no connected repository has`);
+    }
   }
-  if (!ours && !missing.some((path) => repos.some((c) => c.gone().some(named(c, path))))) return [];
+  if (!ours && !missing.some((path) => repos.some((c) => c.gone().some(named(c, path)))) && !lost.some((name) => repos.some((c) => hadFunction(c, name)))) return [];
   return out.slice(0, MAX_REASONS);
 }
 

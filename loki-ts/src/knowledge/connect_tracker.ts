@@ -26,6 +26,7 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
   };
   const all = await browsers(`projectKey=${encodeURIComponent(p.project)}`);
   const items: ItemIn[] = [];
+  const cut: string[] = [];
   let page: string | undefined;
   for (let n = 0; n < MAX_PAGES; n++) {
     const jql = encodeURIComponent(`project = "${p.project}" ORDER BY key ASC`);
@@ -38,6 +39,7 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
       const readers: Readers | undefined = guarded ? [(await browsers(`issueKey=${encodeURIComponent(key)}`)) ?? [me]] : undefined;
       const url = `${site.base}/browse/${key}`;
       items.push({ id: key, kind: "ticket", title: `${key} ${text(fields.summary)}`, body: `${text(obj(fields.status).name)}. ${adfToText(fields.description)}`, url, at: iso(fields.updated), ...(readers ? { readers } : {}) });
+      if (Number(obj(fields.comment).total) > list(obj(fields.comment).comments).length) cut.push(key);
       for (const c of list(obj(fields.comment).comments)) {
         const only: Readers | undefined = c.visibility ? [[me]] : readers;
         items.push({ id: `${key}-comment-${text(c.id)}`, kind: "ticket_comment", title: `Comment on ${key} ${text(fields.summary)}`, body: adfToText(c.body), url, at: iso(c.updated ?? c.created), ...(only ? { readers: only } : {}) });
@@ -46,8 +48,11 @@ async function readJira(p: NonNullable<ReturnType<typeof parseTrackerProject>>, 
     page = j.isLast === true ? undefined : text(j.nextPageToken) || undefined;
     if (!page) break;
   }
-  return { readers: [...new Set([me, ...(all ?? [])])], items, mine: [me], commit: null, note: all === null ? "Jira does not let this account list who else can browse the project, so only this account can read it here" : null };
+  return { readers: [...new Set([me, ...(all ?? [])])], items, mine: [me], commit: null, note: [all === null ? "Jira does not let this account list who else can browse the project, so only this account can read it here" : null, cutNote(cut)].filter(Boolean).join(". ") || null };
 }
+
+/** What was not read is said. */
+const cutNote = (cut: readonly string[]): string | null => (cut.length === 0 ? null : `not every comment was read on ${cut.slice(0, 10).join(", ")}${cut.length > 10 ? ` and ${cut.length - 10} more` : ""}`);
 
 async function readLinear(p: NonNullable<ReturnType<typeof parseTrackerProject>>, f: FetchFn, env: NodeJS.ProcessEnv): Promise<Reading> {
   const key = env["LINEAR_API_KEY"];
@@ -69,18 +74,20 @@ async function readLinear(p: NonNullable<ReturnType<typeof parseTrackerProject>>
     ? list(obj(obj(about.organization).users).nodes).filter((u) => u.active === true && u.guest !== true)
     : list(obj(team.members).nodes);
   const items: ItemIn[] = [];
+  const cut: string[] = [];
   let after: string | null = null;
   for (let n = 0; n < MAX_PAGES; n++) {
-    const got: Obj = obj((await ask("query($team: String!, $after: String) { issues(filter: { team: { key: { eq: $team } } }, first: 50, after: $after) { nodes { identifier title description url updatedAt state { name } comments(first: 100) { nodes { id body updatedAt url } } } pageInfo { hasNextPage endCursor } } }", { team: p.project, after })).issues);
+    const got: Obj = obj((await ask("query($team: String!, $after: String) { issues(filter: { team: { key: { eq: $team } } }, first: 50, after: $after) { nodes { identifier title description url updatedAt state { name } comments(first: 100) { nodes { id body updatedAt url } pageInfo { hasNextPage } } } pageInfo { hasNextPage endCursor } } }", { team: p.project, after })).issues);
     for (const it of list(got.nodes)) {
       const id = text(it.identifier);
       if (!validItemKey(p, id)) throw new Error(`Linear returned an unexpected identifier listing ${p.project}`);
       items.push({ id, kind: "ticket", title: `${id} ${text(it.title)}`, body: `${text(obj(it.state).name)}. ${text(it.description)}`, url: text(it.url), at: iso(it.updatedAt) });
+      if (obj(obj(it.comments).pageInfo).hasNextPage === true) cut.push(id);
       for (const c of list(obj(it.comments).nodes)) items.push({ id: `${id}-comment-${text(c.id)}`, kind: "ticket_comment", title: `Comment on ${id} ${text(it.title)}`, body: text(c.body), url: text(c.url) || text(it.url), at: iso(c.updatedAt) });
     }
     const info = obj(got.pageInfo);
     after = info.hasNextPage === true ? text(info.endCursor) || null : null;
     if (!after) break;
   }
-  return { readers: [...new Set([me, ...people.map((u) => `linear:${text(u.id)}`)])], items, mine: [me], commit: null, note: null };
+  return { readers: [...new Set([me, ...people.map((u) => `linear:${text(u.id)}`)])], items, mine: [me], commit: null, note: cutNote(cut) };
 }
