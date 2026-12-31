@@ -41,10 +41,7 @@ spec:
   #   security:
   #     networkPolicy:
   #       egress:
-  #         - to:
-  #             - namespaceSelector:
-  #                 matchLabels: {kubernetes.io/metadata.name: kube-system}
-  #           ports: [{port: 53, protocol: UDP}]      # DNS
+  #         - clusterDNS: true                        # the cluster's DNS
   #         - to:
   #             - ipBlock: {cidr: 10.0.0.0/8}          # in-network model gateway
   #
@@ -52,7 +49,7 @@ spec:
   # which is what the rule list has to cover.
   egress:
     {{- with .Values.security.networkPolicy.egress }}
-    {{- toYaml . | nindent 4 }}
+    {{- include "autonomi.egress" (dict "root" $ "rules" .) | nindent 4 }}
     {{- else }}
     - {}
     {{- end }}
@@ -86,16 +83,7 @@ spec:
   egress:
     {{- $we := .Values.security.networkPolicy.workerEgress }}
     {{- if .Values.worker.privateServices }}
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - {port: 53, protocol: UDP}
-        - {port: 53, protocol: TCP}
+    {{- include "autonomi.dnsRule" . | nindent 4 }}
     - to:
         {{- range $service := .Values.worker.privateServices }}
         - podSelector:
@@ -105,20 +93,12 @@ spec:
       ports:
         - {port: 443, protocol: TCP}
     {{- else if and (kindIs "slice" $we) $we }}
-    {{- toYaml $we | nindent 4 }}
+    {{- include "autonomi.egress" (dict "root" $ "rules" $we) | nindent 4 }}
     {{- else }}
     # Default deny, then: DNS, the Hub, and TCP 443 to public addresses (model
     # provider, git host). A NetworkPolicy matches addresses, not names; pin
     # exact hosts with security.networkPolicy.workerEgress and an egress proxy.
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - port: 53
-          protocol: UDP
-        - port: 53
-          protocol: TCP
+    {{- include "autonomi.dnsRule" . | nindent 4 }}
     - to:
         - podSelector:
             matchLabels:
@@ -171,15 +151,9 @@ spec:
   egress:
     {{- $re := .Values.security.networkPolicy.receiverEgress }}
     {{- if and (kindIs "slice" $re) $re }}
-    {{- toYaml $re | nindent 4 }}
+    {{- include "autonomi.egress" (dict "root" $ "rules" $re) | nindent 4 }}
     {{- else }}
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
-        - {port: 53, protocol: UDP}
-        - {port: 53, protocol: TCP}
+    {{- include "autonomi.dnsRule" . | nindent 4 }}
     - to:
         - podSelector:
             matchLabels:

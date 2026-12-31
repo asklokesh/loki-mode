@@ -537,7 +537,10 @@ await leg("check: the same plan runs with --dry-run appended and starts nothing"
   const n = calls.length, m = checks.length;
   const r = await postTo("/v1/start/check", { target: "fix the typo in the readme", repo: ROOT, roles: { plan: "opus" } });
   eq(r.status, 200, "status");
-  eq(await r.json(), { ok: true, exit: 0, output: "dry-run: stub" }, "body");
+  // a goal given in words is shown with the agreement it would be made under, and nothing it does not state is filled in
+  const terms = ["requester: owner", "owner: owner", "affected customers: not given", "baseline: not given", "deadline: not given", "constraints: not given", "exceptions: not given", "safe reversal: none known", "conditions: not given"];
+  const { programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  eq(await r.json(), { ok: true, exit: 0, output: ["dry-run: stub", "", "Agreement", ...terms.map((t) => "  " + t)].join("\n"), agreement: { requester: "owner", reversal: "none known", goal_sha256: programKey("fix the typo in the readme") } }, "body");
   eq(checks.at(-1)?.argv, ["loki", "start", "--brief", "fix the typo in the readme", "--plan-model", "opus", "--dry-run"], "argv");
   eq(checks.length, m + 1, "one check");
   eq(calls.length, n, "no run spawned");
@@ -2022,9 +2025,14 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
       eq(li.startBody("acme/api", form({ selected: [11, 12], cap: "5" }), true, "The issue list did not load"), null, "no body while the list blocks it");
       for (const x of [m, c]) { const r = checkMany(x); if (!r.ok) throw new Error(`the server refuses the UI's body: ${r.error}`); }
       sent = []; answer = (s) => json(s.method === "GET" ? data : { ok: true, pid: 4242, command: "start acme/api#11 acme/api#15 --parallel 2 --max-cost 10", batch: "hub-1", issues: [{ number: 11, status: "started", reason: null, code: null }, { number: 15, status: "started", reason: null, code: null }] });
-      await api.getRepoIssues("Acme/API");
-      await api.startIssues(m);
-      eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/whoami", null, null], ["GET", "/v1/repos/issues?repo=Acme%2FAPI", null, null], ["POST", "/v1/repos/start-issues", m, "application/json"]], "calls");
+      // The page asks who is signed in once per sign-in and keeps the answer, so this leg signs in with one of its own: which leg ran before it changes nothing.
+      const g = globalThis as { localStorage?: unknown }, kept = g.localStorage;
+      g.localStorage = { getItem: () => "repo-issues-sign-in" };
+      try {
+        await api.getRepoIssues("Acme/API");
+        await api.startIssues(m);
+        eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/whoami", null, null], ["GET", "/v1/repos/issues?repo=Acme%2FAPI", null, null], ["POST", "/v1/repos/start-issues", m, "application/json"]], "calls");
+      } finally { g.localStorage = kept; }
     });
     await leg("repo issues: each result state reads in plain words: started, skipped with its reason, refused with its reason, nothing started, and a refusal", async () => {
       const mixed = [{ number: 11, status: "started", reason: null, code: null }, { number: 13, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" }, { number: 14, status: "refused", reason: "run e10-run14 holds this issue (until 2026-12-10T12:10:00Z)", code: "leased", run_id: "e10-run14", until: "2026-12-10T12:10:00Z" }];
@@ -2876,7 +2884,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           };
           const a = await composer(first), b = await composer(other);
           await a.locator("textarea").fill("Restore the original order.");
-          await a.getByRole("button", { name: "Start", exact: true }).click();
+          await a.locator('button[type="submit"]', { hasText: /^Start$/ }) /* the dialog's Start tab has the same word */.click();
           const check = b.getByRole("button", { name: "Check request status", exact: true });
           await check.waitFor();
           await check.click();
@@ -4053,9 +4061,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.waitForFunction(() => location.hash.includes("flow=needs"));
           await p.goto(`${F}#home`);
           eq(await focus.first().innerText(), first, "the summary is the same on the way back");
-          await p.getByLabel("Overview layout").getByText("Metrics", { exact: true }).click(); // the nav has a Metrics link too
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Metrics", exact: true }).click(); // the layout is chosen in the page's own menu; the nav has a Metrics link too
           await p.waitForSelector("[data-focus]", { state: "detached" });
-          await p.getByLabel("Overview layout").getByText("Focus", { exact: true }).click();
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Focus", exact: true }).click();
           await p.waitForSelector("[data-focus] h2");
           await p.goto(`${F}#goal/${gid}`);
           await p.waitForSelector("[data-workstream]");
@@ -4921,7 +4931,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
       await leg("a remark box keeps its typed words when the range widens, the layout changes and the remarks are read again", async () => {
-        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        // the Unified and Side by side choice is offered from 1440 (styles/parts.css .lk-wideonly)
+        const p = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
         p.setDefaultTimeout(10_000);
         let free = (): void => undefined;
         try {

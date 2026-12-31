@@ -210,8 +210,6 @@ export const LINE_CHECK_DIFF_MAX = 240_000; // a 9-item feature diff ran to 127K
 export const LINE_CHECK_ASK_GROUP = 40;
 /** The reviewer CLI gets its prompt as one argument, and Linux bounds one argument at 128 KiB (MAX_ARG_STRLEN): a review prompt stays under this many bytes. */
 export const REVIEW_ARG_BYTES = 120_000;
-/** A prompt too long to be one argument (a diff kept whole under the default budgets) goes to the reviewer CLI on stdin: `claude -p` reads it there. */
-export const onStdinWhenLong = <O extends object>(argv: string[], opts: O): [string[], O & { input?: string }] => Buffer.byteLength(argv[2]!) > REVIEW_ARG_BYTES ? [[...argv.slice(0, 2), ...argv.slice(3)], { ...opts, input: argv[2]! }] : [argv, opts];
 const REVIEW_READS_AT_ONCE = 4; // the parts of one review do not depend on each other: at most this many reviewer sessions in flight
 /** NO-LIMITS (#827): the diff in parts of at most `max` (measured by `size`), split by file: whole file sections packed in order, and a section larger than
  *  `max` split at line ends into pieces that each repeat the section's header (a longer line is split inside). Nothing is dropped. Pure. */
@@ -450,16 +448,16 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const budgets = defaultBudgetsOn(), cd = lineCheckDiff(d.stdout, budgets ? LINE_CHECK_DIFF_MAX : Infinity), files = (n?.stdout ?? "").split("\n").filter(Boolean);
   const call = consultCallFor(model, join(ctx.repoDir, ".loki"), process.env, 120_000, { maxTokens: 8000, thinking: "off", role: "review" }); // 2500 cut a ten-line answer short on the smallest model ("truncated", twice), which left the label with no second reader
   // One call's input: LINE_CHECK_DIFF_MAX characters of diff, and on the CLI invoker (the prompt is one `claude -p` argument) REVIEW_ARG_BYTES bytes of prompt.
-  const cli = (process.env["LOKI_E10_INVOKER"] ?? "") === "cli", firstGroup = asks.slice(0, LINE_CHECK_ASK_GROUP);
+  const cli = (process.env["LOKI_E10_INVOKER"] ?? "") === "cli", firstGroup = asks.slice(0, budgets ? asks.length : LINE_CHECK_ASK_GROUP); // with budgets every line is asked at once
   const fits = (t: string): boolean => t.length <= LINE_CHECK_DIFF_MAX && (!cli || Buffer.byteLength(lineCheckPrompt(firstGroup, t, files, checks, reply, facts, undefined, undefined, extra?.block)) <= REVIEW_ARG_BYTES);
   const partMax = cli ? Math.max(20_000, Math.min(LINE_CHECK_DIFF_MAX, REVIEW_ARG_BYTES - Buffer.byteLength(lineCheckPrompt(firstGroup, "", files, checks, reply, facts, { k: 1, n: 2, files, from: 1, lines: firstGroup.length })))) : LINE_CHECK_DIFF_MAX;
-  const dparts = budgets || fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
+  const dparts = fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
   for (let i = 0; i < asks.length; i += budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP) groups.push({ from: i + 1, asks: asks.slice(i, i + (budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP)) });
   const parts = dparts.length > 1 || groups.length > 1;
   const waiting = (k: number, n: number): void => { try { ctx.emit("session.waiting", null, { reason: `review part ${k} of ${n}`, heartbeat: true }); } catch { /* display only */ } };
   const once = async (k: number): Promise<LineCheckRecord> => {
     const order = (n: number): number[] => lineOrder(n, head, k);
-    if (parts) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut, waiting, order);
+    if (parts) return lineCheckInParts(call, model, asks, dparts, groups, files, checks, reply, facts, cd.cut, waiting, order, cd.truncated);
     const prompt = lineCheckPrompt(asks, dparts[0]?.text ?? cd.text, files, checks, reply, facts, undefined, order(asks.length), extra?.block);
     let r: { text: string | null; usd: number | null; outcome: string };
     try { r = await call(LINE_CHECK_SYSTEM, prompt, "issue-acceptance"); } catch { r = { text: null, usd: null, outcome: "transport" }; }
@@ -475,7 +473,7 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
 /** The line check in parts (#827, see issueLineCheck): every diff part against every line group, the same call each, merged per line. onPart(k, n) runs before
  *  each part: the calls run in this process (no child on the API route), so issueLineCheck sends a session.waiting heartbeat per part and the supervisor's
  *  hang rule never reads a long check of a large diff as a hung worker. */
-export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[], onPart?: (k: number, n: number) => void, order?: (n: number) => number[]): Promise<LineCheckRecord> {
+export async function lineCheckInParts(call: ConsultCall, model: string, asks: string[], dparts: { text: string; files: string[] }[], groups: { from: number; asks: string[] }[], files: string[], checks: { name: string; result: string }[], reply: string, facts: string[], cut: string[], onPart?: (k: number, n: number) => void, order?: (n: number) => number[], truncated = false): Promise<LineCheckRecord> {
   let usd: number | null = null, calls = 0, outcome = "ok", inputChars = 0, part = 0;
   const met = new Map<number, string>(), unmet = new Map<number, string>(), absent = new Map<number, number>(), unread: string[] = [];
   for (const [pi, dp] of dparts.entries()) for (const g of groups) {
@@ -491,13 +489,13 @@ export async function lineCheckInParts(call: ConsultCall, model: string, asks: s
     for (const k of parsed.met) if (!met.has(g.from + k - 1)) met.set(g.from + k - 1, parsed.evidence[String(k)] ?? "");
     for (const k of parsed.absent ?? []) absent.set(g.from + k - 1, (absent.get(g.from + k - 1) ?? 0) + 1);
   }
-  const base = { model, outcome, usd, calls, input_chars: inputChars, diff_cut: cut, diff_truncated: false, parts: dparts.length, ...(groups.length > 1 ? { line_groups: groups.length } : {}) };
+  const base = { model, outcome, usd, calls, input_chars: inputChars, diff_cut: cut, diff_truncated: truncated, parts: dparts.length, ...(groups.length > 1 ? { line_groups: groups.length } : {}) };
   if (unread.length) return { ...base, not_reviewed: `the check returned no answer for ${unread.join("; ")}` };
   const marks = { met: [] as number[], unmet: [] as number[] }, evidence: Record<string, string> = {}, reasons: Record<string, string> = {};
   for (let k = 1; k <= asks.length; k++) {
     if (unmet.has(k)) { marks.unmet.push(k); reasons[String(k)] = unmet.get(k) || "MET with no evidence"; }
     else if (met.has(k)) { marks.met.push(k); evidence[String(k)] = met.get(k)!; }
-    else if ((absent.get(k) ?? 0) >= dparts.length) { marks.unmet.push(k); reasons[String(k)] = "no part of the diff holds code for it"; }
+    else if ((absent.get(k) ?? 0) >= dparts.length) { marks.unmet.push(k); reasons[String(k)] = truncated ? "no part of the diff that was read holds code for it, and the diff was cut" : "no part of the diff holds code for it"; }
   }
   return { ...base, marks, evidence, reasons };
 }
@@ -652,7 +650,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const promptOf = (text: string, notes: string[], rp = 0): string => [...leadOf(rp), ...hostileAsk, ...notes, "", "```diff", text, "```"].join("\n");
   // NO-LIMITS (#827): without LOKI_E10_DEFAULT_BUDGETS=1 nothing of the diff is cut. A prompt over REVIEW_ARG_BYTES (the reviewer CLI takes it as one argument)
   // is reviewed in parts by file, the same review per part; the worst part's level is the review's (a part that did not run is never a pass), and the record
-  // says how many parts (parts, and an observation on the receipt). RM10: long review rules are read in parts too, every rules part against every diff part,
+  // says how many parts (parts, and an observation on the receipt). With the knob the diff is cut, and what is left goes in parts too when it is over the argument. RM10: long review rules are read in parts too, every rules part against every diff part,
   // merged the same way, so a part's PASS never removes a finding another part made.
   const rps = rules ? ruleParts.map((_, i) => i) : [0];
   // The CLI takes the whole prompt as one argument (REVIEW_ARG_BYTES): the one cut read of LOKI_E10_DEFAULT_BUDGETS=1 has to fit it too, or it never starts.
@@ -660,7 +658,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   if (Buffer.byteLength(rd.text) > fitsBytes) rd = { ...rd, truncated: true, text: Buffer.from(rd.text).subarray(0, Math.max(0, fitsBytes)).toString("utf8").replace(/\uFFFD+$/, "") };
   const cutNote = cutNoteNow(), widest = rps.reduce((a, i) => Math.max(a, Buffer.byteLength(promptOf("", [...cutNote, partNoteOf(1, 2, [], changedAll)], i))), 0);
   const room = REVIEW_ARG_BYTES - widest - 8200, fits = rps.every((i) => Buffer.byteLength(promptOf(rd.text, cutNote, i)) <= REVIEW_ARG_BYTES);
-  const parts = budgets || fits ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
+  const parts = fits ? [{ text: rd.text, files: [] as string[] }] : diffParts(rd.text, Math.max(20_000, room), (t) => Buffer.byteLength(t));
   const reads = rps.flatMap((rp) => parts.map((part, i) => ({ rp, part, i })));
   const costId = `${ctx.runId}-xreview-${p}${follow ? `-follow${follow.n ?? 1}` : early ? `-early${costTag}` : ""}`; // costTag: REVIEW-BESIDE-PROOF's serial reread after a discarded early read keeps its own file; the reviewer's own result-cost file, so seal's cost read includes it
   const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = [], ran = new Set<number>(), opened = new Set<string>(); let threw = 0, traced = true; const sessionIds: string[] = [];
@@ -678,7 +676,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
       const prompt = promptOf(part.text, parts.length > 1 ? [...cutNote, partNoteOf(i + 1, parts.length, part.files, changedAll)] : cutNote, rp);
       const sessionId = `${costId}-${head.slice(0, 12)}-${j + 1}`;
       const r = await (p === "claude"
-        ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(...onStdinWhenLong(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env })) // SESSION-KEEP (#827): the review agent gets no project secret
+        ? withChildLedger(runChildCli, join(ctx.repoDir, ".loki"), "xreview")(reviewArgv(prompt, process.env, agent?.model || pin), { cwd: ctx.repoDir, timeoutMs: boxFor(ctx) * 1000, group: true, signal: live.signal, env }) // SESSION-KEEP (#827): the review agent gets no project secret
         : ownProviderRead(ctx, prompt, head, sessionId, boxFor(ctx), live.signal).then((o) => { slot.sessionIds.push(sessionId); return o; })
       ).finally(() => { LIVE_REVIEWS.delete(live); signal?.removeEventListener("abort", relay); });
       slot.outs.push({ stdout: r.stdout, stderr: r.stderr });

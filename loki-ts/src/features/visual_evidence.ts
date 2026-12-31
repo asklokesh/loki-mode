@@ -468,7 +468,9 @@ export function endLook(runDir: string): void {
   try { const r = JSON.parse(readFileSync(join(runDir, MARK_FILE), "utf8")) as { mark?: unknown; since?: unknown; seen?: Started[] };
     if (typeof r.mark === "string" && typeof r.since === "number") {
       const found = [...new Map([...(r.seen ?? []), ...stopMarked(r.mark, r.since, COPIES.map((d) => join(runDir, "before_after", d)))].map((x) => [x.pid, x])).values()], up = stillRunning(found);
-      const left = [...up.map((x) => `${x.name || "a program"} (pid ${x.pid})`), ...(lostSight(r.since + 1, found) ? [LOST] : [])], k = left.length ? readLook(runDir) : null;
+      // Linux ps gives a start as boot time and time since boot, each cut to whole seconds, so it can read a second early: there the mark's since (the second before it) is the bound.
+      const from = process.platform === "linux" ? r.since : r.since + 1;
+      const left = [...up.map((x) => `${x.name || "a program"} (pid ${x.pid})`), ...(lostSight(from, found) ? [LOST] : [])], k = left.length ? readLook(runDir) : null;
       if (k) writeFileSync(join(runDir, LOOK_FILE), `${JSON.stringify({ ...k, left: [...new Set([...(k.left ?? []), ...left])] }, null, 2)}\n`);
     }
     rmSync(join(runDir, MARK_FILE), { force: true }); } catch { /* no look was going on */ }

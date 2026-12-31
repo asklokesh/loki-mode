@@ -5,13 +5,15 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { notAllBack } from "../../../../loki-ts/src/ship/deliver.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { paymentIncidents } from "../../../../loki-ts/src/ship/after_ship.ts";
+import { recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { ghHost } from "../../../../loki-ts/src/util/code_host.ts";
 import { NOTIFIERS, cleanLink, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
 import type { Db } from "../db/migrate.ts";
 import { choicesOf, deliveriesOf, recordDelivery } from "../db/connections.ts";
 import { runAnswers } from "../db/schema.ts";
 import type { Cause } from "../../../../loki-ts/src/ship/after_ship.ts";
-import { listMembers, ownerOrg } from "../db/tenancy.ts";
+import { assignedTenant, listMembers, ownerOrg } from "../db/tenancy.ts";
 import { needsYouLink } from "../shipper/discover.ts";
 import { answerStands, askedOf } from "./answers.ts";
 import { audit } from "./audit.ts";
@@ -145,6 +147,40 @@ function causeLine(stored: string | null): string {
   } catch { return "Not known"; }
 }
 
+/** Tells the chosen channels of each signed payment incident that is not recovered, once, and once more each time it came back. Behind the same Signals switch as
+ *  every incident notice. No order reference and no amount is sent. */
+async function tellPaymentIncidents(db: Db, env: NodeJS.ProcessEnv): Promise<void> {
+  const sqlite = db.$client;
+  if (!sqlite.query("select 1 from org_switches where name = 'signals' and state = 'on'").get()) return;
+  const seen = new Set<string>();
+  const folders = sqlite.query("select realpath from local_repos order by realpath").all() as { realpath: string }[];
+  // side by side, as below: one silent channel does not hold up the next repository
+  await Promise.all(folders.map(async ({ realpath }) => {
+    try {
+      const { key } = repoId(realpath);
+      if (seen.has(key) || !key.startsWith("github.com/")) return;
+      seen.add(key);
+      const repo = key.slice("github.com/".length), org = assignedTenant(db, repo); // a lookup that fails sends nothing
+      if (!switchOn(sqlite, org, "signals")) return;
+      const orgKey = org || (ownerOrg(db) ?? "");
+      await Promise.all(paymentIncidents(recordDir(key), key).filter((row) => !row.recovered_at).map((row) => {
+        const id = `incident:payment:${row.id}:${row.returns ?? 0}`;
+        return alone(`${orgKey}|${id}`, async () => {
+          if (await toldOrTooSoon(db, orgKey, id)) return;
+          const link = cleanLink(await needsYouLink(env).catch(() => null));
+          const lines: Notice["lines"] = [["Repository", repo], ["Team", row.team], ["Installation", `${row.target} ${row.environment}`],
+            ["Release", row.release], ["Detected", `${row.opened.slice(0, 19).replace("T", " ")} UTC`], ["Orders affected", String(row.orders.length)]];
+          const notice: Notice = { id, kind: "alarm", title: row.returns ? "A payment problem came back after its fix" : "A payment does not match its order", link,
+            lines: lines.map(([name, text]) => [name, redactSecrets(text).slice(0, 500)]) };
+          await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);
+        });
+      }));
+    } catch (e) {
+      process.stderr.write(`loki-control: the payment incidents of ${realpath} could not be told: ${e instanceof Error ? e.message : String(e)}\n`);
+    }
+  }));
+}
+
 /** A change of an incident older than this is old news: no follow-up is sent for it. */
 const FOLLOWUP_NEWS_MS = 86_400_000;
 /** Tells the chosen channels of each incident that waits for a person, until one channel takes it, and once more each time it came back after its fix. A channel that took that
@@ -157,7 +193,8 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
   const rows = sqlite.query("select id, org_id, repo, cause, at, state, well_at, well_say, decided_at from proposals where kind = 'incident' and (state = 'proposed' or decided_at >= ? or well_at >= ?)")
     .all(since, since) as { id: string; org_id: string; repo: string | null; cause: string | null; at: string; state: string; well_at: string | null; well_say: string | null; decided_at: string | null }[];
   // side by side, so one silent channel does not hold up the next incident
-  await Promise.all(rows.map(async (p) => {
+  // payment incidents go beside them, and the pass ends only when every send has: the database is released after it
+  const told = await Promise.allSettled([tellPaymentIncidents(db, env), ...rows.map(async (p) => {
     try {
       if (!switchOn(sqlite, p.org_id || null, "signals")) return;
       const orgKey = p.org_id || (ownerOrg(db) ?? "");
@@ -198,7 +235,9 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
     } catch (e) {
       process.stderr.write(`loki-control: the notice for incident ${p.id} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);
     }
-  }));
+  })]);
+  const failed = told.find((t) => t.status === "rejected");
+  if (failed) throw failed.reason;
 }
 
 export interface QuestionState { state: "waiting" | "answered" | "gone"; by: string | null; at: string | null; say: string }

@@ -1,5 +1,6 @@
 // util/stack_tools.ts -- which build tool each JVM and .NET stack needs, whether it is installed, and how to install it. Split out of engine10/testmap.ts (core line budget). Pure apart from existsSync and Bun.which.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunContext, RunnerName } from "../engine10/types.ts";
@@ -87,6 +88,18 @@ export function dotnetProjectOf(repoDir: string, testRel: string): string | null
   }
 }
 
+/** A module or package a tool's own error line says it could not find, so an answer can name it instead of only "tests failed". The line is test output, so
+ *  only a plain package name is repeated: no control character, no path or alias into the repo. null when no such line is there. */
+const NOT_FOUND: readonly RegExp[] = [/ModuleNotFoundError: No module named '([^']+)'/, /Cannot find (?:module|package) '([^'./][^']*)'/, /Failed to (?:load url|resolve import) "?([^\s"'./][^\s"']*)/,
+  /no required module provides package ([^\s;:]+)/, /missing go\.sum entry for module providing package ([^\s;]+)/, /^\S+\.go:\d+:\d+: ([\w-]+\.[\w.-]+\/[^\s:@]+)@[^:\s]+: /m, /no matching package (?:named )?`([^`]+)` found/,
+  /Could not find artifact ([\w.-]+:[\w.-]+(?::[\w.-]+)*)/,
+  /([\w.-]+:[\w.-]+:[\w.-]+:[\w.-]+) was not found in /, /Could not find ([\w-]+\.[\w.-]+:[\w.-]+:\d[\w.-]*\w)/, /No cached version of ([\w.-]+:[\w.-]+:[\w.-]*\w)/, /error: package ([\w.]+) does not exist/, /error NU1101: Unable to find package (\S+?)\.(?:\s|$)/];
+export function missingDependency(output: string): string | null {
+  for (const re of NOT_FOUND) { const m = re.exec(output); if (m && /^(?!@\/|[#~.\/])[\w@.:\/+-]{1,120}$/.test(m[1]!)) return m[1]!; }
+  return null;
+}
+export const dependencyNote = (name: string): string => `a module or package was not found: ${name}. Install it or fix the import, then run this again`;
+
 /** The repo's own committed test command: `verify.test_command` in loki.yaml (loki.yml), no environment variable. It replaces the per-runner command for the build-tool stacks (maven, gradle, dotnet, javac), where the build tool owns test discovery, so a multi-module or custom invocation (`./mvnw -B -pl app test`, `dotnet test src/App.sln -c Release`) is what verify runs. The output still goes through the same summary parsers: a command whose output carries no readable test count is not_run, never a pass. A change to loki.yaml caps the verdict (features/runner_config.ts). One line, at most 500 characters, else ignored. */
 export function repoTestCommand(repoDir: string): string | null {
   for (const t of lokiYamlTexts(repoDir)) { const v = yamlKey(t, "verify", "test_command"); if (v && v.length <= 500 && !/[\0\r\n]/.test(v)) return v; }
@@ -98,12 +111,17 @@ export function repoScopeAll(repoDir: string): boolean {
   return lokiYamlTexts(repoDir).some((t) => yamlKey(t, "verify", "scope") === "all");
 }
 
-/** Verify counts Gradle tests from "Class > method PASSED|FAILED|SKIPPED" lines, but Gradle 9.8.2 printed none for a passing run even under -i with testLogging events on (CI run 41267030960; the JUnit XML did list the test). This init script prints exactly that line from an afterTest listener for every Test task, without touching the repo's build files. Written once to a fixed path under the temp dir (content-checked each call). */
+/** Verify counts Gradle tests from "Class > method PASSED|FAILED|SKIPPED" lines, but Gradle 9.8.2 printed none for a passing run even under -i with testLogging events on (CI run 41267030960; the JUnit XML did list the test). This init script prints exactly that line from an afterTest listener for every Test task, without touching the repo's build files. Gradle runs whatever this file holds, so it lies in a folder only this account can write, new for each process and removed at its end: a fixed path in a shared temp dir could be another account's file. */
 const GRADLE_INIT = "allprojects { tasks.withType(Test).configureEach { afterTest { d, r -> println \"${d.className} > ${d.name} ${r.resultType.name() == 'SUCCESS' ? 'PASSED' : r.resultType.name() == 'FAILURE' ? 'FAILED' : 'SKIPPED'}\" } } }\n";
+let gradleInit: string | null = null;
 export function gradleInitScript(): string {
-  const dir = join(tmpdir(), "loki-gradle-init"), p = join(dir, "test-logging.init.gradle");
-  try { if (readFileSync(p, "utf8") !== GRADLE_INIT) throw new Error("stale"); } catch { try { mkdirSync(dir, { recursive: true }); writeFileSync(p, GRADLE_INIT); } catch { /* unwritable temp dir: gradle then runs without it and the count is unmeasured, never a pass */ } }
-  return p;
+  try { if (gradleInit && readFileSync(gradleInit, "utf8") === GRADLE_INIT) return gradleInit; } catch { /* removed meanwhile: a new one below */ }
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "loki-gradle-")), p = join(dir, "test-logging.init.gradle");
+    writeFileSync(p, GRADLE_INIT, { mode: 0o600 });
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    return (gradleInit = p);
+  } catch { return join(tmpdir(), `loki-gradle-${randomUUID()}`, "test-logging.init.gradle"); } // unwritable temp dir: a path nobody can have made, so the count is unmeasured, never a pass
 }
 
 // Candidate 1 small environment card (LOKI_E10_ENV_CARD, default on; 0/off/false/no opts out; issue runs on claude only, see e10ext/context.ts issueRunBrief).

@@ -18,6 +18,10 @@ type Ran = { signal: AbortSignal; emit: (s: "SIGINT" | "SIGTERM") => void; cance
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const until = async (done: () => boolean, what: string) => { for (let i = 0; !done(); i++) { if (i > 300) throw new Error(`waited too long for ${what}`); await new Promise((r) => setTimeout(r, 50)); } };
 const stopped = (s: AbortSignal) => until(() => s.aborted, "the run to be stopped");
+// The Hub's own reading of the repository makes the process's empty gh folder, which one SIGTERM handler, kept for the life of the process, removes on that signal (util/credential_env.ts). It is
+// made here first, so the count taken now is the process's own and every handler a worker adds still has to be gone.
+(await import(join(ROOT, "loki-ts/src/util/credential_env.ts"))).emptyGhConfigDir();
+const HELD = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM"), false];
 const owns = (): boolean => (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] === true;
 const emit = (s: "SIGINT" | "SIGTERM") => { process.emit(s, s); };
 
@@ -54,7 +58,7 @@ async function work(refs: number, args: string[], during: (r: Ran) => Promise<nu
   if (waiting) clearTimeout(waiting);
   const items = db.query("select id, state, attempts from queue_items order by created_at, id").all() as Item[];
   a.close();
-  eq([process.listenerCount("SIGINT"), process.listeners("SIGTERM").filter((f) => !String(f).includes("removeConfigDir")).length, owns()], [0, 0, false], "nothing left behind");
+  eq([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM"), owns()], HELD, "nothing left behind");
   const said = errs.join("");
   return { rc, items, ran, said, posts, of: (id: string | undefined) => items.find((i) => i.id === id)!, told: said.split("a second SIGTERM stops it now").length - 1 };
 }
@@ -111,7 +115,8 @@ await leg("--once: one SIGTERM completes the item, exit 0", async () => {
 
 await leg("an item that fails while leaving is failed as usual, and no other is leased", async () => {
   const r = await work(2, [], async (run) => { run.emit("SIGTERM"); return 1; });
-  eq([r.rc, r.ran.length, r.of(r.ran[0]).attempts], [0, 1, 1], "exit, runs, one attempt counted");
+  // a reported failure ends the item; `attempts` counts lost leases only (server/routes/queue.ts finish)
+  eq([r.rc, r.ran.length, r.of(r.ran[0]).state, r.of(r.ran[0]).attempts, r.items.filter((i) => i.state === "queued").length], [0, 1, "failed", 0, 1], "exit, runs, failed, no lost lease, the other still queued");
   eq(r.said.includes("stays leased"), false, "it was not left leased");
   eq(r.of(r.ran[0]).state === "leased", false, "its end was told");
 });
@@ -145,7 +150,7 @@ await leg("leaving with the Hub not taking the end: three tries, the end is kept
 await leg("a second signal during an app check posts nothing and leaves it leased", async () => {
   const r = await work(0, ["--once"], async () => 0, undefined, (path) => {
     if (path.endsWith("/credential")) { emit("SIGTERM"); emit("SIGTERM"); }
-  }, (db) => { eq(Q.enqueue(db, { kind: "proof", ref: "proof:s/e10-none", repo: "acme/api", max_attempts: 1, request: { source: "s", run: "e10-none", head: "0".repeat(40) } }, { internal: { changeId: "leaving" } }).status, 201, "enqueue"); });
+  }, (db) => { eq(Q.enqueue(db, { kind: "proof", ref: "proof:s/e10-none", repo: "acme/api", max_attempts: 1, request: { source: "s", run: "e10-none" } }, { internal: { changeId: "leaving" } }).status, 201, "enqueue"); });
   eq([r.rc, r.items[0]!.state, r.posts.includes("fail"), r.posts.includes("complete")], [143, "leased", false, false], "exit, item, posts");
 });
 process.exit(process.exitCode ?? 0);
