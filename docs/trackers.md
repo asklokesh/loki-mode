@@ -37,9 +37,9 @@ When the run starts from a `jira:` or `linear:` ref, `loki start` exports `LOKI_
 - done: a comment with the verdict, the PR URL and the receipt sha256.
 - blocked: a comment that the run needs input, with the reason.
 - failed: a comment that the run ended without a PR, with the reason.
-- started: supported by the contract, with its own comment text; the engine does not emit it today.
+- started: a comment that Loki started work, sent when a run begins (not on a resume).
 
-Optional status moves happen only on done: `LOKI_JIRA_DONE_TRANSITION` (a Jira transition id) and `LOKI_LINEAR_DONE_STATE` (a Linear workflow state id). Failures warn on stderr and never change a verdict or exit code. Tokens are never logged.
+Optional status moves happen on started, blocked and done: `LOKI_JIRA_{STARTED,BLOCKED,DONE}_TRANSITION` (Jira transition ids) and `LOKI_LINEAR_{STARTED,BLOCKED,DONE}_STATE` (Linear workflow state ids). Failures warn on stderr and never change a verdict or exit code. Tokens are never logged.
 
 For ServiceNow writeback with outbox delivery markers enabled, an interrupted update is checked against the ticket journal before a note is retried. A later outbox attempt can deliver a missing note, while the current ticket state is left for the operator to review. If the journal cannot confirm whether a note landed, the outbox keeps that uncertainty visible and holds the retry until it can check again.
 

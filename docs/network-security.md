@@ -14,7 +14,8 @@ from the run's page in the Hub, with a reason and an end, and take it back there
 it holds from the next stage of a run. The setting stays for a machine with no
 Hub. Loki's own checks are then in containers with no
 network. The model's login stays with the proxy where it is a header (an API key
-or a setup token), so the session never holds it. An agent other than Claude
+or a setup token), so the session never holds it (Gemini CLI is the exception: its
+key is inside the session). An agent other than Claude
 Code always runs this way. By default Claude Code runs on the machine itself:
 nothing of Loki's restricts outbound hosts, and the recipes below do it at the
 infrastructure level.
@@ -187,7 +188,7 @@ spec:
 
 ## TLS/HTTPS for Dashboard
 
-The Control Plane (`loki dashboard`, `loki control serve`, default port 47821) has no TLS of its own. `LOKI_TLS_CERT`, `LOKI_TLS_KEY`, `--tls-cert` and `--tls-key` belonged to the removed classic dashboard server (#677); the flags now exit with code 2 and name the replacement. To serve it over HTTPS, put a TLS proxy (nginx, Envoy, a cloud load balancer) in front of it and set `LOKI_CONTROL_TOKEN`.
+The Control Plane (`loki dashboard`, `loki control serve`, default port 47821) serves plain HTTP on loopback. `LOKI_TLS_CERT`, `LOKI_TLS_KEY`, `--tls-cert` and `--tls-key` belonged to the removed classic dashboard server (#677); the flags now exit with code 2 and name the replacement. To serve it over HTTPS, set `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind (`LOKI_CONTROL_HOST`), or put a TLS proxy (nginx, Envoy, a cloud load balancer) in front of it; either way set `LOKI_CONTROL_TOKEN`.
 
 ### Production TLS
 

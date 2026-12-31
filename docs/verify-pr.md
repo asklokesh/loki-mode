@@ -657,7 +657,7 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | --- | --- |
 | `loki verify-pr <pr>` | Run the checks and print the result (`--json`, `--out DIR`). |
 | `loki verify-pr init --link [owner/repo] [--branch NAME]` | Print a link to GitHub's new-file page with the workflow filled in. |
-| `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
+| `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS] [--attest]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]` | Turn a saved result into the check without running anything; `--post` posts it. |

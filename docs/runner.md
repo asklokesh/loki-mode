@@ -34,7 +34,7 @@ On a CI runner you own, or any machine with Loki installed, it is the same comma
 LOKI_CONTROL_URL=https://hub.example.internal LOKI_CONTROL_TOKEN=... loki runner start
 ```
 
-Add `--once` for a scheduled CI job that should take one piece of work and end. Keep the job's folder and `~/.loki` between jobs, or a job that is cut off starts its work again.
+Add `--once` for a scheduled CI job that should take one piece of work and end. Keep the job's folder and `~/.loki` between jobs, or a job that is cut off starts its work again. `--no-pr` keeps the runner from opening pull requests, and `--max-total-cost USD` stops it taking further work once its spend reaches that amount (`runner give` accepts `--no-pr` too).
 
 The runner says which Hub it takes work from and shows on the Hub's runner list. `LOKI_RUNNER_NAME` names it there.
 

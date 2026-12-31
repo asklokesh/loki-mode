@@ -111,10 +111,10 @@ The previous Bash loop (`run.sh`) was removed.
             |                |       |            |          |
             v                v       v            v          |
     +---------------+  +-----------+ +---------+ +----------+ |
-    |   Providers   |  |  Verify   | | Memory  | |  Events  | |
-    | claude/       |  |  checks,  | | engine  | |   bus    |<+
-    | opencode      |  |  proof,   | | (RAG,   | | (py/ts/  |
-    | (failover)    |  |  review,  | | vector) | |   sh)    |
+    |   Providers   |  |  Verify   | |Knowledge| |  Events  | |
+    | claude/       |  |  checks,  | |  files  | |   bus    |<+
+    | opencode      |  |  proof,   | | (.loki- | | (sh +    |
+    | (failover)    |  |  review,  | |knowledge| |  files)  |
     +-------+-------+  |   seal    | +----+----+ +----------+
             |          +-----------+     |
             |                            |
@@ -123,7 +123,7 @@ The previous Bash loop (`run.sh`) was removed.
     | Provider CLI  |            |   .loki/ state  |
     | (model calls) |            | session, queue, |
     +---------------+            | checkpoints,    |
-                                 | memory, findings|
+                                 | runs, findings  |
                                  | (system bus)    |
                                  +-----------------+
 ```
@@ -163,18 +163,18 @@ crash-resume and an exit-code contract.
 autonomy/                  Bash CLI and shared shell helpers
   loki                     CLI: command dispatch, ~100 cmd_ functions
   app-runner.sh            Builds, runs, and health-checks the generated app
-  hooks/                   Lifecycle hooks (quality gate, healing, episode store)
-  lib/                     Shared helpers: proof generation/verify, crash
-                           capture/redact, launch-kit, secure-scan, trust metrics,
+  hooks/                   Lifecycle hooks (healing gates, bash validation, child cap)
+  lib/                     Shared helpers: proof redaction, crash
+                           capture/redact, secure-scan,
                            wiki generation, MCP config
 
 loki-ts/                   Default Bun/TypeScript runtime
   src/cli.ts               TS CLI entry
   src/runner/              Session runners and run state: providers, state,
                            checkpoint
-  src/council/             Voter agents and finding schema
+  src/council/             Role agents and finding schema
   src/providers/           Provider flag/config helpers (claude, mcp config)
-  src/commands/            Subcommands: doctor, status, memory, trust, wiki, ...
+  src/commands/            Subcommands: doctor, status, memory, wiki, ...
   src/metrics/             Efficiency and reward metrics
 
 providers/                 Provider configs (shell-sourceable)
@@ -185,7 +185,7 @@ providers/                 Provider configs (shell-sourceable)
 
 loki-ts/src/mcp/           Model Context Protocol server (TypeScript; `loki mcp`)
   server.ts                MCP server (tools + resources + prompts)
-  tools_*.ts               Tool groups (memory, project, runs, code, magic, control plane)
+  tools_*.ts               Tool groups (project, runs, code, magic, control plane)
   lsp.ts                   LSP proxy (references, definitions, symbols; `loki mcp lsp`)
 
 autonomy/lib/              project_registry.py (the project list the CLI writes) and
@@ -193,21 +193,21 @@ autonomy/lib/              project_registry.py (the project list the CLI writes)
                            wrote); the dashboard folder is gone
 packages/control-plane/    Control Plane: browser UI and service (Bun)
 
-events/                    Unified event bus (py + ts + sh emitter)
+events/                    Event bus shell emitter (emit.sh)
 
 skills/                    On-demand skill modules (progressive disclosure)
   quality-gates.md         What a Loki 10 run checks, what decides the label
   healing.md / testing.md / production.md / providers.md / agents.md / ...
 
-references/                Detailed documentation (~24 files): research patterns,
+references/                Detailed documentation (~21 files): research patterns,
                            agent types, SDLC phases, deployment, MCP, memory
 
 templates/                 21 PRD templates (saas, cli, discord-bot, ...)
-agents/                    Agent registry: types.json, hub install, managed registry
+agents/                    Agent registry: types.json, hub install, custom agents
 benchmarks/                benchmark harnesses
 plugins/                   Claude Code plugin packaging
-.github/workflows/         release.yml, converge-dist-tags.yml
-                           (distribution only; tests run locally)
+.github/workflows/         release.yml, converge-dist-tags.yml, agent-pin and
+                           controls checks, reusable Loki workflows
 SKILL.md                   Slim core skill (progressive disclosure entry)
 CLAUDE.md                  Project + agent operating instructions
 VERSION / package.json     Single source of version truth
@@ -284,9 +284,7 @@ The same script on 1,000 made-up repositories, twice on the same machine (`bench
 and 367.3 s, none of 20 planted old facts was served as current, and none of 12 askers without the right got an answer.
 
 A sync of all of this repository, with both indexers and zoekt, took 33.5 s; a
-reference question then took 0.09 s. The vector search in `tools/` is not part
-of this layer and is off unless asked for (`--semantic`): nothing has shown that
-it finds more.
+reference question then took 0.09 s.
 
 **Facts and rights.** A fact is one row with a source, a date and a commit; it is
 stale from the moment its file changes (`facts.ts`). Who can read a source is a
@@ -385,22 +383,20 @@ Claude Code session of a run (`loki-ts/src/providers/mcp_config.ts`
   `skills/` modules and `references/` keeps the orchestrator's working context
   focused, loading deep documentation only when a task requires it.
 
-- **Memory as a cross-project asset.** Episodic, semantic, and procedural memory
-  with optional vector search and RAG injection means lessons learned on one
-  build surface on the next, with token-economics tracking to keep retrieval
-  cheap.
+- **Memory as plain files.** What Loki remembers about a repository is the
+  folder `.loki-knowledge/` in the checkout, read and searched like any other
+  file; cross-project learnings are kept in `learnings/` under the user's Loki
+  folder (`loki memory`).
 
 ## Technology Choices
 
 - **Bun + TypeScript** for the default runtime (`loki-ts/`). Fast startup, a
   single bundled binary path, and strong typing for the orchestration core.
 - **Bash** for the CLI (`autonomy/loki`, `bin/loki`) and shared shell helpers.
-- **Python** for the memory system, the dashboard backend, and
-  numerous lib helpers (proof generation/verification, crash capture/redaction,
-  secure scanning, wiki generation). Chosen for its data and ML ecosystem
-  (Pydantic schemas, optional sentence-transformers embeddings, FastAPI).
-- **FastAPI** for the dashboard control plane and web surface, with a WebSocket
-  event stream for live run telemetry.
+- **Python** for lib helpers (proof redaction, crash capture/redaction, secure
+  scanning, wiki generation) and the webhook trigger server.
+- **Bun** for the Control Plane service, with a server-sent event stream for
+  live run telemetry.
 - **Vite + Playwright** for the Control Plane UI (`packages/control-plane/ui`): a
   lightweight build and end-to-end browser tests.
 - **Model Context Protocol (MCP)** as a first-class integration surface
@@ -411,8 +407,9 @@ Claude Code session of a run (`loki-ts/src/providers/mcp_config.ts`
   TS providers module.
 - **Docker / Docker Compose** for distribution and for the multi-service,
   12-factor stacks Loki generates (web + database + cache with healthchecks).
-- **GitHub Actions** (`.github/workflows/`): distribution only, `release.yml`
-  (multi-channel release) and `converge-dist-tags.yml`. The hermetic tests
+- **GitHub Actions** (`.github/workflows/`): `release.yml` (multi-channel
+  release), `converge-dist-tags.yml`, agent-pin and controls checks, and reusable
+  workflows other repositories call. The hermetic tests
   (`scripts/local-ci.sh`) run locally.
 
 ---

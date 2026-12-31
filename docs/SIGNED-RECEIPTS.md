@@ -30,9 +30,8 @@ holder of your key and has not been altered since.
 ## Migrating from `LOKI_PROOF_GPG_KEY`
 
 The gpg signing layer was deleted. There is one signing family for both engines:
-`LOKI_RECEIPT_SIGNING_KEY` and `LOKI_RECEIPT_SIGNING_KEY_FILE`. A process that
-still sets the old variable gets one warning naming the replacement and keeps
-running; the receipt is signed with the default key. Old receipts that carry a
+`LOKI_RECEIPT_SIGNING_KEY` and `LOKI_RECEIPT_SIGNING_KEY_FILE`. The old
+variable is ignored; `loki doctor` warns about it and names the replacement. Old receipts that carry a
 `verification.gpg_signature` belong to the removed legacy loop's proof pages, which nothing
 reads now.
 
@@ -42,7 +41,7 @@ reads now.
 `.loki/runs` whose `head_sha` is the commit being deployed (or whose run's own
 Wall test commit is HEAD), require its recorded `tree` to be that commit's tree
 and the base-to-head change re-derived here to hash to its `diff_sha256`, and run `loki verify <run id>` on it: the signature against the local signing key
-plus `LOKI_RECEIPT_RETIRED_PUBKEYS`, the event log, and the run's own outcome
+plus `LOKI_RECEIPT_RETIRED_PUBKEYS` (when `receipts.trusted_keys` is set, only keys listed there count), the event log, and the run's own outcome
 VERIFIED or ALREADY_SATISFIED. When several receipts record that commit, the
 newest one that passes authorizes the deploy; if none passes, the refusal gives
 the newest one's reason. That proves only "a holder of this key signed it", not
@@ -192,9 +191,9 @@ signer that is not the worker is not offered yet.
 
 ### With docker-compose
 
-The Compose worker (`docker/docker-compose.yml`, profile `service`) seals the
-receipts of the runs it executes. To sign them with your own key instead of a
-per-container key, set `LOKI_RECEIPT_SIGNING_KEY_FILE` on the `worker` service
+The Compose runner (`deploy/hub/compose.yaml`, profile `runner`) seals the
+receipts of the runs it executes. To sign them with your own key instead of the
+key kept in its `runner-home` volume, set `LOKI_RECEIPT_SIGNING_KEY_FILE` on the `runner` service
 and mount the key file read-only; the compose file does not do this for you.
 
 ### Configuration

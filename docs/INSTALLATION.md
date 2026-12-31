@@ -213,7 +213,7 @@ See [control-plane-migration.md](control-plane-migration.md) and [control-plane-
 | `claude` | Default (Tier 1). Full feature set. |
 | `opencode` | Sequential only. Supported in engine10 (`--provider opencode`); cost estimated from the tokens it reports. Install with `npm install -g opencode-ai`; model via `LOKI_OPENCODE_MODEL=provider/model` or `--model`; OpenRouter models are `openrouter/<vendor>/<model>` with `OPENROUTER_API_KEY` set. |
 
-When `LOKI_PROVIDER` is unset, Loki uses the first installed CLI in this order: `claude`, `opencode`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
+When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki provider set`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
 
 ### Model routes and local models
 
@@ -234,7 +234,7 @@ Loki runs with zero configuration. To set options in one place, use a config fil
 ```bash
 loki config example > loki.yaml   # annotated starter
 loki config validate loki.yaml    # rejects raw secrets and bad keys
-loki start --config loki.yaml ./prd.md
+loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 
 A CLI flag beats an environment variable, which beats the config file, which beats the defaults. Reference secrets as `${VAR}`; never write them inline. The settings Loki supports are in [environment-variables.md](environment-variables.md); a name a feature page describes is on that page.

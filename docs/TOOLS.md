@@ -7,9 +7,7 @@ a build or spends money on inference.
 One qualification to that, because "read-only" is not true of all of them:
 `probe-model-catalog.py` makes network requests to provider documentation pages.
 
-Every command and every output on this page was executed against loki-mode
-9.8.1 before being written down. Where a tool reports UNKNOWN or refuses to
-answer, that real output is shown rather than a prettier invented one.
+The example output on this page was captured against loki-mode 9.8.1.
 
 ## Running them
 
@@ -67,3 +65,10 @@ and add to models[]. Then re-run this script to confirm it disappears from new_c
 `--strict` exits nonzero when new models are found. Note it may still probe
 sections for removed providers; Loki no longer runs them, so
 those candidates are not adoptable.
+
+### `outcome-canary*.py`
+
+The five canary scripts plan, record, evaluate, receipt and verify a canary
+between two measured routes. Run them as
+`loki outcomes canary <plan|record|evaluate|receipt|verify>`;
+`loki outcomes canary <command> --help` lists each one's arguments.

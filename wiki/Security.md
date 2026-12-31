@@ -79,7 +79,7 @@ Credentials are managed by the provider CLIs, not Loki Mode.
 
 ### Enterprise Token Authentication
 
-The Control Plane checks one owner token, `LOKI_CONTROL_TOKEN`: with it set, every `/v1/*` request needs `Authorization: Bearer <token>`.
+The Control Plane checks one owner token, `LOKI_CONTROL_TOKEN`: every `/v1/*` request needs `Authorization: Bearer <token>` (with it unset, the Hub uses its own token in `~/.loki/control/token`).
 
 ```bash
 export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"
@@ -95,7 +95,7 @@ Organisations have members with a role (`owner`, `admin`, `operator`, `member`, 
 loki enterprise token create dash-bot --org acme --role viewer
 ```
 
-A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. Per-team permissions are not implemented. See `docs/authorization.md`.
+A scoped token can read its organisation's runs and answer a blocked question; it cannot ship runs (ingest needs the owner token), and per-organisation runner tokens are not built. A team grants no role of its own (`loki enterprise scope` holds a member to repositories). See `docs/authorization.md`.
 
 Three roles exist only for service tokens: `worker` (`queue:work`, `queue:stats`) for queue workers, `intake` (`queue:enqueue`) for a webhook receiver and `provisioner` (`org:provision`) for an identity provider. See `docs/authentication.md`.
 
@@ -131,14 +131,14 @@ export LOKI_SLACK_WEBHOOK_URL="$(<~/.secrets/slack-webhook)"
 
 ## Sandbox Mode
 
-For untrusted code or CI/CD, use Docker sandbox:
+For untrusted code or CI/CD, run in containers:
 
 ```bash
-# Enable sandbox
-export LOKI_SANDBOX_MODE=true
+# Sessions and checks of one run in containers
+loki start ./prd.md --isolation container
 
-# Or use CLI flag
-loki start ./prd.md --sandbox
+# Or for every run from this shell
+export LOKI_ISOLATION=container
 ```
 
 ### Sandbox Features
@@ -152,16 +152,13 @@ loki start ./prd.md --sandbox
 
 ### Sandbox Configuration
 
-```yaml
-# .loki/config.yaml
-sandbox:
-  enabled: true
-  network: false
-  memory_limit: "4g"
-  cpu_limit: "2"
-  mounts:
-    - "./:/workspace:rw"
-    - "~/.npm:/root/.npm:ro"
+`loki sandbox start` reads these variables:
+
+```bash
+export LOKI_SANDBOX_NETWORK=none   # default bridge
+export LOKI_SANDBOX_MEMORY=4g      # default 4g
+export LOKI_SANDBOX_CPUS=2         # default 2
+export LOKI_SANDBOX_READONLY=true  # default false
 ```
 
 ---
@@ -174,7 +171,7 @@ Nothing to enable. Loki keeps three records:
 |--------|-------|-----------|
 | Run event log | `.loki/runs/<run id>/events.jsonl`, append-only, written only by the run's supervisor | bound into the receipt by `events_sha256` |
 | Receipt | `.loki/runs/<run id>/receipt.json`, sealed at the end of the run | signed with an Ed25519 key (`LOKI_RECEIPT_SIGNING_KEY`, `LOKI_RECEIPT_SIGNING_KEY_FILE`, else `~/.loki/keys/receipt-ed25519.pem` generated on first use) |
-| Hub actions | the Control Plane's `actions` table, `GET /v1/audit` (owner token) | none beyond the database; the writer never stores secrets |
+| Hub actions | the Control Plane's `actions` table, `GET /v1/audit` (owner token or `org:admin`) | none beyond the database; the writer never stores secrets |
 
 ```bash
 loki verify <run id>     # signature, event log hash, seq continuity, no tamper.detected event
@@ -187,8 +184,8 @@ does not protect against someone who controls that machine. Lines appended to
 the event log after the seal are not covered. See
 `docs/AUDIT-CHAIN-THREAT-MODEL.md`.
 
-Gaps: there is no syslog, file or SIEM export of the Hub `actions` rows other
-than paging `GET /v1/audit`, no retention setting for them, and no streaming.
+Export and stream: `loki audit export` and `loki audit stream`. Hub rows are
+kept until an organisation sets `loki enterprise retention <org> --audit DAYS`.
 Actions outside the Hub (a `loki start` on a laptop) are recorded only in the
 run's event log and receipt. Full details: [[Audit Logging]].
 
@@ -221,12 +218,12 @@ an older install left.
 1. **Enable all enterprise features**:
    ```bash
    export LOKI_CONTROL_TOKEN="$(openssl rand -hex 32)"   # owner token for the Control Plane
-   export LOKI_SANDBOX_MODE=true
+   export LOKI_ISOLATION=container
    ```
 
 2. **Use token scopes** - Limit token permissions
-3. **Centralize logging** - Ship `.loki/runs/*/events.jsonl` and paged `GET /v1/audit` output with your own log shipper (Loki has no SIEM forwarding)
-4. **Network policies** - Restrict outbound connections in sandbox
+3. **Centralize logging** - Ship `.loki/runs/*/events.jsonl` with your own log shipper; send Hub actions with `loki audit stream`
+4. **Network policies** - Restrict outbound connections of containers
 
 ---
 

@@ -8,7 +8,8 @@ described that server; none of it works today. See "What does not work" below.
 
 ## The owner token
 
-Every `/v1/*` request needs `Authorization: Bearer <token>`; anything else is a 401. There is no mode without a token, on this machine or any other, so
+Every `/v1/*` request needs `Authorization: Bearer <token>`; anything else is a 401 (signed calls from chat, signal sources and stations, and a job's web
+call, carry their own proof instead). There is no mode without a token, on this machine or any other, so
 another user of a shared machine cannot read your runs or start paid work through your Hub. The comparison is constant time.
 
 - **On your own machine** the token is a file only you can read, `~/.loki/control/token`, made when the Hub first starts. Loki's own commands read it, and
@@ -69,6 +70,10 @@ loki enterprise token create hook-intake --org acme --role intake             # 
 loki enterprise token create idp --org acme --role provisioner                 # an identity provider: people and groups only
 loki enterprise token list [--org acme] [--all] [--json]
 loki enterprise token revoke alice-laptop --org acme
+loki enterprise team create acme payments
+loki enterprise team repos acme payments acme/api
+loki enterprise member remove acme alice                                       # their tokens there stop working
+loki enterprise org list                                                       # also: user list, member list <org>
 ```
 
 `loki enterprise ...` is the same as `loki control tenancy ...`; `loki control tenancy help` lists every command. Both edit the store, so they work with
@@ -140,6 +145,7 @@ loki enterprise sign-in set main oidc --issuer https://login.example.com --clien
 loki enterprise sign-in set main saml --issuer https://idp.example.com/entity --sso-url https://idp.example.com/sso \
   --idp-cert ./idp.pem --base-url https://loki-hub.example.com --default-role viewer
 loki enterprise sign-in show main
+loki enterprise sign-in remove main
 ```
 
 - The client secret is never stored. The settings hold where it is, `env:NAME` (in the Hub's own environment) or `file:/path`, and it is read at each
@@ -196,7 +202,7 @@ groups, and someone it deactivates or removes is out at once. Users and groups a
 
 ## Set by an organisation's admin
 
-- `loki enterprise retention <org> --runs 90 --events 30 --audit 365`: for how many days each kind of record is kept, counted from a run's last event.
+- `loki enterprise retention <org> --runs 90 --events 30 --audit 365` (also `--facts DAYS`): for how many days each kind of record is kept, counted from a run's last event.
   Everything is kept until this is set. A finished run's log (`events`) goes whole while its row stays. The Hub applies it once an hour and writes one
   audit row for each prune. A run with no recorded end is never removed this way, however old; `loki control prune` removes it.
 - `loki enterprise cap <org> --person mia --usd 200` and `--project owner/repo --usd 1000`: what may be spent in a calendar month (UTC). `*` holds each
@@ -239,8 +245,9 @@ some saved request values could not be tied to one organisation and therefore st
 - Single logout, and sign-in started from the provider's own page: start at `/auth/login`, or the Hub's sign-in page.
 - Creating or revoking tokens over HTTP: there is no such route; use the commands, which edit the store directly.
 - Being in a team grants nothing by itself; a member is held to a team's repositories with `loki enterprise scope` ([authorization.md](authorization.md)).
-- A signed-in person or a token cannot use the views that span every organisation or touch the Hub's machine (stats, cost, fleet, Ask, workspace,
-  settings). They are the owner's until each is filtered by organisation.
+- A signed-in person or a token cannot use the views that span every organisation or touch the Hub's machine (cost snapshot and timeline, metrics, Ask,
+  workspace, settings). They are the owner's until each is filtered by organisation. Stats, fleet and per-repository cost answer for the caller's own
+  organisation.
 - Sign-in, SCIM and organisations are tested against made-up providers and people in `tests/min/control-ui.sh`, not yet against a real provider or team.
 
 ## See also

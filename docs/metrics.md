@@ -7,6 +7,7 @@ loki report scorecard                 # this repository
 loki report scorecard --all --json    # every repository on this machine that Loki worked in
 loki report scorecard --sample 40     # 40 closed changes with their links, to check by hand
 loki report scorecard --out page.md   # one markdown page to hand to somebody outside
+loki report scorecard --no-refresh    # show what is stored, without reading the code host first
 ```
 
 One unit: a pull request Loki opened and labelled, and that has closed. For all changes and for each kind (documents, tests, dependencies, schema, user

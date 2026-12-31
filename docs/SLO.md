@@ -25,9 +25,9 @@ The targets below should be treated as goals, not contracts. They will be revise
 
 | Property | Target | Measurement |
 |----------|--------|-------------|
-| Byte-divergence between Bash and Bun routes for the ported commands | 0 divergences | the per-command parity suites (run on demand) |
+| Byte-divergence between Bash and Bun routes for commands both answer | 0 divergences | not currently measured; the repository has no per-command parity suites |
 
-The seven commands currently in scope: `version`, `status`, `stats`, `doctor`, `provider show`, `provider list`, `memory list`.
+`memory`, `rollback` and `crash` have no Bash twin.
 
 ---
 
@@ -37,7 +37,7 @@ The seven commands currently in scope: `version`, `status`, `stats`, `doctor`, `
 |--------|--------|--------|
 | `loki start` completion rate on standard PRDs | 99% | aspirational; no automated measurement yet |
 | Dashboard availability when invoked from `loki start` | 99.9% per session | aspirational; no automated measurement yet |
-| Pre-publish tarball validation pass rate before any release | 100% | enforced manually per `CLAUDE.md` "Pre-Publish Validation"; failure blocks release |
+| Pre-publish tarball validation pass rate before any release | 100% | enforced manually per `docs/dev/release-checklist.md`; failure blocks release |
 
 The reliability numbers above are explicitly aspirational. The system does not currently emit a "completion / non-completion" signal that could be aggregated into a reliability number across users. The 99% target represents what the maintainer wants to be true, not what is currently measured.
 
@@ -45,7 +45,7 @@ The reliability numbers above are explicitly aspirational. The system does not c
 
 ## Notes on measurement
 
-- There is no continuous parity SLI shipping today; parity is checked by test suites only.
+- There is no parity SLI shipping today.
 - Latency measurements are recorded in `.loki/metrics/migration_bench_soak.jsonl` when a benchmark run is performed; they are not collected continuously.
 - Reliability is tracked by manual review during the v7.3.0 soak window.
 

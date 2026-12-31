@@ -99,7 +99,7 @@ Use **Work** to read a change alongside the workstream. Open **Live** to check w
 
 **A result you can check.** Use `loki verify` to check the saved receipt offline. A missing or unreadable signing key can leave a receipt `UNSIGNED`. A valid signature authenticates the record. Read the outcome separately to see what passed. Use `loki receipt card` to share a picture or PDF.
 
-**A way back.** `loki undo` takes a run back.
+**A way back.** `LOKI_UNDO=1 loki undo <run-id>` takes a run back. `--plan` previews it.
 
 ## How it works
 
@@ -125,7 +125,7 @@ Use **Work** to read a change alongside the workstream. Open **Live** to check w
 | `loki dashboard` | Open the Hub |
 | `loki chat` | Talk it through, then build |
 | `loki stop` | Stop the work |
-| `loki undo` | Take a run back |
+| `loki undo` | Plan or apply an undo of a run (applying needs `LOKI_UNDO=1`) |
 | `loki verify` | Check a result again |
 | `loki start --answer "..."` | Answer a question Loki asked |
 

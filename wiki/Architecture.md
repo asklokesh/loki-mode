@@ -545,7 +545,3 @@ Solution file format:
   ## Solution
   [Detailed explanation]
 ```
-
----
-
-*These diagrams are auto-generated and updated with each release.*
