@@ -1,7 +1,8 @@
 // Splits the five largest engine10 files into sibling modules, moving whole top-level declarations found by name.
 // New file because no existing script owns moving source declarations.
 //
-//   bun scripts/dev/split-engine.ts               plan, verify, then write (writes nothing if a check fails)
+//   bun scripts/dev/split-engine.ts               plan, verify, then write (writes nothing if a check fails,
+//                                                 or if loki-ts/src/engine10 has uncommitted changes)
 //   bun scripts/dev/split-engine.ts --check [ref] verify only, against ref (default HEAD): the files on disk if
 //                                                 already split, else the split planned in memory. Once the
 //                                                 split is committed, ref must be a commit from before it.
@@ -408,6 +409,34 @@ function textReaders(before: Files, after: Files): string[] {
   return [...out];
 }
 
+// Test lines that assert text is absent from an old file, by its path or a variable holding it or its text. After
+// the split they scan only what stayed, so they pass on text that moved. A guess from the shape of the line.
+function absenceGuards(olds: string[]): string[] {
+  const dir = join(ROOT, "tests/min"), out: string[] = [];
+  const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const quoted = `(?:'[^']*'|"(?:\\\\.|[^"\\\\])*")`;
+  for (const name of readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => /\.(sh|ts)$/.test(f)).sort()) {
+    const vars = new Map<string, string>();
+    readFileSync(join(dir, name), "utf8").split("\n").forEach((line, i) => {
+      for (const v of vars.keys()) if (new RegExp(`(?:^\\s*|\\b(?:const|let|var)\\s+)${v}=|\\b(?:const|let|var)\\s+${v}\\s*=`).test(line)) vars.delete(v);
+      for (const rel of olds) {
+        const set = new RegExp(`\\b([A-Za-z_]\\w*)\\s*=\\s*(?:[\\w.]*(?:readFileSync|rf|read)\\(\\s*(?:join\\(\\w+,\\s*)?)?[^;,=]*?engine10/${esc(rel)}\\b`, "g");
+        for (const m of line.matchAll(set)) vars.set(m[1]!, rel);
+      }
+      for (const rel of olds) {
+        const held = [...vars].filter(([, r]) => r === rel).map(([v]) => v);
+        const path = `engine10/${esc(rel)}\\b`;
+        const file = [`["']?[^\\s"']*${path}["']?`, ...held.map((v) => `"?\\$\\{?${v}\\b\\}?"?`)].join("|");
+        const grep = `\\b[ef]?grep\\s+(?:-\\S+\\s+)*${quoted}\\s+(?:${file})`;
+        const shapes = [`!\\s*${grep}`, `${grep}\\s*&&\\s*bad\\b`, `\\bgrep\\s+-[A-Za-z]*n[A-Za-z]*\\s+${quoted}[^;|]*\\s(?:[\\w./]*/)?${esc(rel)}\\b`,
+          `!\\s*(?:[\\w.]*(?:readFileSync|rf|read)\\([^;&|]*${path}[^;&|]*?\\.includes\\(`, ...held.map((v) => `!\\s*${v}\\.includes\\(`)];
+        if (shapes.some((x) => new RegExp(x).test(line))) out.push(`tests/min/${name}:${i + 1} (${rel})`);
+      }
+    });
+  }
+  return out;
+}
+
 // ---- main ----
 
 const args = process.argv.slice(2);
@@ -419,6 +448,9 @@ const stop = (): void => {
   process.exit(1);
 };
 const fromRef = (path: string): string => execFileSync("git", ["-C", ROOT, "show", `${args[1] ?? "HEAD"}:${relative(ROOT, path)}`], { encoding: "utf8", maxBuffer: 1 << 26 });
+
+if (!checking && execFileSync("git", ["-C", ROOT, "status", "--porcelain", "--", "loki-ts/src/engine10"], { encoding: "utf8" }).trim()) fail("loki-ts/src/engine10 has uncommitted changes; commit or stash them first");
+stop();
 
 const targets = Object.entries(HOMES).flatMap(([f, mods]) => Object.keys(mods).filter((m) => m !== "keep").map((m) => join(ENGINE, dirname(f), `${m}.ts`)));
 const applied = targets.filter((t) => existsSync(t));
@@ -445,6 +477,8 @@ for (const line of report) console.log(line);
 for (const [path, text] of after) console.log(`${String(text.split("\n").length - 1).padStart(6)}  ${relative(ENGINE, path)}`);
 const readers = textReaders(before, after);
 if (readers.length) console.log(`test lines that read an old file as text and may need the new path:\n  ${readers.join("\n  ")}`);
+const guards = absenceGuards(Object.keys(HOMES));
+if (guards.length) console.log(`test lines that assert text is absent from an old file; widen them to the new modules in the change that applies the split:\n  ${guards.join("\n  ")}`);
 if (!checking) {
   for (const [path, text] of after) writeFileSync(path, text);
   console.log(`wrote ${after.size} files. Next: cd loki-ts && bun run typecheck`);
