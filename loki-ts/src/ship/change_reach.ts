@@ -1,6 +1,6 @@
 // What a change reaches in the systems Loki reads (estate/index.ts): the units in the changed files, what uses them, what was not read, and what a
 // person should agree to. It reports only: no label, hold or verdict reads it. New file: estate/ reads a tree and ship/change.ts a diff; neither joins them.
-import { dependentsOf, type Estate, readEstate, unitsIn, unreadIn } from "../estate/index.ts";
+import { claimedIn, dependentsOf, type Estate, readEstate, unitsIn, unreadIn } from "../estate/index.ts";
 import type { EstateUnit } from "../estate/types.ts";
 import { quoteSafe } from "../engine10/hold_labels.ts";
 import type { PrBodySection } from "../engine10/pr_body.ts";
@@ -14,6 +14,8 @@ export interface Reach {
   systems: string[] | null;
   units: ReachUnit[];
   unread: { kind: string; file: string; line: number | null; why: string }[];
+  /** what was not read in files the change does not touch: a use in them is not shown */
+  elsewhere: Reach["unread"];
   removed: string[];
   needs_yes: { why: Why; what: string; detail: string }[];
 }
@@ -24,7 +26,7 @@ const ACCESS_KINDS: ReadonlySet<string> = new Set(["permission-set"]);
 const GRANT_LINE = /^\s*(GRANT|REVOKE)\b/im;
 
 /** A reach nothing could be worked out for. */
-export const unknownReach = (): Reach => ({ systems: null, units: [], unread: [], removed: [], needs_yes: [] });
+export const unknownReach = (): Reach => ({ systems: null, units: [], unread: [], elsewhere: [], removed: [], needs_yes: [] });
 
 /** `root` and `all` are the tree after the change; `was` is the estate of the base tree, for the units of deleted files (null when it was not read). */
 export function reachOf(root: string, all: readonly string[], changed: readonly ChangedFile[], was: Estate | null): Reach {
@@ -40,7 +42,7 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
     for (const unit of unitsIn({ systems: [s] }, gone)) found.push({ unit, system: s.kind, change: "deleted", from: was! });
   }
   const systems = [...new Set([...now.systems.map((s) => s.kind), ...found.map((f) => f.system)])];
-  if (systems.length === 0) return { systems: [], units: [], unread: [], removed: [], needs_yes: [] };
+  if (systems.length === 0) return { systems: [], units: [], unread: [], elsewhere: [], removed: [], needs_yes: [] };
 
   // One pass over the links, then each is filed under the changed unit it names, or the one it names a part of.
   const byId = new Map<string, (Dependent & { of: string })[]>(found.map((f) => [f.unit.id, []]));
@@ -59,8 +61,11 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
 
   const needs: Reach["needs_yes"] = [];
   const units = found.map(({ unit, system, change, from }): ReachUnit => {
-    const deps = byId.get(unit.id) ?? [], shared = deps.filter((d) => d.via === "includes" || d.of !== unit.id).length;
-    if (shared) needs.push({ why: "shared", what: unit.id, detail: `${shared} ${shared === 1 ? "use" : "uses"}` });
+    const deps = byId.get(unit.id) ?? [];
+    // a unit's own parts are not others
+    const shared = deps.filter((d) => d.id !== unit.id && !d.id.startsWith(`${unit.id}.`) && (d.via === "includes" || d.of !== unit.id));
+    const guessed = shared.filter((d) => !d.certain).length, uses = `${shared.length} ${shared.length === 1 ? "use" : "uses"}`;
+    if (shared.length) needs.push({ why: "shared", what: unit.id, detail: guessed === 0 ? uses : `${uses}, ${guessed === shared.length ? "" : `${guessed} `}not certain` });
     if (ACCESS_KINDS.has(unit.kind)) needs.push({ why: "access", what: unit.id, detail: `${unit.kind} in ${unit.file}` });
     if (startsSomething(from, unit.id)) needs.push({ why: "job", what: unit.id, detail: `${unit.kind} in ${unit.file}` });
     return { system, id: unit.id, kind: unit.kind, file: unit.file, line: unit.line, change, dependents: deps.map(({ of: _of, ...d }) => d) };
@@ -70,11 +75,22 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   for (const u of unread) needs.push({ why: "not_read", what: u.file, detail: u.why });
   const removed = was === null && now.systems.length > 0 ? gone : [];
   for (const file of removed) needs.push({ why: "removed", what: file, detail: "the tree before the change was not read" });
+  // the tree before the change was not read, so a unit these lines took out of a file is not seen
+  if (was === null) {
+    for (const f of here) {
+      if (f.status !== "modified" || !f.removed || isDocument(f.path)) continue;
+      for (const s of now.systems) if (claimedIn({ systems: [s] }, f.path)) unread.push({ kind: s.kind, file: f.path, line: null, why: "lines were removed and the tree before the change was not read, so users of a removed unit are unknown" });
+    }
+  }
+  const touched = new Set(here.map((f) => f.path));
+  const elsewhere = units.length || removed.length || unread.length
+    ? now.systems.flatMap((s) => s.facts.unread.filter((u) => u.file !== "." && !touched.has(u.file)).map((u) => ({ kind: s.kind, file: u.file, line: u.line, why: u.why })))
+    : [];
   if (units.some((u) => u.change === "deleted")) {
     const known = new Set(units.filter((u) => u.change !== "deleted").map((u) => u.file));
     for (const path of added) if (!known.has(path)) needs.push({ why: "other_language", what: path, detail: "no reader has a unit in this new file" });
   }
-  return { systems, units, unread, removed, needs_yes: needs };
+  return { systems, units, unread, elsewhere, removed, needs_yes: needs };
 }
 
 /** The reach of a run's change, from the whole file list. A list that could not be read is unknown, never "no system". So is a change whose only trace
@@ -92,8 +108,8 @@ export function reachEvent(r: Reach): Record<string, unknown> {
   const known = r.systems !== null;
   return {
     systems: r.systems,
-    counts: { units: known ? r.units.length : null, dependents: known ? r.units.reduce((n, u) => n + u.dependents.length, 0) : null, unread: known ? r.unread.length : null },
-    needs_yes: r.needs_yes, unread: r.unread, removed: r.removed,
+    counts: { units: known ? r.units.length : null, dependents: known ? r.units.reduce((n, u) => n + u.dependents.length, 0) : null, unread: known ? r.unread.length : null, elsewhere: known ? r.elsewhere.length : null },
+    needs_yes: r.needs_yes, unread: r.unread, elsewhere: r.elsewhere.slice(0, 40), removed: r.removed,
     units: r.units.map((u) => ({ ...u, dependents: u.dependents.slice(0, 40), more: Math.max(0, u.dependents.length - 40) })),
   };
 }
@@ -115,7 +131,13 @@ export function reachSection(r: Reach): PrBodySection | null {
   const say = (t: string): string => quoteSafe(t.length > 200 ? `${t.slice(0, 200)}...` : t);
   const at = (file: string, line: number | null): string => say(line === null ? file : `${file}:${line}`);
   const out: string[] = r.systems === null ? [lost, ""] : [];
-  if (r.needs_yes.length) out.push("**Needs a person's yes**", ...list(r.needs_yes, 30, (n) => `- ${WHY[n.why]}: ${say(n.what)} (${say(n.detail)})`), "");
+  // what was not read goes first here and ahead of the units below, so a cut never takes it before the rest
+  const first = (why: Why): number => (why === "not_read" || why === "removed" ? 0 : 1);
+  const needs = [...r.needs_yes].sort((a, b) => first(a.why) - first(b.why));
+  if (needs.length) out.push("**Needs a person's yes**", ...list(needs, 30, (n) => `- ${WHY[n.why]}: ${say(n.what)} (${say(n.detail)})`), "");
+  const unreadLine = (u: Reach["unread"][number]): string => `- ${at(u.file, u.line)}: ${say(u.why)}`;
+  if (r.unread.length) out.push("**Not read**", ...list(r.unread, 20, unreadLine), "");
+  if (r.elsewhere.length) out.push(`**Not read in unchanged files (${r.elsewhere.length})**`, "These were not read, so a use in them is not shown.", ...list(r.elsewhere, 10, unreadLine), "");
   if (r.units.length) {
     out.push(...list(r.units, 30, (u) => {
       const deps = u.dependents.slice(0, 10).map((d) => `  - used by ${say(d.id)} at ${at(d.file, d.line)}${d.certain ? "" : " (not certain)"}`);
@@ -123,7 +145,6 @@ export function reachSection(r: Reach): PrBodySection | null {
       return [`- ${say(u.id)} (${say(u.system)} ${say(u.kind)}, ${CHANGED[u.change]}) at ${at(u.file, u.line)}`, ...deps].join("\n");
     }), "");
   } else if (r.systems !== null) out.push("No unit Loki reads is in the changed files.", "");
-  if (r.unread.length) out.push("**Not read**", ...list(r.unread, 20, (u) => `- ${at(u.file, u.line)}: ${say(u.why)}`));
   // a pull request body has a size the host refuses past, so a very long section ends with how much it left out
   let size = 0, kept = 0;
   while (kept < out.length && (size += out[kept]!.length + 1) <= 15_000) kept++;
