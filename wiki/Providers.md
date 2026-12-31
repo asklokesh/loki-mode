@@ -196,7 +196,8 @@ loki provider show
 
 ```bash
 loki provider list
-# Each provider, whether its CLI is installed, and which one is current;
+# Each provider, whether its CLI is installed, and which one is current
+# (show, list and help need Bun);
 # codex, gemini and loki are listed as part of the sandbox image
 ```
 
@@ -220,6 +221,12 @@ loki provider set opencode
 # Override for single session
 loki start ./prd.md --provider opencode
 ```
+
+---
+
+## Reviews
+
+With none named, a high-risk change is reviewed by the run's own provider; `LOKI_REVIEW_PROVIDER=claude` sends it to Claude.
 
 ---
 
@@ -267,9 +274,7 @@ To work several issues at once, with any provider: `loki start owner/repo --labe
 
 - Complex multi-file changes
 - Need parallel execution
-- Require code review quality
 - Using MCP integrations
-- Speed is important
 
 ### Use opencode When:
 
@@ -297,15 +302,4 @@ npm install -g opencode-ai
 # Re-authenticate
 claude auth login
 opencode auth login
-```
-
-
-### Wrong Provider Used
-
-```bash
-# Check current provider
-loki provider show
-
-# Reset to default
-loki provider set claude
 ```
