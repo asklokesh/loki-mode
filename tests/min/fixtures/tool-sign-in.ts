@@ -22,7 +22,7 @@ const away = serve((req) => {
   return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${elsewhere.port}/` } });
 });
 const issuer = `http://127.0.0.1:${away.port}`;
-const doc = { kind: "oauth" as const, access: "planted-access", refresh: "planted-refresh", scheme: "Bearer", client: { id: "c" }, issuer };
+const doc = { kind: "oauth" as const, access: "planted-access", refresh: "planted-refresh", scheme: "Bearer", address: `${issuer}/`, client: { id: "c" }, issuer };
 const moved = await refreshToken(doc, `${issuer}/`);
 expect("a redirected token request is not followed", "no" in moved && asked === 1 && reached === 0, `asked ${asked}, reached ${reached}`);
 expect("the reason holds no token", "no" in moved && !moved.no.includes("planted-"), JSON.stringify(moved));
@@ -35,7 +35,7 @@ const begun = await beginSignIn({ address: s.address, client: ["register"], redi
 let first: any = null;
 if ("open" in begun) {
   const back = new URL((await fetch(begun.open, { redirect: "manual" })).headers.get("location") ?? "");
-  first = await finishSignIn(begun.keep, back.searchParams.get("code") ?? "");
+  first = await finishSignIn(begun.keep, back.searchParams.get("code") ?? "", back.searchParams.get("state") ?? "");
 }
 expect("a sign-in gives a token and a refresh token", !!first?.doc?.access && !!first?.doc?.refresh, JSON.stringify(first?.no ?? begun));
 if (first?.doc) {

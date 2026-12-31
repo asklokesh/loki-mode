@@ -152,14 +152,14 @@ export async function conformance(x: { client: ToolServerClient; address: string
     if ("no" in begun) throw new Error(begun.no);
     const back = new URL((await fetch(begun.open, { redirect: "manual" })).headers.get("location") ?? "");
     if (back.searchParams.get("state") !== begun.state) throw new Error("the state did not come back");
-    const done = await finishSignIn(begun.keep, back.searchParams.get("code") ?? "");
+    const done = await finishSignIn(begun.keep, back.searchParams.get("code") ?? "", back.searchParams.get("state") ?? "");
     if ("no" in done) throw new Error(done.no);
     return done.doc;
   };
   await check(6, "a person signs in, and the token opens the server", () => against({ oauth: true }, async (s) => {
     const before = await x.client.listTools(s.address, null);
     const doc = await signedIn(s);
-    const after = await x.client.listTools(s.address, null, { authorization: authHeader(doc) });
+    const after = await x.client.listTools(s.address, null, { authorization: authHeader(doc, s.address) ?? "" });
     return !before.ok && before.state === "not_signed_in" && after.ok;
   }));
   await check(7, "a refused refresh answers no", () => against({ oauth: true }, async (s) => {
