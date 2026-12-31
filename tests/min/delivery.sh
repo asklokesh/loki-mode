@@ -46,6 +46,14 @@
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun; need git; need python3; need node
 
+# Our own rehearsal of signed payment and shipment batches from two separate services, over SQLite and PostgreSQL ledgers.
+# Run alone (ten minutes on a four-core cloud machine; LOKI_REHEARSAL_TRIALS=1 is shorter): bash tests/min/delivery.sh --payments. It ends with a table of what was measured.
+if [ "${1:-}" = --payments ]; then
+    mkdir -p "$T/home"
+    if HOME="$T/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/payment-rehearsal.ts" "$ROOT" "$T"; then ok "payment and shipment rehearsal"; else bad "payment and shipment rehearsal"; fi
+    finish; exit
+fi
+
 # The walkthrough and the full suite use the same ordered evidence.
 journey_summary() {
     python3 -I -u -c '
