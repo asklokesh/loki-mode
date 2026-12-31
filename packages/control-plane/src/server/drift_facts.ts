@@ -1,7 +1,7 @@
 // What moves over time: versions held in repositories, cost per accepted change and how each model's changes fare, each over named windows with its sample size.
 // New file: routes/holes.ts and routes/targets.ts both read windows and missing tables this way, and no module owns a value set against earlier ones.
 import type { Database } from "bun:sqlite";
-import { rowsOf, scoped, NONE } from "../../../../loki-ts/src/measures/compute.ts";
+import { usdText, rowsOf, scoped, NONE } from "../../../../loki-ts/src/measures/compute.ts";
 import { KEPT_MIN, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import type { Facts, Period, Piece, Scope } from "../../../../loki-ts/src/measures/types.ts";
 import type { Pkg, FileRead } from "../../../../loki-ts/src/supply/lock_read.ts";
@@ -86,7 +86,7 @@ export function behindAFix(rows: readonly { org: string; f: { repo: string; file
 
 // ---- cost per accepted change against a limit ----
 export interface CostWindow { from: string; to: string; accepted: number; per_accepted_usd: number | null; /** the least it can be when some runs have no cost */ at_least_usd: number | null; missing: number; /** null: no limit, or not known */ over: boolean | null; say: string }
-const usd = (n: number): string => `$${n.toFixed(2)}`;
+const usd = usdText;
 
 export function costWindow(p: Period, c: { accepted: number; known_usd: number; missing: number; per_accepted_usd: number | null }, limit: number | null): CostWindow {
   const per = c.per_accepted_usd, floor = per === null && c.accepted > 0 && c.missing > 0 ? c.known_usd / c.accepted : null;

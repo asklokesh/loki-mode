@@ -1,4 +1,5 @@
 // Loki 10 supervisor (P0, docs/v10/ENGINE.md sections 5, 6, 10): eval marker first, origin pinned once, worker spawned with withheld tokens; single writer of events.jsonl (seq, hash, tamper refusal) id; post-PR: detached deep verify, then Slack notify.
+import { usdText } from "../measures/compute.ts";
 import { firstLabelLine, firstRunStep, refusalText, startFirstRunClock } from "../util/first_label.ts";
 import { endDeadLooks, endLook } from "../features/visual_evidence.ts";
 import { cleanupScratchRecord, cleanupStaleScratches, readExitCleanup } from "../runner/worker_proc.ts";
@@ -324,6 +325,9 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if (workerStopped && backstopSealOn(env)) restoreBranch(opts.repoDir, origBranch); // the restore the stop handler deferred for the seal pass; a rejected spawn also stops the beat
   const workerExit = worker.killed && !(sealPass && sealed) ? null : worker.code; saidByWorker(worker.code);
   const sealedData = sealed as Record<string, unknown> | null;
+  // No receipt and the worker did not say why (a signal, an exit it did not choose): what the operating system says ends the record, so the ending names it.
+  if (!sealedData && !worker.killed && !worker.cancelled && worker.code !== 0 && !currentAttempt(readEvents(log.path)).some((e) => e.type === "engine.ended"))
+    log.append("engine.ended", null, { why: worker.signal ? `the engine process was ended by ${worker.signal}` : `the engine process left with exit code ${worker.code ?? "unknown"}` });
   const v = sealedData?.verdict;
   const receiptVerdict = workerExit === 0 && typeof v === "string" && VERDICTS.has(v), verdict: Verdict = receiptVerdict ? (v as Verdict) : "FAILED"; // FC-21b (3): a sealed receipt is the one source of truth for the outcome
   const notProven = Array.isArray(sealedData?.not_proven) ? (sealedData.not_proven as unknown[]).map(String) : [];
@@ -647,7 +651,7 @@ export async function goOnHere(named: string | undefined, o: { isolation?: strin
   const kept = readEvents(path).flatMap((e) => (e.type === "run.started" || e.type === "run.resumed") && Number(e.data["max_cost_usd"]) > 0 ? [Number(e.data["max_cost_usd"])] : []), was = kept.length ? Math.min(...kept) : 0;
   const now = resolveCap(o.maxCost ?? null, repoDir); if ("error" in now) { process.stderr.write(`loki: ${now.error}\n`); return 2; }
   const max = was > 0 && now.usd > 0 ? Math.min(was, now.usd) : was || now.usd;
-  if (o.maxCost && was > 0 && now.usd > was) process.stderr.write(`loki: run ${runId} keeps its cost limit of $${was}; a higher one needs a new run (loki start <spec> --fresh --max-cost ${o.maxCost})\n`);
+  if (o.maxCost && was > 0 && now.usd > was) process.stderr.write(`loki: run ${runId} keeps its cost limit of ${usdText(was)}; a higher one needs a new run (loki start <spec> --fresh --max-cost ${o.maxCost})\n`);
   const cap = max > 0 ? { usd: max, source: max === now.usd ? now.source : "--max-cost" as const } : now; const bs = await budgetStart(repoDir, runId, cap, process.env, { provider: String(started["provider"] ?? "claude") }); if (bs !== null) return bs;
   if (issue && !noPr) { const step = await ir.followed(repoDir, issue, runId); if (step) { process.stdout.write(`loki: ${step.say}\n`); return step.code; } } // what became of its pull request is read before anything goes on
   const rec = ir.recordSession({ repoDir, runId, runDir, task: issue ?? "", isIssue: issue !== null, parentEnds, claim: !noPr });

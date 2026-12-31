@@ -1090,7 +1090,7 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const scan = trees({ "package.json": PKG, "bun.lock": "{}", "bunfig.toml": "[install.security]\nscanner = \"x\"\n" }, { "src/a.ts": "x" });
   expect("P22 a bunfig.toml that names a security scanner is blocked: it runs code during install", /security scanner/.test((vp.installPlan(scan.headDir, scan.changed, "node") as { blocked?: string }).blocked ?? ""));
   const bl = trees({ "package.json": JSON.stringify({ scripts: { test: "bun test" }, devDependencies: { "@types/jest": "1" } }), "bun.lock": "{}", "src/a.ts": "x" }, { "src/a.test.ts": "x" }), blp = vp.installPlan(bl.headDir, bl.changed, "node"), blg = vp.ownTestGroups(bl.baseDir, bl.headDir, bl.changed).groups[0];
-  expect("P17 a bun lockfile installs with a bun from npm, scripts off; bun test is the runner, and @types/jest does not make it jest", blp && "cmd" in blp && /bun@1\.3\.13 /.test(blp.cmd) && /bun install --frozen-lockfile --ignore-scripts/.test(blp.cmd) && blg?.runner === "bun" && blg.cmd === "bun test './src/a.test.ts'", JSON.stringify([blp, blg]));
+  expect("P17 a bun lockfile installs with a bun from npm, scripts off; bun test is the runner, and @types/jest does not make it jest", blp && "cmd" in blp && blp.cmd.includes(`bun@${vp.BUN_VERSION} `) && /bun install --frozen-lockfile --ignore-scripts/.test(blp.cmd) && blg?.runner === "bun" && blg.cmd === "bun test './src/a.test.ts'", JSON.stringify([blp, blg]));
   mkdirSync(join(bl.headDir, "fixtures/package.json"), { recursive: true });
   const builtinBun = trees({ "package.json": '{"scripts":{"test":"bun test"}}', "bun.lock": "{}",
     "src/native.ts": "export const value = 1" }, { "src/native.ts": "export const value = 2" });

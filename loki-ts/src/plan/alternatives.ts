@@ -1,5 +1,6 @@
 // The approaches to a standard or deep goal: what the planner is asked for, what of its answer is kept, what a person reads and how their pick is recorded.
 // New file: record.ts holds the record's shape and planner.ts the round; neither owns reading or choosing approaches.
+import { usdText } from "../measures/compute.ts";
 import { extractJson, oneLine } from "./orders.ts";
 import type { PlanAlternative, ProgramRecord } from "./record.ts";
 
@@ -41,7 +42,7 @@ export function alternativesText(rec: ProgramRecord): string[] {
   if (!list.length) return rec.edge_rulings === undefined || !rec.plan || rec.plan.depth.level === "light" ? [] : ["## Approaches", "not given", ""];
   return [
     "## Approaches",
-    ...list.map((a) => `- ${a.id}: ${a.approach}. Cost: ${a.cost_usd ? `planner's estimate $${a.cost_usd.low} to $${a.cost_usd.high}${a.cost_basis ? ` (basis: ${a.cost_basis})` : ""}` : "unknown"}. Risk: ${a.risk}. Preview: ${a.preview}`),
+    ...list.map((a) => `- ${a.id}: ${a.approach}. Cost: ${a.cost_usd ? `planner's estimate ${usdText(a.cost_usd.low)} to ${usdText(a.cost_usd.high)}${a.cost_basis ? ` (basis: ${a.cost_basis})` : ""}` : "unknown"}. Risk: ${a.risk}. Preview: ${a.preview}`),
     picked ? `Chosen: ${picked.id}, by ${picked.by} at ${picked.at}. The plan follows it.` : `No approach has been chosen. The plan follows ${list[0]!.id}. To choose: pick <id>.`,
     "",
   ];

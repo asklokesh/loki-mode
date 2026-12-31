@@ -260,7 +260,7 @@ export function findInterrupted(repoDir: string, runId?: string, includeCancelle
   let ids: string[] = [];
   try { ids = runId ? [runId] : readdirSync(root); } catch { return null; }
   const rows = ids.filter((id) => /^e10-[A-Za-z0-9-]+$/.test(id) && existsSync(join(repoDir, eventsRelPath(id))))
-    .map((id) => ({ id, m: statSync(join(repoDir, eventsRelPath(id))).mtimeMs })).sort((a, b) => b.m - a.m);
+    .map((id) => ({ id, m: statSync(join(repoDir, eventsRelPath(id))).mtimeMs })).sort((a, b) => b.m - a.m || (a.id < b.id ? 1 : -1)); // a tie in time goes to the later run id, not to the folder's listing order
   const top = rows[0];
   if (!top) return null;
   if (!runOwnerAlive(join(root, top.id)) && repairTornTail(join(repoDir, eventsRelPath(top.id)))) process.stderr.write(`loki: cut a half-written last line from run ${top.id}'s log\n`); // never a log whose owner is alive: it may be mid-line

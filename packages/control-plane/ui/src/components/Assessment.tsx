@@ -1,5 +1,6 @@
 // What modernizing a repository would have to deal with, read from its code. New file: no component shows this reading.
 // Assessment {repo}   step 1 of the Move tab; self-reading: GET /v1/assess. Read and Forget show only when the server says so.
+import { amountText } from "../lib/model";
 import { useCallback, useEffect, useState } from "react";
 import { type AssessAnswer, forgetAssessment, getAssessment, leadOf, makeAssessment, movableParts } from "../lib/assess";
 import { Button, ConfirmDialog, MenuButton } from "./Controls";
@@ -8,7 +9,7 @@ import { DataTable } from "./Table";
 
 /** The two ranges alone, so the column is never cut; the whole sentence with its basis is the total below. */
 const short = (e: { usd: [number, number] | null; minutes: [number, number] | null; text: string } | null | undefined): string =>
-  !e ? "Not known" : !e.usd ? e.text : `$${e.usd[0].toFixed(2)} to $${e.usd[1].toFixed(2)}${e.minutes ? `, ${e.minutes[0]} to ${e.minutes[1]} min` : ""}`;
+  !e ? "Not known" : !e.usd ? e.text : `${amountText(e.usd[0])} to ${amountText(e.usd[1])}${e.minutes ? `, ${e.minutes[0]} to ${e.minutes[1]} min` : ""}`;
 
 export function Assessment({ repo }: { repo: string }) {
   return <RepositoryAssessment key={repo} repo={repo} />;

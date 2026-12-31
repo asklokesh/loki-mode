@@ -93,13 +93,19 @@ export const chipText = (r: RunRow): string => (isRunning(r) ? (r.current_stage 
 
 export const runKey = (r: Pick<RunRow, "source_id" | "run_id">): string => `${r.source_id}/${r.run_id}`;
 
+/** $ and two places; a tile shortens above $10,000. The pages' copy of usdText (measures/compute.ts). */
+export function amountText(usd: number, tile = false): string {
+  if (tile && Math.abs(usd) >= 10_000) return `$${(usd / 1000).toFixed(1)}k`;
+  if (usd > 0 && usd < 0.005) return "under $0.01";
+  return `${usd < 0 ? "-" : ""}$${Math.abs(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 /** The one way a cost is written. A price nobody measured is said so, never $0.00 and never a guess: 0 counts only when the row recorded tokens. */
 export function moneyText(usd: number | null | undefined, o: { partial?: number | null; tokens?: number | null } = {}): string {
   if (typeof usd === "number" && Number.isFinite(usd)) {
-    if (usd > 0) return `$${usd.toFixed(2)}`;
+    if (usd > 0) return amountText(usd);
     return usd === 0 && (o.tokens ?? 0) > 0 ? "$0.00" : "not measured";
   }
-  return typeof o.partial === "number" && o.partial > 0 ? `$${o.partial.toFixed(2)} so far, not all measured` : "not measured";
+  return typeof o.partial === "number" && o.partial > 0 ? `${amountText(o.partial)} so far, not all measured` : "not measured";
 }
 const tokensOf = (r: Partial<Pick<RunRow, "input_tokens" | "output_tokens">>): number | null =>
   typeof r.input_tokens === "number" && typeof r.output_tokens === "number" ? r.input_tokens + r.output_tokens : null;

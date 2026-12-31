@@ -19,13 +19,13 @@ loki_bun_entry() {
     # npm puts the bundled bun under the package (a global install) or beside it (a project folder and npx hoist it).
     local beside="$root/node_modules"
     case "$root" in */node_modules/loki-mode) beside="${root%/*}" ;; esac
-    for c in "$(command -v bun 2>/dev/null || true)" \
-             "$root"/node_modules/@oven/bun-*/bin/bun \
+    for c in "$root"/node_modules/@oven/bun-*/bin/bun \
              "$root"/node_modules/@oven/bun-*/bin/bun.exe \
              "$root/node_modules/bun/bin/bun.exe" \
              "$beside"/@oven/bun-*/bin/bun \
              "$beside"/@oven/bun-*/bin/bun.exe \
-             "$beside/bun/bin/bun.exe"; do
+             "$beside/bun/bin/bun.exe" \
+             "$(command -v bun 2>/dev/null || true)"; do # last: the bundled one is the version Loki is tested on
         [ -n "$c" ] && [ -x "$c" ] || continue
         found=1
         if "$c" --version >/dev/null 2>&1; then

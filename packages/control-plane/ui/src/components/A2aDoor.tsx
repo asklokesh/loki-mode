@@ -1,4 +1,5 @@
 // Other agents: the card address, the services that may start work inside a limit, the tasks they sent with who called and where each stands, and Cancel. New file: no screen part shows calls from another platform.
+import { amountText } from "../lib/model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpError } from "../api";
 import { cancelA2aTask, getA2aTasks, putA2aCaller, removeA2aCaller, type A2aAnswer } from "../lib/a2a";
@@ -33,7 +34,7 @@ export function A2aDoor() {
   const add = (): void => {
     const who = name.trim(), had = a?.callers?.find((x) => x.caller === who && !x.removed);
     act(() => putA2aCaller(who, limit.trim()), () => {
-      setUndo({ say: `${who} may start work up to $${limit.trim()}.`, back: () => (had ? putA2aCaller(who, had.limit_usd) : removeA2aCaller(who)) });
+      setUndo({ say: `${who} may start work up to ${amountText(Number(limit.trim()))}.`, back: () => (had ? putA2aCaller(who, had.limit_usd) : removeA2aCaller(who)) });
       setName("");
       setLimit("");
     });
@@ -41,8 +42,8 @@ export function A2aDoor() {
   const remove = (who: string, was: string): void => act(() => removeA2aCaller(who), () => setUndo({ say: `${who} may no longer start work.`, back: () => putA2aCaller(who, was) }));
   const callerCols: Column<A2aAnswer["callers"][number]>[] = [
     { key: "caller", label: "Service", cell: (r) => <span className="lk-cut">{r.caller}</span> },
-    { key: "limit", label: "Limit", w: 110, cell: (r) => `$${r.limit_usd}` },
-    { key: "spent", label: "Spent", w: 110, cell: (r) => `$${r.spent_usd}` },
+    { key: "limit", label: "Limit", w: 110, cell: (r) => amountText(Number(r.limit_usd)) },
+    { key: "spent", label: "Spent", w: 110, cell: (r) => amountText(Number(r.spent_usd)) },
     { key: "act", label: "", w: 100, cell: (r) => <Button small disabled={busy} aria-label={`Remove ${r.caller}`} onClick={() => remove(r.caller, r.limit_usd)}>Remove</Button> },
   ];
   const live = a?.callers?.filter((x) => !x.removed) ?? [];

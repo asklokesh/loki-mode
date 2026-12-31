@@ -5,6 +5,72 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.147.0 - Let the same signed report finish a receipt that a Hub restart interrupted
+
+### In the Hub
+
+- When the Hub stopped while it kept a signed observation, sending the same report again was refused. It now finishes that receipt. A different or expired report is refused as before.
+
+### Replaced
+
+- The check that only knew a confirmed receipt, or one that waits for its window, before a report was read again.
+
+## v13.146.0 - Queue rows: a refused repair on a slow machine, gh stand-in and SQLite error codes
+
+### What changes for you
+
+- Queue rows: a refused repair on a slow machine, gh stand-in and SQLite error codes.
+- Masking stays linear on Bun 1.4.2; a first run keeps its installed report.
+
+## v13.145.0 - Name only a launcher from an absolute PATH folder in the Hub's service
+
+### What changes for you
+
+- Name only a launcher from an absolute PATH folder in the Hub's service.
+- Read pages under a long temporary folder, and repair the delivery rows red on Bun 1.4.2.
+
+## v13.144.0 - Loki runs on the Bun it is installed with
+
+### Before you upgrade
+
+- Loki now runs on the Bun installed with it (1.4.2), and uses one on your PATH only when that one is missing or does not start. On Linux, Bun before 1.4.0 can close a file or a database that something else is using. If you run Loki on Linux with an older Bun on your PATH, upgrade. `loki runner start` and `loki runner listen` still need a Bun on your PATH: use 1.4.0 or newer there.
+
+### In the Hub
+
+- The Montrics page reads the signing key and the list of repositories once for each page, so it stays fast with a long delivery record and many repositories.
+
+### What changes for you
+
+- The workflow that `loki verify-pr` writes for your repository installs Bun 1.4.2. Write it again to take the new version.
+
+### Replaced
+
+- The rule that took a Bun on PATH before the one installed with Loki.
+
+## v13.143.0 - Write amounts of money one way; say unstated customer effect once
+
+### What changes for you
+
+- Write amounts of money one way; say unstated customer effect once.
+
+## v13.142.0 - Keep a sentence that ends with help a request, and run the delivery tour from the packed product
+
+### In the Hub
+
+- Make the Montrics page faster and ask again after a failed policy read.
+
+### What changes for you
+
+- Keep a sentence that ends with help a request, and run the delivery tour from the packed product.
+- A nested virtualenv no longer ends a run without a receipt.
+- Fix two false VERIFIED paths on Linux and guard two places that copy a verdict.
+
+## v13.141.0 - Repair three control-ui rows and speed up the Montrics page
+
+### What changes for you
+
+- Repair three control-ui rows and speed up the Montrics page.
+
 ## v13.140.0 - Repair the remaining control-ui rows for goals, programs, queue and Montrics
 
 ### What changes for you

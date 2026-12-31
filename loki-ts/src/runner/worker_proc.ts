@@ -394,7 +394,7 @@ export function spawnWorker(
   argv: string[], env: NodeJS.ProcessEnv, cwd: string, backstopMs: number, escalateMs: number, onLine: (l: string) => void,
   hang?: { silenceS: number; lastEventMs: () => number }, onStopped: (stopped: boolean) => void = () => {}, heldMs: () => number = () => 0,
   handed: Record<string, string> | null = null, // what the worker may not show in its environment: it reads this once over a pipe (credential_env.ts takeHandedOver)
-): Promise<{ code: number | null; killed: boolean; cancelled?: NodeJS.Signals; hung?: true }> {
+): Promise<{ code: number | null; killed: boolean; cancelled?: NodeJS.Signals; hung?: true; signal?: NodeJS.Signals }> {
   return new Promise((resolve) => {
     if (!argv[0]) return resolve({ code: null, killed: false });
     let wrapped: string[];
@@ -416,6 +416,7 @@ export function spawnWorker(
     rl.on("line", onLine);
     let killed = false;
     let settled = false;
+    let endedBy: NodeJS.Signals | undefined; // the signal that ended the worker, when one did: its code is then null
     const timers: ReturnType<typeof setTimeout>[] = [];
     // Whole lines are passed on as they arrive, in order; an unfinished line waits 200 ms for its end (so one line is never printed as two), and whatever
     // is left is written when the pipe ends and again before this returns, so a crash trace or a last line with no newline is never lost.
@@ -453,7 +454,7 @@ export function spawnWorker(
       child.stdout?.destroy();
       if (fwd && child.stderr) { for (let b = child.stderr.read() as Buffer | string | null; b !== null; b = child.stderr.read() as Buffer | string | null) onErr(b); flushErr(); child.stderr.off("data", onErr); child.stderr.destroy(); }
       killGroup(child.pid, "SIGKILL"); onStopped(cancelled !== undefined); // reap anything the worker left in its group, and every announced session group (backstop and worker-exit paths too)
-      resolve({ code, killed, ...(cancelled ? { cancelled } : {}), ...(hung ? { hung: true as const } : {}) });
+      resolve({ code, killed, ...(cancelled ? { cancelled } : {}), ...(hung ? { hung: true as const } : {}), ...(endedBy ? { signal: endedBy } : {}) });
     };
     const stopWorker = (): void => {
       if (killed) return;
@@ -472,7 +473,8 @@ export function spawnWorker(
     const hangBeat = hangCheck ? setInterval(() => { if (!killed && hangCheck.due() && child.pid !== undefined && !hasChildProcess(child.pid)) { hung = true; stopWorker(); } }, pollMs) : null;
     hangBeat?.unref();
     child.on("error", () => finish(null));
-    child.on("exit", (code) => {
+    child.on("exit", (code, signal) => {
+      endedBy = signal ?? undefined;
       const drained = (): boolean => (child.stdout?.readableEnded ?? true) && (!fwd || (child.stderr?.readableEnded ?? true)); // a piped stderr is read to its end too
       if (drained()) return finish(code);
       const check = (): void => { if (drained()) finish(code); };

@@ -7,7 +7,7 @@ import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
 import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, type LearningExample, getGoalRehearsal, rehearseGoal, recordGoalObservation, requestGoalCorrection, saveBlob, type GoalCorrectionEffect, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
 import { actionFailure, useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
-import { duration, finishedGoalOutcome, goalWait, outcomeReading, safeHttpsHref, type GoalRow } from "../lib/model";
+import { amountText, duration, finishedGoalOutcome, goalWait, outcomeReading, safeHttpsHref, type GoalRow } from "../lib/model";
 import { hubGet, labelText, usd } from "../lib/pages";
 import { withWorkReturn } from "../lib/nav";
 import { href, useHash, useRoute, withQuery } from "../lib/router";
@@ -606,7 +606,7 @@ export function chipOf(g: Goal): { word: string; /** a person should look at it,
 export function costOf(g: Goal): string {
   const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
   const money = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
-  const amount = (n: number): string => n === 0 ? "$0.00" : n < 0.005 ? "less than $0.01" : usd(n);
+  const amount = (n: number): string => amountText(n);
   const ledger = g.ledger;
   if (ledger?.usd_tracked !== undefined) {
     const { usd: known, usd_tracked: tracked, usd_unmeasured: unpriced } = ledger;
@@ -2306,7 +2306,7 @@ const actionWord = (a: string): string => ACTION_WORDS[a] ?? (a.startsWith("merg
 export function grantLine(gr: Grant, now = Date.now()): { say: string; live: boolean } {
   const left = Math.max(0, gr.limit - gr.used), ended = Date.parse(gr.until) <= now;
   const what = gr.actions.map(actionWord).join(", ") || "nothing";
-  const money = gr.limit_usd === null ? "" : `, $${Math.max(0, gr.limit_usd - gr.used_usd).toFixed(2)} of $${gr.limit_usd.toFixed(2)} left`;
+  const money = gr.limit_usd === null ? "" : `, ${amountText(Math.max(0, gr.limit_usd - gr.used_usd))} of ${amountText(gr.limit_usd)} left`;
   if (gr.taken_back_at) return { say: `Allowed to ${what}. Taken back${gr.taken_back_by ? ` by ${gr.taken_back_by}` : ""}.`, live: false };
   if (ended) return { say: `Allowed to ${what}. It ended on ${gr.until.slice(0, 10)}.`, live: false };
   return { say: `Allowed to ${what} in ${gr.repos.join(", ") || "no repository"}: ${left} of ${gr.limit} left${money}. Ends ${gr.until.slice(0, 10)}.`, live: true };

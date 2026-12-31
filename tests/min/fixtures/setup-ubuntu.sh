@@ -11,14 +11,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
 
 CI_USER=ci # not "loki": bin/loki drops root to a user of that name
-BUN_VERSION=1.3.13
+BUN_VERSION=1.4.2 # the one package.json installs with Loki (tests/min/cli-entrypoints.sh compares them)
 NODE_LINE=22
 BASE_COMMIT=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a # policy.sh reads this commit; a shallow clone has no copy
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y git curl ca-certificates jq openssl perl ruby procps lsof unzip zip xz-utils util-linux \
-    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo-1.85 rustc-1.85 postgresql
+    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo-1.85 rustc-1.85 postgresql shellcheck
 # The unversioned cargo package is 1.75, which cannot read a version 4 Cargo.lock (the h2h Rust tasks).
 for tool in cargo rustc rustdoc; do ln -sfn "/usr/lib/rust-1.85/bin/$tool" "/usr/local/bin/$tool"; done
 

@@ -480,10 +480,10 @@ const goOn = await quiet(() => run.runTransform(opts(stuck.dir, { resume: stuck.
 res("TF6 a held slice is tried again when the transformation goes on, with the same recorded tests, also after a run that was stopped on its own branch", goOn.r === 0 && stuck.of("billing_rates").step === "proven", goOn.out);
 tasks.length = 0;
 const cheap = await attemptRepo((s) => ({ files: newFor(s), usd: 0.6 }), { budgetUsd: 1 });
-res("TF6 a budget is what is left for each run, and the next slice waits when it is used up", tasks.length === 2 && tasks[0]!.flags.join(" ") === "--max-cost 1" && tasks[1]!.flags[1]!.startsWith("0.4") && /the budget of \$1 is used up/.test(cheap.out) && cheap.out.includes("They stop at $1.") && cheap.out.includes("Cost: $1.20 for 2 model step(s)\n"), [tasks.map((t) => t.flags), cheap.out.slice(-400)]);
+res("TF6 a budget is what is left for each run, and the next slice waits when it is used up", tasks.length === 2 && tasks[0]!.flags.join(" ") === "--max-cost 1" && tasks[1]!.flags[1]!.startsWith("0.4") && /the budget of \$1\.00 is used up/.test(cheap.out) && cheap.out.includes("They stop at $1.00.") && cheap.out.includes("Cost: $1.20 for 2 model step(s)\n"), [tasks.map((t) => t.flags), cheap.out.slice(-400)]);
 tasks.length = 0;
 const kept = await quiet(() => run.runTransform(opts(cheap.dir, { resume: cheap.id }), { ...noModel, build: builder((s) => ({ files: newFor(s), usd: 0.6 })) }));
-res("TF6 a transformation that goes on keeps the budget set before and what was spent under it", tasks.length === 0 && /the budget of \$1 is used up/.test(kept.out) && kept.out.includes("the limit set before"), [tasks.length, kept.out.slice(-400)]);
+res("TF6 a transformation that goes on keeps the budget set before and what was spent under it", tasks.length === 0 && /the budget of \$1\.00 is used up/.test(kept.out) && kept.out.includes("the limit set before"), [tasks.length, kept.out.slice(-400)]);
 tasks.length = 0;
 const unmeasured = await attemptRepo((s) => ({ files: newFor(s), usd: null }), { budgetUsd: 1 });
 res("TF6 a cost that was not measured ends a budget instead of counting as nothing", tasks.length === 1 && /cost was not measured/.test(unmeasured.out), tasks.length);

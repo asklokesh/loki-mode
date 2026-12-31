@@ -372,7 +372,7 @@ await leg("G8 no percent, no sample text, no score and no estimate; a question i
   for (const g of Object.values(G)) { const t = words(draw({ list: read(answer(Object.values(G))), id: g["program_id"], one: read(g), codeOnly: true })); const m = /.{0,20}(%|\bsample|\bdemo\b|lorem|\bscore|\blevel|estimate|remaining|time left).{0,20}/i.exec(t); ok(!m, `a word that does not belong: ${m?.[0]}`); ok(!/<progress|role="progressbar"/.test(draw({ list: read(answer([g])) })), "a progress bar"); }
   const a = one(G.asking), order = ["Waiting on you", "What the goal promised", "Parts", "Step in", "Details"].map((x) => a.indexOf(`aria-label="${x}"`)); ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1]!)), `the order ${order.join()}`); has(words(a), "About the part: Let an owner remove a person"); has(a, ASK.question);
   const two = words(one(G.askStopped)); has(two, "Also waiting Which languages should the help page have? Answer this one"); has(two, "Answer below, then continue the goal."); has(two, "Continue this goal");
-  const lone = one(goal("b4", { questions: [ASK2] })); has(words(lone), ASK2.question); has(lone, "Your answer</label><textarea"); const off = one(goal("b4", { state: "stopped", questions: [ASK] })); hasNot(one(G.stopping), "Continue this goal"); hasNot(one(G.stopping), "<textarea"); has(words(one(G.stopped)), "A limit you set before is not carried over, so set it again here if you want one."); hasNot(off, "Waiting on you"); has(words(off), "It left 1 question open: continue it first, then answer here.");
+  const lone = one(goal("b4", { questions: [ASK2] })); has(words(lone), ASK2.question); has(lone, "Your answer</label><textarea"); const off = one(goal("b4", { state: "stopped", questions: [ASK] })); hasNot(one(G.stopping), "Continue this goal"); hasNot(one(G.stopping), "<textarea"); has(words(one(G.stopped)), "Left empty, a limit recorded for this goal still holds, and what was spent under it counts. A goal started before limits were recorded has none, so set one here if you want one. A limit in loki.yaml applies either way."); hasNot(off, "Waiting on you"); has(words(off), "It left 1 question open: continue it first, then answer here.");
   hasNot(one(G.working), "Waiting on you"); const f = one(G.finished); hasNot(f, "<textarea"); hasNot(f, "Step in"); has(f, "https://github.com/acme/docs/pull/31"); hasNot(one(G.working), "On GitHub"); hasNot(one(G.unknown), "<textarea");
   const long = goal("a1", { goal: `Share an account. ${"More words about it. ".repeat(60)}` }); has(words(one(long)), "The whole goal Share an account. More words"); has(one(G.working), "Let teams share one account.</h1>"); has(words(block(one(G.working), "The goal")), "Owners invite people, see who joined, and can remove them."); eq(words(one(G.working)).split("Let teams share one account.").length, 2, "its first sentence is not said twice");
   const evil = one(goal("a1", { goal: "<img src=x onerror=alert(1)>", pull_request: { url: "javascript:alert(1)", draft: null } })); ok(!/<img|href="javascript/.test(evil), "markup from a record was drawn");
@@ -2182,7 +2182,8 @@ try {
           workspace_checks: { ...settled.workspace_checks, members: [settled.workspace_checks.members[0], { id: peer.repo, base: changed, head: changed }] } }];
         await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
         await rehearse.waitFor({ state: "detached" });
-        await page.getByRole("button", { name: /^(Refresh evidence|Review local targets)$/ }).press("Enter");
+        // the old evidence goes the moment the refresh starts, with its button disabled: a press then is lost. Wait for the panel of the new record.
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
         await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
         eq(reads, [work.assignment_sha256, work.assignment_sha256], "changing both displayed peer heads cannot reuse the original receiver digest");
         eq(posts.length, start, "reviewing a receiver never writes");
@@ -2249,7 +2250,8 @@ try {
         await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
         await order.waitFor({ state: "detached" });
         eq(await page.getByRole("button", { name: "Rehearse local preview" }).count(), 0, "goal refresh clears a previously valid local approval");
-        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        // the button stays disabled until the refreshed goal is in, and a press on it then is lost
+        await page.getByRole("button", { name: "Refresh evidence", disabled: false }).press("Enter");
         await order.waitFor();
         rehearsalRead = () => ({ ...preview, protected_members: [{ ...preview.protected_members[0]!, head: "f".repeat(40) }] });
         await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");

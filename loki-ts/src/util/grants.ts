@@ -1,5 +1,6 @@
 // 13.3.0 grants: what a person has allowed a goal's runs to do on their own, for a while, in named places. The shapes and the pure checks live here;
 // the Hub keeps the table (packages/control-plane/src/server/routes/grants.ts) and the engine asks it through askGrant. Imports only builtins and small utils.
+import { usdText } from "../measures/compute.ts";
 import type { RiskTier } from "./check_result.ts";
 
 export const GRANT_ACTION_RE = /^(pr\.open|deploy\.preview|package\.add)$/;
@@ -92,7 +93,7 @@ export function covers(g: Grant, a: Act, now: Date): string | null {
   if (!g.repos.some((r) => r.toLowerCase() === a.repo.toLowerCase())) return `it does not cover the repository ${a.repo}`;
   if (g.targets.length > 0 && !(a.target && g.targets.includes(a.target))) return `it does not cover the target ${a.target ?? "(none)"}`;
   if (g.used >= g.limit) return `all ${g.limit} uses are spent`;
-  if (g.limit_usd !== null && g.used_usd + (a.usd ?? 0) > g.limit_usd) return `it would pass the $${g.limit_usd} limit`;
+  if (g.limit_usd !== null && g.used_usd + (a.usd ?? 0) > g.limit_usd) return `it would pass the ${usdText(g.limit_usd)} limit`;
   return null;
 }
 

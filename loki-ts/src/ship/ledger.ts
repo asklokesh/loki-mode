@@ -218,7 +218,7 @@ export function effectBytes(root: string, relativeFile: string, limit = EFFECT_B
 
 export { privateReport };
 
-function parsed(text: string): ReadLine | null {
+function parsed(text: string, keyFor: typeof pubFor): ReadLine | null {
   let j: unknown;
   try {
     j = JSON.parse(text);
@@ -228,7 +228,7 @@ function parsed(text: string): ReadLine | null {
   if (!isObj(j) || j["v"] !== 1 || typeof j["id"] !== "string" || !KINDS.includes(String(j["kind"])) || typeof j["at"] !== "string" || !isObj(j["data"])) return null;
   if (j["environment"] !== null && !isEnvironment(j["environment"])) return null;
   const { signature: _signature, ...body } = j;
-  return { ...(body as unknown as ShipLine), trusted: signatureHolds(j, (kid) => pubFor(kid)) };
+  return { ...(body as unknown as ShipLine), trusted: signatureHolds(j, (kid) => keyFor(kid)) };
 }
 
 /** wellFormed preserves structure separately from trust. A scoped reader must check each relevant signature. */
@@ -237,8 +237,11 @@ function journalOf(text: string): Journal {
   const lines: ReadLine[] = [], rows = text.split("\n");
   let wellFormed = text.endsWith("\n");
   if (wellFormed) rows.pop();
+  // the key files are read once for one reading of the journal, not once for each of its lines
+  const keys = new Map<unknown, ReturnType<typeof pubFor>>();
+  const keyFor = (kid: unknown) => { if (!keys.has(kid)) keys.set(kid, pubFor(kid)); return keys.get(kid); };
   for (const row of rows) {
-    const line = parsed(row);
+    const line = parsed(row, keyFor);
     if (line) lines.push(line);
     else wellFormed = false;
   }
@@ -362,9 +365,11 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
           lines.indexOf(h) > lines.indexOf(l) && lines.filter(x => x.id === l.id).length === 2)) continue;
     const n = nowOf(l);
     const taken = l.kind === "accept" ? out.get(`${l.target} ${l.environment}`) : undefined; // the deploy that put it there stays the one it is known by
-    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: taken?.deploy ?? l.id, at: taken?.at ?? l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
+    if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: taken?.deploy ?? l.id, at: taken?.at ?? l.at, verified: false, rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });
   }
-  return [...out.values()].sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
+  // A withdrawn attempt put nothing anywhere, so it says nothing about whether a build was verified.
+  const made = lines.filter(l => !held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment));
+  return [...out.values()].map(s => s.commit ? { ...s, verified: shippedVerified(made, s.commit) } : s).sort((a, b) => a.target.localeCompare(b.target) || ENVIRONMENTS.indexOf(a.environment) - ENVIRONMENTS.indexOf(b.environment));
 }
 
 /** The lines a person reads: a move is written when it starts, again as it goes on and when it ends; only its newest line counts. A start with no end is a

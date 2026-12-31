@@ -1,6 +1,6 @@
 // One row per team: what it spent of its shared monthly budget and who owns it. New file: no screen part shows a team's shared budget.
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
-import { moneyText } from "../lib/model";
+import { amountText, moneyText } from "../lib/model";
 import { downloadFile, get, HttpError } from "../api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { removePool, setPool, type Budget, type PoolRow, type PoolsAnswer } from "../lib/teams";
@@ -10,7 +10,7 @@ import { Empty, Loading, Note, Unread } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 /** A pool is an amount a person typed; what was spent is a cost. */
-const amount = (v: number): string => `$${v.toFixed(2)}`;
+const amount = (v: number): string => amountText(v);
 /** The runs behind a team's figure for the month, as rows. */
 export const teamRuns = (team: string, month: string, today: string, org?: string): string =>
   `#montrics?period=dates&from=${month}-01&to=${today}&team=${encodeURIComponent(team)}${org ? `&org=${encodeURIComponent(org)}` : ""}`;

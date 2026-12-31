@@ -2464,7 +2464,7 @@ function postCheckRun(pr: PrRef, run: CheckRun, env: NodeJS.ProcessEnv, err: (s:
 }
 
 /** The Bun the generated server workflow installs: the same as bun-version in .github/workflows/loki-verify-pr.yml (tests/min/verify-pr.sh compares them). */
-export const BUN_VERSION = "1.3.13";
+export const BUN_VERSION = "1.4.2";
 /** The result is handed to the report job in one environment variable, and Linux refuses to start a program with one of 128 KiB or more; a job output may hold 1 MB. */
 const HANDOFF_MAX = 120_000;
 /** The runner labels of `--runs-on`, or null when one is not a plain label. */

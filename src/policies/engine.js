@@ -146,6 +146,12 @@ function readUsedSignatures() {
   return out;
 }
 
+function mainCheckout(gitDir) {
+  // what git requires before it takes the folder for a repository (a valid HEAD, objects, refs): anything less and git answers for a parent folder
+  // a symlinked HEAD is left to git, which judges it by where the link points
+  try { return fs.lstatSync(path.join(gitDir, 'HEAD')).isFile() && /^(?:ref:\s*refs\/|[0-9a-f]{40})/.test(fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8')) && ['objects', 'refs'].every(function (x) { return fs.statSync(path.join(gitDir, x)).isDirectory(); }) && !fs.existsSync(path.join(gitDir, 'commondir')); } catch (_) { return false; }
+}
+
 /**
  * The directory whose .loki holds the policy for `dir` (review A2 item 3). Loki writes .loki/.gitignore with `*`, so
  * the policies file is untracked and absent in a linked worktree; reading there found no policy and allowed
@@ -157,6 +163,9 @@ function readUsedSignatures() {
  */
 function policyRoot(dir) {
   const d = path.resolve(dir || process.cwd());
+  // A main checkout says so on disk: a .git folder with its own HEAD and objects and no commondir is both git dir and common dir, so the answer
+  // below would be `d`. A Hub reads the policy hundreds of times in one delivery request, and a slow request can outlast the report that allows it.
+  if (!process.env.GIT_DIR && !process.env.GIT_COMMON_DIR && mainCheckout(path.join(d, '.git'))) return d;
   // Give policy reads the current scoped Git environment explicitly. Bun may
   // otherwise pass the process startup environment to spawnSync.
   const git = function (args) {

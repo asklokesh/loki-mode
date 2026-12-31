@@ -551,6 +551,10 @@ const rehearsalChanged = (s: ProgramStep) => `${words(s)}: the local deployment 
 function stagedOnce(home: string, a: Pick<Ask, "target" | "program">, walk: Walk, env: NodeJS.ProcessEnv, id: string): boolean {
   const parent = moveJournal(shipRecordDir(home, env), a.target, true), { release, steps } = walk.merged!;
   if (!parent) return false;
+  // A reopened walk has no rehearsal mode or phases yet; without them the receivers the staging move signed cannot be read back.
+  const production: Ask = { ...a, environment: "production", by: "" };
+  checkMode(home, production, walk, env);
+  if (walk.refused.length) return false;
   const stage = completed(parent, id), moved = stage?.data["moved"];
   if (!stage || stage.kind !== "program" || stage.environment !== "staging" || stage.target !== a.target || stage.data["reverse"] !== false ||
       stage.data["program"] !== a.program || stage.data["composite_sha256"] !== walk.workspace?.digest ||
@@ -558,7 +562,7 @@ function stagedOnce(home: string, a: Pick<Ask, "target" | "program">, walk: Walk
       !isDeepStrictEqual(stage.data["order"], steps.map((s) => s.name)) || !Array.isArray(moved) || moved.length !== steps.length ||
       parent.some((l) => l.kind === "program" && l.data["release_sha256"] === release &&
         (l.environment === "production" || (l.environment === "staging" && l.id !== id))) ||
-      promotionHold(home, { ...a, environment: "production", by: "" }, walk, env)) return false;
+      promotionHold(home, production, walk, env)) return false;
   return steps.every((s, i) => completed(walk.places.get(s.name)!.lines, moved[i]?.ship)?.data["program_move"] === id);
 }
 

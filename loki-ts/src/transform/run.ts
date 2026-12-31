@@ -1,5 +1,6 @@
 // transform/run.ts: a whole transformation: inventory, slices, every slice's tests recorded from the old system, and only then, one slice at a
 // time, the new code, its proof and its place on the branch. Each step is in the event log, so a stopped transformation goes on where it was.
+import { usdText } from "../measures/compute.ts";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { excludeLokiDir } from "../engine10/stages/intake.ts";
@@ -69,7 +70,7 @@ class Purse {
   }
   stop(): string | null {
     if (this.limit === null || this.left()! > 0) return null;
-    return this.unknown > 0 ? "the last step's cost was not measured, so the budget cannot be kept" : `the budget of $${this.limit} is used up`;
+    return this.unknown > 0 ? "the last step's cost was not measured, so the budget cannot be kept" : `the budget of ${usdText(this.limit)} is used up`;
   }
 }
 
@@ -369,7 +370,7 @@ export async function runTransform(o: RunOptions, deps: Deps = {}): Promise<numb
   }
   const log = new TransformLog(o.repoDir, id), purse = purseFor(o.repoDir, id, o.budgetUsd, log);
   const w: Work = { o, id, to: status.to, plan, oldCommit: status.old_commit, log, purse, deps };
-  if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${purse.limit === null ? "No spend limit is set; --budget USD sets one." : `They stop at $${purse.limit}${o.budgetUsd === null ? ", the limit set before, counting what was spent under it (--budget USD sets another)" : ""}.`}`);
+  if (o.until === "build") say(`Each slice takes one or more runs of loki start. ${purse.limit === null ? "No spend limit is set; --budget USD sets one." : `They stop at ${usdText(purse.limit)}${o.budgetUsd === null ? ", the limit set before, counting what was spent under it (--budget USD sets another)" : ""}.`}`);
   if (slices.some((s) => !statusOf(w, s).captured)) say("The old code now runs on this machine to record it. It does what it always did: keep live databases and services out of its reach.");
   let stopped = await capture(w, slices);
   if (o.until === "build" && stopped === null) {

@@ -409,7 +409,7 @@ export async function queueRun(args: readonly string[], d: QueueDeps): Promise<n
         position,
         verdict,
         pr: prUrl,
-        cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", // spent (below) stays the measured figure only
+        cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total) : "NOT RECORDED", // spent (below) stays the measured figure only
         // why it ended, when no sealed verdict says so
         note: [refused !== null ? `${refused} (still queued)` : res.rc !== 0 && !res.verdict ? lastSaid(res.output) : "", g.ok ? "" : `governor unreadable (${g.reason}); proceeded`].filter(Boolean).join("; "),
       };
@@ -1954,7 +1954,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       free();
       last = dec.ending === "not_now" ? 75 : dec.ending === "held" || dec.ending === "unknown" ? 77 : res.rc;
       if (typeof res.costUsd === "number") spent += res.costUsd;
-      const row: DigestRow = { ref: item.ref, verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total, 2) : "NOT RECORDED", note: [dec.ending === "failed" && !res.verdict ? lastSaid(res.output) : dec.ending === "done" || dec.ending === "failed" ? "" : dec.reason, g.ok ? "" : `governor unreadable (${g.reason}); proceeded`].filter(Boolean).join("; ") };
+      const row: DigestRow = { ref: item.ref, verdict, pr: prUrl, cost: typeof res.costUsd === "number" ? `$${res.costUsd.toFixed(2)}` : res.partial ? partialCostText(res.partial.usd, res.partial.measured, res.partial.total) : "NOT RECORDED", note: [dec.ending === "failed" && !res.verdict ? lastSaid(res.output) : dec.ending === "done" || dec.ending === "failed" ? "" : dec.reason, g.ok ? "" : `governor unreadable (${g.reason}); proceeded`].filter(Boolean).join("; ") };
       rows.push(row);
       d.onResult?.({ ref: item.ref, res, row, seconds: (Date.now() - t0) / 1000 });
       if (once) break;

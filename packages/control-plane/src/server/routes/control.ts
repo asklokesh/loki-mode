@@ -7,6 +7,7 @@
 // (LOKI_CHANGE_ID). A run that lived in Loki's own copy (a managed worktree), or whose folder is gone while its repository's record is here, is
 // retried the way the repository page starts an issue (planMany, where: managed): the CLI then continues an open draft or starts fresh by its own
 // rerun rule. An optional {note} is delivered to the new run as a Hub direction once its run has begun (routes/steer.ts deliverDirection); {red_check} adds what that check printed to it.
+import { usdText } from "../../../../../loki-ts/src/measures/compute.ts";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve, sep } from "node:path";
@@ -323,7 +324,7 @@ export function mount(ctx: RouteCtx): void {
     const changed: string[] = [];
     if (budget !== undefined) {
       carry.opts.budget = budget;
-      changed.push(`new limit $${budget}`);
+      changed.push(`new limit ${usdText(Number(budget))}`);
     }
     if (stronger !== null) {
       // checked with the carried provider, which decides what a model name may look like

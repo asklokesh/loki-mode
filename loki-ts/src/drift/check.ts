@@ -1,6 +1,7 @@
 // The check that names drift: two places that say different things about the same work. Read only. It names a difference with both values and
 // both places and changes no number; the one thing it can do, when asked to mend, is count a runs row again from its own stored events.
 // The measure functions, the Hub's facts and the trace spans come in through `Kit`, so a check can be made with stand-ins.
+import { usdText } from "../measures/compute.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readEvents } from "../engine10/events.ts";
@@ -60,7 +61,9 @@ export async function loadKit(): Promise<Kit> {
   return { ids: Object.keys(defs.MEASURES ?? {}), rowsOf, figure, csvOf, factsOf, address, spansOf, localFacts } as unknown as Kit;
 }
 
-const money = (n: number | null | undefined): string => (n === null || n === undefined ? "not measured" : `$${n.toFixed(6).replace(/0{1,4}$/, "")}`);
+const money = (n: number | null | undefined): string => (n === null || n === undefined ? "not measured" : usdText(n));
+/** Two amounts that round to the same cents are said as a small difference, never as two equal figures. */
+const costSays = (a: number | null | undefined, b: number | null | undefined, unlike: string, alike: string): string => (money(a) === money(b) ? alike : unlike);
 const same = (a: number | null | undefined, b: number | null | undefined): boolean => (a ?? null) === null || (b ?? null) === null ? (a ?? null) === (b ?? null) : Math.abs((a as number) - (b as number)) <= EPS;
 const str = (x: unknown): string | null => (typeof x === "string" && x ? x : null);
 const numOf = (x: unknown): number | null => (typeof x === "number" && Number.isFinite(x) ? x : null);
@@ -91,8 +94,8 @@ function checkRunRow(db: Db, row: RunRow, evs: EventEnvelope[], mend: boolean, k
   const found: { what: string; a: string; b: string; say: string }[] = [];
   const add = (what: string, stored: string, again: string, say: string): void => { found.push({ what, a: stored, b: again, say }); };
   if ((row.verdict ?? null) !== (p.verdict ?? null)) add("label", String(row.verdict), String(p.verdict), `Run ${id} is labelled ${row.verdict ?? "not yet"} in the list but its own events give ${p.verdict ?? "not yet"}.`);
-  if (!same(row.costUsd, p.costUsd)) add("cost", money(row.costUsd), money(p.costUsd), `Run ${id} costs ${money(row.costUsd)} in the list but its own events give ${money(p.costUsd)}.`);
-  if (!same(row.partialUsd, p.partialUsd)) add("known cost", money(row.partialUsd), money(p.partialUsd), `Run ${id} has ${money(row.partialUsd)} of known cost in the list but its own events give ${money(p.partialUsd)}.`);
+  if (!same(row.costUsd, p.costUsd)) add("cost", money(row.costUsd), money(p.costUsd), costSays(row.costUsd, p.costUsd, `Run ${id} costs ${money(row.costUsd)} in the list but its own events give ${money(p.costUsd)}.`, `Run ${id} has a cost in the list that differs from its own events by less than a cent.`));
+  if (!same(row.partialUsd, p.partialUsd)) add("known cost", money(row.partialUsd), money(p.partialUsd), costSays(row.partialUsd, p.partialUsd, `Run ${id} has ${money(row.partialUsd)} of known cost in the list but its own events give ${money(p.partialUsd)}.`, `Run ${id} has a known cost in the list that differs from its own events by less than a cent.`));
   if (row.totalSessions !== p.totalSessions) add("sessions", String(row.totalSessions), String(p.totalSessions), `Run ${id} counts ${row.totalSessions} sessions in the list but its own events give ${p.totalSessions}.`);
   if ((row.endedAt ?? null) !== (p.endedAt ?? null)) add("end", String(row.endedAt), String(p.endedAt), `Run ${id} ends at ${row.endedAt ?? "no end"} in the list but its own events give ${p.endedAt ?? "no end"}.`);
   if (row.lastSeq !== p.lastSeq) add("lines", String(row.lastSeq), String(p.lastSeq), `Run ${id} holds lines up to ${row.lastSeq} in the list but its events reach ${p.lastSeq}.`);

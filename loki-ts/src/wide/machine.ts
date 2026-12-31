@@ -8,6 +8,7 @@
 // A run that is found this way is never one an earlier try of the same repository already has: the change id is the same for every try.
 //
 // Nothing here decides or renames a run's label; it is copied from the run. Optional deps that are absent are skipped without an error.
+import { usdText } from "../measures/compute.ts";
 import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
@@ -186,7 +187,7 @@ const spentSoFar = (rec: WideRecord): number => rec.items.reduce((n, i) => n + i
 /** plan.stop_at_usd, when a person set it, is reached: nothing more is started. */
 const overAmount = (rec: WideRecord): boolean => typeof rec.plan.stop_at_usd === "number" && rec.plan.stop_at_usd > 0 && spentSoFar(rec) >= rec.plan.stop_at_usd;
 const notStarted = (rec: WideRecord): WideItem[] => rec.items.filter((i) => i.place === "in" && (i.state === "none" || i.state === "waiting") && !isRunning(i));
-const usd = (n: number): string => `$${n.toFixed(2)}`;
+const usd = usdText;
 
 /** The forecast of what is still to run: from the pilot's own runs once it has some, else from the runs this Hub has ended, else no figure. */
 function setForecast(rec: WideRecord, deps: Pick<WideDeps, "past">): void {

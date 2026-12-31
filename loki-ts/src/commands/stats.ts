@@ -1,6 +1,7 @@
 // `loki stats`: stages (where the time of delivered work went), --outcomes (this repository's runs, from their own event logs) and --metering (usage per period, read from the Control Plane).
 // The session panel this command used to print read files of the removed loop that nothing writes, so every gate and review in it was 0; what became of
 // Loki's changes is `loki report scorecard`.
+import { usdText } from "../measures/compute.ts";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
@@ -51,7 +52,7 @@ function outcomeLines(o: Outcome, indent: string): string[] {
   const c = o.cost_per_verified_usd, w = o.wall_s.all;
   const row = (k: string, v: string, n: string) => `${indent}${padRight(k, 24)}${padRight(v, 22)}${n}`;
   const lines = [
-    row("Cost per VERIFIED run", c.value === null ? nm : `$${c.value}`, `n=${c.n} verified priced runs (${c.priced_runs} priced, ${c.unpriced_runs} unpriced)`),
+    row("Cost per VERIFIED run", c.value === null ? nm : usdText(c.value), `n=${c.n} verified priced runs (${c.priced_runs} priced, ${c.unpriced_runs} unpriced)`),
     row("First-pass rate", fmtPct(o.first_pass_rate.value), `n=${o.first_pass_rate.n} verifiable runs`),
     row("Sessions p50 / p90", o.sessions.n ? `${o.sessions.p50} / ${o.sessions.p90}` : nm, `n=${o.sessions.n}`),
     row("Fix rounds", o.fix_rounds.n ? `${o.fix_rounds.total} (mean ${o.fix_rounds.mean})` : nm, `n=${o.fix_rounds.n}`),
@@ -87,7 +88,7 @@ function renderOutcomes(rows: LocalRun[], json: boolean, dirs: readonly string[]
   lines.push(`  ${padRight("Quote accuracy", 24)}${padRight(qa.n === 0 ? nm : `${qa.within_range} of ${qa.n} in range, median error ${Math.round((qa.median_abs_pct_error ?? 0) * 100)}%`, 22)}n=${qa.n} of the last 50 sealed runs`);
   lines.push(`  ${padRight("Size read at intake", 24)}${padRight(sizing.runs === 0 ? nm : `right in ${sizing.model_agrees} of ${sizing.runs}`, 22)}the word rule would be right in ${sizing.rule_agrees} of ${sizing.runs}`);
   const apart = "by_label_version" in report ? Object.entries(report.by_label_version ?? {}).sort(([a], [b]) => Number(b) - Number(a)).slice(1) : [];
-  for (const [v, o] of apart) lines.push(`  Counted apart, ${labelVersionWords(Number(v))}: ${o.runs_finished} finished, cost per VERIFIED run ${o.cost_per_verified_usd.value === null ? nm : `$${o.cost_per_verified_usd.value}`}`);
+  for (const [v, o] of apart) lines.push(`  Counted apart, ${labelVersionWords(Number(v))}: ${o.runs_finished} finished, cost per VERIFIED run ${o.cost_per_verified_usd.value === null ? nm : usdText(o.cost_per_verified_usd.value)}`);
   const repos = Object.entries(report.by_repo);
   if (repos.length > 1) for (const [repo, o] of repos) lines.push("", `${BOLD}${repo}${NC}`, ...outcomeLines(o, "  "));
   if (rule.lowered > 0) lines.push("", ruleSay(rule));
