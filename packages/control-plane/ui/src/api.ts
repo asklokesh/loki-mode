@@ -781,6 +781,9 @@ export const removeTenantRepo = (id: string, repo: string): Promise<{ orgs: Tena
 /** Never a token value or its hash: the server stores only the hash and returns neither. */
 export interface TokenRow { id: string; name: string; org_id: string; user_id: string | null; role: string | null; scopes: string[]; created_at: string; expires_at: string | null; revoked_at: string | null; last_used_at: string | null }
 export const getTokens = (org?: InOrg): Promise<{ org: string; tokens: TokenRow[] }> => get(`/v1/org/tokens${filterQs({}, { org })}`);
+/** Revokes a key, or ends a sign-in; answers the organisation's rows as they are now. */
+export const revokeKey = (org: string | undefined, id: string): Promise<{ org: string; tokens: TokenRow[] }> =>
+  sendJson("POST", `/v1/org/tokens/${encodeURIComponent(id)}/revoke${filterQs({}, { org })}`, {});
 /** One record of the audit export (server audit_export.ts FIELDS): the same rows `loki audit export` writes. */
 export interface AuditRecord {
   type: string; ts: string; id: string | null; actor: string | null; action: string | null; target: string | null; result: string | null; detail: string | null; repo: string | null; issue: string | null; started_by: string | null; session: string | null;

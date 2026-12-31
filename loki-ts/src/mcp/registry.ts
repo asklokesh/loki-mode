@@ -9,17 +9,17 @@ import { PROJECT_TOOLS } from "./tools_project.ts";
 import { RUN_TOOLS } from "./tools_run.ts";
 
 export const REMOVED_TOOL_LINE = "Removed: what Loki remembers about a repository is the folder .loki-knowledge/ in the checkout. Read and search it as files.";
-export const REMOVED_TOOLS = ["loki_memory_retrieve", "loki_memory_store_pattern", "loki_memory_capture_session_summary", "loki_consolidate_memory", "mem_search", "mem_timeline", "mem_get", "loki_memory_redact"] as const;
+const REMOVED_LINES: Readonly<Record<string, string>> = {
+  loki_start_project: "Removed: it started nothing. Start a run with loki_v10_run.",
+  loki_complete_task: "Removed: nothing read what it wrote. Read how a run ended with loki_v10_status.",
+};
+export const REMOVED_TOOLS = ["loki_memory_retrieve", "loki_memory_store_pattern", "loki_memory_capture_session_summary", "loki_consolidate_memory", "mem_search", "mem_timeline", "mem_get", "loki_memory_redact", "loki_start_project", "loki_complete_task"] as const;
 const REMOVED_READ: ReadonlySet<string> = new Set(["loki_memory_retrieve", "mem_search", "mem_timeline", "mem_get"]);
 
-const removedTools = (): ToolDef[] => REMOVED_TOOLS.map((name) => ({
-  name,
-  description: REMOVED_TOOL_LINE,
-  params: [],
-  trusted: true,
-  ...(REMOVED_READ.has(name) ? { readOnly: true as const } : {}),
-  run: () => ({ removed: true, message: REMOVED_TOOL_LINE }),
-}));
+const removedTools = (): ToolDef[] => REMOVED_TOOLS.map((name) => {
+  const line = REMOVED_LINES[name] ?? REMOVED_TOOL_LINE;
+  return { name, description: line, params: [], trusted: true, ...(REMOVED_READ.has(name) ? { readOnly: true as const } : {}), run: () => ({ removed: true, message: line }) };
+});
 
 /** Every tool, in the order a client lists them. */
 export function allTools(): readonly ToolDef[] {
