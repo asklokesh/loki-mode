@@ -570,7 +570,8 @@ function walk(st: State, toks: Tok[], file: string, dialect: Dialect, ctx: { own
   const column = (table: Name, columns: Set<string>, i: number, end: number): void => {
     if (/^(CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|KEY|INDEX|PERIOD|LIKE|EXCLUDE|SUPPLEMENTAL)$/.test(U(i))) return;
     // MySQL index and table-comment clauses share the comma list with columns.
-    if (/^(FULLTEXT|SPATIAL)$/.test(U(i)) && /^(KEY|INDEX|\()$/.test(U(i + 1))) return;
+    // KEY and INDEX are optional in MySQL: a name and then "(" is an index too, unless the word between is a column type
+    if (/^(FULLTEXT|SPATIAL)$/.test(U(i)) && (/^(KEY|INDEX|\()$/.test(U(i + 1)) || (U(i + 2) === "(" && !COLUMN_TYPE.test(U(i + 1)) && !/^(GEOMETRY|GEOGRAPHY)$/.test(U(i + 1))))) return;
     if (U(i) === "COMMENT" && at(i + 1).k === "s") return;
     const t = at(i);
     if (i >= end || (t.k !== "w" && t.k !== "q")) return;

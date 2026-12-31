@@ -72,6 +72,11 @@ await leg("a touched program lists the dataset it writes under uses", async () =
   const got = fed("uses", mainframe, ["src/CUSTUPD.cbl"]);
   return (got.block ?? "").includes("\n  uses dataset:PROD.CUST.OUT (writes, jobs/NIGHT.jcl:3") && (got.data.uses ?? 0) > 0;
 });
+await leg("a utility two jobs run does not put the other job on the list", async () => {
+  const jcl = (job: string): string => lines(`//${job}    JOB (A),'N'`, "//STEP1    EXEC PGM=IDCAMS");
+  const got = fed("utility", { ...mainframe, "jobs/A.jcl": jcl("AJOB"), "jobs/B.jcl": jcl("BJOB") }, ["jobs/A.jcl"]);
+  return !(got.block ?? "").includes("BJOB") && !(got.block ?? "").includes("jobs/B.jcl");
+});
 await leg("a touched job step asks and a default never goes on", async () => {
   process.env["LOKI_E10_ASSUME"] = "1";
   try {
@@ -84,6 +89,6 @@ await leg("a reader that throws leaves the counts unknown, never zero", async ()
   cobol.reader.read = () => { throw new Error("planted"); };
   try {
     const got = fed("throws", mainframe, ["src/CUSTUPD.cbl"]);
-    return got.data.touched === null && got.data.dependents === null && got.data.uses === null && (got.question?.question ?? "").includes("Dependents: unknown.") && feeds.estateStopped(new Error("planted")).data.uses === null;
+    return got.data.touched === null && got.data.dependents === null && got.data.uses === null && !(got.block ?? "").includes("no unit of a read system") && (got.question?.question ?? "").includes("Dependents: unknown.") && feeds.estateStopped(new Error("planted")).data.uses === null;
   } finally { cobol.reader.read = real; }
 });

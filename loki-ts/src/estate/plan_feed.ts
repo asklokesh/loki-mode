@@ -48,7 +48,8 @@ function read(repoDir: string, all: readonly string[], touched: readonly string[
     if (!mayHoldSystem(all)) return none(0);
     const estate = readEstate(repoDir, all);
     if (!estate.systems.length) return none(0);
-    const units = unitsIn(estate, touched), files = new Set(touched), lines: string[] = [];
+    // a utility (IDCAMS, SORT) is not in the repository: it stands at the first job that names it, so touching that file says nothing about the other jobs
+    const units = unitsIn(estate, touched).filter((u) => u.kind !== "utility"), files = new Set(touched), lines: string[] = [];
     const jobs = new Set<string>(); // what "runs" a touched unit, or a touched unit that "runs" something
     let count = 0, used = 0, shared = 0;
     for (const u of units) {
@@ -78,9 +79,9 @@ function read(repoDir: string, all: readonly string[], touched: readonly string[
     if (!units.length && !rows.length) return none(estate.systems.length);
     const elsewhere = estate.systems.reduce((n, s) => n + s.facts.unread.length, 0) - rows.length;
     const unread = [...unreadLines(rows), ...(elsewhere ? [`${elsewhere} not read in systems the task does not point at`] : [])];
-    const block = [HEAD, ...(lines.length ? lines : ["(no unit of a read system is in the files the task points at)"]), "Not read:", ...(unread.length ? unread : ["(nothing the readers reported)"])].join("\n");
     // readEstate (index.ts) names a reader that stopped in a row of its own: the units and links are then unknown, never zero
     const stopped = estate.systems.some((s) => s.facts.unread.some((r) => r.file === "." && r.why.startsWith(`the ${s.kind} reader stopped: `)));
+    const block = [HEAD, ...(lines.length ? lines : [stopped ? "(a reader stopped: what these files hold is unknown)" : "(no unit of a read system is in the files the task points at)"]), "Not read:", ...(unread.length ? unread : ["(nothing the readers reported)"])].join("\n");
     const known = (n: number): number | null => (stopped ? null : n), said = (n: number): string => String(known(n) ?? "unknown");
     const question = rows.length || shared || jobs.size ? ask(`Touched units: ${said(units.length)}. Dependents: ${said(count)}. Not read: ${rows.length}.${jobs.size ? ` Jobs: ${jobs.size}.` : ""}`) : null;
     return { block, question, data: { systems: estate.systems.length, touched: known(units.length), dependents: known(count), uses: known(used), unread: rows.length } };
