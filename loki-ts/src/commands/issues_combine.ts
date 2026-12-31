@@ -32,16 +32,16 @@ import type { GhIssue } from "./issues_run.ts";
 
 /** LOKI_SPLIT_ONE_PR: on by default (a founder UX rule: improvements ship on); 0, off, false or no restores one PR per slice. */
 export const onePrEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_SPLIT_ONE_PR"] ?? "").trim());
-export const DEFAULT_MAX_FILES = 150;
+const DEFAULT_MAX_FILES = 150;
 /** LOKI_SPLIT_ONE_PR_MAX_FILES: a combined diff over this many files is opened as per-slice PRs instead (default 150). */
 export function oneMaxFiles(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env["LOKI_SPLIT_ONE_PR_MAX_FILES"]);
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_FILES;
 }
 /** At most this many resolve sessions per combined branch: one per conflicting slice, bounded so a wide split cannot loop on conflicts. */
-export const MAX_RESOLVES = 4;
+const MAX_RESOLVES = 4;
 
-export interface CombineSlice {
+interface CombineSlice {
   id: string;
   title: string;
   parent: string | null;
@@ -56,7 +56,7 @@ export interface CombineSlice {
   pr?: string | null;
 }
 export interface Resolve { (o: { cwd: string; slice: CombineSlice; files: string[]; hunks: string }): Promise<{ usd: number | null }> }
-export type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scanBase: string /* PUSH-SCAN: the lines added since it are checked for secrets first */ }) => Pushed | Promise<Pushed>;
+type PushPr = (a: { repoDir: string; branch: string; title: string; bodyFile: string; draft: boolean; pinnedOrigin: string; base?: string | null; scanBase: string /* PUSH-SCAN: the lines added since it are checked for secrets first */ }) => Pushed | Promise<Pushed>;
 type Pushed = { ok: true; url: string } | { ok: false; reason: string };
 export interface CombineIo {
   resolve: Resolve;
@@ -75,7 +75,7 @@ export interface CombineIo {
   link: (verdict: string) => string;
   say: (s: string) => void;
 }
-export interface CombineInput {
+interface CombineInput {
   repoDir: string;
   /** The epic's run dir: combined/ (receipt, PR bodies) is written under it. */
   runDir: string;
@@ -94,7 +94,7 @@ export interface CombineInput {
   env: NodeJS.ProcessEnv;
   io: CombineIo;
 }
-export interface FallbackPr { id: string; pr: string | null; reason: string }
+interface FallbackPr { id: string; pr: string | null; reason: string }
 export interface CombineResult {
   branch: string;
   /** The combined PR (null when none opened: no slice applied, no origin, push failed). */
@@ -119,9 +119,9 @@ const lines = (s: string): string[] => s.split("\n").map((l) => l.trim()).filter
 const prNumber = (url: string): string => { const m = /\/pull\/(\d+)$/.exec(url); return m ? `#${m[1]}` : url; };
 
 /** The combined branch name for issue N. With a tag: this run's own name, used when an earlier run's branch already holds loki/<n>-combined on the origin. */
-export const combinedBranch = (n: number, tag = ""): string => `loki/${n}-combined${tag ? `-${tag}` : ""}`;
+const combinedBranch = (n: number, tag = ""): string => `loki/${n}-combined${tag ? `-${tag}` : ""}`;
 /** This run's tag for a rerun branch: the epic run dir's name without "e10-", git-safe, at most 40 characters. */
-export const rerunTag = (runDir: string): string => (runDir.split("/").filter(Boolean).pop() ?? "").replace(/^e10-/, "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "rerun";
+const rerunTag = (runDir: string): string => (runDir.split("/").filter(Boolean).pop() ?? "").replace(/^e10-/, "").replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "rerun";
 const GH_PR_RE = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/\d+$/;
 /** Read-only: the URLs of open same-repo PRs of earlier runs of issue N (head loki/<n>-combined or loki/<n>-combined-<tag>), except the one on `ownHead`.
  *  They are named in the new PR's body for a person to close; nothing here closes or edits them. A gh failure or unreadable output lists none. */
@@ -134,7 +134,7 @@ export function earlierCombinedPrs(gh: CombineIo["gh"], slug: string, n: number,
     .filter((r) => head.test(r.headRefName) && r.headRefName !== ownHead && GH_PR_RE.test(r.url)).map((r) => r.url);
 }
 /** The PR body paragraph that names the earlier open PRs this one supersedes, as links, for a person to close. */
-export const supersedesText = (urls: readonly string[]): string =>
+const supersedesText = (urls: readonly string[]): string =>
   `\n## Earlier pull requests\nThis pull request supersedes ${urls.join(", ")}, opened by an earlier run of this issue and still open. Loki does not close or edit them; please close ${urls.length === 1 ? "it" : "them"} yourself.\n`;
 /** A refused push is a non-fast-forward only when the origin holds `branch` at a commit `head` does not contain. The remote tip comes from the GitHub API
  *  (gh, which holds the token) or, for a local absolute-path origin only, git ls-remote (a network origin is never asked without credentials, so
@@ -149,7 +149,7 @@ export function nonFastForward(gh: CombineIo["gh"], slug: string, repoDir: strin
 }
 
 /** Files the combined change touches: the union of every slice's diff from the base. */
-export function combinedFiles(repoDir: string, baseSha: string, slices: readonly CombineSlice[]): string[] {
+function combinedFiles(repoDir: string, baseSha: string, slices: readonly CombineSlice[]): string[] {
   const all = new Set<string>();
   for (const s of slices) for (const f of lines(out(repoDir, ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", baseSha, s.branch, "--", ".", ":(exclude).loki"]))) all.add(f);
   return [...all].sort();
@@ -176,7 +176,7 @@ function markerHunks(wt: string, files: readonly string[]): string {
 }
 
 /** The resolve brief: the same contract as a group conflict fix unit (features/speed/fix_units.ts): keep both sides' intent, no markers. */
-export function resolveBrief(s: CombineSlice, files: readonly string[], hunks: string): string {
+function resolveBrief(s: CombineSlice, files: readonly string[], hunks: string): string {
   return [
     `Resolve a merge conflict. The change of slice ${s.id} (${one(s.title)}) is being applied on top of the other slices of the same issue, and git stopped on a conflict.`,
     "Edit only the conflicted files below. Keep the intent of both sides, remove every conflict marker (<<<<<<<, =======, >>>>>>>). Do not commit, do not run git, do not touch other files.",
@@ -186,7 +186,7 @@ export function resolveBrief(s: CombineSlice, files: readonly string[], hunks: s
 }
 
 /** One slice's section of a PR body: what changed, proof, not proven. Shared by the combined PR and a fallback PR. */
-export function sliceSection(s: CombineSlice, o: { commit?: string | null; files: string[]; wall?: WallResult; resolved?: boolean; notProven: string[]; receiptSha?: string | null }): string {
+function sliceSection(s: CombineSlice, o: { commit?: string | null; files: string[]; wall?: WallResult; resolved?: boolean; notProven: string[]; receiptSha?: string | null }): string {
   const np = o.notProven.filter((r) => r.trim() !== "");
   const wall = o.wall ? (o.wall.status === "pass" ? "its sealed Wall passed again on the combined tree" : o.wall.status === "no_wall" ? `no sealed Wall to rerun (${o.wall.reason ?? "none"})` : `its sealed Wall FAILED on the combined tree (${o.wall.reason ?? "unknown"})`) : "";
   return [
@@ -276,13 +276,15 @@ export async function combineSlices(o: CombineInput): Promise<CombineResult> {
       const pre = out(wt, ["rev-parse", "HEAD"]);
       let r = applySlice(wt, s, parentTipOf(s), ident), resolved = false;
       if (r.kind === "conflict") {
-        const conflicted = r.files;
-        if (resolves >= MAX_RESOLVES) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the ${MAX_RESOLVES} resolve sessions are spent` };
+        const conflicted = r.files, hasMarkers = (f: string): boolean => { try { return MARKER_RE.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } };
+        const bare = conflicted.filter((f) => !hasMarkers(f)); // deleted on one side, or binary: nothing shows whether a session settled it, and `add -A` would keep one side
+        if (bare.length > 0) r = { kind: "error", reason: `merge conflict in ${bare.join(", ")} with an earlier slice, with no conflict markers to resolve` };
+        else if (resolves >= MAX_RESOLVES) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the ${MAX_RESOLVES} resolve sessions are spent` };
         else {
           resolves++;
           io.say(`${tag} ${s.id} conflicts with an earlier slice in ${clip(conflicted.join(", "), 120)}; one resolve session\n`);
           try { res.resolveUsd.push((await io.resolve({ cwd: wt, slice: s, files: conflicted, hunks: markerHunks(wt, conflicted) })).usd); } catch { res.resolveUsd.push(null); }
-          const marked = conflicted.filter((f) => { try { return MARKER_RE.test(readFileSync(join(wt, f), "utf8")); } catch { return false; } });
+          const marked = conflicted.filter(hasMarkers);
           if (marked.length === 0) git(wt, ["add", "-A", "--", ...conflicted]);
           const left = lines(out(wt, ["-c", "core.quotePath=false", "diff", "--name-only", "--diff-filter=U"]));
           if (marked.length > 0 || left.length > 0) r = { kind: "error", reason: `merge conflict in ${conflicted.join(", ")} with an earlier slice; the resolve session left ${marked.length > 0 ? `conflict markers in ${marked.join(", ")}` : `${left.join(", ")} unmerged`}` };

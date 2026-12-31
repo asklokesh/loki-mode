@@ -1050,6 +1050,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+await leg("Needs you: a refresh reads again every page Show more brought in, and keeps what only the first page sends", async () => {
+  const data = await import(join(ui, "lib/data.ts")), asked: (string | null)[] = [];
+  const page = (c: string | null) => { asked.push(c); return Promise.resolve({ items: [], queue: [{ id: c ?? "first" }], changes: c ? [] : [{ id: "read" }], next_cursor: c ? null : "p2", total: 2, can: { answer: true }, others: 0 }); };
+  const a = await data.readNeedPages(page, 2);
+  eq([asked, a.queue.map((n: { id: string }) => n.id), a.changes.length, a.next_cursor], [[null, "p2"], ["first", "p2"], 1, null], "both pages");
+});
+
 // Lane E1/E2: the signed record of a piece of work and the Organisation area (components/Record.tsx, components/Org.tsx), drawn from
 // props with no fetch, and the tenancy probe read against a real createApp with the switch off and on.
 {
@@ -1593,6 +1600,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     let said = ""; try { await ci.markAllFair(items, post); } catch (e) { said = (e as Error).message; }
     ok0(said.includes("TESTED"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
   });
+  await leg("B1c Mark all fair reads the decisions again first and leaves alone an item that was decided since the page read it, or that the page never showed", async () => {
+    const shown = [item({ id: "a1" }), item({ id: "a2" })], now = [item({ id: "a1", decision: "not_fair" }), item({ id: "a2" }), item({ id: "a3" })];
+    const posted: string[] = [];
+    eq(await ci.markAllFair(shown, async (id: string) => { posted.push(id); }, async () => ({ items: now })), "Recorded: 1 item is fair.", "the message");
+    eq(posted, ["a2"], "only the item still undecided that this page showed");
+  });
+  await leg("B1d a check whose command was not read here is not said to be unrecorded, and the edit can be scrolled from the keyboard", () => {
+    const notrun = (cmd: Record<string, unknown>) => view(dec({ items: [item({ kind: "check not run" })] }), { checks: [item({ kind: "check not run", ...cmd })] });
+    ok0(!notrun({}).includes("did not record the command"), "an unread command is said to be unrecorded");
+    ok0(notrun({ cmd: null }).includes("did not record the command"), "a command the run did not record is not said");
+    ok0(html(createElement(ci.ItemReading, { it: item({ diff: { lines: ["+x"], added: 1, removed: 0, truncated: false } }), full: true })).includes('class="lk-code lk-tall" tabindex="0"'), "the edit box takes no focus");
+  });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
     await api.getDecisions("s 1", "r");
@@ -1915,6 +1934,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const checks = view({ tab: "about", part: "checks" }); ok(!many.includes("Loki verify on pull requests") && checks.split("Loki verify on pull requests").length > 1 && !checks.includes("Piece 1<"), "the setup is only under About, Safety checks");
       ok((checks.match(/data-testid="verify-setup"/g) ?? []).length === 1, "the setup is drawn twice");
       ok(view({ hasMove: true }).includes(">Move<"), "Move shows while a move exists");
+    });
+    await leg("R2 a repository spelled two ways has one row on the Repositories page, with its counts", async () => {
+      const { countRepos } = await import(join(ui, "components/Repos.tsx"));
+      const c = { repo: "Acme/Api", waiting: 0, ready: 0, running: 1, all: 2, proven: 0, last: null };
+      eq(countRepos([c], ["acme/api"]), [c], "one row");
     });
     // the side bar's list of ten went in 13.6.0: the Repositories page lists them all, and the search finds any by name
     await leg("R2 past ten repositories every one is listed on the Repositories page with a link, and the search has a row for each", async () => {
@@ -2883,6 +2907,41 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq([writes, await run.count()], [1, 0], "denied read after reload reveals no stale run or second start");
         } finally { await context.close(); }
       });
+      await leg("a reopened repository import keeps the earlier Add anyway choice when another is made, and when a finished one is reviewed again", async () => {
+        const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+        const id = "km-333333333333", place = "https://github.com/fixture-org", at = "2026-12-10T12:00:00.000Z", sent: unknown[] = [];
+        let done = false;
+        const row = (name: string, state: string, why: string | null) => ({ name, address: null, state, folder: null, archived: false, fork: true, empty: false, size_kb: 10, why });
+        try {
+          await page.route("**/v1/knowledge/connect**", async route => {
+            if (route.request().method() === "POST") { sent.push(route.request().postDataJSON()?.add_anyway); return route.fulfill({ status: 400, json: {} }); }
+            if (new URL(route.request().url()).pathname.endsWith("/connect")) return route.fulfill({ json: { open: [{ id, place, listed: 2, counts: {}, done_at: null, running: false }], new: [], looked_at: at } });
+            return route.fulfill({ json: { schema: 1, id, place, kind: "owner", org: "fixture-org", by: "owner", at, listed: 2,
+              rows: [row("fixture-org/a", done ? "failed" : "to_add", null), row("fixture-org/b", "skipped", "a fork"), ...(done ? [row("fixture-org/c", "failed", "connected, but not read: no reason given")] : [])], need_kb: 20, free_kb: 100, said: null, done_at: done ? at : null, running: false } });
+          });
+          const imports = page.getByRole("dialog", { name: "Add many repositories" });
+          const open = async () => {
+            await page.goto(standIn.url + "#repos");
+            await page.reload();
+            await page.getByRole("button", { name: "Add a repository", exact: true }).click();
+            await page.getByRole("button", { name: "Add many at once", exact: true }).click();
+            await imports.getByLabel("Select an import to review").selectOption(id);
+            await imports.getByRole("button", { name: "Open selected import", exact: true }).click();
+          };
+          const next = () => page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/v1/knowledge/connect"));
+          await open();
+          const posted = next();
+          await imports.getByRole("button", { name: "Add fixture-org/b anyway", exact: true }).click();
+          await posted;
+          eq(sent, [["fixture-org/a", "fixture-org/b"]], "both choices are sent with the new listing");
+          done = true;
+          await open();
+          const again = next();
+          await imports.getByRole("button", { name: "Review repositories", exact: true }).click();
+          await again;
+          eq(sent[1], ["fixture-org/a"], "a finished list is listed again with the choice it holds, and not with a row that was already connected");
+        } finally { await page.close(); }
+      });
       await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {
         const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
         const first = "km-111111111111", second = "km-222222222222", reads: string[] = [];
@@ -3845,10 +3904,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
         p.setDefaultTimeout(60_000); // the poll waits twice as long as a slow answer took, so a busy machine makes it slower, never wrong
         const plan = (text: string, waiting: boolean) => ({ program_id: newer.GOAL, revision: waiting ? (text.includes("table") ? "a" : "b").repeat(64) : null, text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
-        let sent = 0, asked = 0;
+        let sent = 0, asked = 0, tried = 0;
         await p.route("**/v1/programs/*/plan*", async (r: any) => {
           if (r.request().method() === "POST") {
             eq(r.request().postDataJSON().revision, "a".repeat(64), "post pins the plan the operator edited");
+            if (++tried === 1) return r.fulfill({ status: 409, json: { error: "The plan changed." } });
             sent++;
             return r.fulfill({ json: { ok: true, applies: "Loki plans again." } });
           }
@@ -3862,6 +3922,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.click('button[aria-label^="Change line L1"]');
           await p.getByLabel("New words for L1").fill("The export is a file");
           await p.keyboard.press("Enter");
+          await p.waitForSelector("text=The plan changed.");
+          eq(await p.getByLabel("New words for L1").inputValue(), "The export is a file", "a refused change keeps the typed words");
+          await p.getByLabel("New words for L1").press("Enter");
           await p.waitForSelector("text=Loki is planning again with your change.");
           await p.waitForSelector("text=The export is a file");
           ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
@@ -4088,6 +4151,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const decision = p.getByRole("button", { name: "Accept this build" });
           await decision.waitFor();
+          await decision.press("Enter");
+          await p.getByRole("textbox", { name: "Reason" }).fill("Typed before leaving the tab");
+          await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await p.waitForTimeout(500);
+          eq(await p.getByRole("textbox", { name: "Reason" }).inputValue(), "Typed before leaving the tab", "a re-read on return keeps the typed reason");
           response = "delay";
           await p.evaluate(() => window.dispatchEvent(new Event("focus")));
           await inFlight;

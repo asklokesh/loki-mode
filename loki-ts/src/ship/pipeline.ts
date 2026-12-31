@@ -26,7 +26,7 @@ function neverStarted(got: { code: number; stdout: string }): boolean {
   } catch { return false; }
 }
 
-async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"): Promise<DeployResult> {
+async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback" | "limit", percent?: number): Promise<DeployResult> {
   const spec = r.target.pipeline;
   const repo = spec?.repo ?? originRepo(r.repoDir);
   if (!spec || !repo) return failed("the target names no pipeline workflow, or this repository has no GitHub remote");
@@ -51,7 +51,9 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
     // The workflow checks both values at the provider write, including when the same commit was installed again.
     const inputs = { environment: r.environment, commit: r.commit, action,
       ...(expected ? { expected_commit: expected.commit, expected_loki_id: expected.deploy } : {}),
-      ...(signed ? { loki_target: r.target.name, image_digest: r.image_digest! } : {}), loki_id: r.id };
+      ...(signed ? { loki_target: r.target.name, image_digest: r.image_digest! } : {}), loki_id: r.id,
+      // A workflow that does not declare limit_percent is refused by GitHub, so a limited run is never taken for a full deploy.
+      ...(action === "limit" ? { limit_percent: String(percent) } : {}) };
     if (!r.resumePipeline) {
       const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
       // A failed acknowledgment can follow a successful dispatch. Only the original invocation may be watched.
@@ -122,11 +124,12 @@ export async function readPipelineRun(r: Pick<DeployRequest, "target" | "repoDir
   }
 }
 
-export const pipelineDeploy: DeployProvider = {
+export const pipelineDeploy: DeployProvider & { limited(r: DeployRequest, percent: number): Promise<DeployResult> } = {
   name: "pipeline",
   rehearsal: false,
   guardedRollback: target => target.pipeline?.guarded_rollback === true,
   deploy: (r) => throughPipeline(r, "deploy"),
+  limited: (r, percent) => throughPipeline(r, "limit", percent),
   rollback: (r) => throughPipeline(r, "rollback"),
   secretNames: [PIPELINE_TOKEN],
 };

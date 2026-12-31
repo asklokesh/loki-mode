@@ -18,6 +18,7 @@ export interface PreviewAnswer {
   failed?: { why: string } | null;
   ended?: { why: string } | null;
   open_say?: string | null;
+  held_say?: string | null;
 }
 export interface SeenPicture { route: string; before?: string | null; after?: string | null }
 export interface Reply { status?: number | null; body?: unknown }
@@ -38,6 +39,7 @@ export function seeWords(a: PreviewAnswer, seen: Seen | null): { only: string | 
   if (!running && !starting && a.failed) lines.push(a.failed.why);
   if (!running && !starting && a.ended) lines.push(a.ended.why);
   if (!running && !starting && !open && a.open_say) lines.push(a.open_say);
+  if (a.held_say) lines.push(a.held_say);
   const shown = (seen?.pictures?.length ?? 0) + (seen?.answers?.length ?? 0) > 0 || (seen?.lines ?? []).some((l) => !!l.before || !!l.after);
   return { only: null, lines, open, stop: !!running && !!a.can.stop, note: shown ? PICTURE_SAY : null, starting: starting && a.can.stop ? a.previews?.find((p) => p.state === "starting")?.id ?? null : null };
 }

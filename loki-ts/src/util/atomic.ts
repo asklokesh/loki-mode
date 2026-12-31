@@ -50,6 +50,21 @@ export function privateReport(path: string, limit: number): Buffer {
 
 let _tmpCounter = 0;
 
+// writeFileSync, not writeSync: one writeSync may write only part of the body (a nearly full disk) with no error. A temp that could not be written is removed.
+function writeAndClose(tmp: string, fd: number, body: string | Uint8Array): void {
+  try {
+    try {
+      writeFileSync(fd, body);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 // v7.77.0 (W77-D MED): durable tmp+rename. The prior writeFileSync + renameSync
 // pair gives rename ordering but NOT durability -- a crash in the post-rename
 // window can surface a zero-length or lost-rename file because the page cache
@@ -62,13 +77,7 @@ let _tmpCounter = 0;
 export function durableWriteThenRename(target: string, body: string | Uint8Array): void {
   mkdirSync(dirname(target), { recursive: true });
   const tmp = tmpPathFor(target);
-  const fd = openSync(tmp, "w");
-  try {
-    writeSync(fd, body as never);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
+  writeAndClose(tmp, openSync(tmp, "w"), body);
   renameSync(tmp, target);
   fsyncParentDir(target);
 }
@@ -109,13 +118,7 @@ export function writeExclusiveTmp(tmp: string, body: string | Uint8Array, mode =
     // absent
   }
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(tmp, flags, mode);
-  try {
-    writeSync(fd, body as never);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
+  writeAndClose(tmp, openSync(tmp, flags, mode), body);
 }
 
 /**

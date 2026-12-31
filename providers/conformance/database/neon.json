@@ -20,5 +20,26 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "A Neon API key for the project that may create, delete and restore branches and read their connection address."
+  ],
+  "on_failure": [
+    {
+      "when": "A migration is not proven forward and back on a copy: the environment's own database is not changed.",
+      "then": "held"
+    },
+    {
+      "when": "A new branch is not ready yet: the connection is tried again, up to 30 times.",
+      "then": "retried"
+    },
+    {
+      "when": "A restore gets no answer: it is not sent again, and the branch to look for at Neon is named.",
+      "then": "held"
+    }
+  ],
+  "stops": [
+    "When a change to the live database has an unconfirmed outcome, no automatic reversal runs.",
+    "It never repeats a restore whose outcome is not known."
+  ]
 }
