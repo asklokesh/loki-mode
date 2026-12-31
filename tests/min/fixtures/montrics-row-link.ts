@@ -3,6 +3,7 @@ import "./home-guard.ts";
 // answered here: no server, no network. New file: control-montrics.ts asks the Hub and draws no dialog. Usage: bun montrics-row-link.ts <repo root> <scratch>
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { accountHome } from "./home-guard.ts";
 
 const ROOT = process.argv[2]!, T = process.argv[3]!;
 const ui = join(ROOT, "packages/control-plane/ui");
@@ -30,6 +31,9 @@ const rows = [
 ];
 const answer = { measure: "delivered", name: "Delivered", say: "The rows.", total: rows.length, rows, next_cursor: null };
 
+// The suite's HOME is a throwaway one; a browser Playwright installed is in the person's own cache.
+const own = accountHome(), cache = own && join(own, process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH && cache && existsSync(cache)) process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
 const { chromium } = await import(join(ROOT, "packages/control-plane/node_modules/playwright-core/index.mjs"));
 const system = [process.env.LOKI_UI_BROWSER, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((p) => p && existsSync(p));
 const browser = await chromium.launch(system ? { executablePath: system } : {}).catch(() => null);
