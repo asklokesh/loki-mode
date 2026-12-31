@@ -112,8 +112,11 @@ RUN npm install -g npm@latest \
 # binary directly and is the current documented best practice
 # (code.claude.com/docs/en/setup). Pin to the stable channel for reproducible
 # images; PATH is extended so `claude` is found for the verify + at runtime.
-RUN curl -fsSL https://claude.ai/install.sh | bash -s stable \
-    && ln -sf /root/.local/bin/claude /usr/local/bin/claude \
+# Installed under /opt, not /root: the loki user cannot enter /root.
+RUN mkdir -p /opt/claude \
+    && curl -fsSL https://claude.ai/install.sh | HOME=/opt/claude bash -s stable \
+    && chmod -R a+rX /opt/claude \
+    && ln -sf /opt/claude/.local/bin/claude /usr/local/bin/claude \
     && claude --version
 
 # Security: Create non-root user (UID 1000 for host volume mount compatibility)
@@ -159,6 +162,10 @@ COPY --chown=loki:loki loki-ts/dist/ ./loki-ts/dist/
 COPY --chown=loki:loki loki-ts/data/ ./loki-ts/data/
 COPY --chown=loki:loki src/policies/ ./src/policies/
 RUN node -e "require('/opt/loki-mode/src/policies/claude_permissions.js')"
+# Loaded by path at run time: `loki compliance` (autonomy/loki), the loki.yaml key list, and the usage hold of `loki queue`.
+COPY --chown=loki:loki src/audit/ ./src/audit/
+COPY --chown=loki:loki schemas/*.json ./schemas/
+COPY --chown=loki:loki scripts/usage-governor.py ./scripts/usage-governor.py
 
 # Control Plane (packages/control-plane), built in the cp-build stage above.
 # Only the bundle, the built UI and the migrations ship: no src, tests or bun
@@ -196,11 +203,11 @@ RUN mkdir -p /home/loki/.claude/skills && \
     ln -sf /opt/loki-mode/bin/loki /usr/local/bin/loki
 
 # Security: Set ownership and switch to non-root user
-# /workspace and the .loki folders exist and are the loki user's own. A named volume mounted on /home/loki/.loki or /workspace then starts writable
+# /work (the watcher of deploy/docker-compose/loki-watch.yml), /workspace and the .loki folders exist and are the loki user's own. A named volume mounted on /home/loki/.loki or /workspace then starts writable
 # (docs/runner.md keeps both, which is what lets a restarted runner go on with its work), and so do the Helm chart's volume mounts below .loki: a
 # folder that is missing here is made by the container runtime, owned by root, and the loki user can then write nothing beside it.
-RUN mkdir -p /workspace /home/loki/.loki/control /home/loki/.loki/dashboard/audit && \
-    chown -R loki:loki /opt/loki-mode /workspace /home/loki
+RUN mkdir -p /work /workspace/.loki/control /workspace/.loki/state /workspace/.loki/audit /home/loki/.loki/control /home/loki/.loki/dashboard/audit && \
+    chown -R loki:loki /opt/loki-mode /work /workspace /home/loki
 
 # Set workspace as working directory
 WORKDIR /workspace
@@ -213,6 +220,8 @@ ENV LOKI_IN_CONTAINER=1
 
 # Security: Switch to non-root user
 USER loki
+# Fails the build if the loki user cannot run the provider CLI.
+RUN HOME=/tmp claude --version
 
 # Entrypoint: `docker run asklokesh/loki-mode start prd.md` runs `loki start prd.md`
 ENTRYPOINT ["loki"]

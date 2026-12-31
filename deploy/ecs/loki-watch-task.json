@@ -4,6 +4,7 @@
   "networkMode": "awsvpc",
   "cpu": "2048",
   "memory": "8192",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/loki-watch-execution",
   "containerDefinitions": [
     {
       "name": "loki",

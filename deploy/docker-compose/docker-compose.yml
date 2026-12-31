@@ -48,9 +48,11 @@ services:
       - TEAMS_SECURITY_TOKEN=${TEAMS_SECURITY_TOKEN:-}
       # Jira integration
       - LOKI_JIRA_URL=${LOKI_JIRA_URL:-}
+      - LOKI_JIRA_EMAIL=${LOKI_JIRA_EMAIL:-}
       - LOKI_JIRA_TOKEN=${LOKI_JIRA_TOKEN:-}
       # LLM providers (at least one required)
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
     healthcheck:
