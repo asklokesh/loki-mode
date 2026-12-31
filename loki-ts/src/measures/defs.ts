@@ -183,7 +183,22 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
   opened_to_live: def({ id: "opened_to_live", name: "Opened to live", say: "From the moment the pull request was opened to the change being live, for the changes that went live in the period. The middle case.", event: "change live", unit: "ms",
     rule: "Delivered changes that went live in the period and were not taken back, live time minus opening time, slowest first; the value is the median.", unmeasured: "Changes that are not live yet, changes taken back, and repositories where delivery is off.",
     rows: (f, _s, p) => liveRows(f, p).filter((r) => r.ms !== null && r.ms >= 0).sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)) }),
+  missed_dependencies: def({ id: "missed_dependencies", name: "Missed dependencies", say: "Times a journey broke through a service that nothing had linked it to beforehand.", event: "journey broken",
+    rule: "A failure of a journey read after a change or a recorded incident in the period, where the journey had never passed a check on that service before the change and no person had stated the link.", unmeasured: "Dependencies that have not broken anything, failures no record names a journey for, and repositories with no copy on this machine.",
+    rows: (f, _s, p) => journeyRows(f, "missed_dependency", p) }),
+  stale_links: def({ id: "stale_links", name: "Stale journey links", say: "Links from a journey that no longer hold as recorded. Counted now, not over the period.", event: "link read", now: true,
+    rule: "Standing links whose journey is no longer in the repository, or whose service has moved since the link was last seen to hold.", unmeasured: "Links to contracts, artifacts, effects, incidents and people are only stale when their journey is gone. Repositories with no copy on this machine.",
+    rows: (f) => journeyRows(f, "stale_link", null) }),
+  regressions_prevented: def({ id: "regressions_prevented", name: "Regressions prevented", say: "Builds that a journey check stopped before production.", event: "journey check failed",
+    rule: "A check that had passed before failed ahead of production in the period, the same build never passed it afterwards and never reached production. Each journey and build once; a link a person withdrew does not count.", unmeasured: "Changes held before they were built, checks run only on a checkout, and repositories with no copy on this machine.",
+    rows: (f, _s, p) => journeyRows(f, "prevented_regression", p) }),
 };
+/** period null: as it stands now. Callers narrow f.journey to the scope first (compute.ts scoped). */
+function journeyRows(f: Facts, what: string, p: Period | null): Row[] {
+  return (f.journey ?? []).filter((x) => x.what === what && (p === null || inPeriod(x.at, p)))
+    .map((x): Row => ({ kind: "work", id: x.id, piece_id: null, title: x.title, org: x.org, repo: x.repo, result: x.detail, tries: 0, n: null, usd: null, priced: true, at: x.at, source_id: null, run_id: null, trace_id: null, pr_url: null, ms: null }))
+    .sort(byAtDesc);
+}
 function byAtDesc(a: Row, b: Row): number { return (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 function bySpend(a: Row, b: Row): number { return (b.usd ?? 0) - (a.usd ?? 0) || (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id); }
 

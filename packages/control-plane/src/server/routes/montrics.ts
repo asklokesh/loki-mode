@@ -1,6 +1,7 @@
 // The Hub's one answer for every number (GET /v1/montrics and what hangs off it). Nothing here counts: the facts are read once (montrics_facts.ts) and every figure, row, list,
 // split and CSV below is the measures module's (loki-ts/src/measures), so the number on the page, the rows behind it, the CSV and the command line cannot disagree.
 // A figure's n and the total of its rows both come from one rowsOf call. Every query is held to the caller's view: their organisation, or the organisations of their company.
+import { journeyFacts } from "../journey_links.ts";
 import { and, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { readFileSync } from "node:fs";
@@ -114,7 +115,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
   const goals = goalsSeenBy(ctx, c);
-  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords);
+  const f = { ...factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goals, shipRecords), journey: journeyFacts(ctx) };
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
