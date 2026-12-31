@@ -1918,7 +1918,8 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
   if (String(prJson.head?.repo?.full_name ?? "").toLowerCase() !== pr.repo.toLowerCase()) throw new GhError(`the repository of the branch of ${ref} could not be read, so Loki cannot tell it is not a fork`);
   // --seen is how a watch calls: it is refused with --update, so no watch starts a run here.
   if (deps.update === true || deps.seenFile !== undefined) throw new GhError(`${ref} is not a Loki pull request, so loki address --update, --watch and --seen do not work on it`);
-  if (safeRef(headRef) !== headRef) throw new GhError(`the branch of ${ref} has a name Loki does not read, so it starts nothing there`);
+  const { stackBase } = await import("./run_outputs.ts"); // a name the run could not open a pull request into starts no run
+  if (safeRef(headRef) !== headRef || !stackBase({ LOKI_PR_BASE: headRef })) throw new GhError(`the branch of ${ref} has a name Loki does not read, so it starts nothing there`);
   const dir = addressDir(repoDir, pr.repo, pr.num), post = deps.post === true;
   const issueComments = parsePages(await ghText(gh, ["api", "--paginate", `repos/${pr.repo}/issues/${pr.num}/comments`]));
   const { found, more } = await openItemsOf(gh, pr, prJson, issueComments, head, new Set<string>());
@@ -1929,9 +1930,10 @@ async function proposeFixes(repoDir: string, o: OwnPr, deps: RespondDeps): Promi
   if (!post) { own.open = items.slice(0, limit); own.waiting = items.length - own.open.length; own.stopped = more.stopped; return done(); }
   if (!deps.propose) throw new GhError(`${ref} is not a Loki pull request, and this call cannot start a run there`);
   const how = `run \`git switch ${headRef}\` and \`git pull --ff-only\` first`;
-  const originRepo = githubRepoFromUrl(deps.originUrl ? deps.originUrl() : readOriginUrl(repoDir));
-  if (originRepo?.toLowerCase() !== pr.repo.toLowerCase()) throw new GhError(`Checkout origin is '${originRepo ?? "not a github.com remote"}' but the PR is in '${pr.repo}' (fork or wrong checkout); nothing was started.`);
   const notThere = (): string | null => {
+    // read before every run: an earlier run may have left origin pointing somewhere else
+    const originRepo = githubRepoFromUrl(deps.originUrl ? deps.originUrl() : readOriginUrl(repoDir));
+    if (originRepo?.toLowerCase() !== pr.repo.toLowerCase()) return `Checkout origin is '${originRepo ?? "not a github.com remote"}' but the PR is in '${pr.repo}' (fork or wrong checkout); nothing was started for it.`;
     const branch = vcs(["rev-parse", "--abbrev-ref", "HEAD"]).trim(), at = vcs(["rev-parse", "HEAD"]).trim();
     if (branch !== headRef || at !== head) return `the checkout is on '${branch}' at ${at.slice(0, 12)}, not on '${headRef}' at ${head.slice(0, 12)}; ${how}`;
     return vcs(STATUS_ARGS).trim() === "" ? null : "the working tree has uncommitted changes; commit or stash them first";

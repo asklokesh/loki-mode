@@ -920,6 +920,8 @@ export function stackSection(env: NodeJS.ProcessEnv, base: string | undefined, h
   const r = env.LOKI_PR_REFS ?? "";
   const refs = !hasIssueLink && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(r) ? `\nRefs ${r}\n` : "";
   const skip = base && repoDir ? prWorkflowsSkipping(repoDir, base) : [];
+  // a fix proposed into another person's branch (LOKI_PR_PROPOSES, `loki address`) goes in first: merged the other way round, that branch ships without it
+  if (base && env.LOKI_PR_PROPOSES === "1") return refs + `\nProposed into \`${base}\`: merge this into that branch before the branch itself is merged.\n` + (skip.length ? `\nCI: this repository's pull request workflows (${skip.join(", ")}) do not run for a pull request into \`${base}\`, so this one shows no CI checks.\n` : "");
   const ci = skip.length ? `\nCI: this repository's pull request workflows (${skip.join(", ")}) do not run for a pull request into \`${base}\`, so this one shows no CI checks yet. They run once it targets the default branch: GitHub retargets it when the pull request above merges and its branch is deleted.\n` : "";
   return refs + (base ? `\nStacked on \`${base}\`: review and merge that pull request first.\n` : "") + ci;
 }

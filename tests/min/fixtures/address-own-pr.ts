@@ -54,6 +54,7 @@ writeFileSync(run, `S="${state}"
 n=$(( $(cat "$S/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/n"
 shift
 printf '%s\\n' "$LOKI_PR_BASE|$*" >> "$S/runs.log"
+printf '%s\\n' "$LOKI_PR_PROPOSES" >> "$S/proposes.log"
 mode=$(cat "$S/mode" 2>/dev/null || echo VERIFIED)
 [ "$mode" = none ] && exit 1
 printf '{"run_id":"e10-own%s","outcome":"%s","receipt_sha256":null,"result":{"pr_url":"https://github.com/acme/calc/pull/%s"}}\\n' "$n" "$mode" "$((40 + n))"
@@ -87,7 +88,8 @@ const up = loki(["acme/calc#5", "--update", "--post"]), watch = loki(["acme/calc
 say("O7 --update and --watch refuse", up.code === 1 && /not a Loki pull request/.test(up.text) && watch.code === 1 && /not a Loki pull request/.test(watch.text) && runs() === 0 && posts().length === 0, [up, watch]);
 
 const first = loki(["acme/calc#5", "--post"]), made = lines("runs.log").join("\n");
-say("O2 one run per item, on the person's branch", first.code === 0 && runs() === 2 && (made.match(/^feature-x\|/gm) ?? []).length === 2 && (made.match(/--base-current --json$/gm) ?? []).length === 2 && !made.includes("--no-pr"), [first, made]);
+const { stackSection } = await import(`${ROOT}/loki-ts/src/util/run_outputs.ts`), body = stackSection({ LOKI_PR_PROPOSES: "1" }, "feature-x", false);
+say("O2 one run per item, on the person's branch", lines("proposes.log").join() === "1,1" && body.includes("merge this into that branch before") && !body.includes("merge that pull request first") && first.code === 0 && runs() === 2 && (made.match(/^feature-x\|/gm) ?? []).length === 2 && (made.match(/--base-current --json$/gm) ?? []).length === 2 && !made.includes("--no-pr"), [first, made]);
 const p = posts(), calls = lines("gh.log").join("\n");
 say("O3 one marked reply per item, and the head branch is never pushed", p.length === 2 && p.every(([, b]) => /Loki proposes a fix as its own pull request: https:\/\/github\.com\/acme\/calc\/pull\/4\d\. Nothing was pushed to this branch\./.test(b) && b.includes("<!-- loki-respond -->"))
   && pushed() === "" && g(repo, ["rev-parse", "feature-x"]) === head && !/\/merge"|resolveReviewThread|"PATCH"|"PUT"/.test(calls), [p, pushed()]);
