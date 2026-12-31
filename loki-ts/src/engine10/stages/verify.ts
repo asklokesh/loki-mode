@@ -1188,6 +1188,12 @@ export function stepClock(now: () => number = Date.now): { lap: (step: string) =
   const t0 = now(), r1 = (ms: number): number => Math.round(ms / 100) / 10, steps: { step: string; at_s: number; seconds: number }[] = []; let at = t0;
   return { steps, total: () => r1(now() - t0), lap: (step) => { const n = now(); steps.push({ step, at_s: r1(at - t0), seconds: r1(n - at) }); at = n; } };
 }
+/** Checklist items whose cmd is cut (stale dependencies) still have their forbid_added rule read; a cut item that did not fail on it reads not run, never passed. */
+export function cutChecklist<T extends { id: string; check: { cmd?: string; forbid_added?: string } }>(fired: T[], why: (cmd: string) => string | null): { go: T[]; settle: (ran: ChecklistResult[]) => ChecklistResult[] } {
+  const cut = fired.flatMap((it) => { const detail = it.check.cmd === undefined ? null : why(it.check.cmd); return detail === null ? [] : [{ id: it.id, result: "not_run" as const, detail }]; }), isCut = (id: string): boolean => cut.some((k) => k.id === id);
+  const go = fired.flatMap((it) => !isCut(it.id) ? [it] : it.check.forbid_added !== undefined ? [{ ...it, check: { ...it.check, cmd: undefined } }] : []);
+  return { go, settle: (ran) => [...ran.filter((r) => r.result === "fail" || !isCut(r.id)), ...cut.filter((k) => !ran.some((r) => r.id === k.id && r.result === "fail"))] };
+}
 export const verifyStage: Stage = {
   name: "verify",
   targetS: STAGE_BUDGETS.verify.targetS,
@@ -1465,11 +1471,11 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
         return a;
       };
       const fired = firedItems(rc.items, ownFiles, (f) => addedOf(f).lines);
-      const cut = fired.flatMap((it) => { const b = it.check.cmd === undefined ? null : staleDeps("checklist", ".", it.check.cmd); return b ? [{ id: it.id, result: "not_run" as const, detail: depsCheckReason(b) }] : []; }), go = fired.filter((it) => !cut.some((k) => k.id === it.id));
+      const { go, settle: settleCuts } = cutChecklist(fired, (cmd) => { const b = staleDeps("checklist", ".", cmd); return b ? depsCheckReason(b) : null; });
       if (go.length) cl = await runChecklist(go, (f) => addedOf(f).lines, { changed: ownFiles, lineNo: (f, i) => addedOf(f).nos[i], run: (cmd) => runOnce("bash", ["-c", cmd], ctx.repoDir, signal, {}),
         runBase: async (cmd) => { if (signal.aborted || (deadline !== undefined && Date.now() > deadline - SUITE_MARGIN_MS)) return null; const dir = bt.get(changed, zg0); if (!dir) return null; bt.link(dir); return runOnce("bash", ["-c", cmd], dir, signal, {}); } });
-      cl = [...cl, ...cut];
-      for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); }
+      cl = settleCuts(cl);
+      for (const r of cl.filter((x) => x.result === "fail")) { const k: VerifyCheck = { name: "checklist", cmd: ".loki-checklist.json", result: "fail", reason: `${r.id}: ${r.detail}` }; checks.push(k); ctx.emit("test.result", "verify", { ...k }); }
     }
     vs?.lap("checklist");
     const notExcused: string[] = []; const fullSeen: DeepCheck[] = []; const fullNotProven = new Set<string>(); // no-runner entries are dropped at not_proven: nothing ran, and the risk record keeps the full test command deferred

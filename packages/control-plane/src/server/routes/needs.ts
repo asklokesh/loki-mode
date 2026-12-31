@@ -55,7 +55,7 @@ import { stoppedFor } from "../stopper.ts";
 import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
-import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
+import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, isSignIn, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { events, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
@@ -167,8 +167,7 @@ const sentence = (s: string): string => {
 };
 
 /** The steps of a sign-in with the AI provider, which only a person on the machine that runs the Hub can take. */
-const SIGN_IN = ["On the machine that runs this Hub, open a terminal.", "Run claude auth login and finish the sign-in in the browser, or add credit to your AI provider account."];
-export const signInSteps = (then: string): string[] => [...SIGN_IN, then];
+export const signInSteps = (then: string, command: string | null = "claude auth login"): string[] => ["On the machine that runs this Hub, open a terminal.", command ? `Run ${command} and finish the sign-in, or add credit to your AI provider account.` : "Check the API key your AI provider reads, or add credit to your AI provider account.", then];
 /** What one goal waits for, one card for each thing goalWaits (work.ts) names. */
 export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard | null): Need[] {
   const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
@@ -230,7 +229,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     else if (a.queue?.provider_reconciliation) { /* Only the local owner may reconcile a receipt. Never offer replay or cancellation. */ }
     else if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
-    else if (a.lines?.command === SIGN_IN_COMMAND && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
+    else if (isSignIn(a.lines) && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
     else if (a.queue?.item) { // no item: a live run that waits for its provider, which has nothing in the queue to take out
       // a held item is a person's to put back or take out; one that is not now needs nobody, so it only offers the way out
       const at = `/v1/queue/items/${encodeURIComponent(a.queue.item)}`, off = a.noQueue ?? null;
@@ -789,8 +788,8 @@ export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state ===
 function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; /** stop, retry and resume: canAct, or the owner's phone (control.ts actsFromAway) */ canRun: boolean; canDistrust: boolean }): Need | null {
   if (!piece) return null;
   const x = saidOf(ctx, piece); // the same words as its page
-  const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = x.lines?.command === SIGN_IN_COMMAND;
-  const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.") : [], app: x.app, risk: null };
+  const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = isSignIn(x.lines);
+  const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.", x.lines?.command ?? null) : [], app: x.app, risk: null };
   const seen = { work: x.id, ...run };
   const asks = x.trust === "not_trusted" ? null : hostAsk(db, x.lines, row.orgId, seen);
   if (asks) Object.assign(base, { lines: asks.lines, stand_in: asks.ask });

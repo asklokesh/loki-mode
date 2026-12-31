@@ -551,6 +551,22 @@ console.log([
   off(() => x(S("pkg/x/x.go", "pkg/y/x_reach_test.go"))),
 ].join(" | "));' 2>&1)"
 [ "$TKR" = "- | - | packages/b/src/b.test.ts | - | pkg/y/y_test.go | - | - | packages/e2e/src/a.test.ts | pkg/y/x_reach_test.go" ] && ok "TK J3 keeps a test that imports the changed code (package name, relative path, Go import path), still drops one that does not; Python src-layout and Rust tests/ are never candidates; =0 restores the drop ($TKR)" || bad "TK J3 reach gave: $TKR"
+# J3 on a file the person had untracked before the run and the run edited: left out of the commit, kept on disk. Plant: seal.ts commitStage: drop `&& !theirs.has(f)`
+# (reads "gone").
+OU="$T/own-untracked"; rm -rf "$OU"; mkdir -p "$OU/repo/packages/a/src" "$OU/repo/packages/b/src" "$OU/run"
+printf '{"name":"root","private":true,"workspaces":["packages/*"]}\n' > "$OU/repo/package.json"; printf '{"name":"@acme/a"}\n' > "$OU/repo/packages/a/package.json"; printf '{"name":"@acme/b"}\n' > "$OU/repo/packages/b/package.json"
+printf 'export const a = 1;\n' > "$OU/repo/packages/a/src/a.ts"; printf 'x\n' > "$OU/repo/packages/b/src/b.ts"
+git -C "$OU/repo" init -q -b main; git -C "$OU/repo" config user.name t; git -C "$OU/repo" config user.email t@example.invalid; git -C "$OU/repo" add -A; git -C "$OU/repo" commit -q -m base
+OUR="$(cd "$ROOT/loki-ts" && OU="$OU" bun -e '
+import { existsSync, readFileSync, writeFileSync } from "node:fs"; import { execFileSync } from "node:child_process";
+const { commitStage } = await import("./src/engine10/stages/seal.ts"), p = await import("./src/e10ext/preexisting_dirty.ts");
+const R = `${process.env.OU}/repo`, git = (...a) => execFileSync("git", ["-C", R, ...a]).toString().trim(), mine = "packages/b/src/mine.test.ts";
+writeFileSync(`${R}/${mine}`, "mine\n");
+const intake = { title: "t", task: "fix a", preexisting_untracked: p.untrackedAtIntake(R), preexisting_untracked_blobs: p.snapshotUntracked(R) };
+writeFileSync(`${R}/${mine}`, "mine, edited by the run\n"); writeFileSync(`${R}/packages/a/src/a.ts`, "export const a = 2;\n"); writeFileSync(`${R}/packages/a/src/a.test.ts`, "test\n"); // the change keeps a test of its own, so J3 runs
+const r = await commitStage.run({ repoDir: R, runDir: `${process.env.OU}/run`, runId: "e10-own", branch: "main", baseSha: git("rev-parse", "HEAD"), provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake }) });
+console.log(r.status, existsSync(`${R}/${mine}`) ? readFileSync(`${R}/${mine}`, "utf8").trim() : "gone", "|", git("show", "--name-only", "--format=", "HEAD"));' 2>&1)"
+[ "$OUR" = $'completed mine, edited by the run | packages/a/src/a.test.ts\npackages/a/src/a.ts' ] && ok "J3 scope: a file the person had untracked before the run is left out of the commit and stays on disk" || bad "J3 own untracked file gave: $OUR"
 # ---- RW-02 TEST-REACH-HELPERS. J3 keeps a test that reaches the changed package through a helper file it imports by a relative path
 # (one hop), the shape of playwright 44124: tests/page/page-aria-snapshot.spec.ts imports only '@playwright/test', './pageTest' and '../config/utils', and
 # tests/config/utils.ts imports 'playwright-core', the package the change was in. A test whose helpers do not import the changed package is still dropped, a
