@@ -49,6 +49,8 @@ try {
 
   r = await verify({ "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
   is("a committed .terraform: validate is not run", r.names, ["lint:terraform-fmt pass"]);
+  r = await verify({ "infra/.terraform/keep": "", "infra/HEAD": "ref: refs/heads/main\n", "infra/objects/keep": "", "infra/refs/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
+  is("a folder shaped like a repository does not hide its committed .terraform", r.names, ["lint:terraform-fmt pass"]);
   r = await verify({ ".gitignore": ".terraform/\n", "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
   is("tf with .terraform: fmt and validate", r.names, ["lint:terraform-fmt pass", "lint:terraform-validate:infra pass"]);
   is("tf with .terraform: nothing but fmt and validate ran", r.ran, ["terraform fmt -check -diff infra/main.tf", "terraform validate -no-color"]);

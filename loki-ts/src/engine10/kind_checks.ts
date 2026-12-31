@@ -33,6 +33,12 @@ function hook(e: Env, tool: string, cwd: string, version: string[], needs?: { re
   return async (out) => (needs?.re.test(out) ? needs.why : (await started?.(out)) ?? null);
 }
 
+/** True when `dir` (repository-relative) lies in a submodule or another checkout. */
+function nested(repo: string, dir: string): boolean {
+  for (let d = dir; d !== "." && d !== dirname(d); d = dirname(d)) if (existsSync(join(repo, d, ".git"))) return true;
+  return false;
+}
+
 const TF = /\.(?:tf|tf\.json|tfvars)$/;
 const TF_NEEDS_INIT = /Module not installed|Missing required provider|Module source has changed|(?:terraform|tofu) init\b/;
 async function terraform(all: Env, files: string[]): Promise<void> {
@@ -48,7 +54,9 @@ async function terraform(all: Env, files: string[]): Promise<void> {
     if (!existsSync(cwd)) continue;
     if (!existsSync(join(cwd, ".terraform"))) { e.na.push(`terraform validate not run in ${dir}: not initialised, and Loki downloads no providers`); continue; }
     // validate starts the providers in .terraform: one the repository itself carries is its own program.
-    if (safeGit(cwd, ["ls-files", "--", ":(icase,literal).terraform"]).trim() !== "") { e.na.push(`terraform validate not run in ${dir}: its .terraform directory is committed to the repository`); continue; }
+    // Asked of the reviewed repository only. A nested checkout keeps its own file list, so its .terraform cannot be vouched for.
+    if (nested(e.ctx.repoDir, dir)) { e.na.push(`terraform validate not run in ${dir}: it is inside another repository`); continue; }
+    if (safeGit(e.ctx.repoDir, ["ls-files", "--", `:(icase,literal)${dir === "." ? "" : `${dir}/`}.terraform`]).trim() !== "") { e.na.push(`terraform validate not run in ${dir}: its .terraform directory is committed to the repository`); continue; }
     await run(e, `lint:terraform-validate:${dir}`, tool, ["validate", "-no-color"], { cwd, notStarted: hook(e, tool, cwd, ["-help"], { re: TF_NEEDS_INIT, why: `${tool} validate needs init, which Loki does not run` }) });
   }
   e.na.push("no plan was run: the effect on real infrastructure is unknown");
@@ -84,7 +92,7 @@ function fetches(dir: string, seen = new Set<string>()): boolean {
   } catch { return /:\/\/|git@|github\.com|\?ref=/.test(raw); }
   const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
   // kustomize reads field names whatever their case
-  const field = (v: unknown, k: string): unknown[] => (v !== null && typeof v === "object" ? Object.entries(v).filter(([n]) => n.toLowerCase() === k.toLowerCase()).flatMap(([, x]) => list(x)) : []);
+  const field = (v: unknown, k: string): unknown[] => (v !== null && typeof v === "object" ? Object.entries(v).filter(([n]) => n.toLowerCase().replace(/\u017f/g, "s") === k.toLowerCase()).flatMap(([, x]) => list(x)) : []);
   const refs: { ref: unknown; plugin?: boolean }[] = [];
   for (const k of ["resources", "bases", "components", "crds", "configurations", "patchesStrategicMerge"]) refs.push(...field(doc, k).map((ref) => ({ ref })));
   for (const k of ["generators", "transformers", "validators"]) refs.push(...field(doc, k).map((ref) => ({ ref, plugin: true })));
