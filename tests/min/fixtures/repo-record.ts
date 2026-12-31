@@ -1440,6 +1440,8 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq(moved(() => g(d, "update-ref", "refs/heads/moved", "HEAD")), false, "a ref moved");
     eq(moved(() => writeFileSync(join(d, "a.txt"), "changed\n")), false, "a file changed");
     g(d, "checkout", "-q", "--", "a.txt");
+    g(d, "remote", "add", "origin", "https://github.com/acme/app.git");
+    eq(moved(() => g(d, "remote", "set-url", "origin", "https://github.com/other/app.git")), false, "where a push goes changed");
     eq(moved(() => g(d, "symbolic-ref", "HEAD", "refs/heads/moved")), false, "HEAD moved to another branch at the same commit");
     eq(sg.sameLook(() => false), false, "a no stays a no");
     for (const write of [["hash-object", "-w", "--stdin"], ["diff", "HEAD"], ["diff-tree", "HEAD"], ["no-such-command"]]) {
