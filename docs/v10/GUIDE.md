@@ -599,8 +599,8 @@ its headings.
   the change merged with its target as it is now (`merge_check` names both commits and says what voids the label).
 - **Cost**: the provider-reported dollar figure and token count. When the
   provider does not report cost, this line reads `not measured` instead of
-  `$0.00`. The one exception is `LOKI_E10_INVOKER=cli`: an unpriced session shows
-  `$0.00`, and NOT PROVEN says `cost not measured for one or more CLI sessions`.
+  `$0.00`. With `LOKI_E10_INVOKER=cli`, an unpriced session is not counted as
+  `$0.00` either, and NOT PROVEN says `cost not measured for one or more CLI sessions`.
 
 ## Triggers without a cloud
 
