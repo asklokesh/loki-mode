@@ -1032,19 +1032,21 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     const bind = (change: Record<string, unknown> = {}) => Q.bindLocalGoalClaim(db, { ...spec, ...change });
     const twin = realpathSync(checkout("same-origin"));
     const asTwin = async (claimed: boolean) => {
-      const alternate = createApp({ ...opts, repoDir: twin, loopbackOnly: true });
       const snapshot = () => [
         db.query("select * from queue_items where id=?").get(item),
         db.query("select id,kind,detail from actions where target=? order by id").all(item),
       ];
       const before = snapshot();
+      const alternate = createApp({ ...opts, repoDir: twin, loopbackOnly: true });
       try {
+        eq(snapshot(), before, "starting a Hub on another checkout changes nothing of the lease");
         const base = { lease_token: spec.leaseToken, lease_epoch: 1 };
         for (const transition of ["heartbeat", "complete", "fail", "hold", "release", "goal"]) {
           const reply = await call(alternate, "POST", `/v1/queue/items/${item}/${transition}`, {
             tok: worker.token, body: transition === "heartbeat" ? { ...base, stage: "local goal claim" } : base,
           });
           eq(reply.status, transition === "goal" ? 409 : 403, `different same-origin checkout denied ${transition} ${claimed ? "after claim" : "before claim"}`);
+          if (transition === "complete") eq(snapshot(), before, "a refused completion from another checkout changes nothing");
         }
         const state = await statusRead({}, alternate);
         eq([state.body.state, state.body.output], ["reconcile", undefined], "another checkout cannot reopen the lease");
@@ -1634,7 +1636,12 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   [false, false, false, false, true, true],
   [false, false, false, false, false, false, true],
   [false, false, false, false, false, false, false, true],
-] as const) await leg(twoRounds
+  [false, false, false, false, true, false, false, true], [false, true, false, false, false, false, false, true],
+] as const) await leg(twoRounds && receiverCase
+  ? "Local read-only receiver goal that reaches a second round stays at reconcile with no second dispatch"
+  : twoRounds && writerRoster
+  ? "Local workspace writer goal that reaches a second round stays at reconcile with no second dispatch"
+  : twoRounds
   ? "Local assigned goal built over two rounds waits for its own Go, survives a restart and reads its output from the last drive"
   : independent
   ? "Local single writer requires an independent signed dependency report through rehearsal and recovery"
@@ -1663,7 +1670,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const invocation = twoRounds ? "cb3db205-878f-4a80-a797-cce1752b107a" : independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
+  const invocation = twoRounds ? "cb3db205-878f-4a80-a797-cce1752b10" + (receiverCase ? "8a" : writerRoster ? "9a" : "7a") : independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
       ownerSettlement ? "cb3db205-878f-4a80-a797-cce1752b102a" : "cb3db205-878f-4a80-a797-cce1752b103a")
     : rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
     : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
@@ -1685,7 +1692,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
     max_age_s: 120, min_samples: 2, target: "orders", environment: pairedObserver ? "preview" as const : "staging" as const,
   } : undefined;
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
-  const fixture = twoRounds ? "goal-two-rounds" : independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
+  const fixture = twoRounds ? "goal-two-rounds" + (receiverCase ? "-receiver" : writerRoster ? "-writers" : "") : independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
   const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
   const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
@@ -1792,7 +1799,7 @@ fi
           ...(writerRoster ? [{ id: "fulfillment", repo: "fulfillment", title: rehearsal ? "Apply the shipment rule" : "Record ready fulfillment", lines: ["L2"],
             acceptance: [peerAcceptance], files: [peerFile], depends_on: [], hands_over: [peerFile] }] : [])],
       };
-      const followUp = { orders: [{ id: "second", title: "Record ready follow-up", lines: ["L1"], acceptance: [secondAcceptance], files: [secondFile], depends_on: [], hands_over: [secondFile] }] };
+      const followUp = { orders: [{ id: "second", title: "Record ready follow-up", lines: writerRoster ? ["L1", "L2"] : ["L1"], acceptance: [secondAcceptance], files: [secondFile], depends_on: [], hands_over: [secondFile] }] };
       writeFileSync(q.outputs![0]!, JSON.stringify(o.program.first ? proposal : twoRounds && laterRounds++ === 0 ? followUp
         : { complete: true, orders: [], account: "Ready order recorded." }));
       return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" };
@@ -2350,6 +2357,13 @@ fi
           readOwnerReservation(key), !!db.query("select 1 from queue_operation_keys where digest=?").get(armKey), counts.attempts],
           ["reserved", offer.review_sha256, undefined, 409, 409, 409, reservation, false, 0],
           "restart preserves one unarmed decision and requires explicit confirmation of the same review");
+        const expires = (await plan()).body.observation?.measurement?.expires_at, clock = Date.now;
+        try {
+          const late = Date.parse(expires!) - clock() + 1000;
+          Date.now = () => clock() + late;
+          eq([(await plan()).body.observation?.correction?.state, (await send("resume")).status, counts.attempts, readOwnerReservation(key)],
+            ["unconfirmed", 409, 0, reservation], "a reserved correction past its miss reads unconfirmed and cannot be resumed");
+        } finally { Date.now = clock; }
       };
       const reopen = async (action: string, hold: string) => {
         const pending = (await plan()).body.observation;
@@ -2736,6 +2750,16 @@ fi
                   throw new Error("Stale order or repair authorization");
               },
             }, plan);
+          const clock = Date.now, filed = journal(primary);
+          try {
+            const late = Date.parse(missed!.measurement!.expires_at) - clock() + 1000;
+            Date.now = () => clock() + late;
+            const aged = (await plan()).body.observation;
+            eq([aged?.observation, aged?.promotion_hold, aged?.correction, (await requestDetail())?.outcome_history?.state],
+              ["missed", "missed", undefined, "missed"], "an expired miss stays missed for owner and requester and offers no correction");
+            eq([(await correction.send("apply")).status, state(), correction.counts.attempts, journal(primary)],
+              [409, original, 0, filed], "a direct apply request on an expired miss is refused");
+          } finally { Date.now = clock; }
           const noWrite = async (why: string, extra: object = {}) => {
             const previous = journal(primary);
             const refused = await correction.send("apply", extra);
@@ -3083,6 +3107,29 @@ fi
       },
     });
     const errors: string[] = [];
+    if (twoRounds && (writerRoster || receiverCase)) {
+      // Round two is planned and held. A receiver or writer goal takes a Go for its first start only, so nothing
+      // records a wait for it, in the drive that returned or after a Hub restart.
+      const orders = writerRoster ? 2 : 1;
+      eq([await run(), finishCalls, dispatches, laterRounds], [1, 0, orders, 1], "round two is planned and the worker stops: " + errors.join(" "));
+      ok(errors.join(" ").includes("The assignment needs reconciliation."), "the worker is told why: " + errors.join(" "));
+      const { programRecordPath } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+      const held = JSON.parse(readFileSync(programRecordPath(d, goal), "utf8"));
+      eq([held.waves.length, held.asks.findLast((q: { kind: string }) => q.kind === "plan").answered], [2, null], "round two waits for a Go");
+      const kinds = () => (db.query(`select kind from actions where target=? and kind in
+        ('goal.start','goal.drive','goal.plan_wait','goal.resume','goal.output') order by id`).all(item) as { kind: string }[]).map(r => r.kind);
+      const expected = ["goal.start", "goal.drive", "goal.plan_wait", "goal.resume", "goal.drive"];
+      eq(kinds(), expected, "no wait is recorded for round two");
+      hub.close();
+      hub = openOwner();
+      db = hub.db.$client;
+      const after = await call(hub, "POST", status, { tok: worker, body: {
+        repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+        finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
+      } });
+      eq([after.body.state, kinds(), dispatches], ["reconcile", expected, orders], "a restarted Hub keeps it at reconcile and dispatches nothing");
+      return;
+    }
     for (const point of twoRounds ? ["round-two", "output"] : closePlanning ? ["planning"] : ownerSettlement ? ["output"] : ["issued", "claimed", "approved", "output"]) {
       pauseAfter = point;
       const rc = await run();
@@ -3138,9 +3185,10 @@ fi
         const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
           .get(item, kind) as { actor: string; detail: string };
-        const write = (actor: string, kind: string, target: string, result: string, detail: object) => Number(db.query(
-          "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?)")
-          .run(new Date().toISOString(), first.org_id, actor, kind, target, result, JSON.stringify(detail)).lastInsertRowid);
+        // The id comes back from the insert itself: the Postgres store reports no lastInsertRowid.
+        const write = (actor: string, kind: string, target: string, result: string, detail: object) => (db.query(
+          "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?) returning id")
+          .get(new Date().toISOString(), first.org_id, actor, kind, target, result, JSON.stringify(detail)) as { id: number }).id;
         const read = () => actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
           { phase?: string; plan_revision?: string } | undefined;
         const identity = JSON.parse(saved("goal.start").detail), watch = "rq-00000000000000-aaaaaaaa", service = saved("goal.drive").actor;
@@ -3155,7 +3203,34 @@ fi
         eq([read()?.phase, read()?.plan_revision], ["approved", revision], "the new Go binds the new revision");
         write("owner", "goal.plan", first.target, "ok", prior);
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
+        eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
         db.query("delete from actions where id>?").run(before);
+      }
+      if (twoRounds && point === "output") {
+        // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
+        const Q3 = await import(join(CP, "server/routes/queue.ts")), { actorStore } = await import(join(CP, "server/actor.ts"));
+        const undo_third_round = queueProbe(db);
+        try {
+          const saved = (kind: string) => db.query("select id,org_id,actor,target,detail from actions where (target=? or target=?) and kind=? order by id desc limit 1")
+            .get(item, "program-" + key.slice(0, 16), kind) as { id: number; org_id: string; actor: string; target: string; detail: string };
+          const [start, drive, plan, resume, output] = ["goal.start", "goal.drive", "goal.plan", "goal.resume", "goal.output"].map(saved);
+          db.query("delete from actions where id=?").run(output!.id);
+          const write = (actor: string, kind: string, target: string, result: string, detail: object) => (db.query(
+            "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?) returning id")
+            .get(new Date().toISOString(), start!.org_id, actor, kind, target, result, JSON.stringify(detail)) as { id: number }).id;
+          const identity = JSON.parse(start!.detail), prior = JSON.parse(plan!.detail), watch = "rq-00000000000000-cccccccc";
+          const revision = digest("third round plan"), pin = digest("third round pin");
+          write(drive!.actor, "goal.plan_wait", item, "held", { assignment_sha256: identity.assignment_sha256, accepted_action: resume!.id,
+            watch_id: JSON.parse(resume!.detail).watch_id, round: 3, record_sha256: digest("third round record") });
+          const approval = write("owner", "goal.plan", plan!.target, "ok", { ...prior, decision: { ...prior.decision, revision } });
+          const third_resume = write("owner", "goal.resume", item, "ok", { ...identity, watch_id: watch, approval_action: approval, plan_revision: revision, hub_plan_sha256: pin });
+          write(drive!.actor, "goal.drive", item, "ok", { accepted_action: third_resume, watch_id: watch, assignment_sha256: identity.assignment_sha256 });
+          const third = { ...JSON.parse(output!.detail), watch_id: watch, plan_revision: revision, hub_plan_sha256: pin };
+          write(output!.actor, "goal.output", item, "recorded", third);
+          const read = actorStore.run(ten.resolveToken(hub.db, worker)!, () =>
+            Q3.reopenWorkerOutput(db, Q3.retainedOwnerGoal(db, invocation).goal_assignment)) as { phase?: string; output?: object } | null;
+          eq([read?.phase, read?.output], ["executing", third], "the output of a three round goal is that of its last drive");
+        } finally { undo_third_round(); }
       }
       if (receiverPin) eq(check.body.receiver_sha256, receiverPin, "restart reopens only the same receiver digest");
       if (receiverPin && point === "output") {
@@ -4535,10 +4610,14 @@ fi
     const pin = JSON.parse(kept.start_receipt);
     ok(/^[a-f0-9]{64}$/.test(pin.checkout_identity_sha256) && !kept.start_receipt.includes(d),
       "physical identity is retained only as a digest in the private lease lookup");
-    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout(fixture + "-terminal-same-origin", goalOrigin)), loopbackOnly: true });
+    const otherCheckout = realpathSync(checkout(fixture + "-terminal-same-origin", goalOrigin));
+    eq(snapshot(), terminal, "the terminal receipt is unchanged before a Hub starts on another checkout");
+    const alternate = createApp({ ...opts, repoDir: otherCheckout, loopbackOnly: true });
     try {
+      eq(snapshot(), terminal, "starting a Hub on another checkout does not change the terminal receipt");
       const changed = await call(alternate, "POST", status, { tok: worker, body: operations });
       eq([changed.body.state, changed.body.output], ["reconcile", undefined], "another checkout cannot confirm committed output");
+      eq(snapshot(), terminal, "a status read on another checkout does not change the terminal receipt");
       eq((await call(alternate, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
         "the original completion request cannot be replayed on another checkout");
       eq(snapshot(), terminal, "alternate checkout readback and finish do not change terminal receipt");

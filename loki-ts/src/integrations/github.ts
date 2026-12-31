@@ -407,9 +407,9 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
-      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,baseRefName,mergeCommit,mergedBy,autoMergeRequest,isDraft,isCrossRepository"], t.env, "gh pr view");
+      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,baseRefName,mergeCommit,mergedBy,autoMergeRequest,isDraft,isCrossRepository,mergeable,mergeStateStatus"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const j = (r.json ?? {}) as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown; isDraft?: unknown; isCrossRepository?: unknown }, st = String(j.state ?? "").toUpperCase();
+      const j = (r.json ?? {}) as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown; isDraft?: unknown; isCrossRepository?: unknown; mergeable?: unknown; mergeStateStatus?: unknown }, st = String(j.state ?? "").toUpperCase();
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
       if (st === "OPEN" && j.autoMergeRequest !== null && (typeof j.autoMergeRequest !== "object" || Array.isArray(j.autoMergeRequest)))
         return { ok: false, reason: "gh pr view did not confirm the auto-merge state", retryable: true, unsure: true };
@@ -419,8 +419,11 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
         if (!q.ok) return q;
         armed = q.value;
       }
+      // Only an open one can still be merged; a word GitHub gives that says neither leaves conflicts unknown.
+      const open = st === "OPEN", conflicts = open && (j.mergeable === "CONFLICTING" || j.mergeStateStatus === "DIRTY") ? true : open && j.mergeable === "MERGEABLE" ? false : undefined;
       return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
         merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
+        ...(conflicts === undefined ? {} : { conflicts }), ...(open && j.mergeStateStatus === "BEHIND" ? { behind: true } : {}),
         ...(typeof j.isDraft === "boolean" ? { draft: j.isDraft } : {}), ...(typeof j.isCrossRepository === "boolean" ? { fork: j.isCrossRepository } : {}),
         merged_by: text(j.mergedBy?.login, 100) || null, armed, base: typeof j.baseRefName === "string" && BRANCH.test(j.baseRefName) ? j.baseRefName : null } };
     },

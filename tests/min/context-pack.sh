@@ -1125,7 +1125,7 @@ fi
 # KNOWLEDGE (project docs passages for `loki ask`): the probe prints one name=value line per cell; every cell must be true.
 # Plants: selectPassages drops the `need` threshold (no_match_is_empty red); selectPassages skips redactKeepingLines (redacted and multiline_secret_redacted red); workspacePaths pairs repo and path by line order (path_first_pairs red); readable() drops the symlink check (symlink_not_read red); safeRelative accepts ".." (cfg_unsafe_skipped red).
 KP="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/knowledge/probe.ts" "$ROOT/loki-ts/src" "$T" 2>&1)"
-for cell in cites_readme_and_docs no_changelog_no_unrelated redacted deterministic no_match_is_empty cfg_docs_glob cfg_sibling_repo cfg_unsafe_skipped cfg_missing_repo_skipped path_first_pairs workspaces_off_skipped workspace_path_bounded multiline_secret_redacted multiline_lines_exact symlink_not_read ask_cited; do
+for cell in cites_readme_and_docs no_changelog_no_unrelated redacted deterministic no_match_is_empty read_counted cfg_docs_glob cfg_sibling_repo cfg_unsafe_skipped cfg_missing_repo_skipped path_first_pairs workspaces_off_skipped workspace_path_bounded multiline_secret_redacted multiline_lines_exact symlink_not_read ask_cited; do
     case "$KP" in *"
 $cell=true"*|"$cell=true"*) ok "knowledge: $cell" ;; *) bad "knowledge: $cell ($(printf '%s' "$KP" | command grep "^$cell=" | head -1))" ;; esac
 done

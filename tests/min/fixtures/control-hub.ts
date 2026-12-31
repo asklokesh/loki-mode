@@ -2801,6 +2801,7 @@ await leg("patch 13.23.1: one reading of the proof word, a step that took someth
   eq([proofWord("TESTED"), proofWord("tested"), proofWord("NOT PROVEN"), proofWord("not_checked")], ["Tested", "Tested", "Not proven", "Not checked yet"], "proof word");
   eq(["take_back", "revert", "pause", "arm"].map((act) => stepLook({ ok: true, act })), [true, true, true, false], "steps to look at");
   ok(allowSay("tests").includes("without a reviewer") && allowSay("tests").includes("press Take back"), allowSay("tests"));
+  ok(allowSay("tests").includes("--github-app-id"), "the question says what unattended merging still needs: " + allowSay("tests"));
 });
 
 await leg("the part See it offers a press only when the Hub does, and says what a picture is only beside one", async () => {
