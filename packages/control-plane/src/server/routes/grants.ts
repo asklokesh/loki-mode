@@ -3,9 +3,11 @@
 // Give and take-back are for a person only: a run token, an agent credential or a service token (kind "service") never makes, widens or renews one.
 import { randomUUID } from "node:crypto";
 import type { Context } from "hono";
-import { GRANT_ACTION_RE, HOST_REACH, PACKAGE_TARGET_RE, actWords, askWords, covers, hostRefusal, neverGranted, type Act, type Grant, type GrantAnswer, type Widen } from "../../../../../loki-ts/src/util/grants.ts";
+import { GRANT_ACTION_RE, HOST_REACH, PACKAGE_TARGET_RE, actWords, askWords, covers, grantLimit, hostRefusal, neverGranted, type Act, type Grant, type GrantAnswer, type Widen } from "../../../../../loki-ts/src/util/grants.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import type { RiskTier } from "../../../../../loki-ts/src/util/check_result.ts";
 import { startRight, tenantOf } from "../../db/tenancy.ts";
+import { repoDataClass } from "../repo_level.ts";
 import { currentActor } from "../actor.ts";
 import { audit, recordAction } from "../audit.ts";
 import { personKey } from "../auth.ts";
@@ -186,11 +188,18 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.post("/v1/grants/check", async (c) => {
     const b = await body(c); if (!b) return c.json({ error: "a JSON object is required" }, 400);
     const str = (k: string): string => (typeof b[k] === "string" ? (b[k] as string).slice(0, 300) : "");
-    const act: Act = { goal: str("goal"), action: str("action"), repo: str("repo"), target: str("target") || null, environment: str("environment") || null, usd: typeof b["usd"] === "number" && Number.isFinite(b["usd"]) && b["usd"] > 0 ? b["usd"] : 0, run: str("run") || undefined, agent: str("agent") || undefined };
+    const act: Act = { goal: str("goal"), action: str("action"), repo: str("repo"), target: str("target") || null, environment: str("environment") || null, usd: typeof b["usd"] === "number" && Number.isFinite(b["usd"]) && b["usd"] > 0 ? b["usd"] : 0, run: str("run") || undefined, agent: str("agent") || undefined, tier: (["low", "medium", "high"] as const).find((t: RiskTier) => t === str("tier")) };
     const refuse = (why: string): Response => c.json({ allowed: false, why, ask: askWords({ ...act, repo: "" }, why) } satisfies GrantAnswer);
     if (!act.goal || !act.action || !act.repo) return refuse("the request did not name a goal, an action and a repository");
     const never = neverGranted({ action: act.action, environment: `${act.environment ?? ""} ${act.action === "package.add" ? "" : act.target ?? ""}` }); if (never) return refuse(never); // a target may be the one that says production; a package name (npm:jsonwebtoken) is no place
     const org = orgOf(act.repo), now = new Date();
+    // the class is named only to the organisation the repository belongs to
+    const limited = grantLimit(repoDataClass(ctx, act.repo), act);
+    if (limited) {
+      const why = org === tenantOf(ctx.db, act.repo) ? limited : "this repository does not allow it";
+      recordAction(sqlite, { kind: "grant.refused", target: act.goal, result: "refused", detail: `${act.action}; ${act.repo}; run ${act.run ?? "-"}; ${why}`, org });
+      return refuse(why);
+    }
     const detail = `${act.action}${act.target ? ` ${act.target}` : ""}; ${act.repo}; run ${act.run ?? "-"}; agent ${act.agent ?? "-"}`;
     // one immediate transaction: the use is counted and the audit row written together, so two runs cannot both take the last use
     const answer = sqlite.transaction((): GrantAnswer => {
@@ -222,6 +231,7 @@ export function mount(ctx: RouteCtx): void {
     const b = await body(c); if (!b) return c.json({ error: "a JSON object is required" }, 400);
     const repo = typeof b["repo"] === "string" ? b["repo"].trim() : "";
     if (repo.length > 200 || !REPO_NAME.test(repo)) return c.json({ error: "repo must be owner/name", code: "refused" }, 400);
+    if (grantLimit(repoDataClass(ctx, repo), { action: HOST_REACH })) return c.json({ hosts: [] });
     return c.json({ hosts: liveHosts(orgOf(repo), repo).map((r) => ({ host: r.host, by: r.given_by, until: r.until, grant: r.id })) });
   });
 

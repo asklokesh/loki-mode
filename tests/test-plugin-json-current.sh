@@ -182,6 +182,12 @@ git -C "$R" checkout -q -- a.txt
 out="$(cd "$R" && echo '{}' | LOKI_STOP_VERIFY=1 PATH="$HT/stub-fail:$SAFE_PATH" bash "$HOOK")"; rc=$?
 { [ "$rc" -eq 0 ] && [ -z "$out" ]; } && ok "allows on a clean tree" || bad "clean: rc=$rc out=$out"
 
+# A change made only of new files is a change: the verifier is asked about it.
+echo new > "$R/new.txt"
+out="$(cd "$R" && echo '{}' | LOKI_STOP_VERIFY=1 PATH="$HT/stub-fail:$SAFE_PATH" bash "$HOOK")"
+printf '%s' "$out" | grep -q '"block"' && ok "checks a change made only of new files" || bad "new files only: out=$out"
+rm -f "$R/new.txt"
+
 echo
 echo "==============================================================="
 echo "Results: $PASS passed, $FAIL failed, $((PASS+FAIL)) total"

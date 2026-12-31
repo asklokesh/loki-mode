@@ -712,7 +712,8 @@ function structuralErrors(parsed) {
 // PRODUCTION (#1013, #1012, #1011). `production` names the deploy targets that are allowed (the allow list: a target or an environment that is not
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
-const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
+const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review', 'data_class'];
+const DATA_CLASSES = ['public', 'internal', 'confidential', 'restricted'];
 const TARGET_KEYS = ['name', 'approvers', 'change_windows', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor', 'numbers', 'availability', 'exposure', 'service', 'traces'];
 // A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
@@ -1045,6 +1046,7 @@ function productionErrors(p) {
     if (a.classes !== undefined && !(Array.isArray(a.classes) && a.classes.length > 0 && a.classes.every(function (c) { return HOLD_CLASSES.indexOf(c) !== -1; }))) errors.push(at + '.classes must list one or more of ' + HOLD_CLASSES.join(', '));
   });
   if (p.merge_without_review !== undefined && !isTextList(p.merge_without_review)) errors.push('production.merge_without_review must be a list of change categories');
+  if (p.data_class !== undefined && DATA_CLASSES.indexOf(p.data_class) === -1) errors.push('production.data_class must be one of ' + DATA_CLASSES.join(', '));
   return errors;
 }
 
@@ -1579,7 +1581,7 @@ class PolicyEngine {
     if (!p || p.production === undefined) return null;
     const list = function (v) { return Array.isArray(v) ? v : []; };
     const team = p.scope && typeof p.scope.team === 'string' && p.scope.team.trim() ? p.scope.team.trim() : null;
-    return { targets: list(p.production.targets), approvers: list(p.production.approvers), merge_without_review: list(p.production.merge_without_review), team: team };
+    return { targets: list(p.production.targets), approvers: list(p.production.approvers), merge_without_review: list(p.production.merge_without_review), team: team, ...(p.production.data_class !== undefined ? { data_class: p.production.data_class } : {}) };
   }
 
   /**

@@ -287,7 +287,7 @@ export function writeFromEngine10(repoDir: string, lokiDir: string, runDir: stri
   const mapPath = join(lokiDir, "state", "requirements-map.json");
   if (!reqs || reqs.length === 0) { try { rmSync(mapPath, { force: true }); } catch { /* best effort */ } return null; } // a prior run's map must never read as this run's
   const last = new Map<string, RanCheck>();
-  for (const e of events) if (e.type === "test.result" && typeof e.data.name === "string") {
+  for (const e of events) if (e.type === "test.result" && typeof e.data.name === "string" && e.data.name !== "checklist") { // a repository checklist is no evidence for a requirement
     const name = e.data.name, cmd = typeof e.data.cmd === "string" ? e.data.cmd : "";
     last.set(name, { id: name, label: cmd, passed: e.data.result === "pass" });
   }

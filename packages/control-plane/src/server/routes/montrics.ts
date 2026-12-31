@@ -641,6 +641,8 @@ const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" 
 /** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
 const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.now]];
 const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"], ["stand", "standing"]];
+/** stand narrows Asked only, so the list of another number is not named by it; cost per accepted change refuses it instead. */
+const onlyNarrowing = (a: Asked, id: string): void => { if (id !== "asked" && id !== ACCEPTED_COST.id) delete a.scope.stand; };
 /** The scope of a list of rows, in words. */
 const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
 /** The tries behind "Cost per accepted change", for the caller GET /v1/montrics/accepted-cost answers and no other: a person held to repositories is refused there
@@ -699,7 +701,7 @@ export function mount(ctx: RouteCtx): void {
     });
     const held = coverage?.unclassified;
     const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
-    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([k, v]) => (k === "scope_stand" ? "" : v))].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
     const got = acceptedFor(db, c, a);
@@ -729,6 +731,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
@@ -753,6 +756,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
       const got = acceptedFor(db, c, a);

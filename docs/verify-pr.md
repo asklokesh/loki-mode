@@ -436,6 +436,8 @@ When no independent check holds, Loki uses the test files the pull request adds 
    same rule applies to VERIFIED. When the suite says nothing on either commit (it runs out of time on both, or ends on both
    with the same error code and no test report), the result stays TESTED and its title says the full suite could not be judged:
    other tests were not checked. The same holds when no test of the suite passes on either commit. VERIFIED is refused then.
+   A suite that passes and leaves no test report (its test script is not one vitest or jest call, such as mocha,
+   `node --test` or a compound script) is treated the same way.
    Loki compares previously passing cases even when both commands exit successfully. It counts duplicate
    passes separately and checks that duplicate failures did not increase. The same title in a different file
    counts separately when the runner identifies the file. A successful Jest or Vitest command must also
@@ -443,7 +445,8 @@ When no independent check holds, Loki uses the test files the pull request adds 
    result NOT PROVEN. A missing result alone does not establish a regression.
    When the target alone added or renamed a test, the older PR branch can lack it. The merge must pass
    the target's tests and retain every unaffected pass from the PR. An existing failure on both branches
-   does not waive this check. Scripts without a report adapter still use exit status.
+   does not waive this check. A script without a report adapter gives only an exit status: red is judged as above, and green
+   names no test, so it counts as not checked.
 4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
    not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
    first. When an old case disappears from a test file the PR edits or deletes, Loki names the missing
