@@ -29,7 +29,7 @@ const RX = {
   skip: /\.(?:skip|todo|only)\s*\(|\b(?:xit|xtest|xdescribe)\s*\(|\bskip\s*:\s*true|@pytest\.mark\.(?:skip|skipif|xfail)|\bpytest\.(?:skip|xfail)\s*\(|@unittest\.(?:skip\w*|expectedFailure)|\bt\.Skip\w*\(|#\[ignore/g,
   assert: new RegExp(ASSERT.source, 'gm'), // one assertion definition shared with the contract module
 };
-const count = (s, rx) => (lex(s, true).match(rx) || []).length; // what is commented out is not a test, an assertion or a skip
+const count = (s, rx, p) => (lex(s, true, p.endsWith('.py')).match(rx) || []).length; // what is commented out is not a test, an assertion or a skip
 const CI_TEST_LINE = /test|pytest|jest|vitest|cargo|lint|check/i;
 const CI_SOFTEN = /continue-on-error:\s*true|\|\|\s*true|\bif:\s*false/;
 
@@ -77,14 +77,14 @@ function scan(base, cur) {
     }
     if (!(p in cur)) { f.push(`removed test file: ${p}`); continue; }
     if (cur[p] === old) continue;
-    const dd = count(old, RX.decl) - count(cur[p], RX.decl);
+    const dd = count(old, RX.decl, p) - count(cur[p], RX.decl, p);
     if (dd > 0) f.push(`removed ${dd} test declaration(s) in ${p}`);
-    const da = count(old, RX.assert) - count(cur[p], RX.assert);
+    const da = count(old, RX.assert, p) - count(cur[p], RX.assert, p);
     if (da > 0) f.push(`assertion count dropped by ${da} in ${p}`);
   }
   for (const [p, s] of Object.entries(cur)) {
     if (!isTest(p)) continue;
-    const up = count(s, RX.skip) - (p in base ? count(base[p], RX.skip) : 0);
+    const up = count(s, RX.skip, p) - (p in base ? count(base[p], RX.skip, p) : 0);
     if (up > 0) f.push(`added ${up} skip/xfail/only marker(s) in ${p}`);
   }
   return f;

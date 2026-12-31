@@ -37,14 +37,22 @@ class UnknownPrDecision(TypedDict):
 
 
 # The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
-_DONE = frozenset(("ok", "saved", "updated", "removed", "delivered", "published", "done", "added", "lifted", "claimed"))
+_DONE = frozenset((
+    "ok", "saved", "updated", "removed", "delivered", "published", "done", "added", "lifted", "claimed",
+    "stopped", "cancelled", "queued", "already queued", "started", "accepted", "recorded", "revoked", "trusted", "allowed",
+    "verified", "made", "pushed", "armed", "posted", "registered", "deleted", "asked", "paused", "running",
+    "requeued", "deferred", "bound", "sealed", "settled", "leased", "permanently_voided", "repeat", "unchanged", "deduped",
+    "undone",
+))
+# These kinds record a stage, a checkpoint name or a digest where the result word goes: the row itself is the done action.
+_NO_WORD = frozenset(("queue.stage", "queue.checkpoint", "queue.finish_receipt"))
 
 
 def _succeeded(a: Dict[str, Any]) -> bool:
     result = str(a.get("result"))
-    if a.get("kind") == "run.answer":  # recorded as the HTTP status
-        return len(result) == 3 and result.startswith("2")
-    return result in _DONE
+    if len(result) == 3 and result.isdigit():  # run.answer and chat.answer record the HTTP status
+        return result.startswith("2")
+    return result in _DONE or a.get("kind") in _NO_WORD
 
 
 class AutonomiError(Exception):

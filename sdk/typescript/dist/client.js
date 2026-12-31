@@ -51,9 +51,17 @@ function unavailable(method, instead) {
     return Promise.reject(new errors_js_1.NotAvailableOnControlPlaneError(0, method, undefined, instead));
 }
 // The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
-const DONE = new Set(['ok', 'saved', 'updated', 'removed', 'delivered', 'published', 'done', 'added', 'lifted', 'claimed']);
-// run.answer is recorded as the HTTP status.
-const succeeded = (a) => a.kind === 'run.answer' ? /^2\d\d$/.test(a.result ?? '') : DONE.has(a.result ?? '');
+const DONE = new Set([
+    'ok', 'saved', 'updated', 'removed', 'delivered', 'published', 'done', 'added', 'lifted', 'claimed',
+    'stopped', 'cancelled', 'queued', 'already queued', 'started', 'accepted', 'recorded', 'revoked', 'trusted', 'allowed',
+    'verified', 'made', 'pushed', 'armed', 'posted', 'registered', 'deleted', 'asked', 'paused', 'running',
+    'requeued', 'deferred', 'bound', 'sealed', 'settled', 'leased', 'permanently_voided', 'repeat', 'unchanged', 'deduped',
+    'undone',
+]);
+// These kinds record a stage, a checkpoint name or a digest where the result word goes: the row itself is the done action.
+const NO_WORD = new Set(['queue.stage', 'queue.checkpoint', 'queue.finish_receipt']);
+// run.answer and chat.answer record the HTTP status.
+const succeeded = (a) => /^\d{3}$/.test(a.result ?? '') ? a.result.startsWith('2') : DONE.has(a.result ?? '') || NO_WORD.has(a.kind ?? '');
 class AutonomiClient {
     baseUrl;
     token;
