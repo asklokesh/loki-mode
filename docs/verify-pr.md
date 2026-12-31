@@ -115,8 +115,35 @@ The summary shows the two things history can show:
 - **Wrong holds**: pull requests people merged and nobody reverted that the check would have failed.
 - **NOT PROVEN**: pull requests the check could not prove, and how many of those had no test to run.
 
-It gives no number for the opposite error, a wrong change that gets VERIFIED. Merged history holds no planted faults, so it cannot show
-that. The replay needs Docker and `gh`, makes no model call, and posts nothing.
+It gives no number for the opposite error, a wrong change that gets VERIFIED (to count that on copies made wrong on purpose, see
+[Plant wrong versions of your own merged changes](#plant-wrong-versions-of-your-own-merged-changes)). Merged history holds no planted
+faults, so it cannot show that. The replay needs Docker and `gh`, makes no model call, and posts nothing.
+
+### Plant wrong versions of your own merged changes
+
+```bash
+loki verify-pr --history planted [N] [owner/repo]             # start, in the background
+loki verify-pr --history planted status [owner/repo] [--json] # the counts so far
+loki verify-pr --history planted stop [owner/repo]            # ask the run to stop
+```
+
+For each reviewed, merged pull request it makes copies of the change with the source change left out, or with one hunk left out. Each
+copy keeps only the changed tests that still pass on it.
+
+- **Wrong**: a test the merged change added or edited fails on the copy.
+- **Not shown wrong**: all of those tests pass. It is counted apart, never as caught.
+- **Unknown**: no test failed, and a test was not run or the merged change added or edited none. It is never a pass or a zero.
+
+It gives two counts over the wrong versions, each with its rows in `.loki/verify-pr/planted/<owner>__<repo>/pr-<N>.json`: those the
+repository's own tests let through, and those the Loki check gave VERIFIED.
+
+It runs in containers on this machine, needs Docker and `gh`, makes no model call, and posts nothing. `planted stop` ends it after the
+version then running; a version whose tests ran but that the check had not judged is not kept. Running the first command again takes the
+newest merged pull requests and keeps their finished rows; a row the check left blocked, stalled or stale is judged again. The Hub shows
+the same job and counts for a run started in the clone it has for that repository.
+
+Planted versions are easier to catch than real mistakes, so the counts are not an accuracy rate. No run time is measured yet. The check
+can still be wrong, and a person reads the change before merging.
 
 ### Count mistakes on labeled examples
 
