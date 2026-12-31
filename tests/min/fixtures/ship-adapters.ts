@@ -2,10 +2,9 @@ import "./home-guard.ts";
 // Legs for the deploy and database adapters (loki-ts/src/ship/adapters), run by tests/min/delivery.sh. Hermetic: a throwaway HOME, the rehearsal pair as the
 // stand-in with its faults, a stand-in kubectl script on PATH, and a private PostgreSQL cluster for the real adapter. Prints "PASS <leg>", "SKIP <leg>: <why>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun ship-adapters.ts <repo root> <tmp dir>
-import { randomBytes } from "node:crypto";
-import { createServer } from "node:net";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { missingPostgres, withPostgres } from "./pg-cluster.ts";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
 const src = (p: string): string => join(ROOT, "loki-ts/src", p);
@@ -523,49 +522,16 @@ await leg("T7 no core file holds a vendor name", async () => {
   }
 });
 
-const pgExecutables = ["initdb", "pg_ctl", "postgres"];
-const missing = pgExecutables.filter(name => !Bun.which(name));
+const missing = missingPostgres();
 if (missing.length && process.env.LOKI_ENTERPRISE_SIMULATION !== "1") {
   lines.push("SKIP T8 the postgres adapter conformance: missing local " + missing.join(", "));
 } else await leg("T8 the postgres adapter conforms on a private loopback cluster", async () => {
   yes(missing.length === 0, "missing required local PostgreSQL tools: " + missing.join(", "));
-  const dir = mkdtempSync(join(T, "postgres-conformance-")), data = join(dir, "data"), pwfile = join(dir, "pw");
-  const host = "127.0.0.1", password = randomBytes(24).toString("hex");
-  const local = createServer();
-  const port = await new Promise<number>((resolve, reject) => {
-    local.once("error", reject);
-    local.listen(0, host, () => {
-      const address = local.address();
-      local.close(error => error ? reject(error) : typeof address === "object" && address ? resolve(address.port) : reject(Error("no loopback port")));
-    });
-  });
-  const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? dir, TMPDIR: dir, LC_ALL: "C" };
-  const run = (argv: string[]) => Bun.spawnSync(argv, { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 35_000 });
-  writeFileSync(pwfile, password + "\n", { flag: "wx", mode: 0o600 });
-  const stop = () => !existsSync(join(data, "postmaster.pid")) ||
-    run(["pg_ctl", "-D", data, "-m", "immediate", "-w", "-t", "20", "stop"]).exitCode === 0;
-  const interrupt = () => { stop(); process.exit(130); };
-  const terminate = () => { stop(); process.exit(143); };
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", terminate);
-  try {
-    const init = run(["initdb", "-D", data, "--no-locale", "-E", "UTF8", "-U", "drill",
-      "--auth-host=scram-sha-256", "--auth-local=trust", "--pwfile", pwfile]);
-    yes(init.exitCode === 0, "private initdb failed");
-  } finally { unlinkSync(pwfile); }
-  try {
-    const started = run(["pg_ctl", "-D", data, "-l", join(dir, "postgres.log"), "-w", "-t", "20",
-      "-o", `-h ${host} -p ${port} -c unix_socket_directories=''`, "start"]);
-    yes(started.exitCode === 0, "private PostgreSQL did not become ready");
-    const url = `postgres://drill:${password}@${host}:${port}/postgres`;
+  await withPostgres(T, async (url, password) => {
     const p = place(fresh(), { target: { ...target, database: { provider: "postgres" } }, secrets: { POSTGRES_ADMIN_URL: url } });
     const findings = await adapters.databaseConformance(adapters.DATABASE_ADAPTERS.postgres, p);
     eq(findings.map((finding: string) => finding.split(password).join("[redacted]")), [], "conformance");
-  } finally {
-    process.removeListener("SIGINT", interrupt);
-    process.removeListener("SIGTERM", terminate);
-    yes(stop(), "private PostgreSQL did not stop");
-  }
+  });
 }, "local PostgreSQL");
 console.log(lines.join("\n"));
 process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);
