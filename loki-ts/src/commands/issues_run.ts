@@ -562,8 +562,9 @@ export function withOpenPr(w0: WorkRecord, o: OpenPrRead): WorkRecord {
 }
 function openPrRecord(w: WorkRecord, o: OpenPrRead): WorkRecord {
   const last = w.attempts.findLast((a) => a.ended === "finished"), unread = o.verdict === null && !o.holds.length;
-  // a run that went on with it publishes to the first run's branch: when nothing else says how it ended, what that run recorded does
-  const own = !!last && w.pr?.url === o.pr.url && (last.run_id === o.runId || (unread && w.pr.run_id === last.run_id));
+  // a run that went on with it publishes to the first run's branch: when nothing else says how it ended, what that run recorded does, unless the pull request names a later run.
+  // Only for what it left open: nothing checked the head it has now, so an empty record never says nothing is left
+  const own = !!last && w.pr?.url === o.pr.url && (last.run_id === o.runId || (unread && w.pr.run_id === last.run_id && (w.items.length > 0 || !!w.question) && !(o.runId && o.runId > last.run_id))); // run ids sort by their start time
   const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : causeOfLine(h), raw: h, run_id: o.runId ?? "" }));
   const question = own ? w.question : o.verdict === "SPEC_CONFLICT" && o.runId ? { run_id: o.runId, text: o.holds[0] ?? "see the pull request" } : null;
   return { ...w, branch: o.pr.branch, question,
@@ -2266,7 +2267,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   if (s.kind === "continue_pr" && !open) return end(2, { ...s, say: `${s.pr.url} is open with work left, but its branch is not on origin (it came from a fork), so Loki cannot go on with it, and a run now would open a second pull request` }, `finish it there, or ${again}`);
   if (m && s.kind === "continue_pr" && open && workItems(s.items).length && workItems(s.items).some((i) => i.id.startsWith("pr:")) && workItems(s.items).every((i) => i.id.startsWith("pr:") || i.raw === WHOLE_CHECK)) { const head = await answerReview(o, s, m, ref, say, again, proofHere(open.continues) ? { branch: open.pr.branch, was: open.pr.headSha } : null); return typeof head === "number" ? head : takeStep({ ...o, said: true, fixed: head.pushed }); } // the run's own work is done: each comment, red check or conflict gets its own fix and its reply
   if (s.kind === "continue_pr" && open) {
-    const asks = s.items.filter((i) => asksPerson(i) && i.raw !== UNREAD), theirs = new Set(asks.map((i) => i.raw)), extra = s.items.filter((i) => i.raw === WHOLE_CHECK || i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), holds = [...open.holds.filter((h) => forLoki(h) && !theirs.has(h)), ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
+    const asks = s.items.filter((i) => asksPerson(i) && i.raw !== UNREAD), theirs = new Set(asks.map((i) => i.raw)), extra = s.items.filter((i) => i.raw === WHOLE_CHECK || i.id.startsWith("pr:") && i.kind !== "unread").map((i) => i.what), edited = editedSince(w, asked), recorded = open.verdict === null && !open.holds.length ? workItems(s.items).filter((i) => i.raw !== WHOLE_CHECK && !i.id.startsWith("pr:")).map((i) => i.raw) : [], holds = [...[...open.holds, ...recorded].filter((h) => forLoki(h) && !theirs.has(h)), ...extra, ...(edited ? ["the issue was edited after this pull request was opened: build what its text asks for now and the change does not do yet"] : [])];
     const c = open.continues, checks = proofHere(c) && s.items.length > 0 && codeItems(s.items).length === 0, whole = checks && workItems(s.items).every((i) => i.raw === WHOLE_CHECK);
     if (o.fixed) say("Now the whole pull request is checked again after that fix");
     else if (!o.said) { say(`${s.say}. To ${again}`); if (c?.fix_run) say(continuesLine(c)); }
