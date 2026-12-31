@@ -345,6 +345,8 @@ async function aloneKinds(key: string, dir: string): Promise<AloneKind[]> {
   aloneRead.set(dir, { stamp, at: Date.now(), kinds });
   return kinds;
 }
+/** What aloneKinds read last for this folder; undefined when it was not read. */
+function aloneKept(dir: string): AloneKind[] | undefined { return aloneRead.get(dir)?.kinds; }
 const NO_NOTE_CONFIRM = "The note is removed. Runs never read it.";
 /** One card for each note that waits for a yes. The words are a reviewer's: data, shown as text, and a yes or a no counts only for the words shown. */
 export function needsOfNotes(repo: string, notes: readonly ReviewNote[]): Need[] {
@@ -816,7 +818,7 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     const at = repositories(ctx.repoDir, null).find((r) => sameRepo(r.key, x.origin_repo!) || sameRepo(x.origin_repo!, r.key));
     const files = at ? diffStatFor(db, run.source_id, run.run_id)?.files : undefined;
     const category = files?.length ? categoryOf(files.map((f) => f.path)) : null;
-    const kind = at && aloneRead.get(at.dir)?.kinds.find((k) => k.category === category);
+    const kind = at && aloneKept(at.dir)?.find((k) => k.category === category);
     // a kind that merges alone is not why this one waits, so its policy sentence is not offered as the reason
     n.alone_say = kind && !(kind.allowed && kind.record.meets && kind.github_app_id) ? kind.say : null;
   }
