@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.148.0 - Repair requests ask git once per check, and Needs you reads a page of cards together
+
+### Delivery
+
+- While the Hub checks who may act on a delivery, it asks git each question once per check instead of many times. Before it says yes, it looks at every checkout again. If a branch, a file or the address of the remote moved during the check, the answer is no.
+
+### In the Hub
+
+- Needs you reads the cards of a page together. A page of 50 cards takes about 135 database statements for the owner on SQLite, down from about 1,170.
+- Reading the work list again when nothing moved writes nothing.
+- When two code hosts have a repository with the same owner and name, the cards of the second one name their host and offer no button, because the button would act on the first one.
+
+### Checks and previews
+
+- `loki verify-pr` names a secret that a shared workflow no longer has, also when its callers could not be read.
+- A Rust toolchain that rustup cannot start reads as not run, with the command that repairs it. It read as failed tests before.
+- The app preview no longer moves to a metrics endpoint.
+
+### Replaced
+
+- One database statement for each card of Needs you.
+- The repeated git questions inside one delivery check.
+
 ## v13.147.0 - Let the same signed report finish a receipt that a Hub restart interrupted
 
 ### In the Hub
