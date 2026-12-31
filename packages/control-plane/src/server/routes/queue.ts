@@ -1275,9 +1275,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     // older than LOKI_QUEUE_RETENTION_DAYS, 100 per enqueue (indexed on state and finished_at). The audit rows of the queue are the admin's to keep or
     // prune like every other (#992, db/prune.ts applyRetention).
     const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
-    const expired = sqlite.query(`select id, dedupe_key from queue_items where state in ${TERMINAL} and finished_at < ? and (result is null or result not like '{"closed_without_replay":%')
-      ${reservations ? "" : "and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')"} limit 100`).all(cutoff) as Pick<Row, "id" | "dedupe_key">[];
+    const expired = sqlite.query(`select id, dedupe_key, state from queue_items where state in ${TERMINAL} and finished_at < ? and (result is null or result not like '{"closed_without_replay":%')
+      ${reservations ? "" : "and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')"} limit 100`).all(cutoff) as Pick<Row, "id" | "dedupe_key" | "state">[];
     for (const item of expired) {
+      // the row is what says a fix ended (holes.ts importedRows): store that on the finding before the row goes, or it reads fixing again
+      if (item.state !== "done") sqlite.query("update scan_findings set state = 'open', item_id = null where item_id = ? and state = 'fixing'").run(item.id);
       if (isOperation(item)) sqlite.query("insert into queue_operation_keys (digest) values (?) on conflict do nothing").run(sha(item.dedupe_key!));
       sqlite.query("delete from queue_items where id = ?").run(item.id);
     }
