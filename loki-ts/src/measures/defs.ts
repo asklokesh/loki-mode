@@ -21,7 +21,8 @@ export const inPeriod = (t: string | null, p: Period): boolean => {
 };
 export const newestTry = (p: Piece): Try | null => p.tries[p.tries.length - 1] ?? null;
 const micros = (usd: number): number => Math.round(usd * 1e6);
-export const tampered = (t: Try): boolean => t.label.toUpperCase().startsWith("TAMPERED");
+// the first letter first: the page asks this of every try many times over, and almost no label begins with a t
+export const tampered = (t: Try): boolean => (t.label[0] === "T" || t.label[0] === "t") && t.label.toUpperCase().startsWith("TAMPERED");
 const verified = (t: Try): boolean => /^(VERIFIED|ALREADY_SATISFIED)\b/i.test(t.label) && !tampered(t);
 /** A try with no end that nothing was heard from for LOST_AFTER_MS (by the time the Hub received its last line), or one already marked lost. */
 export function isLost(t: Try, now: string): boolean {
@@ -241,7 +242,8 @@ export const approved = (label: string): boolean => label === "VERIFIED" || labe
  *  with a pull request nothing has read, asked for before that merge, is left out and counted: that one may have been first. */
 export function firstUseful(f: Facts, p: Period): { rows: Row[]; unread: number } {
   const repos = new Map<string, Piece[]>();
-  for (const x of f.pieces) if (x.repo) repos.set(x.repo, [...(repos.get(x.repo) ?? []), x]);
+  // appended, never copied: a copy for each piece was a third of the page's time on a store of 10,000 runs
+  for (const x of f.pieces) if (x.repo) { const l = repos.get(x.repo); if (l) l.push(x); else repos.set(x.repo, [x]); }
   const rows: Row[] = [];
   let unread = 0;
   for (const pieces of repos.values()) {
