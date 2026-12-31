@@ -1,7 +1,7 @@
 // The shapes the numbers are made from. Pure data: no database and no fetch lives under loki-ts/src/measures.
 import type { Grade } from "./kept.ts";
 export type DeployStatus = "live" | "taken_back" | "held" | "failed" | "replaced" | "unconfirmed";
-export type MeasureId = "delivered" | "settled" | "kept" | "merged_unreviewed" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held" | "person_acts" | "opened_to_live" | "missed_dependencies" | "stale_links" | "regressions_prevented" | "asked" | "came_back";
+export type MeasureId = "delivered" | "settled" | "kept" | "merged_unreviewed" | "standing_known" | "standing" | "taken_back" | "too_early" | "pr_not_read" | "finished_no_pr" | "waiting" | "not_now" | "not_delivered" | "time_to_delivered" | "spent" | "unpriced" | "sessions" | "running" | "lost" | "deploys" | "rollbacks" | "deploys_held" | "person_acts" | "opened_to_live" | "missed_dependencies" | "stale_links" | "regressions_prevented" | "asked" | "came_back" | "first_useful" | "approved_waiting" | "unattended" | "recovery_in_policy";
 export interface Period { from: string; to: string }
 export interface Scope { org?: string; /** the long goal or wide change a piece belongs to (Piece.goal_id) */ goal?: string; team?: string; repo?: string; model?: string; person?: string; cause?: string; wait?: string; /** how a piece asked for stands now (defs.ts STANDS); narrows asked only */ stand?: string }
 export type Whose = "the task" | "the setup" | "the change" | "a person" | "Loki" | "not known";

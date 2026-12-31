@@ -19,7 +19,7 @@ import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Co
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column, type Summary } from "./Table";
-import { Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
 
 const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
@@ -550,7 +550,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
         {nothing ? <><Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty>{company?.rows.length ? byGoal : null}</> : <>
           <Tiles>
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
-            {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
+            {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, page.scorecard ? "" : `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
             {needs === undefined ? <Tile label="Needs you" state="loading" /> : needs === null || needCount === undefined ? <Tile label="Needs you" state="error" /> : <Tile label={q["org"] || q["team"] || q["repo"] || q["goal"] ? "Needs you, whole Hub" : "Needs you"} value={needCount} href={href.home()} sample={groups && groups.harm > 0 ? `${groups.harm} could cause harm` : undefined} />}
             {time ? <Tile label="Time to delivered" value={time.value === null && delivered?.n ? "Time not measured" : time.text}
               state={few(time) ? "few" : time.value === null ? "missing" : "value"} href={rowsHref(time.rows)}
@@ -562,6 +562,11 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
               state={cost?.per_accepted_usd == null ? "missing" : "value"}
               href={rowsHref(cost?.rows ?? delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
+          {page.scorecard ? <section className="lk-sect" aria-label="Scorecard" data-testid="montrics-scorecard">
+            <h2>Scorecard</h2>
+            <FactList items={[...page.scorecard.map((g): [string, React.ReactNode] => [g.name, <><a className="lk-tap" href={rowsHref(g.rows)}>{g.text}</a>{g.note ? <span className="lk-f3 lk-sm"> {g.note}</span> : null}</>]),
+              ["Cost per lasting outcome", page.cost_per_kept]]} />
+          </section> : null}
           {byGoal}
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
