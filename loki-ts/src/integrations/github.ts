@@ -726,7 +726,7 @@ export function githubActionsObserver(gh: GhExec, workflow: string): PipelineAda
       const oid = typeof pr.mergeCommit?.oid === "string" && /^[0-9a-f]{40}$/.test(pr.mergeCommit.oid) ? pr.mergeCommit.oid : "";
       const merged = String(pr.state ?? "").toUpperCase() === "MERGED" && oid !== "";
       if (!merged) return { ok: true, value: { merged: false, mergeCommit: "", run: null } };
-      const l = await gh(["run", "list", "--repo", a.repo, "--workflow", workflow, "--commit", oid, "--limit", "5", "--json", "databaseId,status,conclusion,url,createdAt,headSha"]);
+      const l = await gh(["run", "list", "--repo", a.repo, "--workflow", workflow, "--commit", oid, "--limit", "100", "--json", "databaseId,status,conclusion,url,createdAt,headSha"]);
       if (l.code !== 0) return ghFailure("gh run list", l);
       let runs: unknown;
       try { runs = JSON.parse(l.stdout.slice(0, 500_000)); } catch { return { ok: false, reason: "gh run list returned unreadable output", retryable: true }; }
