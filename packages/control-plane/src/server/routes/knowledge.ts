@@ -484,6 +484,15 @@ export function mount(ctx: RouteCtx): void {
     const store = network && a?.kind === "user" ? new KnowledgeStore(sqlite, dir, a.orgId, undefined, actorLabel) : storeNow();
     const item = store.item(id);
     if (!item || !LEARNED.includes(item.kind)) return c.json({ error: "no such fact", code: "no_fact" }, 404);
+    // on a shared Hub only what this person may read: the same answer as GET gives for its source
+    if (network) {
+      const from = asked(c);
+      if (from instanceof Response) return from;
+      try { from.k.facts(from.who, { source: item.source_id, limit: 1 }); } catch (e) {
+        if (!(e instanceof KnowledgeRefusal)) throw e;
+        return c.json({ error: "no such fact", code: "no_fact" }, 404);
+      }
+    }
     // the change and its audit row are written together, or neither is
     const problem = sqlite.transaction((): string | null => {
       const was = termsOf(item);

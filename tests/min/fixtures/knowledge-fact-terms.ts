@@ -117,15 +117,12 @@ await leg("a run and an agent are refused", async () => {
   eq(rows().length, before, "nothing was written");
 });
 await withColumns("on a Hub people sign in to, another organisation's fact is not found and an administrator changes their own", async () => {
-  // until server/auth.ts reads rights/knowledge.ts, the guard keeps this route closed to every scoped token
-  if (requiredScope("POST", at(acme.fact), true) === null) {
-    const r = await set(acme.fact, { owner: "@ann" }, ada, net);
-    eq([r.status, r.json.code], [403, "scope_undeclared"], "closed");
-    console.log("SKIP the organisation cases: server/auth.ts does not declare the route yet");
-    return;
-  }
+  eq(requiredScope("POST", at(acme.fact), true), "org:admin", "the shared Hub's scope for this route");
   const other = await set(acme.fact, { owner: "@bob" }, bob, net);
   eq([other.status, other.json.error], [404, "no such fact"], "another organisation");
+  const blind = await set(acme.fact, { owner: "@ada" }, ada, net);
+  eq([blind.status, blind.json.error], [404, "no such fact"], "a source this administrator cannot read");
+  acme.k.share(acme.source, ["org"]);
   const own = await set(acme.fact, { owner: "@ada" }, ada, net);
   eq(own.status, 200, own.text);
 });

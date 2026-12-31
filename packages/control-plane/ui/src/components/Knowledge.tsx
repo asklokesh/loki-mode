@@ -44,12 +44,13 @@ export function sourceColumns(onSync: (id: string | null) => void, busy: string 
 /** The owner and dates under a learned fact, and, where the server allows it, the three fields to change them in place. */
 function Terms({ f, onSaved }: { f: KnownFact; onSaved: () => void }) {
   const [edit, setEdit] = useState<{ owner: string; review_by: string; expires: string } | null>(null);
+  const opened = useRef({ owner: "", review_by: "", expires: "" });
   const [busy, setBusy] = useState(false), [why, setWhy] = useState<string | null>(null);
   if (f.kind !== "fact" && f.kind !== "rule" && f.kind !== "decision") return null;
-  const gone = f.expired ? <span className="lk-line lk-xs">{f.expires ? `Expired on ${f.expires}.` : "Expired."} No run is given it.</span> : null;
+  const gone = f.expired ? <span className="lk-line lk-xs">{f.expires ? `Expired on ${f.expires}.` : "Expired."} No run brief includes it.</span> : null;
   if (f.owner === undefined) return <>{gone}<span className="lk-f3 lk-xs lk-line">Not available on this Hub yet</span></>;
   const save = (): void => {
-    const had = { owner: f.owner ?? "", review_by: f.review_by ?? "", expires: f.expires ?? "" };
+    const had = opened.current;
     const changed = Object.fromEntries(Object.entries(edit!).filter(([k, v]) => v !== had[k as keyof typeof had]).map(([k, v]) => [k, v || null]));
     if (Object.keys(changed).length === 0) return setEdit(null);
     setBusy(true);
@@ -68,7 +69,7 @@ function Terms({ f, onSaved }: { f: KnownFact; onSaved: () => void }) {
         {field("expires", "Last day", "date")}
         <Button small kind="main" busy={busy} onClick={save}>Save</Button> <Button small disabled={busy} onClick={() => { setEdit(null); setWhy(null); }}>Cancel</Button>
         {why ? <Note tone="bad">{why}</Note> : null}
-      </div> : f.can?.terms ? <div><Button small onClick={() => setEdit({ owner: f.owner ?? "", review_by: f.review_by ?? "", expires: f.expires ?? "" })}>Edit</Button></div> : null}
+      </div> : f.can?.terms ? <div><Button small onClick={() => { opened.current = { owner: f.owner ?? "", review_by: f.review_by ?? "", expires: f.expires ?? "" }; setEdit(opened.current); }}>Edit</Button></div> : null}
     </>
   );
 }

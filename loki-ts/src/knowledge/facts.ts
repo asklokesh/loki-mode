@@ -250,7 +250,7 @@ export function addCodeFact(store: KnowledgeStore, source: SourceRow, f: { text:
 export function confirmFact(store: KnowledgeStore, source: SourceRow, item: ItemRow, check: CheckRunner = runCheck): string | null {
   const session = sessionProblem();
   if (session) return session;
-  if (lapsed(item, store.now())) return `it ${EXPIRED}${termsOf(item)?.expires ?? "an earlier day"}; change its last day on the Knowledge screen first, or write a new fact`;
+  if (lapsed(item, store.now())) return `it ${EXPIRED}${termsOf(item)?.expires ?? "an earlier day"}; change its last day ${committed(item) ? "in the repository file that holds it" : "on the Knowledge screen"} first, or write a new fact`;
   const commit = headOf(source.location);
   const anchor = item.path === null ? null : anchorAt(source.location, item.path, item.symbol);
   if (commit === null || anchor === null) return `${item.symbol ?? "the cited text"} is no longer in ${item.path ?? "the repository"}; write a new fact instead`;
