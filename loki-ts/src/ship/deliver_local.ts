@@ -1506,7 +1506,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       try {
         const p = placeOf(repoDir, env), t = p.policy.targets.find((x) => x.name === target);
         if (!t || !t.environments.includes(environment)) return null; // the deploy itself says what is missing
-        return recoveryHold(p, t, environment, thereIn(p, t, environment), commit, canGuardRollback(t));
+        // A build recorded under an older configuration is still what runs there, so it is judged, not read as an empty place.
+        const there = thereIn(p, t, environment) ?? standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment);
+        return recoveryHold(p, t, environment, there, commit, canGuardRollback(t));
       } catch (e) {
         return `The way back from ${environment} of ${target} could not be read: ${said(e)}`;
       }
@@ -1533,6 +1535,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
+    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host)).hold ?? null,
     mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
     signLook: (r, look) => {
       const signed = signDeployRecord(lookBody(record, r, look));

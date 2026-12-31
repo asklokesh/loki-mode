@@ -65,7 +65,7 @@ export function ownersSince(repoDir: string, tip: string, pin: OwnersPin, merged
  *  decided by the named yes it needs. guarded: the target can guard an automatic rollback. */
 export function recoveryHold(p: Place, target: TargetSpec, environment: Environment, there: Standing | undefined, commit: string, guarded: boolean): string | null {
   const where = `${environment} of ${target.name}`;
-  if (there?.commit === commit && there.state === "live" && there.healthy) return null;
+  if (there?.commit === commit && there.state === "live" && there.healthy && atSetup(p.lines, target, there)) return null;
   if (!guarded) return `${target.name} cannot guard an automatic rollback, so Loki does not put a build in ${where} unattended. A person deploys it.`;
   if (!readShipJournal(p.recordDir).complete) return `The ship record could not be read in full, so there is no known way back for ${where}.`;
   const unfinished = unfinishedAcceptance([...p.lines], target.name, environment);

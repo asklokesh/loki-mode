@@ -41,7 +41,7 @@ interface Ask {
   owner: boolean;
 }
 
-type Site = { deploy: string; target: string; commit: string; from: string; until: string | null; rehearsal: boolean };
+type Site = { deploy: string; target: string; commit: string; from: string; until: string | null; rehearsal: boolean; live: boolean };
 
 /** The production builds asked about: the one named, else what stands in production for each target now and its newest deploy (one taken back is still asked about). */
 function sitesOf(lines: ReadLine[], a: Ask): Site[] {
@@ -50,7 +50,9 @@ function sitesOf(lines: ReadLine[], a: Ask): Site[] {
   const newest = new Map(moves.filter((l) => l.kind === "deploy").map((l) => [l.target, l.id]));
   const siteOf = (l: ReadLine): Site => {
     const next = live.has(l.id) ? undefined : moves.find((m) => m.target === l.target && m.id !== l.id && lines.indexOf(m) > lines.indexOf(l));
-    return { deploy: l.id, target: l.target!, commit: l.commit!, from: lines.find((x) => x.id === l.id)?.at ?? l.at, until: next?.at ?? null, rehearsal: l.data["rehearsal"] === true };
+    return { deploy: l.id, target: l.target!, commit: l.commit!, from: lines.find((x) => x.id === l.id)?.at ?? l.at, until: next?.at ?? null, rehearsal: l.data["rehearsal"] === true,
+      // live: what stands there now, and that is this build (a failed move leaves the one before it).
+      live: live.has(l.id) && (l.data["now"] as { commit?: unknown } | null | undefined)?.commit === l.commit };
   };
   return moves.filter((l) => (a.deploy ? l.id === a.deploy : live.has(l.id) || newest.get(l.target) === l.id) &&
     l.commit !== null && (a.owner || l.data["incident_scope"] === undefined)).map(siteOf);
@@ -62,6 +64,7 @@ async function configured(a: Ask, spec: TargetSpec, n: WatchedNumberSpec, site: 
   const row: AffectedRow = { source: n.name, from: "configured", what: "the number the target declares for who is affected", value: null, unit: n.unit ?? null,
     read_at: null, period: { from: null, to: null, window_s: n.window_s ?? null }, limit: null, stand_in: false, note: null };
   if (site.rehearsal) return { ...row, note: "This deploy was a rehearsal, so the source was not read." };
+  if (!site.live) return { ...row, note: "This build is not what runs on this target, so a number read now is not about it." };
   if (site.until !== null) return { ...row, note: "A later move happened on this target, so a number read now is not about this build." };
   const origin = originOf(n.url);
   if (!origin || (await addressRefusal(origin))) return { ...row, note: "This address cannot be read." };

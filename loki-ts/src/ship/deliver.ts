@@ -87,6 +87,8 @@ export interface DeliverDeps {
   mergeAnswer(r: DeliveryRecord, head: string): Promise<R<{ may: boolean; category: string; reasons: string[]; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; queue_approval?: string }>>;
   withdrawStatus?(head: string): Promise<R>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
+  /** Why the signed order across repositories holds this merge now; null when it does not. */
+  mergeOrder?(r: DeliveryRecord, head: string): Promise<string | null>;
   disarm(r: DeliveryRecord): Promise<R>;
   /** accepted: a person took this deployment; carried: a later live build holds the change; gone: it was taken back. Absent: a held deploy ends the record. */
   held?(held: HeldDeploy): "accepted" | "carried" | "gone" | "waiting";
@@ -586,11 +588,12 @@ async function hold(r: DeliveryRecord, deps: DeliverDeps, before: string, why: s
 }
 
 /** Asked again right before anything goes on unattended. With a place, also whether the build could be taken back from it. */
-function atLast(r: DeliveryRecord, deps: DeliverDeps, place?: { environment: Environment; target: string; commit: string }) {
+function atLast(r: DeliveryRecord, deps: DeliverDeps, place?: { environment: Environment; target: string; commit: string }, attended = false) {
   if (place && deps.there(place.environment, place.target, place.commit) === true) return { hold: null, person: false };
+  // A named yes is a person deciding this deploy now: it takes on who owns the paths and the way back. The spend hold stays.
   return lastMoment({ spend: deps.state(),
-    ...(r.owners_pin && deps.ownersMoved ? { owners: deps.ownersMoved(r) } : {}),
-    recovery: place ? deps.recovery?.(r, place.environment, place.target, place.commit) ?? null : null });
+    ...(!attended && r.owners_pin && deps.ownersMoved ? { owners: deps.ownersMoved(r) } : {}),
+    recovery: place && !attended ? deps.recovery?.(r, place.environment, place.target, place.commit) ?? null : null });
 }
 
 /** One transition or one act, written down as a step. */
@@ -1081,6 +1084,8 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
     r.done = r.done.filter((k) => k !== mayKey(r));
     return move(r, deps, before, "up_to_date");
   }
+  const order = await deps.mergeOrder?.(r, head);
+  if (order) return hold(r, deps, before, order); // another pull request merges first: waiting clears it
   const last = atLast(r, deps);
   if (last.hold) return last.person ? move(r, deps, before, "waiting_for_merge", { waits: last.hold }) : hold(r, deps, before, last.hold);
   const res = await outside(r, deps, "arm", `arm:${head}:${r.steps.length}`, () => deps.arm(r, head));
@@ -1270,7 +1275,7 @@ async function promote(r: DeliveryRecord, deps: DeliverDeps, before: string, che
     if (!yes.ok) return hold(r, deps, before, yes.reason);
     const by = yes.value?.by.trim() || null;
     if (!by && !deps.autoRehearse?.(r, target)) return hold(r, deps, before, null);
-    const last = atLast(r, deps, { environment: "production", target, commit });
+    const last = atLast(r, deps, { environment: "production", target, commit }, by !== null);
     if (last.hold) return hold(r, deps, before, last.hold);
     let attempt: string | undefined;
     const res = await outside(r, deps, "deploy_production", `deploy_production:${target}:${commit}`, (intent) => {

@@ -24,7 +24,7 @@ export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: 
 /** lines is missing in a record made before 13.1. */
 export interface PreviewWrites { state: WriteLine["state"]; lines: WriteLine[]; note: string; approved_by: string; target_sha256: string }
 /** numbers and availability are there only for a target that declares them. */
-export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites; numbers?: NumberResult[]; availability?: AvailabilityResult; accessibility?: AccessibilityResult }
+export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites; numbers?: NumberResult[]; availability?: AvailabilityResult }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** Asks the address until it answers 2xx, a bounded number of times (record.ts probeHealth). With no address the health is unchecked, never healthy. */
@@ -299,8 +299,13 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
 export const liveUrl = (t: TargetSpec, environment: Environment, deployed: string | null): string | null => t.url?.[environment] ?? deployed;
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
+/** The accessibility of the live pages, against the prior build. A report only. */
+export function checkLivePages(a: { repoDir: string; target: TargetSpec; environment: Environment; live: string | null; proof: ProofAt | null; logs: string; build: string; env: NodeJS.ProcessEnv }): Promise<AccessibilityResult> {
+  return checkAccessibility({ repoDir: a.repoDir, live: a.live, proof: a.proof, build: a.build, keep: accessibilityFile(dirname(dirname(a.logs)), JSON.stringify([a.target.name, a.environment])), pageMs: SCRIPT_MS, env: a.env });
+}
+
 /** Every check, in order. The lines, the scripts and the window run only when the app answers. logs: where what the lines print is kept. */
-export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv; build?: string; environment?: Environment }): Promise<AfterDeploy> {
+export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
   const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
@@ -318,10 +323,8 @@ export async function checkAfter(a: { repoDir: string; target: TargetSpec; live:
   const lines = await runLines(a.proof, a.live, a.logs);
   const scripts = await runReadOnly(a.repoDir, a.live, a.target.read_only_checks ?? [], a.secrets, env);
   const counted = a.errors();
-  // The pages are opened after the error watch, so it does not count them. Accessibility reports only: no decision reads it.
-  const checked = counted.then(() => checkAccessibility({ repoDir: a.repoDir, live: a.live, proof: a.proof, build: a.build ?? a.proof?.head ?? null, keep: accessibilityFile(dirname(dirname(a.logs)), JSON.stringify([a.target.name, a.environment ?? a.live])), pageMs: SCRIPT_MS, env }));
-  const [errors, more, accessibility] = await Promise.all([counted, watched(counted), checked]);
-  return { health, lines, scripts, errors, ...more, accessibility };
+  const [errors, more] = await Promise.all([counted, watched(counted)]);
+  return { health, lines, scripts, errors, ...more };
 }
 
 export const ACTIONS = ["accept", "hold", "roll_back"] as const;

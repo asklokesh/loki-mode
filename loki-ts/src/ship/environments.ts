@@ -19,7 +19,7 @@ import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts"
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { configuredIncidentAuthority } from "../util/incident_connector.ts";
 import { accessibilityLines } from "./accessibility.ts";
-import { checkAfter, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
+import { checkAfter, checkLivePages, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { OWNER_CHANGED, stagingProofCurrent, checkPromotionExamples, journeyRequest, readJourneyReport, type JourneyMonitor } from "./journeys.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider, migrationReady, targetCurrent } from "./database.ts";
@@ -1424,6 +1424,12 @@ export async function reconcileRun(p: Place, a: RunClose): Promise<RunCloseResul
         secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment: a.environment }, target, "deploy", p.env, p.now()) }, move.data["pipeline_pending"]);
     } catch { /* unreadable: the statement of a person is what is left */ }
   }
+  if (target.provider === "pipeline" && typeof move.data["limit_id"] === "string") {
+    // The limited run has an id of its own, and it can still be moving its share.
+    const limited = await readPipelineRun({ target, repoDir: p.repoDir,
+      secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment: a.environment }, target, "deploy", p.env, p.now()) }, move.data["limit_id"]).catch(() => null);
+    if (limited && limited.status !== "completed") return refused(`The limited run is not over (${limited.status}): ${limited.url}. It may still write, so nothing is closed.`);
+  }
   if (run && run.status !== "completed") return refused(`The original run is not over (${run.status}): ${run.url}. It may still write, so nothing is closed.`);
   const read = run ? `The original run ended ${run.conclusion ?? "with no result"}: ${run.url}.` :
     target.provider === "pipeline" ? "The original run could not be read." : "This provider keeps no run Loki can read.";
@@ -1746,8 +1752,10 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     return refusedMove([`Reconcile the pending pipeline on its original target and image before another dispatch, or close it after checking the run: ${reconcileRunCommand(target.name, a.environment, pending!.id)}`]);
   const priorRun = pending?.data["pipeline_run"];
   const pipelineRun = typeof priorRun === "string" ? priorRun : undefined;
+  // The limited run of a declared exposure has an id of its own, recorded before anything is dispatched.
+  const limitId = a.environment === "production" && target.exposure ? newShipId(p.now()) : null;
   const identity = target.provider === "pipeline" ? { pipeline_pending: invocation,
-    ...(signedPipeline ? { pipeline_digest: got.image_digest } : {}), ...(pipelineRun ? { pipeline_run: pipelineRun } : {}) } : {};
+    ...(signedPipeline ? { pipeline_digest: got.image_digest } : {}), ...(pipelineRun ? { pipeline_run: pipelineRun } : {}), ...(limitId ? { limit_id: limitId } : {}) } : {};
   const started = stamp(p.now());
   const attempt = { ...(a.deliveryAttempt ? { delivery_attempt: a.deliveryAttempt } : {}),
     ...(got.gitops_source_sha256 && got.image_digest && got.receipt ? { image_receipt_sha256: got.receipt.sha256 } : {}),
@@ -1755,6 +1763,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const place = { recordDir: p.recordDir, target: target.name, environment: a.environment }, act = { ...actAt(p, a.commit), ...attempt, ...programBinding, target_sha256: yesTo(target).setup, ...(report ? { journey_report_sha256: report } : {}), ...(permit ? { rehearsal_policy: permit } : {}), ...(a.program_move ? { program_move: a.program_move } : {}), ...(merged ? { merged } : {}),
     ...(asked.phaseBuild ? { phased: true } : {}), ...(target.phase_effects ? { phase_effects: true } : {}) };
   const was = standing(p.lines, target.name, a.environment);
+  // A declared exposure limit: the production move goes through a limited run first, under the same yes and every check above, or not at all.
+  const stage = a.environment === "production" ? limitedStage(target, provider, a.commit, was?.state === "live" ? was.commit : null, p.env) : null;
+  if (stage && "refused" in stage) return refusedMove([stage.refused]);
   const prior = before && standing(p.lines, target.name, before);
   const imageCurrent = () => (!got.image_digest || imagePin(p, target, a.commit, got.receipt) === got.image_digest) &&
     (target.provider !== "gitops" || !before || (!!prior && prior.state === "live" && prior.healthy &&
@@ -1764,9 +1775,6 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     if (was?.commit && (!atSetup(p.lines, target, was) || !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was)))
       return refusedMove([OWNER_CHANGED]);
   }
-  // A declared exposure limit: the production move goes through a limited run first, under the same yes and every check above, or not at all.
-  const stage = a.environment === "production" ? limitedStage(target, provider, a.commit, was?.state === "live" ? was.commit : null, p.env) : null;
-  if (stage && "refused" in stage) return refusedMove([stage.refused]);
   let limited: LimitedRecord | null = null;
   const say: string[] = got.hold_review_unavailable ? [HOLD_REVIEW_UNAVAILABLE] : [];
   if (stage) say.push(exposureWords(target, provider)!);
@@ -1956,7 +1964,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     const release = async (request: Parameters<DeployProvider["deploy"]>[0]): Promise<DeployResult> => {
       if (!stage) return provider.deploy(request);
       p.tell(`${provider.name}: limited run for at most ${stage.percent}% of users, then ${stage.policy.window_s} seconds of comparison`);
-      const got = await limitedRelease(provider, request, stage, newShipId(p.now()), async () =>
+      const got = await limitedRelease(provider, request, stage, limitId!, async () =>
         a.queueApprovalCurrent && !await queueCurrent() ? queueChanged : dispatch(policy.current));
       limited = got.record;
       return got.result;
@@ -2005,8 +2013,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       const live = liveUrl(target, a.environment, deployed.url);
       p.tell(`checking ${live ?? "nothing: no address is set"}${target.errors ? `, then watching errors for ${target.errors.window_s ?? 300} seconds` : ""}`);
       const proof = receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env);
-      checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env, build: a.commit, environment: a.environment });
-      if (checks.accessibility) say.push(...accessibilityLines(checks.accessibility));
+      checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env });
       if (a.environment === "preview" && target.preview_writes && checks.health.status === "healthy") {
         const approved = yesLine(p.lines, target, "preview", null, true);
         if (!approved?.by) throw new Error("The isolated preview approval is missing.");
@@ -2105,7 +2112,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: receipt ? "VERIFIED build" : a.environment === "preview" ? UNPROVEN : "unproven build",
     started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, ...templateOf(deployed),
     ...(target.provider === "gitops" && got.image_digest && deployed.ok ? { image_digest: got.image_digest } : {}), ...attemptedConfiguration, ...(deployed.configuration_commit ? { configuration_commit: deployed.configuration_commit } : {}), note: deployed.note, deployed_url: deployed.url ?? "",
-    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null, ...(checks?.accessibility ? { accessibility: checks.accessibility } : {}),
+    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
     preview_writes: checks?.preview_writes ?? null, ...(limited ? { limited } : {}), decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds, ...(got.hold_review_unavailable ? { hold_review_unavailable: true } : {}),
     rollback_attempted: back !== null, rollback_exit: back ? (back.ok ? 0 : 1) : null, post_rollback_health: back?.health?.status ?? "unchecked", rollback: back, end,
   });
@@ -2117,6 +2124,15 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   else if (back?.automatic_previous_deploy && back.data.write_unconfirmed) say.push(`The automatic migration reversal is unconfirmed. Review the original SQLite database with loki deploy reconcile-data --automatic --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT before considering a separate application acceptance.`);
   else if ((limited as LimitedRecord | null)?.partial) say.push(`it waits for a named person to take it back: loki deploy rollback --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT`);
   else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment, id)}`);
+  // Last, so no decision or way back waits for it. It reports only.
+  if (checks && checks.health.status === "healthy" && end !== "rolled back") {
+    try {
+      say.push(...accessibilityLines(await checkLivePages({ repoDir: p.repoDir, target, environment: a.environment, live: liveUrl(target, a.environment, deployed.url),
+        proof: receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env), logs: linesDir(p.recordDir, id), build: a.commit, env: p.env })));
+    } catch (e) {
+      say.push(`accessibility not checked: ${(e as Error).message}`);
+    }
+  }
   const uncertain = deployed.unsure && (end === "failed" || target.provider === "gitops");
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || uncertain || back?.code.unsure ? { unsure: true as const } : {}) };
 }

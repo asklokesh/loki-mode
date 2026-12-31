@@ -22,6 +22,9 @@ const SERVICE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const METHOD = /^[A-Z]{3,10}$/;
 /** A route template: literal words and placeholders. A segment with digits, "@" or "%" is a value, so the route is left out. */
 const ROUTE = /^(?=.{1,120}$)(?:\/(?:[A-Za-z][A-Za-z_-]{0,39}|v[0-9]{1,2}|:[A-Za-z_]{1,40}|\{[A-Za-z_]{1,40}\}|\[[A-Za-z_.]{1,40}\]|\*)?)+$/;
+/** With no placeholder, two literal words (api and v1 aside) can be a path as it was asked for, with a name in it, so such a route is left out. */
+const template = (route: string | undefined): string | undefined =>
+  route && (/[:{\[*]/.test(route) || route.split("/").filter((s) => s && s !== "api" && !/^v[0-9]+$/.test(s)).length <= 1) ? route : undefined;
 const ERROR = /^(?=.{1,100}$)(?:[A-Za-z_$][A-Za-z0-9_$]*[.\\:])*[A-Z][A-Za-z0-9_$]*$/;
 const FN = /^(?=.{1,100}$)[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::)[A-Za-z_$<][A-Za-z0-9_$>]*)*$/;
 const FILE = /^[A-Za-z0-9_-]{1,60}(?:\.[A-Za-z0-9_-]{1,20}){0,2}\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|java|kt|rb|rs|cs|php|swift|scala)$/;
@@ -75,7 +78,7 @@ function summarise(text: string, source: TraceReading["source"], from: number, t
       failed++;
       const path = a.get("code.file.path") ?? a.get("code.filepath");
       const fields = {
-        service, method: kept(a.get("http.request.method") ?? a.get("http.method"), METHOD), route: kept(a.get("http.route"), ROUTE),
+        service, method: kept(a.get("http.request.method") ?? a.get("http.method"), METHOD), route: template(kept(a.get("http.route"), ROUTE)),
         status: status && status < 600 ? status : undefined, error: kept(e.get("exception.type") ?? a.get("error.type"), ERROR),
         fn: kept(a.get("code.function.name") ?? a.get("code.function"), FN), file: kept(typeof path === "string" ? path.split(/[\\/]/).pop() : undefined, FILE),
         line: whole(a.get("code.line.number") ?? a.get("code.lineno")),

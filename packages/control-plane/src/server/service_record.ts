@@ -1,5 +1,5 @@
 // The service record: for each deploy target, who owns it, what it may cost and what it costs now, its availability target, its recovery plan and its
-// review date, from the repository's own policy file. A review that is due is a card in Needs you. Nothing here writes anywhere.
+// review date, from the repository's own policy file. serviceReviewNeeds gives the Needs you card for a review that is due. Nothing here writes anywhere.
 // New file: routes/service.ts is the Hub's own service and no module answers for the services an organisation runs.
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { productionPolicy, serviceReading, type ServiceReading, type ServiceSpec, type TargetSpec } from "../../../../loki-ts/src/ship/targets.ts";

@@ -853,6 +853,7 @@ function watchFieldErrors(t, at) {
   if (a !== undefined && (!isMap(a) || unknownKeys(a, ['target', 'window_s'], at).length || typeof a.target !== 'number' || !(a.target > 0 && a.target <= 1) ||
       (a.window_s !== undefined && !isSeconds(a.window_s))))
     errors.push(at + '.availability requires a target above 0 and at most 1, and may set window_s');
+  if (isMap(a) && a.window_s === undefined && t.errors === undefined) errors.push(at + '.availability.window_s is required when the target has no errors watch: one sample shows no availability');
   const x = t.exposure;
   if (x !== undefined) {
     if (!isMap(x) || unknownKeys(x, ['limit_percent', 'window_s'], at).length || typeof x.limit_percent !== 'number' || !(x.limit_percent > 0 && x.limit_percent < 100) ||
