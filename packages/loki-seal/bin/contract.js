@@ -15,7 +15,7 @@
 //    when a sentence contains must / shall / needs to / has to / required / cannot. Conversational
 //    should / make sure / never, pasted output and question-style requests are not requirements.
 //    Items need 2+ keywords. Under-derive: when in doubt, "no contract" (exit 0), never a block.
-//    Markers are stripped, duplicates dropped, at most 30 items. Contract blocks use their own
+//    Markers are stripped, duplicates dropped, at most 30 items (the number left over is reported). Contract blocks use their own
 //    release counter (cblocks) so they cannot drain the integrity valve.
 // 3. Keywords. Item text is lowercased and split on non-alphanumerics, camelCase and snake_case.
 //    Stopwords and modal words are dropped; a light stemmer folds plurals and -ing/-ed. An item
@@ -235,8 +235,9 @@ function deriveContract(input, root) {
       try { all = all.concat(extractItems(readCapped(f.real, MAX_SPEC_BYTES), filtered)); sources.push(f.rel); } catch { /* skip unreadable spec */ }
     }
     const seen = new Set();
-    const items = all.filter((i) => !seen.has(i.toLowerCase()) && seen.add(i.toLowerCase())).slice(0, MAX_ITEMS);
-    return { status: items.length ? 'ok' : 'none', items, sources, filtered };
+    const unique = all.filter((i) => !seen.has(i.toLowerCase()) && seen.add(i.toLowerCase()));
+    const items = unique.slice(0, MAX_ITEMS);
+    return { status: items.length ? 'ok' : 'none', items, sources, filtered, dropped: unique.length - items.length };
   } catch (e) {
     return { status: 'unreadable', reason: `contract derivation failed (${(e && e.message) || e})`, items: [] };
   }

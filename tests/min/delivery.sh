@@ -997,4 +997,6 @@ if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
     while IFS= read -r l; do case "$l" in PASS\ *) ok "service numbers: ${l#PASS }" ;; FAIL\ *) bad "service numbers: ${l#FAIL }" ;; esac; done <<< "$res"
 else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
 
+mkdir -p "$T/cr"; cr="$(HOME="$T/cr" bun "$ROOT/tests/min/fixtures/condition-readings.ts" 2>&1)" && ok "each agreement condition gets its own reading" || bad "condition-readings: $cr"
+
 finish
