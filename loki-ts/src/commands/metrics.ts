@@ -204,8 +204,11 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   }
   if (perKept !== null) out(`Cost per such change: ${perKept}`);
   const rows = rowsOf("asked", facts, o.scope, o.period), back = figure("came_back", facts, o.scope, o.period, address);
+  const asked = figure("asked", facts, o.scope, o.period, address), queued = new Set(rows.filter((r) => r.result === "waiting on people").map((r) => r.piece_id));
+  const maybe = facts.pieces.filter((x) => queued.has(x.id) && x.pr?.state === null).length; // the same warning the Waiting line carries
+  if (maybe) asked.note = [asked.note, `${maybe} of those waiting on people opened a pull request whose outcome was not read here, so it may be merged already`].filter(Boolean).join("; ");
   accountLines({
-    asked: figure("asked", facts, o.scope, o.period, address),
+    asked,
     stands: STANDS.flatMap((stand) => { const n = rows.filter((r) => r.result === stand).length; return n ? [{ stand, n }] : []; }),
     came_back: needs.has("came_back") ? { ...back, value: null, text: "Not measured" } : back, // with no outcome read, never 0
   }).forEach(out);

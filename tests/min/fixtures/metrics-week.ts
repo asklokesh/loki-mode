@@ -45,8 +45,8 @@ for (const status of [401, 403]) {
 const one = join(DIR!, "one"), runs = join(one, ".loki/runs/r1");
 mkdirSync(runs, { recursive: true });
 writeFileSync(join(runs, "events.jsonl"), [{ type: "run.started", stage: null, data: {} }, { type: "run.completed", stage: null, data: { pr_url: "https://github.com/acme/api/pull/1", verdict: "VERIFIED" } }].map((x, n) => JSON.stringify({ v: 1, seq: n, run: "r1", ts: new Date().toISOString(), ...x })).join("\n") + "\n");
-const l = await said(one, noHub), j = at(l, "Asked: 1"), stand = l.out[j + 1] ?? "";
-leg("MW5 with no Hub one asked piece has one stand, and what came back is not measured", l.code === 0 && j >= 0 && stand.startsWith("  1 ") && STANDS.includes(stand.slice(4)) && l.out[j + 2] === "Came back: Not measured", l);
+const l = await said(one, noHub), j = at(l, "Asked: 1"), k1 = (l.out[j + 1] ?? "").startsWith("  1 of those waiting") ? j + 2 : j + 1, stand = l.out[k1] ?? "";
+leg("MW5 with no Hub one asked piece has one stand, and what came back is not measured", l.code === 0 && j >= 0 && stand.startsWith("  1 ") && STANDS.includes(stand.slice(4)) && (k1 === j + 2) === (stand === "  1 waiting on people") && l.out[k1 + 1] === "Came back: Not measured", l);
 
 const empty = join(DIR!, "none");
 mkdirSync(empty, { recursive: true });
