@@ -97,6 +97,11 @@ export class CodeIndex {
     return this.zoekt.available() ? this.zoekt : this.builtIn;
   }
 
+  /** The words through the engine that answers, else through the built-in index, which always holds them. */
+  find(ids: readonly string[], query: string, limit: number): Hit[] {
+    return this.search.search(ids, query, limit) ?? this.builtIn.search(ids, query, limit) ?? [];
+  }
+
   close(): void {
     this.db.close();
   }
@@ -128,10 +133,10 @@ export class CodeIndex {
     const old = now.filter((r) => this.read.get(r.source_id)?.commit !== r.commit_sha);
     const one = this.db.query("select declared from indexed where source_id = ?");
     for (const r of old) this.read.set(r.source_id, { commit: r.commit_sha, declared: JSON.parse((one.get(r.source_id) as { declared: string }).declared) as Declared });
-    // Older rows missed Go and Python callers. Read the checkout until the next sync replaces the row.
+    // Older rows missed Go and Python callers (before 2) and outputs read with brackets (before 3). Read the checkout until the next sync replaces the row.
     return new Map(now.flatMap((r) => {
       const d = this.read.get(r.source_id)!.declared;
-      return d.importVersion === 2 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && Array.isArray(d.workflows?.calls) ? [[r.source_id, d] as const] : [];
+      return d.importVersion === 3 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && Array.isArray(d.workflows?.calls) ? [[r.source_id, d] as const] : [];
     }));
   }
 
@@ -240,11 +245,15 @@ export class CodeIndex {
     } catch (e) {
       return { part: "Text search", state: "failed", note: (e as Error).message };
     }
-    if (!this.zoekt.available()) return { part: "Text search", state: "indexed", note: this.builtIn.name };
+    if (!this.zoekt.available()) {
+      this.zoekt.remove(sourceId); // what zoekt held of it is now older than the built-in index
+      return { part: "Text search", state: "indexed", note: this.builtIn.name };
+    }
     try {
       this.zoekt.index(sourceId, dir, changed);
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}, ${this.zoekt.name}` };
     } catch (e) {
+      this.zoekt.remove(sourceId); // and so is what it held before this read failed
       return { part: "Text search", state: "indexed", note: `${this.builtIn.name}; ${this.zoekt.name} failed: ${(e as Error).message}` };
     }
   }
@@ -303,7 +312,7 @@ export class CodeIndex {
     for (const pkg of new Set(pkgs.values())) {
       const ids = [...pkgs].filter(([, p]) => p === pkg).map(([id]) => id);
       for (const word of new Set([pkg, pkg.replaceAll("-", "_")])) {
-        for (const h of this.search.search(ids, word, IMPORT_FILES) ?? []) {
+        for (const h of this.find(ids, word, IMPORT_FILES)) {
           if (/(^|\/)(package\.json|[^/]*lock[^/]*)$/.test(h.path)) continue;
           if (!files.has(h.source_id)) files.set(h.source_id, new Set());
           files.get(h.source_id)!.add(h.path);
@@ -312,7 +321,7 @@ export class CodeIndex {
     }
     const word = new RegExp(`(^|[^\\w])${escapeRegex(name)}($|[^\\w])`);
     const out: Hit[] = [];
-    for (const h of this.search.search([...pkgs.keys()], name, MAX_NAME_HITS) ?? []) {
+    for (const h of this.find([...pkgs.keys()], name, MAX_NAME_HITS)) {
       if (!files.get(h.source_id)?.has(h.path) || !word.test(h.snippet ?? "")) continue;
       out.push({ ...h, match: "import", pkg: pkgs.get(h.source_id)! });
     }
