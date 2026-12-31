@@ -643,12 +643,12 @@ const has = (html: string, ...want: string[]): void => { for (const w of want) i
 const asked: unknown[] = [];
 const useChecks = (checks: () => unknown): void => {
   asked.length = 0;
-  Object.assign(learningIo, { cardParts: async () => ({ repo: "acme/api", rows: ["r"], people: [], unread: 0, open: 0, merge_without_review: [] }), peopleRecord: async () => null, checks: async (_d: string, r: unknown) => { asked.push(r); return checks(); } });
+  Object.assign(learningIo, { cardParts: async () => ({ repo: "acme/api", rows: ["r"], people: [], unread: 0, open: 0, merge_without_review: [] }), peopleRecord: async () => null, aloneState: async () => ({ repo: "acme/api", kinds: [], say: "none", log: [] }), checks: async (_d: string, r: unknown) => { asked.push(r); return checks(); } });
 };
 const read = (tok = OWNER) => api("GET", "/v1/learning?repo=acme/api", tok);
 await row("H30 the checks part is answered from the rows already read, and a viewer who may not act reads the same", async () => {
   useChecks(() => part([check("lint")]));
-  const owner = await read(), viewer = await read(person("acme", "vi", "viewer"));
+  const owner = await read(), viewer = await read(person("acme", "vk", "viewer"));
   eq([owner.status, owner.json.checks.rows[0].name, asked[0]], [200, "lint", ["r"]], "owner");
   eq([viewer.json.can_act, viewer.json.checks], [false, owner.json.checks], "viewer");
   eq(section(viewer.json), section(owner.json), "same section");
