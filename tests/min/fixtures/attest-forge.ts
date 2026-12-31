@@ -5,9 +5,10 @@ import "./home-guard.ts";
 // the identity GitHub gives its own run. Every statement is then checked by the real `loki verify` on a clean machine: an empty HOME, no repository.
 // Usage: bun attest-forge.ts <repo root> <scratch dir>            prints "PASS <leg>" or "FAIL <leg>: <why>"
 //        bun attest-forge.ts <repo root> <scratch dir> --sdk-proof  only the signed Hub and SDK checks
+//        bun attest-forge.ts <repo root> <scratch dir> --rehearsal [postgres URL]   the rehearsal of `bash tests/min/verify-pr.sh rehearsal` (needs Docker and LOKI_VPR_IMAGE)
 //        bun attest-forge.ts <repo root> <scratch dir> --write DIR   also writes the statements, the trusted root and the case list (the shipped set)
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, createHmac } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = process.argv[2]!;
@@ -168,6 +169,363 @@ const must = (job: { rc: number; text: string; bundle: string | null }, what: st
   }
   return job.bundle;
 };
+
+// ---- the rehearsal (bash tests/min/verify-pr.sh rehearsal) ----
+// One hand-written and one agent-written pull request with the same files go through a stand-in GitHub, the real `loki verify-pr` in real containers, the real
+// attest and check posting, the real Hub process and both SDKs; the real webhook receiver then gets one delivery twice. Every number printed is from this run.
+async function rehearsal(pgUrl: string): Promise<number> {
+  const dir = join(SCRATCH, "rehearsal"), bin = join(dir, "bin"), home = join(dir, "home"), bare = join(dir, "web.git"), work = join(dir, "work"), statePath = join(dir, "state.json");
+  for (const d of [bin, home, work]) mkdirSync(d, { recursive: true, mode: 0o700 });
+  const rows: [string, string][] = [];
+  const sh = (argv: string[], cwd = work, env: Record<string, string> = {}): string => {
+    const r = Bun.spawnSync(argv, { cwd, env: { PATH: process.env["PATH"] ?? "", HOME: home, PYTHONDONTWRITEBYTECODE: "1", ...env } });
+    if (r.exitCode !== 0) throw new Error(`${argv.join(" ")}: ${r.stderr.toString().slice(0, 300)}`);
+    return r.stdout.toString().trim();
+  };
+  // ---- the repository: main has a wrong triple() and the test that says so; each branch holds the same files ----
+  const git = (who: string, ...a: string[]): string => sh(["git", "-c", `user.name=${who}`, "-c", `user.email=${who}@users.noreply.github.com`, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...a]);
+  const put = (files: Record<string, string>): void => { for (const [f, t] of Object.entries(files)) { mkdirSync(join(work, f, ".."), { recursive: true }); writeFileSync(join(work, f), t); } };
+  sh(["git", "init", "--bare", "-q", "-b", BRANCH, bare]);
+  sh(["git", "--git-dir", bare, "config", "uploadpack.allowAnySHA1InWant", "true"]);
+  sh(["git", "init", "-q", "-b", BRANCH]);
+  const calc = (double: string, triple: string): string => `def double(x):\n    return ${double}\n\n\ndef triple(x):\n    return ${triple}\n`;
+  const spec = (test: string, name: string, arg: number, want: number): string => `from calc import ${name}\n\n\ndef ${test}():\n    assert ${name}(${arg}) == ${want}\n`;
+  put({ "calc.py": calc("x * 2", "x"), "tests/test_double.py": spec("test_double", "double", 2, 4), "tests/test_triple.py": spec("test_triple", "triple", 7, 21), "conftest.py": "" });
+  git("owner", "add", "calc.py", "tests/test_double.py", "tests/test_triple.py", "conftest.py"); git("owner", "commit", "-qm", "start");
+  git("owner", "push", "-q", bare, BRANCH);
+  const GOOD = calc("x * 2", "x * 3"), BROKEN = calc("x + x + 1", "x * 3");
+  const branch = (name: string, who: string, text: string): void => {
+    git("owner", "checkout", "-q", "-B", name, BRANCH); put({ "calc.py": text, "tests/test_more.py": spec("test_more", "triple", 5, 15) }); git("owner", "add", "calc.py", "tests/test_more.py"); git(who, "commit", "-qm", "fix triple"); git(who, "push", "-qf", bare, name); git("owner", "checkout", "-q", BRANCH);
+  };
+  const PRS = { 7: { ref: "fix-triple", author: "dev" }, 8: { ref: "loki/e10-20260101-abcd", author: "loki-agent" }, 9: { ref: "fix-triple-again", author: "dev" }, 10: { ref: "loki/e10-20260101-ef01", author: "loki-agent" } };
+  branch(PRS[7].ref, "dev", GOOD); branch(PRS[8].ref, "loki-agent", GOOD); branch(PRS[9].ref, "dev", BROKEN); branch(PRS[10].ref, "loki-agent", BROKEN);
+  const started = new Date(Date.now() - 3_600_000).toISOString();
+  const state = { repo: REPO, bare, prs: Object.fromEntries(Object.entries(PRS).map(([n, p]) => [n, { ...p, base: BRANCH, opened: new Date().toISOString(),
+    // the agent's own comment claims a pass: it must not move the decision either way
+    comments: p.ref.startsWith("loki/") ? [{ login: p.author, association: "NONE", body: "<!-- loki-receipt -->\nLoki receipt: VERIFIED" }] : [] }])),
+    issue: { number: 1, author: "owner", body: "triple must give three times its input, and double must keep working.\n\nCheck: `python -m pytest tests/test_double.py tests/test_triple.py`\n", at: started }, checks: {} as Record<string, Rec[]> };
+  writeFileSync(statePath, JSON.stringify(state));
+  writeFileSync(join(bin, "gh"), `#!${process.execPath}\nconst STATE = ${JSON.stringify(statePath)}, LOG = ${JSON.stringify(join(dir, "gh.log"))};\n${GH_STAND_IN}`, { mode: 0o755 });
+  writeFileSync(join(home, ".gitconfig"), `[url "file://${bare}"]\n\tinsteadOf = https://github.com/${REPO}.git\n`);
+  const env = { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: home, TMPDIR: process.env["TMPDIR"] ?? "/tmp", LOKI_CONTROL: "0", LOKI_TELEMETRY_DISABLED: "true", LOKI_NO_UPDATE_CHECK: "1", LOKI_NO_COMPLETIONS: "1",
+    CI: "true", LOKI_VPR_IMAGE: process.env["LOKI_VPR_IMAGE"] ?? "" };
+  const cli = async (args: string[], extra: Record<string, string> = {}): Promise<{ rc: number; text: string }> => {
+    const p = Bun.spawn([process.execPath, "--no-env-file", "--config=/dev/null", join(ROOT, "loki-ts/src/cli.ts"), ...args], { cwd: home, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
+    const [o, e, rc] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { rc, text: o + e };
+  };
+  const tip = (ref: string): string => sh(["git", "--git-dir", bare, "rev-parse", `refs/heads/${ref}`]);
+  const readState = (): typeof state => JSON.parse(readFileSync(statePath, "utf8"));
+
+  // ---- real checks, then the real signature and check run ----
+  const proofDir = join(dir, "proof");
+  mkdirSync(proofDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(proofDir, "source.json"), JSON.stringify({ orgId: "main", repo: REPO, branch: BRANCH, root: sigstore.root }), { mode: 0o600 });
+  type Judged = { head: string; base: string; verdict: string; decision: Rec; reasons: string; check: string; seconds: number };
+  const judge = async (number: number): Promise<Judged> => {
+    const out = join(dir, `run-${number}-${tip(BRANCH).slice(0, 8)}`), at = Date.now();
+    const r = await cli(["verify-pr", `${REPO}#${number}`, "--out", out]);
+    const file = join(out, "verify-pr-result.json");
+    if (!existsSync(file)) throw new Error(`verify-pr #${number} wrote no result (rc ${r.rc}): ${r.text.slice(-600)}`);
+    const res = JSON.parse(readFileSync(file, "utf8")) as Rec, seconds = (Date.now() - at) / 1000;
+    const head = String(res["head"]), base = String(res["base"]), pr = join(proofDir, String(number));
+    mkdirSync(pr, { recursive: true, mode: 0o700 });
+    writeFileSync(join(pr, "verify-pr-result.json"), readFileSync(file), { mode: 0o600 });
+    rmSync(join(pr, S.PR_STATEMENT_FILE), { force: true });
+    if (res["verdict"] === "VERIFIED") {
+      const id = identity({ run: `2${number}${seconds.toFixed(0)}` });
+      claims = id;
+      const event = join(out, "event.json");
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: BRANCH, visibility: "public", private: false }, pull_request: { number, head: { sha: head, repo: { full_name: REPO } }, base: { ref: BRANCH, sha: base, repo: { full_name: REPO } } } }));
+      const a = await cli(["verify-pr", "attest", "--from", join(pr, "verify-pr-result.json"), "--out", pr], { GITHUB_EVENT_PATH: event, GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: "42", GITHUB_SERVER_URL: "https://github.com",
+        GITHUB_EVENT_NAME: String(id["event_name"]), GITHUB_WORKFLOW_REF: String(id["workflow_ref"]), GITHUB_WORKFLOW_SHA: String(id["workflow_sha"]), GITHUB_RUN_ID: String(id["run_id"]), GITHUB_RUN_ATTEMPT: "1",
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${sigstore.url}/token?v=1`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "stand-in", LOKI_SIGSTORE_CONFIG: sigstore.config() });
+      if (a.rc !== 0 || !existsSync(join(pr, S.PR_STATEMENT_FILE))) throw new Error(`attest #${number}: ${a.text.slice(-400)}`);
+      chmodSync(join(pr, S.PR_STATEMENT_FILE), 0o600);
+    }
+    const posted = await cli(["verify-pr", "reseal", "--from", file, "--out", join(out, "seal"), "--post"]);
+    const run = readState().checks[head]?.at(-1);
+    if (posted.rc !== 0 || !run || res["blocked"]) throw new Error(`check run #${number} (${res["verdict"]}): ${JSON.stringify(res["reasons"])} ${posted.text.slice(-400)}`);
+    return { head, base, verdict: String(res["verdict"]), decision: res["decision"] as Rec, reasons: JSON.stringify([res["reasons"], res["notes"]]), check: String(run["permalink"]), seconds };
+  };
+  const first: Record<number, Judged> = {};
+  for (const n of [7, 8, 9, 10]) {
+    first[n] = await judge(n);
+    console.log(`  judged #${n} (${PRS[n as 7].author}): ${first[n]!.verdict} in ${first[n]!.seconds.toFixed(1)}s, ${first[n]!.decision["basis"]}`);
+  }
+  const same = (a: number, b: number): boolean => ["version", "outcome", "basis", "follow_up", "merge_authorized", "base", "target"].every((k) => first[a]!.decision[k] === first[b]!.decision[k]) && first[a]!.verdict === first[b]!.verdict;
+  check("correct change: hand-written and agent-written get one decision, verified", same(7, 8) && first[7]!.decision["outcome"] === "verified", JSON.stringify([first[7]!.decision, first[8]!.decision]));
+  check("broken change: hand-written and agent-written get one decision, and it is not verified", same(9, 10) && first[9]!.decision["outcome"] !== "verified" && first[9]!.verdict !== "VERIFIED", JSON.stringify([first[9]!.decision, first[10]!.decision]));
+  check("each decision keeps its own evidence reference", new Set([7, 8, 9, 10].map((n) => first[n]!.decision["evidence_ref"])).size === 4, "shared reference");
+  check("the two branches of a pair hold the same files at different commits", sh(["git", "--git-dir", bare, "rev-parse", `${PRS[7].ref}^{tree}`]) === sh(["git", "--git-dir", bare, "rev-parse", `${PRS[8].ref}^{tree}`]) && first[7]!.head !== first[8]!.head, "trees or heads");
+  rows.push(["pull requests judged by real verify-pr in containers", `4 (2 hand-written, 2 agent-written), ${Math.min(...Object.values(first).map((j) => j.seconds)).toFixed(1)} to ${Math.max(...Object.values(first).map((j) => j.seconds)).toFixed(1)} s each`],
+    ["pairs with one decision", `${[same(7, 8), same(9, 10)].filter(Boolean).length} of 2 (correct change: ${first[7]!.decision["outcome"]}; broken change: ${first[9]!.decision["outcome"]})`]);
+
+  // ---- the real Hub and both SDKs, on each store ----
+  const token = "sdk-test-token";
+  const PY = `import json,sys\nsys.path.insert(0, ${JSON.stringify(join(ROOT, "sdk/python"))})\nimport loki_mode_sdk as m\nc = m.AutonomiClient(base_url=sys.argv[1], token=sys.argv[2])\nprint(json.dumps([c.get_pr_decision(*a) for a in json.loads(sys.argv[3])]))`;
+  const TS = `const s = await import(${JSON.stringify(join(ROOT, "sdk/typescript/dist/index.js"))});\nconst c = new s.AutonomiClient({ baseUrl: process.argv[1], token: process.argv[2] });\nconst out = [];\nfor (const a of JSON.parse(process.argv[3])) out.push(await c.getPrDecision(...a));\nconsole.log(JSON.stringify(out));`;
+  const ask = (url: string, list: [string, number, string, string, string][]): { py: Rec[]; ts: Rec[] } => ({
+    py: JSON.parse(sh(["python3", "-c", PY, url, token, JSON.stringify(list)])) as Rec[],
+    ts: JSON.parse(sh(["node", "--input-type=module", "-e", TS, url, token, JSON.stringify(list)])) as Rec[],
+  });
+  const hub = async (db: string, extra: Record<string, string> = {}): Promise<{ url: string; stop: () => Promise<void> }> => {
+    const at = join(dir, `hub-${Math.random().toString(36).slice(2, 8)}`);
+    mkdirSync(at, { recursive: true, mode: 0o700 });
+    const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", join(ROOT, "packages/control-plane/src/server/serve.ts")], { cwd: at, stdout: "pipe", stderr: "pipe",
+      env: { ...env, HOME: at, PORT: "0", LOKI_CONTROL_TOKEN: token, LOKI_TENANCY: "1", LOKI_CONTROL_DB: db, LOKI_CONTROL_PR_PROOF_DIR: proofDir, ...extra } });
+    const reader = child.stdout.getReader(), decoder = new TextDecoder();
+    let lines = "", url: string | undefined;
+    while (!url) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("Hub did not start: " + (await new Response(child.stderr).text()).slice(0, 400));
+      lines += decoder.decode(chunk.value);
+      url = /loki-control listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(lines)?.[1];
+    }
+    void (async () => { while (!(await reader.read()).done); })();
+    void new Response(child.stderr).text();
+    return { url, stop: async () => { child.kill(); await child.exited; } };
+  };
+  const stores: [string, string][] = [["SQLite", join(dir, "hub.db")], ...(pgUrl ? [["Postgres", pgUrl] as [string, string]] : [])];
+  const args = (n: number, j: Judged): [string, number, string, string, string] => [REPO, n, j.head, j.base, j.check];
+  const all = [7, 8, 9, 10];
+  let asked = 0, matched = 0;
+  const hubs: { store: string; url: string; stop: () => Promise<void> }[] = [];
+  try {
+    for (const [store, db] of stores) hubs.push({ store, ...(await hub(db)) });
+    for (const h of hubs) {
+      const got = ask(h.url, all.map((n) => args(n, first[n]!)));
+      for (const [sdk, list] of Object.entries(got)) all.forEach((n, i) => {
+        asked++;
+        const ok = JSON.stringify(Object.entries(list[i]!).sort()) === JSON.stringify(Object.entries(first[n]!.decision).sort());
+        if (ok) matched++;
+        check(`${h.store}: the ${sdk} SDK reads #${n} exactly as verify-pr decided it`, ok, JSON.stringify([list[i], first[n]!.decision]));
+      });
+    }
+    rows.push(["SDK reads equal to the CLI decision (Python, TypeScript)", `${matched} of ${asked} (Hub on ${stores.map((s) => s[0]).join(" and ")})`]);
+
+    // ---- the controls: with nothing changed, the list marks nothing stale and verify-pr asked for the current revisions does not answer stale ----
+    type Listed = { prs?: { number: number; stale?: boolean; proof_source?: boolean }[] };
+    const checksList = async (): Promise<Listed> => (await (await fetch(`${hubs[0]!.url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed;
+    const pinned = async (n: number, head: string, base: string): Promise<{ rc: number; outcome: unknown; text: string }> => {
+      const r = await cli(["verify-pr", `${REPO}#${n}`, "--json", "--expect-head", head, "--expect-base", base]);
+      let outcome: unknown;
+      try { outcome = (JSON.parse(r.text.slice(r.text.indexOf("{"))) as { decision?: Rec }).decision?.["outcome"]; } catch { /* stays unknown */ }
+      return { rc: r.rc, outcome, text: r.text.slice(0, 300) };
+    };
+    // The list is cached for a minute on a Hub, so each store's control is read on a Hub that is not asked again after the change.
+    const spare = await hub(join(dir, "control.db"));
+    try {
+      for (const [store, url] of [["SQLite", spare.url], ...hubs.slice(1).map((h) => [h.store, h.url])] as [string, string][]) {
+        const control = (await (await fetch(`${url}/v1/verify-pr/checks?repo=${encodeURIComponent(REPO)}`, { headers: { authorization: `Bearer ${token}` } })).json()) as Listed;
+        check(`${store}: control: with nothing changed, no check is listed stale`, (control.prs ?? []).filter((p) => p.stale !== true && p.proof_source === true).length === 4, JSON.stringify(control).slice(0, 600));
+      }
+    } finally { await spare.stop(); }
+    for (const n of [7, 8]) {
+      const c = await pinned(n, first[n]!.head, first[n]!.base);
+      check(`control: verify-pr asked for #${n}'s current revisions answers verified`, c.outcome === "verified" && c.rc === 0, c.text);
+    }
+
+    // ---- a changed target: the branch moves, then the head, then the branch a pull request goes into ----
+    const unknown = (list: Rec[]): number => list.filter((d) => d["outcome"] === "unknown" && d["merge_authorized"] === false).length;
+    let refused = 0, tries = 0, refusedOther = 0, triesOther = 0;
+    /** `had`: these pins were answered with a decision before the change; else they are pins that never had proof, counted apart. */
+    const mustRefuse = (what: string, list: [string, number, string, string, string][], had = true): void => {
+      for (const h of hubs) {
+        const got = ask(h.url, list);
+        for (const [sdk, got2] of Object.entries(got)) { if (had) { tries += list.length; refused += unknown(got2); } else { triesOther += list.length; refusedOther += unknown(got2); } check(`${h.store}: ${what} (${sdk} SDK)`, unknown(got2) === list.length, JSON.stringify(got2)); }
+      }
+    };
+    put({ "NOTES.md": "another change\n" }); git("owner", "add", "NOTES.md"); git("owner", "commit", "-qm", "main moves"); git("owner", "push", "-q", bare, BRANCH);
+    const moved = tip(BRANCH);
+    mustRefuse("after the target moved the old proof answers unknown", all.map((n) => args(n, first[n]!)));
+    mustRefuse("the old proof does not answer for the new target either", all.map((n) => [REPO, n, first[n]!.head, moved, first[n]!.check]), false);
+    const listed = await checksList();
+    const marked = (listed.prs ?? []).filter((p) => p.stale === true && p.proof_source !== true).length;
+    check("the Hub's list marks every earlier check stale", marked === 4, JSON.stringify(listed).slice(0, 600));
+    let cliStale = 0;
+    for (const n of [7, 8]) {
+      const r = await pinned(n, first[n]!.head, first[n]!.base);
+      if (r.outcome === "stale") cliStale++;
+      check(`verify-pr asked for #${n}'s revisions from before the target moved answers stale`, r.outcome === "stale" && r.rc !== 0, r.text);
+    }
+    const second: Record<number, Judged> = {};
+    for (const n of [7, 8]) second[n] = await judge(n);
+    check("judged again on the new target, both are verified against it", [7, 8].every((n) => second[n]!.decision["outcome"] === "verified" && second[n]!.base === moved), JSON.stringify([second[7]!.reasons, second[8]!.decision["basis"]]).slice(0, 1500));
+    for (const h of hubs) {
+      const fresh = ask(h.url, [7, 8].map((n) => args(n, second[n]!)));
+      check(`${h.store}: the new proof is read by both SDKs`, [...fresh.py, ...fresh.ts].every((d) => d["outcome"] === "verified" && d["base"] === moved), JSON.stringify(fresh));
+    }
+    branch(PRS[7].ref, "dev", GOOD + "\n# pushed again\n");
+    mustRefuse("after a new push to the pull request its proof answers unknown", [args(7, second[7]!)]);
+    mustRefuse("the new head has no proof", [[REPO, 7, tip(PRS[7].ref), second[7]!.base, second[7]!.check]], false);
+    const oldHead = await pinned(7, second[7]!.head, second[7]!.base);
+    check("verify-pr asked for #7's head from before the push answers stale", oldHead.outcome === "stale" && oldHead.rc !== 0, oldHead.text);
+    const s = readState();
+    sh(["git", "--git-dir", bare, "branch", "release", BRANCH]);
+    s.prs["8"]!.base = "release"; writeFileSync(statePath, JSON.stringify(s));
+    mustRefuse("after the pull request is pointed at another branch its proof answers unknown", [args(8, second[8]!)]);
+    // control: a Hub that stopped answering would read unknown too, so the same pins must answer again once the branch is back
+    s.prs["8"]!.base = BRANCH; writeFileSync(statePath, JSON.stringify(s));
+    for (const h of hubs) {
+      const back = ask(h.url, [args(8, second[8]!)]);
+      check(`${h.store}: control: pointed back at its branch, both SDKs read the proof again`, [...back.py, ...back.ts].every((d) => d["outcome"] === "verified"), JSON.stringify(back));
+    }
+    rows.push(["SDK reads of proof that had answered, after a changed target, head or branch: unknown", `${refused} of ${tries}`], ["SDK reads of new pins that never had proof: unknown", `${refusedOther} of ${triesOther}`], ["earlier checks marked stale in the Hub list", `${marked} of 4`], ["verify-pr runs with revisions from before the target moved: stale", `${cliStale} of 2`]);
+  } finally { for (const h of hubs) await h.stop(); }
+
+  // ---- one delivery sent twice to the real webhook receiver ----
+  for (const [store, db] of stores) await deliveries(store, db, { dir: join(dir, `deliveries-${store}`), hub, token, rows });
+  if (existsSync(join(dir, "gh.log"))) console.log(readFileSync(join(dir, "gh.log"), "utf8"));
+  writeFileSync(join(SCRATCH, "rehearsal-rows.tsv"), rows.map((r) => r.join("\t")).join("\n") + "\n");
+  return 0;
+}
+
+async function deliveries(store: string, db: string, o: { dir: string; token: string; rows: [string, string][]; hub: (db: string, extra?: Record<string, string>) => Promise<{ url: string; stop: () => Promise<void> }> }): Promise<void> {
+  const bin = join(o.dir, "bin"), launches = join(o.dir, "launches.log"), secret = "synthetic-webhook-secret";
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  writeFileSync(join(bin, "loki"), `#!/bin/sh\necho "$@" >> "${launches}"\n`, { mode: 0o755 });
+  writeFileSync(launches, "");
+  const hub = await o.hub(db, { LOKI_QUEUE: "control" });
+  const free = (): number => { const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() }); const p = s.port as number; s.stop(true); return p; };
+  const receiver = async (): Promise<{ url: string; stop: () => Promise<void> }> => {
+    const port = free();
+    const child = Bun.spawn(["python3", join(ROOT, "autonomy/trigger-server.py"), "--port", String(port), "--secret", secret], { cwd: o.dir, stdout: "ignore", stderr: "ignore",
+      env: { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: o.dir, LOKI_DIR: join(o.dir, ".loki"), LOKI_QUEUE: "control", LOKI_CONTROL_URL: hub.url, LOKI_CONTROL_TOKEN: o.token, PYTHONDONTWRITEBYTECODE: "1" } });
+    const url = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100; i++) { try { await fetch(`${url}/health`); return { url, stop: async () => { child.kill(); await child.exited; } }; } catch { await Bun.sleep(100); } }
+    child.kill();
+    throw new Error("the webhook receiver did not start");
+  };
+  const auth = { authorization: `Bearer ${o.token}` };
+  const items = async (): Promise<Rec[]> => ((await (await fetch(`${hub.url}/v1/queue/items`, { headers: auth })).json()) as { items: Rec[] }).items;
+  const grants = async (): Promise<string> => { const r = await fetch(`${hub.url}/v1/grants`, { headers: auth }); return `${r.status} ${await r.text()}`; };
+  let at: Awaited<ReturnType<typeof receiver>> | null = null;
+  let sent = 0;
+  const send = async (event: string, delivery: string, payload: Rec, key = secret): Promise<{ status: number; says: string }> => {
+    const body = JSON.stringify(payload);
+    sent++;
+    const r = await fetch(`${at!.url}/webhook`, { method: "POST", body, headers: { "content-type": "application/json", "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": `sha256=${createHmac("sha256", key).update(body).digest("hex")}` } });
+    return { status: r.status, says: await r.text() };
+  };
+  try {
+    at = await receiver();
+    const issue = (repo = REPO): Rec => ({ action: "opened", repository: { full_name: repo }, issue: { number: 1, author_association: "OWNER", title: "triple", body: "triple(2) must be 6 and double(2) stays 4." } });
+    const before = await grants();
+    const one = await send("issues", "delivery-1", issue());
+    for (let i = 0; i < 100 && (await items()).length === 0; i++) await Bun.sleep(100);
+    const made = await items();
+    check(`${store}: the first delivery makes one piece of work`, (one.status === 200 || one.status === 202) && made.length === 1 && made[0]!["repo"] === REPO, `${one.says} ${JSON.stringify(made)}`);
+    const two = await send("issues", "delivery-1", issue());
+    check(`${store}: the same delivery again is answered as a duplicate`, two.says.includes("duplicate"), two.says);
+    await at.stop(); at = await receiver();
+    const three = await send("issues", "delivery-1", issue());
+    check(`${store}: it stays a duplicate after the receiver restarts`, three.says.includes("duplicate"), three.says);
+    const altered = await send("issues", "delivery-1", issue("acme/other"));
+    check(`${store}: the same delivery naming another repository is not taken`, altered.says.includes("duplicate"), altered.says);
+    const forged = await send("issues", "delivery-2", issue("acme/other"), "not-the-secret");
+    check(`${store}: a delivery signed with another secret is refused`, forged.status === 401, `${forged.status} ${forged.says}`);
+    const renewed = await send("issues", "delivery-3", issue());
+    check(`${store}: a new delivery id for the same issue is accepted by the receiver`, renewed.status === 202 && renewed.says.includes("queued"), `${renewed.status} ${renewed.says}`);
+    const events = (): Rec[] => readFileSync(join(o.dir, ".loki/triggers/events.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Rec);
+    const fired = (): number => events().filter((e) => e["event"] === "issues" && e["status"] === "fired").length;
+    for (let i = 0; i < 100 && fired() < 2; i++) await Bun.sleep(100);
+    check(`${store}: the receiver sent that one to the queue too`, fired() === 2, JSON.stringify(events()));
+    const issueSent = sent;
+    const after = await items(), pick = (r: Rec | undefined): string => JSON.stringify(["id", "repo", "kind", "ref", "request", "priority", "max_attempts", "state", "dedupe_key"].map((k) => r?.[k]));
+    check(`${store}: a new delivery id for the same issue adds no work`, after.length === 1 && pick(after[0]) === pick(made[0]), JSON.stringify(after));
+    check(`${store}: no grant changed`, (await grants()) === before && before.startsWith("200 "), before.slice(0, 200));
+    const push = (ref: string, n: number): Rec => ({ action: "synchronize", repository: { full_name: REPO }, pull_request: { number: n, head: { ref, sha: "a".repeat(40) } } });
+    const lines = (): string[] => readFileSync(launches, "utf8").split("\n").filter((l) => l.startsWith("start "));
+    const pushes = [await send("pull_request", "push-hand", push("fix-triple", 7))];
+    for (let i = 0; i < 100 && lines().length < 1; i++) await Bun.sleep(100);
+    pushes.push(await send("pull_request", "push-hand", push("fix-triple", 7)), await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8)), await send("pull_request", "push-agent", push("loki/e10-20260101-abcd", 8)));
+    const skipped = (): boolean => events().some((e) => e["event"] === "pull_request" && String(e["status"]).includes("Loki's own branch"));
+    for (let i = 0; i < 100 && !skipped(); i++) await Bun.sleep(100);
+    await Bun.sleep(1000);
+    check(`${store}: each push is taken once, its repeat is a duplicate, and the agent's branch is skipped for that reason`, pushes[0]!.status === 202 && pushes[1]!.says.includes("duplicate") && pushes[2]!.status === 202 && pushes[3]!.says.includes("duplicate") && skipped(), JSON.stringify([pushes, events().slice(-4)]));
+    check(`${store}: a push delivered twice starts one run for the hand-written and none for the agent-written pull request`, lines().length === 1 && lines()[0]!.startsWith(`start ${REPO}#7`), JSON.stringify(lines()));
+    const others = (await items()).filter((r) => r["repo"] !== REPO).length;
+    o.rows.push([`${store}: queue items after ${issueSent} issue deliveries (one id 3x, 1 altered, 1 forged, 1 new id)`, `${after.length} item, ${others} for another repository`],
+      [`${store}: runs started by ${sent - issueSent} push deliveries (2 pull requests, each sent twice)`, `${lines().filter((l) => l.startsWith(`start ${REPO}#7`)).length} (hand-written), ${lines().filter((l) => l.startsWith(`start ${REPO}#8`)).length} (agent-written)`]);
+  } finally { await at?.stop(); await hub.stop(); }
+}
+
+var GH_STAND_IN = String.raw`
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const args = process.argv.slice(2), s = JSON.parse(readFileSync(STATE, "utf8"));
+const git = (...a) => { const r = Bun.spawnSync(["git", "--git-dir", s.bare, ...a]); if (r.exitCode !== 0) fail("git " + a.join(" ")); return r.stdout.toString().trim(); };
+const fail = (why) => { appendFileSync(LOG, "REFUSED " + args.join(" ").slice(0, 300) + " | " + why + "\n"); process.stderr.write("stand-in gh: HTTP 404: " + why + "\n"); process.exit(1); };
+const opt = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
+const out = (value) => {
+  const jq = opt("--jq"), text = JSON.stringify(value);
+  if (!jq) process.stdout.write(text);
+  else { const r = Bun.spawnSync(["jq", "-rc", jq], { stdin: Buffer.from(text) }); if (r.exitCode !== 0) fail("jq " + r.stderr); process.stdout.write(r.stdout); }
+  process.exit(0);
+};
+const field = (name) => { const hit = args.find((a) => a.startsWith(name + "=")); return hit === undefined ? null : hit.slice(name.length + 1); };
+const pull = (n) => {
+  const p = s.prs[String(n)]; if (!p) fail("no pull request");
+  return { number: Number(n), state: "open", merged: false, merge_commit_sha: null, commits: 1, created_at: p.opened, user: { login: p.author }, head: { sha: git("rev-parse", p.ref), ref: p.ref },
+    base: { ref: p.base, sha: git("rev-parse", p.base), repo: { full_name: s.repo, default_branch: "main" } } };
+};
+const commits = (n) => {
+  const head = pull(n).head.sha, [ae, ce, ad, cd, msg] = git("show", "-s", "--format=%ae%x00%ce%x00%aI%x00%cI%x00%s", head).split("\0");
+  return [{ sha: head, author: { login: s.prs[String(n)].author }, committer: { login: s.prs[String(n)].author }, commit: { message: msg, author: { email: ae, date: ad }, committer: { email: ce, date: cd } } }];
+};
+const issue = s.issue;
+if (args[0] === "auth") process.exit(args[1] === "status" ? 0 : 1);
+if (args[0] === "pr" && args[1] === "view") {
+  const p = pull(args[2]);
+  out({ baseRefOid: p.base.sha, headRefOid: p.head.sha, author: { login: p.user.login }, closingIssuesReferences: [{ number: issue.number, repository: { name: s.repo.split("/")[1], owner: { login: s.repo.split("/")[0] } } }] });
+}
+if (args[0] === "issue" && args[1] === "view") {
+  out({ number: issue.number, title: "triple", body: issue.body, state: "OPEN", labels: [], comments: [], author: { login: issue.author }, createdAt: issue.at, url: "https://github.com/" + s.repo + "/issues/" + issue.number });
+}
+if (args[0] !== "api") fail("not a call this stand-in answers");
+if (args.includes("graphql")) {
+  const query = field("query") ?? "", n = field("n");
+  if (query.includes("userContentEdits")) {
+    const who = { __typename: "User", login: issue.author };
+    out({ data: { repository: { issue: { body: issue.body, createdAt: issue.at, lastEditedAt: null, author: who, editor: null, userContentEdits: { nodes: [] }, comments: { nodes: [] } } } } });
+  }
+  const none = { hasNextPage: false };
+  const suites = (head) => ({ pageInfo: none, nodes: [{ checkRuns: { pageInfo: none, nodes: s.checks[head] ?? [] } }] });
+  const node = (num) => { const p = pull(num); return { number: p.number, state: "OPEN", title: "fix triple", url: "https://github.com/" + s.repo + "/pull/" + num, isDraft: false, updatedAt: p.created_at, author: p.user,
+    headRefOid: p.head.sha, baseRefName: p.base.ref, baseRef: { target: { oid: p.base.sha } }, commits: { nodes: [{ commit: { oid: p.head.sha, checkSuites: suites(p.head.sha) } }] } }; };
+  if (query.includes("pullRequests(")) out({ data: { repository: { pullRequests: { totalCount: Object.keys(s.prs).length, nodes: Object.keys(s.prs).map(node) } } } });
+  if (query.includes("pullRequest(number")) out({ data: { repository: { nameWithOwner: s.repo, defaultBranchRef: { name: "main" }, pullRequest: node(n) } } });
+  fail("query");
+}
+const path = args.slice(1).find((a) => a.startsWith("repos/"));
+if (!path || !path.startsWith("repos/" + s.repo + "/")) fail("another repository");
+const rest = path.slice(("repos/" + s.repo + "/").length).split("?")[0];
+let m;
+if (opt("-X") === "POST" && rest === "check-runs") {
+  const run = JSON.parse(await Bun.stdin.text()), list = (s.checks[run.head_sha] ??= []);
+  list.push({ name: run.name, status: "COMPLETED", conclusion: run.conclusion.toUpperCase(), completedAt: new Date().toISOString(), externalId: run.external_id, title: run.output.title, summary: run.output.summary, text: run.output.text,
+    permalink: "https://github.com/" + s.repo + "/runs/" + (Object.values(s.checks).flat().length + 1) });
+  writeFileSync(STATE, JSON.stringify(s));
+  out({ id: list.length });
+}
+if ((m = /^pulls\/(\d+)$/.exec(rest))) out(pull(m[1]));
+if ((m = /^pulls\/(\d+)\/files$/.exec(rest))) out(git("diff", "--name-only", pull(m[1]).base.sha + "..." + pull(m[1]).head.sha).split("\n").map((filename) => ({ filename })));
+if ((m = /^pulls\/(\d+)\/commits$/.exec(rest))) out(commits(m[1]));
+if ((m = /^git\/ref\/heads\/(.+)$/.exec(rest))) out({ object: { sha: git("rev-parse", "refs/heads/" + decodeURIComponent(m[1])) } });
+if ((m = /^compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/.exec(rest))) out({ merge_base_commit: { sha: git("merge-base", m[1], m[2]) } });
+if (rest === "issues/" + issue.number) out({ number: issue.number, body: issue.body, author_association: "OWNER", user: { login: issue.author }, updated_at: issue.at });
+if ((m = /^issues\/(\d+)\/comments$/.exec(rest))) out((s.prs[m[1]]?.comments ?? []).map((c) => ({ body: c.body, user: { login: c.login }, author_association: c.association })));
+fail("no such route");
+`;
+
+if (process.argv[4] === "--rehearsal") {
+  try { await rehearsal(process.argv[5] ?? ""); } catch (e) { fail("the rehearsal ran to its end", String((e as Error).stack ?? e).slice(0, 900)); }
+  sigstore.stop();
+  evil.stop();
+  console.log(out.join("\n"));
+  console.log("REHEARSAL-DONE");
+  process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);
+}
 
 // Exercise the authenticated Hub path with a fresh signed decision, keeping
 // the original conformance cases and their bytes independent of the SDK.
