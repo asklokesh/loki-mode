@@ -41,12 +41,15 @@ export function sectionsOf(text: string): { up: string; down: string } | null {
 const DOWN = /(^|[/._-])down\.sql$/i;
 const UP = /(^|[/._-])up\.sql$/i;
 
+/** A whole file name: `002_add_schema.sql` is a migration. */
+const SCHEMA_FILE = /(^|\/)schema\.(prisma|rb|sql)$/i;
+
 /** The migrations a change adds, in name order, and why any of them cannot be proven. `read` gives a file's text at the change's head. */
 export function migrationsOf(change: Change, read: (path: string) => string | null): MigrationPlan {
   const files = change.files.filter((f) => MIGRATION_FILE.test(f.path) && f.status !== "deleted");
   const plan: MigrationPlan = { migrations: [], problems: [] };
   for (const f of [...files].sort((a, b) => (a.path < b.path ? -1 : 1))) {
-    if (/schema\.(prisma|rb|sql)$/i.test(f.path) || DOWN.test(f.path)) continue;
+    if (SCHEMA_FILE.test(f.path) || DOWN.test(f.path)) continue;
     if (f.status === "modified") plan.problems.push(`${f.path} changes a migration that may already have run: write a new one instead`);
     else if (!/\.sql$/i.test(f.path)) plan.problems.push(`${f.path} is not SQL, and Loki can prove only SQL migrations: add its up and down as SQL`);
     else {
@@ -58,7 +61,7 @@ export function migrationsOf(change: Change, read: (path: string) => string | nu
     }
   }
   if (!plan.migrations.length && !plan.problems.length) {
-    const schema = files.find((f) => /schema\.(prisma|rb|sql)$/i.test(f.path));
+    const schema = files.find((f) => SCHEMA_FILE.test(f.path));
     if (schema) plan.problems.push(`${schema.path} changes the schema with no migration beside it`);
   }
   return plan;

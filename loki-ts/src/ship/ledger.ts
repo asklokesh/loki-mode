@@ -6,7 +6,7 @@
 import type { DeployStatus } from "../measures/types.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { appendFileSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { privateReport } from "../util/atomic.ts";
 import { basename, dirname, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
@@ -193,7 +193,10 @@ function signed(body: Obj): Obj {
 /** Signs one line and appends it. Throws when it cannot be signed or written: an event nobody can check is not recorded as if it could be. */
 export function appendShip(recordDir: string, line: Omit<ShipLine, "v">): ShipLine {
   const body: ShipLine = { v: 1, ...line };
-  appendLine(shipFile(recordDir), signed(body as unknown as Obj));
+  const out = signed(body as unknown as Obj), file = shipFile(recordDir), stat = lstatSync(file, { throwIfNoEntry: false });
+  // A torn last row must never swallow the next one (an approval, a take back, an off). The fragment stays as its own bad row for review.
+  if (stat?.isFile() && stat.size > 0 && !readFileSync(file, "utf8").endsWith("\n")) appendFileSync(file, "\n");
+  appendLine(file, out);
   return body;
 }
 

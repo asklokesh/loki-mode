@@ -658,6 +658,14 @@ async function withTornJournal(dir: string, check: () => Promise<void>) {
     yes(readFileSync(file, "utf8") === torn, "the damaged record was left in place");
   } finally { writeFileSync(file, saved); }
 }
+await leg("a line appended after a torn last line is kept, and the fragment stays a bad row", async () => {
+  const dir = mkRepo(), record = place(dir).recordDir, file = ledger.shipFile(record);
+  mkdirSync(record, { recursive: true });
+  writeFileSync(file, '{"v":1,"kind":"deploy"', { flag: "a" });
+  ledger.appendShip(record, { id: ledger.newShipId(at()), kind: "deliver", at: at().toISOString(), target: null, environment: null, commit: null, by: "Dana", data: { act: "off" } });
+  eq(place(dir).lines.slice(-1).map((l: { by: string | null }) => l.by), ["Dana"], "the appended line is read");
+  yes(readFileSync(file, "utf8").includes('{"v":1,"kind":"deploy"\n'), "the fragment is kept on its own row");
+});
 await leg("E18 a local site and its signed deployment must agree before a repeat, promotion, rollback or acceptance", async () => {
   const dir = mkRepo(), baseline = head(dir), ask = { target: "web", environment: "preview", by: "Dana", reason: "recovered" };
   eq((await move(dir, "preview")).end, "accepted", "initial preview");
@@ -1232,6 +1240,8 @@ await leg("M4 one file with up and down sections, folders of up.sql and down.sql
   yes(plan({ "alembic/versions/1.py": "x" }).problems[0].includes("not SQL"), "python");
   yes(plan({ "prisma/schema.prisma": "x" }).problems[0].includes("no migration beside it"), "schema alone");
   yes(plan({ "migrations/1.up.sql": "u", "migrations/1.down.sql": "d" }, "modified").problems[0].includes("already have run"), "an edited migration");
+  const both = "-- migrate:up\ncreate table a (x int);\n-- migrate:down\ndrop table a;\n";
+  eq(plan({ "migrations/001_a.sql": both, "migrations/002_add_schema.sql": both }).migrations.length, 2, "a name ending in schema.sql is a migration");
 });
 await leg("M6 a confirmed abort reverses only its prefix and reports later data differences", async () => {
   const p = dbOf(mkRepo(withData), "staging");
