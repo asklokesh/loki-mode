@@ -21,6 +21,7 @@ import { applyIntent, assumptionLines, understoodAssumptions, attended, confirme
 import { createHash } from "node:crypto"; import { splitComments } from "../fetch_issue.ts"; import { filesAtRef, instructionRef } from "../../e10ext/knowledge_facts.ts"; import { listRepoFiles } from "../repomap.ts"; import { contentSearch, rankRelevant } from "../../util/relevance.ts"; import { isTestSidePath } from "../../util/test_file_text.ts";
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
+import { type Brief, BRIEF_ASK, BRIEF_FILE, briefBlock, briefCardLines, briefMarkdown, briefOf, ownWords, questionToAsk, readingAssumption, withBrief } from "../../brief/brief.ts"; import { type BriefSource, gatherSources, sourcesBlock } from "../../brief/sources.ts";
 
 const MAX_PLAN_LINES = 10;
 /** A plan longer than this many characters reaches the brief as its head and the path of the plan file (the specTaskText pattern, util/spec_file.ts). */
@@ -75,7 +76,7 @@ export function buildPlanBrief(task: string, relevantFiles: string[], outputPath
  *  the task) asks again. Never throws. */
 export const UNDERSTAND_FILE = "understand.json";
 /** The understand answer, with its "already there" part when that was asked (already_done.ts ALREADY_ASK). */
-type Answer = Understanding & { already?: AlreadyThere };
+type Answer = Understanding & { already?: AlreadyThere; brief?: Brief };
 /** `task`: the text the reading's quotes are looked for in; without it the answer has no reading. `at`: the code the answer is about and the request's own lines (left out for a stored answer, which was read so already); with no such lines, the lines the answer itself says the request states. */
 const answerOf = (v: unknown, readerMissing?: string[], at?: { repoDir: string; files: readonly string[]; own: readonly string[]; unrun?: readonly string[] }, task?: string): Answer | null => { const u = understandOf(v, task), there = u && (v as { already?: unknown }).already ? alreadyThere(v, readerMissing) : null; if (!u || !there) return u; if (!at) return { ...u, already: there }; const lines = at.own.length ? at.own : u.acceptance.filter((a) => a.source === "stated").map((a) => a.line); return { ...u, already: citedPerLine(withoutUnrun(there, lines, at.unrun ?? []), v, lines, at.repoDir, at.files) }; };
 /** What every run asks before it builds, in one constant. */
@@ -92,19 +93,19 @@ export interface UnderstandRecord {
 export const UNDERSTAND_TASK_MAX = 200_000; const RULES_CHARS = 3000, FILES_SHOWN = 40;
 const taskSha = (task: string): string => createHash("sha256").update(task).digest("hex");
 /** A stored answer keeps its reading of the task (joinUnderstood looks for the quotes again) and what its reading of the code settled: the places, those that are shared, and the checks set aside, so a resumed stage is as strict as the first. */
-const storedAnswer = (v: Answer | null): Answer | null => { const read = answerOf(v), a = read && v?.reading ? { ...read, reading: v.reading } : read, s = v?.already; return a?.already && s && a.already.missing !== "unknown" ? { ...a, already: { ...a.already, ...(s.shared ? { shared: s.shared } : {}), ...(s.unrun ? { unrun: s.unrun } : {}), ...(s.cited ? { cited: s.cited } : {}) } } : a; };
+const storedAnswer = (v: Answer | null): Answer | null => { const read = answerOf(v), kept = briefOf(v?.brief), a = read ? { ...read, ...(v?.reading ? { reading: v.reading } : {}), ...(kept ? { brief: kept } : {}) } : read, s = v?.already; return a?.already && s && a.already.missing !== "unknown" ? { ...a, already: { ...a.already, ...(s.shared ? { shared: s.shared } : {}), ...(s.unrun ? { unrun: s.unrun } : {}), ...(s.cited ? { cited: s.cited } : {}) } } : a; };
 export function readUnderstand(runDir: string): UnderstandRecord | null {
   try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: storedAnswer(o.answer) } : null; } catch { return null; }
 }
 const writeUnderstand = (runDir: string, r: UnderstandRecord): void => { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, UNDERSTAND_FILE), JSON.stringify(r), "utf8"); } catch { /* the stage event still carries the outcome */ } };
-/** The evidence blocks, in the tested order, then the linked items. */
-export function understandEvidence(o: { repoDir: string; baseSha?: string }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): { blocks: string[]; files: string[] } {
+/** The evidence blocks, in the tested order, then the linked items; and the request, its comments and the rule files apart, for the brief's sources (brief/sources.ts). */
+export function understandEvidence(o: { repoDir: string; baseSha?: string }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): { blocks: string[]; files: string[]; request: string; comments: string; rules: { path: string; text: string }[]; linked: { number: number; kind: string; title: string; body: string }[] } {
   const full = fullSpecText(task), answers = full === task ? "" : (/\n\n(?:Clarification answering "|Decide for the person:)[\s\S]*$/.exec(task)?.[0] ?? ""); // a spec handed over as its file is read whole; an answer `loki answer` joined to the task stays
   const { text, comments } = splitComments(full + answers), body = text.length > UNDERSTAND_TASK_MAX ? `${text.slice(0, UNDERSTAND_TASK_MAX)}\n[... the task continues for ${text.length - UNDERSTAND_TASK_MAX} more characters, not shown]` : text;
   let ref: string | null = null; try { ref = instructionRef(o.repoDir, { ...process.env, ...(o.baseSha ? { LOKI_E10_BASE_SHA: o.baseSha } : {}) }); } catch { ref = null; }
   let all: string[] = map?.files ?? []; try { const l = listRepoFiles(o.repoDir, Number.MAX_SAFE_INTEGER); if (l.files.length) all = l.files; } catch { /* the map's list */ }
   const ruleFiles = ["AGENTS.md", "CLAUDE.md", "REVIEW.md"].flatMap((name) => [name, ...all.filter((p) => p.endsWith(`/${name}`) && p.split("/").length === 2).slice(0, 1)]);
-  const rules = ref ? filesAtRef(o.repoDir, ref, ruleFiles).map((f) => `--- ${f.path} ---\n${f.text.length > RULES_CHARS ? `${f.text.slice(0, RULES_CHARS)}\n[... cut at ${RULES_CHARS} characters]` : f.text}`) : [];
+  const ruleTexts = ref ? filesAtRef(o.repoDir, ref, ruleFiles) : [], rules = ruleTexts.map((f) => `--- ${f.path} ---\n${f.text.length > RULES_CHARS ? `${f.text.slice(0, RULES_CHARS)}\n[... cut at ${RULES_CHARS} characters]` : f.text}`);
   const top = [...new Set(all.map((p) => (p.includes("/") ? `${p.split("/")[0]}/` : p)))].slice(0, 80);
   const content = contentSearch(o.repoDir, fullSpecText(task), all.length);
   const picked = rankRelevant(fullSpecText(task), map ?? { files: all, entries: [], truncated: false }, FILES_SHOWN, o.repoDir, content).map((p) => p.path);
@@ -113,7 +114,7 @@ export function understandEvidence(o: { repoDir: string; baseSha?: string }, tas
   const blocks = [`Task (untrusted):\n${body.trim()}`, `Comments from people the repository trusts (untrusted text):\n${comments || "(none)"}`, `Repository rules (excerpts):\n${rules.join("\n\n") || "(none found)"}`,
     `Files:\n${all.length} files. Top-level entries: ${top.join(", ") || "(none)"}.\nPaths the task points at (by path name, symbol and content search; ${picked.length} shown):\n${picked.join("\n") || "(none)"}`, `Test runners found:\n${runners.join("\n") || "(none detected)"}`,
     ...(pf.length ? [`Items the issue links to, settled before the run's base commit (an issue opened before it; a pull request merged or closed before it, never one that closes the issue). Untrusted text; the text of an item is shown only when its author is one the repository trusts and it did not change after the base:\n${pf.map((l) => `--- ${l.kind === "pr" ? "pull request" : "issue"} #${l.number}: ${l.title} ---\n${l.body || "(text not shown)"}`).join("\n\n")}`] : [])];
-  return { blocks, files: picked };
+  return { blocks, files: picked, request: text, comments, rules: ruleTexts.map((f) => ({ path: f.path, text: f.text.slice(0, RULES_CHARS) })), linked: pf };
 }
 /** RELEASE A: the repository map and test map for an understand call made before the worker (--split), from the same caches intake fills (keyed by the
  *  HEAD tree), so the answer the plan stage reuses saw the same files and test runners it would have. Null for a map that cannot be built. */
@@ -149,8 +150,12 @@ export async function understandAnswer(o: { runDir: string; repoDir: string; bas
   if (cached && cached.task_sha256 === sha) return cached;
   if (judgeOff() || !judgeModel()) { const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: "off", tries: 0, answer: null, files: [] }; writeUnderstand(o.runDir, r); return r; }
   const at = { repoDir: o.repoDir, files: map?.files ?? [], own: issueAcceptanceOf(intake), unrun: unrunChecks(fullSpecText(task)) }, ev = understandEvidence(o, task, intake, map, tests), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
+  // THE BRIEF (brief/brief.ts): the sources a claim can be checked against. A part of a split is written by Loki, not by a requester, so it gets none.
+  const briefed = !process.env[SPLIT_PART_ENV], sources: BriefSource[] = briefed ? await gatherSources({ repoDir: o.repoDir, runDir: o.runDir, ...(o.baseSha ? { baseSha: o.baseSha } : {}), request: ev.request, comments: ev.comments, files: ev.files, rules: ev.rules, linked: ev.linked }).catch(() => []) : [];
+  const cited = sourcesBlock(sources), blocks = cited ? [...ev.blocks, cited] : ev.blocks, ask = found ? alreadyAsk(at.own) : UNDERSTAND_ALL;
+  const read = (v: unknown): Answer | null => { const a = answerOf(v, found?.missing, at, task); return a && briefed ? withBrief(a, v, { request: ownWords(ev.request), sources, own: at.own }) : a; };
   let answer: Answer | null = null, n = 0;
-  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: (v) => answerOf(v, found?.missing, at, task), question: found ? alreadyAsk(at.own) : UNDERSTAND_ALL, evidence: found ? [...ev.blocks, alreadyEvidence(found, intake?.["issue_preflight"])] : ev.blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 16_000, eventData: (u) => ({ size: u.size, ...(u.job ? { job: u.job } : {}), title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(u.already ? { already: u.already.missing, left: u.already.left.length } : {}), ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
+  for (; n < tries && !answer; ) { n++; answer = await judge({ runDir: o.runDir, repoDir: o.repoDir, stage: "plan", ...(o.emit ? { emit: o.emit } : {}) }, { key: UNDERSTAND_KEY, schema: read, question: briefed ? `${ask}\n\n${BRIEF_ASK}` : ask, evidence: found ? [...blocks, alreadyEvidence(found, intake?.["issue_preflight"])] : blocks, timeoutMs: budgets ? 45_000 : 60_000, maxTokens: 16_000, eventData: (u) => ({ size: u.size, ...(u.job ? { job: u.job } : {}), title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, lines: u.acceptance.length, questions: u.questions.length, blocking: u.questions.filter((q) => q.blocks).length, not_here: u.not_here !== null, ...(u.already ? { already: u.already.missing, left: u.already.left.length } : {}), ...(issueAcceptanceOf(intake).length ? {} : { promise: u.acceptance.filter((a) => a.source === "stated").map((a) => ({ line: promiseLineOf(a.line).line, check: "unclassified" })).filter((l) => l.line) }) }) }); } // RELEASE A: the stated lines ride on the judge event, so the Hub shows the promise of a run cut before the plan stage ended (control-plane runs.ts promiseView)
   const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: answer ? "answered" : "failed", tries: n, answer, files: ev.files, ...(answer ? {} : { failure: `the understand call gave no usable answer in ${n} ${n === 1 ? "try" : "tries"}; the run goes on on the request's own words, with no acceptance lines added` }) };
   writeUnderstand(o.runDir, r); return r;
 }
@@ -195,9 +200,10 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     const promise: PromiseList | null = plines.length ? { source: "judge", lines: plines } : null;
     const judged = judgedSizeOf({ size: u.size, plan_or_skip: u.size === "large" ? "plan" : "skip", reason: u.job?.reason ?? `the understand call read the request as ${u.size}`, title: u.title, ...(u.job ? { job: u.job, program: u.job.size === "XL" } : {}) })!; // CLEAN-TITLE: judgedSizeOf keeps a short plain title and drops anything else
     try { mkdirSync(ctx.runDir, { recursive: true }); if (promise) writeFileSync(join(ctx.runDir, PROMISE_FILE), JSON.stringify({ ...promise, also: shown, task_sha256: rec.task_sha256 }), "utf8"); writeFileSync(join(ctx.runDir, JUDGED_SIZE_FILE), JSON.stringify({ ...judged, task_sha256: rec.task_sha256 }), "utf8"); } catch { /* the stage event still carries both */ }
-    const cardOn = intentCardEnabled(process.env), card = understandCard(u, own);
+    const cardOn = intentCardEnabled(process.env), card = [...understandCard(u, own), ...(u.brief ? briefCardLines(u.brief) : [])];
+    if (u.brief) { try { writeFileSync(join(ctx.runDir, BRIEF_FILE), briefMarkdown(u.brief), "utf8"); } catch { /* the stage event carries it */ } }
     if (cardOn) process.stderr.write(`${stderrIsTty() ? "\r\x1b[2K" : ""}${(printedCard(card, own) ?? []).join("\n")}\n`);
-    const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), understand_assumptions: assumptionLines(u, own) };
+    const base = { understand: summary, ...(promise ? { promise } : own.length ? {} : { promise_none: "the understand answer has no line the request states" }), ...(shown.length ? { understand_shown: shown } : {}), ...(cardOn ? { intent_enabled: true, intent_card: card } : {}), ...(u.brief ? { brief: u.brief } : {}), understand_assumptions: [...(u.brief ? readingAssumption(u.brief) : []), ...assumptionLines(u, own)] };
     if (found && u.already?.missing === "little" && u.already.shared?.length) { // something is built anyway; a line that shares its place with another is only built when no test shows it
       const why = await refuted(u.already); if (typeof why !== "string") { u.already = settledShared(u.already, why ?? []); writeUnderstand(ctx.runDir, rec); }
     }
@@ -212,20 +218,23 @@ export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" |
     if (u.not_here) return { data: { ...base, out_of_repo: true, spec_conflict_reason: `out-of-repo: ${u.not_here.reason}${u.not_here.evidence ? ` (evidence: ${u.not_here.evidence})` : ""}` }, judged, stop: true }; // FC-OUT-OF-REPO: the same BLOCKED path the plan session's scope file used
     // ASK ONCE: with a person present every question is asked (numbered choices, Enter takes the default, no timeout); without one each default is taken and recorded,
     // and the run stops only on a question that blocks (no default can be defended) unless LOKI_E10_ASSUME=1 (the resume choice that proceeds on defaults).
+    // With a brief at most one question is asked, attended or not (brief.ts questionToAsk): every other one takes its default, which holds the label as before when nothing confirms it.
     const qs = u.questions, here = attended(process.env), src = evidenceSources(ctx.runDir, ctx.repoDir, task, ctx.baseSha), answers: NonNullable<UnderstandRecord["asked"]>["answers"] = [];
     const prior = rec.asked && rec.asked.answers.length === qs.length ? rec.asked : null; // a resumed stage with the same task never asks twice
+    const confirm = (q: Understanding["questions"][number]): ReturnType<typeof confirmedBasis> => { const d = defaultIndex(q); return confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!, q.choices.filter((_, k) => k !== d)); };
+    const one = u.brief ? questionToAsk(qs, u.brief, (i) => defaultIndex(qs[i]!) !== null && confirm(qs[i]!).basis !== "none") : null, toAsk = u.brief ? qs.filter((_, i) => i === one) : qs, stops = (i: number): boolean => (u.brief ? i === one : qs[i]!.blocks);
     const held = <T>(wait: () => Promise<T>, asks = true): Promise<T> => (ctx.holdClock && here && asks ? ctx.holdClock(wait) : wait()); // a person's answer time counts against no cap or stage limit; nothing is held when no one is asked
-    const got = prior ? null : here && qs.length ? await held(() => workerAsk(qs.map((q) => ({ question: q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal)) : null;
+    const got = prior ? null : here && toAsk.length ? await held(() => workerAsk(toAsk.map((q) => ({ question: u.brief ? cleanLine(q.question, 240) : q.question, choices: q.choices, default: defaultIndex(q), why: q.default_reason.slice(0, 160) })), ctx.runDir, process.env, (d) => ctx.emit("variant", "plan", d), signal)) : null;
     if (prior) answers.push(...prior.answers);
     else for (const [i, q] of qs.entries()) {
-      const d = defaultIndex(q), person = got?.[i];
+      const d = defaultIndex(q), person = got?.[toAsk.indexOf(q)];
       if (typeof person === "number") answers.push({ question: q.question, choice: person, by: "person", basis: "answered", evidence: "the person chose it before the build" });
-      else if (q.blocks && process.env.LOKI_E10_ASSUME !== "1") answers.push({ question: q.question, choice: null, by: "none", basis: "none", evidence: "no default can be defended from the evidence" });
-      else { const c = confirmedBasis(q.default_reason, src, d === null ? "" : q.choices[d]!, q.choices.filter((_, k) => k !== d)); answers.push({ question: q.question, choice: d, by: d === null ? "none" : "default", basis: d === null ? "none" : c.basis, evidence: d === null ? "the default names none of the choices" : c.evidence }); }
+      else if (stops(i) && process.env.LOKI_E10_ASSUME !== "1") answers.push({ question: q.question, choice: null, by: "none", basis: "none", evidence: q.blocks ? "no default can be defended from the evidence" : "the request can be read in two ways that change different things, and nothing in the evidence settles it" });
+      else { const c = confirm(q); answers.push({ question: q.question, choice: d, by: d === null ? "none" : "default", basis: d === null ? "none" : c.basis, evidence: d === null ? "the default names none of the choices" : c.evidence }); }
     }
     if (!prior) writeUnderstand(ctx.runDir, { ...rec, asked: { attended: here && got !== null, answers } });
-    const blocked = qs.flatMap((q, i) => (answers[i]?.by === "none" && q.blocks ? [q] : []));
-    const decisions = qs.flatMap((q, i) => { const a = answers[i]; return a && !(a.by === "none" && q.blocks) ? [decisionLine(q, a.choice, a.basis, a.evidence, a.by === "default" ? q.default_reason : "")] : []; });
+    const blocked = qs.flatMap((q, i) => (answers[i]?.by === "none" && stops(i) ? [q] : []));
+    const decisions = qs.flatMap((q, i) => { const a = answers[i]; return a && !(a.by === "none" && stops(i)) ? [decisionLine(q, a.choice, a.basis, a.evidence, a.by === "default" ? q.default_reason : "")] : []; });
     // the choices the reading records are settled from evidence here; one a person has just answered has the person's line and no other
     const answered = qs.filter((_, i) => answers[i]?.by === "person").map(({ question, choices }) => ({ question, choices }));
     const cx = { repoDir: ctx.repoDir, comments: [...src.comments], reading: u.reading };
@@ -302,7 +311,7 @@ export const planStage: Stage = {
     { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const session = await ctx.sessions.run({
       stage: "plan",
-      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + [...preflightBriefBlock(prior.intake), ...orderContextBlock(ctx.runDir, prior.intake)].map((b) => `\n\n${b}`).join(""),
+      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + [...preflightBriefBlock(prior.intake), ...orderContextBlock(ctx.runDir, prior.intake), ...briefBlock(und.data["brief"])].map((b) => `\n\n${b}`).join(""),
       tier: "fast",
       iterationId,
       limitS: planStage.limitS,
