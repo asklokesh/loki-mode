@@ -84,7 +84,7 @@ async function pull(w: Wire, id: string): Promise<AdapterResult<PullFacts>> {
   const j = obj(r.json), s = j["state"], source = obj(j["source"]), target = branchOf(j["destination"]);
   if ((s !== "OPEN" && s !== "MERGED" && s !== "DECLINED" && s !== "SUPERSEDED") || !target) return unreadable();
   const from = hostText(obj(obj(obj(source["repository"])["links"])["html"])["href"], 2000);
-  if (from && remoteAddress(from)?.host !== new URL(w.base).host) /* the base has no path, which remoteAddress needs */ return { ok: false, reason: "the pull request comes from a repository on another host, so it was not judged", retryable: false };
+  if (from && remoteAddress(from)?.host !== new URL(w.base).host) return { ok: false, reason: "the pull request comes from a repository on another host, so it was not judged", retryable: false };
   const head = await fullHash(w, obj(source["commit"])["hash"]);
   if (!head) return { ok: false, reason: "Bitbucket did not give the full head commit of this pull request", retryable: true };
   // the branch itself: the commit the pull request recorded for its destination may be old

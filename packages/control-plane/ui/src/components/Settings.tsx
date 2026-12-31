@@ -1,6 +1,6 @@
 // Settings: a list of five pages on the left and the chosen page beside it; on a phone the same list is a row of tabs. This Hub (version, Restart and Stop in a menu, on the
 // network, browsers signed in, connect a computer, the providers on this machine, who steps in, where settings come from, sign out), Connections (with Runners), People
-// (with Access), the Audit log and About (what is real today). #settings/runners and #settings/access open their page scrolled to that part. Each repository's project
+// (with Access), the Audit log and What is real today. #settings/runners and #settings/access open their page scrolled to that part. Each repository's project
 // knowledge is on its own page.
 import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
@@ -591,7 +591,7 @@ function Parts() {
   );
 }
 
-export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["people", "People"], ["audit", "Audit log"], ["about", "About"]];
+export const SETTINGS_TABS: readonly [SettingsTab, string][] = [["hub", "This Hub"], ["connections", "Connections"], ["people", "People"], ["audit", "Audit log"], ["about", "What is real today"]];
 interface TeamImpact {
   org: string;
   team: string;
