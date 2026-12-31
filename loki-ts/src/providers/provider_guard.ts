@@ -86,7 +86,7 @@ export function scanGuard(s: GuardSnapshot): { violations: Violation[]; deletedP
 export function revertGuard(s: GuardSnapshot, scan: ReturnType<typeof scanGuard>): string[] {
   const done: string[] = [];
   const gd = gitDir(s.cwd);
-  if (scan.violations.some((v) => v.kind === "repo-deleted") && scan.deletedPaths.length) { git(s.cwd, ["checkout", "--", ...scan.deletedPaths]); done.push(`restored ${scan.deletedPaths.length} deleted files`); }
+  if (scan.violations.some((v) => v.kind === "repo-deleted") && scan.deletedPaths.length) { git(s.cwd, ["--literal-pathspecs", "checkout", "--", ...scan.deletedPaths]); done.push(`restored ${scan.deletedPaths.length} deleted files`); }
   if (readSafe(join(gd, "config")) !== s.gitConfig && existsSync(join(s.backupDir, "config"))) { copyFileSync(join(s.backupDir, "config"), join(gd, "config")); done.push("restored .git/config"); }
   for (const h of listHooks(gd).filter((x) => !s.hooks.includes(x))) { rmSync(join(gd, "hooks", h), { force: true }); done.push(`removed hook ${h}`); }
   for (const l of scan.escapingLinks) { rmSync(join(s.cwd, l), { force: true }); done.push(`removed symlink ${l}`); }

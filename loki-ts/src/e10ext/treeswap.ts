@@ -208,10 +208,10 @@ export function resetToBase(
   const toRestore = changed.filter((c) => c.status !== "A").map((c) => c.path);
   const toDrop = changed.filter((c) => c.status === "A").map((c) => c.path);
 
-  if (toRestore.length > 0) git(root, ["checkout", base, "--", ...toRestore]);
+  if (toRestore.length > 0) git(root, ["--literal-pathspecs", "checkout", base, "--", ...toRestore]); // file names, never globs
   for (const path of toDrop) {
     try {
-      git(root, ["rm", "-f", "--ignore-unmatch", "-q", "--", path]);
+      git(root, ["--literal-pathspecs", "rm", "-f", "--ignore-unmatch", "-q", "--", path]);
     } catch {
       // not in the index (working-tree-only add); fall through to a plain delete
     }

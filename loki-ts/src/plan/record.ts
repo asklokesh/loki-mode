@@ -14,6 +14,7 @@ import { contractOf, contractStep } from "../knowledge/change_order.ts";
 import { consumeSteer, type IntentRevision } from "../util/steer.ts";
 import { createExclusive, withGate } from "../util/repo_record.ts";
 import { snapshot } from "../util/funnel.ts";
+import { notCounted } from "../util/label_gate.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { approvedSlugOnHost, cleanHost, ghHost } from "../util/code_host.ts";
@@ -74,6 +75,8 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   commands?: import("./integrate.ts").OrderCommand[]; checked_on?: string | null;
   /** A workspace command is reusable only with the same declared inputs and their current revisions. */
   checked_inputs?: string | null;
+  /** The merge the integrator is about to land, written after its checks passed and before the program branch moves (recoverProgram). */
+  landing?: { run_id: string; merge: string; tree: string; head: string; receipt: string; commands: import("./integrate.ts").OrderCommand[]; green: string[] } | null;
   /** #968: the context pack its last attempt started with: sha256 of the pack file beside the record. */
   pack?: { sha256: string; file: string } | null;
   /** What each attempt cost, in order; null: not measured. `usd` above is the sum, or null when one attempt was not measured. */
@@ -1023,6 +1026,19 @@ export function recoverProgram(repoDir: string, p: Program, target: string, wher
     for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id)
       Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null });
   };
+  // A kill after the program branch moved and before finishPart: finished only when that exact merge of this attempt is on the branch and its
+  // receipt still counts as VERIFIED. Anything else stays in flight.
+  for (const x of latest) {
+    const l = x.landing;
+    if (x.state !== "started" || !l || l.run_id !== x.run_id) continue;
+    const at = where ? where(x) : { repoDir, target };
+    if (!partLanded(at.repoDir, l.merge, at.target) || git(at.repoDir, ["rev-parse", "--verify", "-q", `${l.merge}^2`]) !== l.head) continue;
+    const receipt = readJson(resolve(repoDir, l.receipt));
+    if ((receipt as { verdict?: unknown } | null)?.verdict !== "VERIFIED" || notCounted(receipt) !== null) continue;
+    Object.assign(x, { merge: { state: "merged", at: nowIso(), tree: l.tree }, commands: l.commands, checked_on: l.tree });
+    finishPart(at.repoDir, p, x.id, { run_id: l.run_id, verdict: "VERIFIED", rc: 0, head_sha: l.head, receipt: l.receipt }, at.target);
+    for (const a of p.rec.acceptance) if (a.state !== "dropped" && l.green.includes(a.id) && x.given?.[a.id] === a.text) { proveLine(p, a.id, { part: x.id, receipt: l.receipt }); a.proven_on = { tree: l.tree, base: null }; }
+  }
   for (const x of latest) {
     const at = where ? where(x) : { repoDir, target }; // fleet lane 10: a part of another repository is measured against that repository's program branch
     if (x.state === "done" && !(x.result?.verdict === "VERIFIED" && partLanded(at.repoDir, x.result.head_sha, at.target))) {

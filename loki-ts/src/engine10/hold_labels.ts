@@ -672,7 +672,7 @@ export interface RunResult {
 /** Whether the record says a person stopped the run: a name, a stop that was asked for, or Ctrl-C. Another signal alone can be the machine's. */
 function personStopped(events: readonly EventEnvelope[]): boolean {
   const d = events.findLast((e) => e.type === "run.completed")?.data ?? {}, notes = Array.isArray(d["not_proven"]) ? d["not_proven"] : [];
-  if (events.findLast((e) => e.type === "cancel_effective")?.data?.["reason"] !== undefined) return false; // a pause nobody came back to
+  if (currentAttempt(events).findLast((e) => e.type === "cancel_effective")?.data?.["reason"] !== undefined) return false; // a pause nobody came back to
   return typeof d["stopped_by"] === "string" || d["signal"] === "SIGINT" || d["signal"] === "request" || notes.some((n) => typeof n === "string" && /^run (?:cancelled by (?:SIGINT|request)$|stopped by )/.test(n));
 }
 /** Why a run ended early, as the one thing that is left; null when it ran to its end. */
