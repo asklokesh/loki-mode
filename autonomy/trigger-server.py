@@ -584,6 +584,7 @@ def _scoped_child_env(extra_env=None):
     env = {k: v for k, v in os.environ.items() if k not in CHILD_ENV_DENYLIST}
     # Caller values override inherited ones but can never restore a denied secret.
     env.update({k: v for k, v in (extra_env or {}).items() if k not in CHILD_ENV_DENYLIST})
+    env["LOKI_START_ROUTE"] = "webhook"
     return env
 
 

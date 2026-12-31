@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,16 +84,25 @@ def _registry_lock() -> Iterator[None]:
                 pass
 
 
+def _read_registry() -> Optional[dict]:
+    """The registry on disk (empty if there is none), or None if the file is unreadable or not a registry."""
+    try:
+        with open(REGISTRY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {"version": "1.0", "projects": {}}
+    except (ValueError, OSError):  # ValueError covers bad JSON and bad UTF-8
+        return None
+    if isinstance(data, dict) and isinstance(data.get("projects"), dict):
+        return data
+    return None
+
+
 def _load_registry() -> dict:
     """Load the project registry from disk."""
     _ensure_registry_dir()
-    if REGISTRY_FILE.exists():
-        try:
-            with open(REGISTRY_FILE, "r") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, IOError):
-            return {"version": "1.0", "projects": {}}
-    return {"version": "1.0", "projects": {}}
+    data = _read_registry()
+    return data if data is not None else {"version": "1.0", "projects": {}}
 
 
 def _save_registry(registry: dict) -> None:
@@ -121,6 +131,8 @@ def _save_registry(registry: dict) -> None:
             json.dump(registry, f, indent=2, default=str)
             f.flush()
             os.fsync(f.fileno())
+        if _read_registry() is None:  # keep the unreadable bytes; never overwrite them
+            os.replace(str(REGISTRY_FILE), "%s.corrupt-%d" % (REGISTRY_FILE, time.time_ns()))
         os.replace(tmp_path, str(REGISTRY_FILE))
     except BaseException:
         # Clean up the temp file on any failure so we never leak partial files.
@@ -286,27 +298,6 @@ def list_projects(include_inactive: bool = False) -> list[dict]:
     return projects
 
 
-def update_last_accessed(identifier: str) -> Optional[dict]:
-    """
-    Update the last accessed timestamp for a project.
-
-    Args:
-        identifier: Project ID, path, or alias
-
-    Returns:
-        Updated project entry or None
-    """
-    with _registry_lock():
-        registry = _load_registry()
-
-        for pid, project in registry["projects"].items():
-            if pid == identifier or project["path"] == identifier or project.get("alias") == identifier:
-                project["last_accessed"] = datetime.now(timezone.utc).isoformat()
-                _save_registry(registry)
-                return project
-    return None
-
-
 def mark_project_stopped(identifier: str) -> Optional[dict]:
     """
     Mark a project's runtime status as stopped and clear its live pid.
@@ -340,137 +331,6 @@ def mark_project_stopped(identifier: str) -> Optional[dict]:
                 _save_registry(registry)
                 return project
     return None
-
-
-def prune_missing_projects(running_ids: Optional[set] = None) -> list[dict]:
-    """Remove registry entries whose project path no longer exists on disk.
-
-    The registry records every cwd that has ever been seen by `loki start` and,
-    until this function runs, never garbage-collects them: deleted / renamed /
-    temp project directories accumulate forever and bloat the dashboard project
-    switcher with paths that no longer exist. This prunes those dead entries.
-
-    Safety:
-      - A path is considered dead only when os.path.isdir(path) is False.
-      - A currently-running project is NEVER pruned even if its path check is
-        racy (e.g. a transient unmount): pass its project id in running_ids and
-        the entry is kept regardless of the disk check. An entry with a live pid
-        recorded in the registry is also kept defensively (a running build whose
-        dir momentarily fails to stat must not be dropped, which would orphan
-        the switcher's Stop target).
-      - The whole load->mutate->save runs under _registry_lock() with the atomic
-        _save_registry, so it is safe under concurrency with the leaf mutators.
-
-    Args:
-        running_ids: Optional set of project ids that are known to be running
-            and must be retained unconditionally. None means "trust the disk
-            check and the per-entry recorded pid only".
-
-    Returns:
-        The list of pruned (removed) project entries. Empty when nothing was
-        removed.
-    """
-    keep_running = running_ids or set()
-    pruned: list[dict] = []
-    with _registry_lock():
-        registry = _load_registry()
-        projects = registry.get("projects", {})
-
-        survivors = {}
-        for project_id, project in projects.items():
-            path = project.get("path", "")
-            # Keep unconditionally if the caller marked it running, or if the
-            # registry has a live pid recorded for it.
-            if project_id in keep_running or _pid_alive(project.get("pid")):
-                survivors[project_id] = project
-                continue
-            # Otherwise keep only if the path still exists on disk.
-            if path and os.path.isdir(path):
-                survivors[project_id] = project
-            else:
-                pruned.append(project)
-
-        if pruned:
-            registry["projects"] = survivors
-            _save_registry(registry)
-    return pruned
-
-
-def reconcile_stale_runs() -> int:
-    """Self-heal the registry: mark dead-pid in-flight entries as stopped.
-
-    `loki start` records status="running" for a build, and an exit trap marks it
-    stopped on clean shutdown. But a reaped session, a crash, or a SIGKILL skips
-    that trap, leaving the entry frozen at "running"/"building" forever with a
-    dead pid. Over time these zombies accumulate (a fleet of 130+ "BUILDING"
-    entries with no live process), polluting the cockpit and dashboard.
-
-    This reconciles reality: for every entry whose recorded pid is NOT alive but
-    whose status is still in-flight (running/building/active/in_progress), set
-    status="stopped". Non-destructive (the entry is kept, just corrected) and
-    never touches a live-pid entry or an already-terminal status. Best-effort and
-    concurrency-safe (runs under the registry lock with the atomic save).
-
-    Returns:
-        The number of entries reconciled (0 when the registry is already clean).
-    """
-    IN_FLIGHT = {"running", "building", "active", "in_progress"}
-    reconciled = 0
-    with _registry_lock():
-        registry = _load_registry()
-        projects = registry.get("projects", {})
-        changed = False
-        for project in projects.values():
-            status = str(project.get("status") or "").lower()
-            if status in IN_FLIGHT and not _pid_alive(project.get("pid")):
-                project["status"] = "stopped"
-                reconciled += 1
-                changed = True
-        if changed:
-            _save_registry(registry)
-    return reconciled
-
-
-def check_project_health(identifier: str) -> dict:
-    """
-    Check the health status of a project.
-
-    Args:
-        identifier: Project ID, path, or alias
-
-    Returns:
-        Health status dict with checks
-    """
-    project = get_project(identifier)
-    if not project:
-        return {"status": "not_found", "checks": {}}
-
-    path = project["path"]
-    checks = {
-        "path_exists": os.path.isdir(path),
-        "loki_dir_exists": os.path.isdir(os.path.join(path, ".loki")),
-        "state_exists": os.path.isfile(os.path.join(path, ".loki", "state", "session.json")),
-        "prd_exists": any(
-            os.path.isfile(os.path.join(path, f))
-            for f in ["PRD.md", "prd.md", "docs/PRD.md", "docs/prd.md"]
-        ),
-    }
-
-    # Determine overall status
-    if not checks["path_exists"]:
-        status = "missing"
-    elif not checks["loki_dir_exists"]:
-        status = "uninitialized"
-    elif checks["state_exists"]:
-        status = "active"
-    else:
-        status = "idle"
-
-    return {
-        "status": status,
-        "checks": checks,
-        "project": project,
-    }
 
 
 def discover_projects(
@@ -615,266 +475,3 @@ def sync_registry_with_discovery() -> dict:
             "missing": missing,
         }
     }
-
-
-def get_cross_project_tasks(project_ids: Optional[list[str]] = None) -> list[dict]:
-    """
-    Get tasks from multiple projects (for unified view).
-
-    This reads from .loki/state/tasks.json in each project.
-
-    Args:
-        project_ids: List of project IDs (None = all active projects)
-
-    Returns:
-        List of tasks with project metadata
-    """
-    if project_ids is None:
-        projects = list_projects()
-    else:
-        projects = [get_project(pid) for pid in project_ids if get_project(pid)]
-
-    all_tasks = []
-
-    for project in projects:
-        tasks_file = Path(project["path"]) / ".loki" / "state" / "tasks.json"
-        if tasks_file.exists():
-            try:
-                with open(tasks_file, "r") as f:
-                    tasks_data = json.load(f)
-                    tasks = tasks_data.get("tasks", [])
-
-                    # Add project metadata to each task
-                    for task in tasks:
-                        task["_project_id"] = project["id"]
-                        task["_project_name"] = project["name"]
-                        task["_project_path"] = project["path"]
-
-                    all_tasks.extend(tasks)
-            except (json.JSONDecodeError, IOError):
-                pass
-
-    return all_tasks
-
-
-def _pid_alive(pid) -> bool:
-    """Return True if pid is a positive int naming a live process.
-
-    Mirrors the liveness probe used by the dashboard's running-projects view:
-    signal 0 delivered -> alive; EPERM (owned by another user) -> alive; ESRCH
-    -> dead. Never raises.
-    """
-    if not isinstance(pid, int) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except PermissionError:
-        return True
-    except (ProcessLookupError, OSError):
-        return False
-
-
-def _read_project_run_snapshot(path: str) -> dict:
-    """The newest Loki 10 run of a project folder, from its own files.
-
-    Reads .loki/runs/<newest id>/events.jsonl: phase is the last stage any event
-    names, started_at the run.started time, ended_at the run.completed time.
-    cost_usd is the sealed receipt's cost.usd, else the sum of the run's cost
-    events that carry a usd number, else None (never 0.0 for "not recorded").
-    The legacy loop's dashboard-state.json, session.json and metrics files are
-    not read; its "iteration" field is gone (a Loki 10 run has stages). Never
-    raises: any file problem leaves the affected field at its default.
-    """
-    snap = {"phase": "", "cost_usd": None, "started_at": None, "ended_at": None}
-    if not path:
-        return snap
-    runs = Path(path) / ".loki" / "runs"
-    try:
-        ids = sorted(d.name for d in runs.iterdir() if (d / "events.jsonl").is_file())
-    except OSError:
-        return snap
-    if not ids:
-        return snap
-    run_dir = runs / ids[-1]
-    cost, found = 0.0, False
-    try:
-        for line in (run_dir / "events.jsonl").read_text().splitlines():
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(e, dict):
-                continue
-            if isinstance(e.get("stage"), str) and e["stage"]:
-                snap["phase"] = e["stage"]
-            if e.get("type") == "run.started" and isinstance(e.get("ts"), str):
-                snap["started_at"] = e["ts"]
-            elif e.get("type") == "run.completed" and isinstance(e.get("ts"), str):
-                snap["ended_at"] = e["ts"]
-            elif e.get("type") == "cost":
-                u = (e.get("data") or {}).get("usd")
-                if isinstance(u, (int, float)) and not isinstance(u, bool):
-                    cost += float(u)
-                    found = True
-    except OSError:
-        return snap
-    try:
-        rc = json.loads((run_dir / "receipt.json").read_text())
-        u = (rc.get("cost") or {}).get("usd") if isinstance(rc, dict) else None
-        if isinstance(u, (int, float)) and not isinstance(u, bool):
-            cost, found = float(u), True
-    except (OSError, ValueError):
-        pass
-    snap["cost_usd"] = round(cost, 6) if found else None
-    return snap
-
-
-def get_fleet_runs(include_inactive: bool = True) -> list[dict]:
-    """Build a fleet-wide view of builds across ALL registered projects.
-
-    v1 SCOPE (honest): this polls the shared metadata store that `loki start`
-    already maintains -- the machine-global registry (~/.loki/dashboard/
-    projects.json) plus each project's own .loki/ state files. There is NO
-    controller, CRD, or Job-watcher here; a real k8s operator watching Jobs is
-    future work. One registered project maps to one "run" entry (its current /
-    most-recent build), which is the granularity the registry tracks.
-
-    Each entry carries: id, name, path, status (running|stopped|<registry
-    status>), running (live pid probe), phase, cost_usd, started_at,
-    duration_seconds, port. Never raises: registry problems degrade to an empty
-    list and per-project read problems degrade that entry's fields.
-    """
-    try:
-        projects = list_projects(include_inactive=include_inactive)
-    except Exception:
-        return []
-
-    out = []
-    for p in projects:
-        path = p.get("path", "")
-        pid = p.get("pid")
-        running = _pid_alive(pid)
-        snap = _read_project_run_snapshot(path)
-
-        # A live pid is authoritative for "running". When the pid is DEAD but the
-        # registry still says the run is in-flight (running/building/active), the
-        # run was reaped or crashed without its exit trap marking it stopped -- it
-        # is a stale zombie, NOT still building. Report it honestly as "stale" so
-        # the fleet does not show 100+ frozen "BUILDING" entries. A dead pid with
-        # a terminal registry status (stopped/completed/failed) keeps that status.
-        reg_status = (p.get("status") or "unknown").lower()
-        if running:
-            status = "running"
-        elif reg_status in ("running", "building", "active", "in_progress"):
-            status = "stale"
-        else:
-            status = p.get("status") or "unknown"
-
-        # Duration: wall time from started_at to ended_at (or now if running).
-        duration_seconds = None
-        started_at = snap.get("started_at")
-        if started_at:
-            try:
-                st = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
-                if st.tzinfo is None:
-                    st = st.replace(tzinfo=timezone.utc)
-                end_ref = None
-                ended_at = snap.get("ended_at")
-                if ended_at and not running:
-                    try:
-                        end_ref = datetime.fromisoformat(
-                            str(ended_at).replace("Z", "+00:00")
-                        )
-                        if end_ref.tzinfo is None:
-                            end_ref = end_ref.replace(tzinfo=timezone.utc)
-                    except (ValueError, TypeError):
-                        end_ref = None
-                if end_ref is None:
-                    end_ref = datetime.now(timezone.utc)
-                duration_seconds = max(0, int((end_ref - st).total_seconds()))
-            except (ValueError, TypeError):
-                duration_seconds = None
-
-        out.append({
-            "id": p.get("id"),
-            "name": p.get("name") or (os.path.basename(path) if path else "project"),
-            "path": path,
-            "status": status,
-            "running": running,
-            "phase": snap.get("phase", ""),
-            "cost_usd": snap.get("cost_usd"),
-            "started_at": started_at,
-            "duration_seconds": duration_seconds,
-            "port": p.get("port"),
-        })
-
-    # Running builds first, then by most-recent start time.
-    out.sort(
-        key=lambda r: (
-            0 if r.get("running") else 1,
-            r.get("started_at") or "",
-        ),
-        reverse=False,
-    )
-    # Within the same running-group, most recent start first.
-    out.sort(key=lambda r: r.get("started_at") or "", reverse=True)
-    out.sort(key=lambda r: 0 if r.get("running") else 1)
-    return out
-
-
-def get_fleet_summary(include_inactive: bool = True) -> dict:
-    """Aggregate fleet-wide totals from get_fleet_runs().
-
-    Returns counts (total / running / stopped) and a summed cost across all
-    registered projects. v1 polls the shared metadata store (see
-    get_fleet_runs); not a controller. Never raises.
-
-    total_cost_usd sums only runs that recorded a cost and is None when none
-    did; total_cost_partial is True when some runs recorded no cost, so the
-    total is a lower bound, not the whole bill.
-    """
-    runs = get_fleet_runs(include_inactive=include_inactive)
-    total = len(runs)
-    running = sum(1 for r in runs if r.get("running"))
-    costs = [float(r["cost_usd"]) for r in runs
-             if isinstance(r.get("cost_usd"), (int, float)) and not isinstance(r.get("cost_usd"), bool)]
-    return {
-        "total_runs": total,
-        "running_runs": running,
-        "stopped_runs": total - running,
-        "total_cost_usd": round(sum(costs), 6) if costs else None,
-        "total_cost_partial": 0 < len(costs) < total,
-    }
-
-
-def get_cross_project_learnings() -> dict:
-    """
-    Get learnings from the global learnings database.
-
-    Returns:
-        Dict with patterns, mistakes, successes
-    """
-    learnings_dir = Path.home() / ".loki" / "learnings"
-    result = {
-        "patterns": [],
-        "mistakes": [],
-        "successes": [],
-    }
-
-    for learning_type in ["patterns", "mistakes", "successes"]:
-        file_path = learnings_dir / f"{learning_type}.jsonl"
-        if file_path.exists():
-            try:
-                with open(file_path, "r") as f:
-                    for line in f:
-                        try:
-                            entry = json.loads(line.strip())
-                            if "description" in entry:  # Skip header
-                                result[learning_type].append(entry)
-                        except json.JSONDecodeError:
-                            pass
-            except IOError:
-                pass
-
-    return result

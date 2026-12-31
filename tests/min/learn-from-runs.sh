@@ -675,6 +675,25 @@ console.log([a.open.map((x) => x.id).join("+"), a.denied, b.open.filter((x) => x
 [ "$AI" = "3,1,2,0,2,0/0,null|3,true,true,0,0" ] \
     && ok "address items: a comment counts only after the receipt and from a writer; a failed check run and a failed status are items and Loki's own status is not; a held mark at this head and the seen file settle an item; a check fixed twice goes to a person; unreadable answers give no item; the linked issue is read only for this repository; the conflict task merges the base and the held reply carries the item mark; Loki's own deep verify comment is never an item and now carries a Loki marker" \
     || bad "address items gave: $AI"
+# Planted defects: parsePages joins pages by replacing every "][", also inside a comment's text (1st field false); openPrItems reads only the first
+# page of commit statuses (2nd field 0) or says nothing when checks are left unread (3rd and 4th fields false).
+PG2="$(cd "$ROOT/loki-ts" && bun -e '
+import { openPrItems, openReviewComments } from "./src/util/pr_lessons.ts";
+const J = (v) => ({ code: 0, stdout: JSON.stringify(v), stderr: "" }), no = { code: 1, stdout: "", stderr: "x" }, text = "use a[i][j] and [x] [y]";
+const c = (id, body) => ({ id, body, user: { login: "alice" }, path: "a.ts" });
+const paged = async (a) => a.includes("graphql") ? J({}) : { code: 0, stdout: `${JSON.stringify([c(1, text)])}\n${JSON.stringify([c(2, "two")])}`, stderr: "" };
+const r = await openReviewComments(paged, "acme/calc", 5);
+const green = { context: "a", state: "success" }, red = { context: "lint", state: "error" };
+const gh = (runs, first, all) => async (a) => { const s = a.join(" "); if (s.includes("/check-runs")) return J(runs); if (s.endsWith("/status")) return J(first); if (s.endsWith("/status?per_page=100")) return all ? J(all) : no; return no; };
+const run = (g) => openPrItems(g, "acme/calc", 5, { pr: { created_at: "2026-01-01T00:00:00Z", body: "", base: { ref: "main" } }, issueComments: [], canWrite: async () => true, head: "b".repeat(40), seen: new Set() });
+const two = await run(gh({ check_runs: [] }, { total_count: 2, statuses: [green] }, { total_count: 2, statuses: [green, red] }));
+const cut = await run(gh({ check_runs: [] }, { total_count: 2, statuses: [green] }, null));
+const many = await run(gh({ total_count: 101, check_runs: [] }, { statuses: [] }, null));
+const said = (x) => x.incomplete.includes("not every check could be read");
+console.log([r.open.map((x) => x.body).join("|") === `${text}|two`, two.open.filter((x) => x.kind === "check").length, said(cut), said(many), said(two)].join(","));' 2>&1)"
+[ "$PG2" = "true,1,true,true,false" ] \
+    && ok "paged reads: brackets inside a comment survive the page join; a failing status past the first page is an item; checks left unread are said" \
+    || bad "paged reads gave: $PG2"
 AW="$ROOT/autonomy/loki"
 ! grep -q 'LOKI_PR_REPAIR' "$AW" && ! grep -q 'git push origin "HEAD:refs/heads/\$branch"' "$AW" && grep -q "Loki no longer repairs a failing check here" "$AW" \
     && ok "merge watch: no repair session and no ungated push remain; a red check names loki address" || bad "merge watch still repairs or pushes without a verdict"
@@ -1087,6 +1106,18 @@ seen.length = 0; const rec = await L.learnRecent(R, "o/r", 2, gh);
 console.log(JSON.stringify([out.map((x) => x[0]), out[4][1], l.find((x) => x.source.pr === "o/r#4")?.kind, out[0][2], out[1][2], out[2][2], met?.source.how, !!met?.approval?.proposal?.line?.includes("asked and met in review"), rec.unread, seen.includes("repos/o/r/pulls/13/comments")]));' 2>&1)"
 want='[[0,0,0,1,0,1],true,"rejected","by its author; no lesson.","and names a newer pull request; no lesson.","by a bot; no lesson.","asked_and_met",true,1,false]'
 [ "$(printf '%s' "$RL" | tail -n 1)" = "$want" ] && ok "reviewed learning: closed in silence or as a duplicate teaches no rejection, an unread merge teaches nothing, a met ask says so" || bad "reviewed learning: $(printf '%s' "$RL" | tail -n 3 | cut -c1-400)"
+
+# memory learn --recent: the pull request list is read but the calls for each one fail, so the command fails.
+LR="$T/learn-unread"; mkdir -p "$LR/bin" "$LR/home" "$LR/repo"; git -C "$LR/repo" init -q
+cat > "$LR/bin/gh" <<'EOF'
+#!/bin/sh
+case "$*" in *"?state=closed"*) echo '[{"number":1,"merged_at":"2026-02-01T00:00:00Z","user":{"login":"author"}}]' ;; *) echo "HTTP 502" >&2; exit 1 ;; esac
+EOF
+chmod +x "$LR/bin/gh"
+out="$(cd "$LR/repo" && HOME="$LR/home" PATH="$LR/bin:$PATH" LOKI_PROMOTED_DIR="$LR/promoted" SRC="$ROOT/loki-ts/src" bun -e '
+const m = await import(process.env.SRC + "/commands/memory.ts");
+process.exit(await m.runMemory(["learn", "--recent", "1", "--repo", "o/r"]));' 2>&1)"; rc=$?
+[ "$rc" = 1 ] && grep -qF "o/r#1: error:" <<< "$out" && ok "memory learn --recent: a pull request that could not be read exits 1" || bad "memory learn --recent with unreadable pull requests gave $rc: $out"
 
 # Update and check again (fixtures/update-head.ts): a pull request behind its target, against a local bare repository and a stub run.
 mkdir -p "$T/update-head/home"

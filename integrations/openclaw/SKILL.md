@@ -21,15 +21,13 @@ description: "Launch Loki Mode autonomous SDLC agent. Handles PRD-to-deployment 
 ### Start a session
 Use the bash tool with background mode:
 ```
-bash(command: "loki start <prd-path> --bg --yes --no-dashboard", pty: true, background: true, workdir: "<project-dir>")
+bash(command: "loki start <prd-path> --detach", pty: true, background: true, workdir: "<project-dir>")
 ```
 
 Key flags:
-- `--bg`: Background mode (session outlives the tool call)
-- `--yes`: Skip confirmation prompts
-- `--no-dashboard`: Avoid port conflicts in sandboxed environments
+- `--detach` (alias `--bg`): Background run (outlives the tool call); output goes to `.loki/logs/detached-*.log`
 - `--provider <claude|opencode>`: Select AI provider (default: claude)
-- `--budget <amount>`: Set cost limit in USD (auto-pause when exceeded)
+- `--budget <amount>`: Cost cap in USD for the run
 
 ### Monitor progress
 Poll status every 30 seconds:
@@ -37,52 +35,42 @@ Poll status every 30 seconds:
 bash(command: "loki status --json", workdir: "<project-dir>")
 ```
 
-The JSON output contains:
-- `version`: Loki Mode version string
-- `status`: inactive, running, paused, stopped, completed, unknown
-- `phase`: Current SDLC phase (e.g., BOOTSTRAP, DISCOVERY, ARCHITECTURE, DEVELOPMENT, QA, DEPLOYMENT)
-- `iteration`: Current iteration number
-- `provider`: Which AI provider is active (claude, opencode)
-- `pid`: Process ID of the running session (null if not running)
-- `elapsed_time`: Seconds since session start
-- `dashboard_url`: URL of the web dashboard (null if disabled)
-- `task_counts`: Object with `total`, `completed`, `failed`, `pending` counts
+The JSON output contains, among others:
+- `run_id`: Run id; null means no run is recorded here
+- `ref`: Issue ref, or null for a text or file task
+- `state`: received, prepared, planned, executing, validating, ready_to_ship, delivering, observing, completed, waiting_for_input, budget_stopped, failed, cancelled, stalled
+- `stage`: Stage now running, or null
+- `blockers`: List of blocker strings
+- `elapsed_s`: Seconds since the run started
+- `usd_so_far` / `cost_usd`: Measured cost in USD; null means not measured
+- `outcome`: The run's verdict or what it is doing
+- `pr_url`: Pull request URL, or null
+- `result`: Present once the run has ended; `result.label` is how it ended and `result.next.say` what to do next
 
-For budget tracking (not in JSON output), read the budget file directly:
-```
-bash(command: "cat .loki/metrics/budget.json 2>/dev/null || echo '{}'", workdir: "<project-dir>")
-```
-Budget JSON fields: `budget_limit`, `budget_used`
+A null or missing value is unknown, not zero. `completed` does not mean verified: report it as verified only when `result.label` (or `outcome`) says VERIFIED.
 
 ### Report progress to channel
 After each poll, summarize changes:
-- Phase transitions ("Moved from ARCHITECTURE to DEVELOPMENT")
-- Task completion counts ("12/20 tasks complete, 0 failed")
-- Elapsed time ("Running for 45 minutes")
-- Error states that need attention (failed tasks > 0, status is unknown)
-
-If budget tracking is active, include cost in updates:
-- "Estimated cost: $4.50 / $50.00 budget"
+- State and stage changes ("executing, stage implement")
+- Cost and elapsed time ("$4.50, running for 45 minutes"; say unknown when null)
+- Anything that needs attention: stalled, failed, budget_stopped, waiting_for_input
 
 ### Control commands
 - Pause: `bash(command: "loki pause", workdir: "<project-dir>")`
 - Resume: `bash(command: "loki resume", workdir: "<project-dir>")`
 - Stop: `bash(command: "loki stop", workdir: "<project-dir>")`
 - Status: `bash(command: "loki status", workdir: "<project-dir>")`
-- Logs: `bash(command: "loki logs --tail 50", workdir: "<project-dir>")`
+- Follow events: `bash(command: "loki status --follow", workdir: "<project-dir>")`
 
 ### Session complete
-When status becomes "stopped" or "completed":
-1. Run `loki status --json` for final summary
+When `state` is completed, failed, cancelled, budget_stopped or waiting_for_input:
+1. Run `loki status --json` for the final summary
 2. Run `git log --oneline -20` to show commits made
-3. Report final task counts, elapsed time, and duration
-4. If council verdict exists, include it: `cat .loki/council/report.md`
+3. Report `result.label` (or `outcome`), the PR URL, cost and elapsed time
 
 ## Critical rules
-- ALWAYS use --bg flag (session must outlive the tool call)
-- ALWAYS use --yes flag (no confirmation prompts in non-interactive channels)
+- ALWAYS use --detach (the run must outlive the tool call)
 - NEVER run loki in the OpenClaw workspace directory itself
-- Poll status rather than watching stdout (background mode detaches)
-- If session crashes, check `loki logs` before restarting
-- Respect budget limits -- include cost in every progress update when tracking is active
-- The --no-dashboard flag is recommended to avoid port conflicts in sandboxed environments
+- Poll status rather than watching stdout (a detached run writes to its log)
+- If a run fails or stalls, read `.loki/logs/detached-*.log` and `loki status` before restarting
+- Include cost in every progress update; say unknown when it is not measured
