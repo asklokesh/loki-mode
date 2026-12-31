@@ -39,6 +39,7 @@ const CHECK = whole(`(?:check|verify|review|test|prove) ${CHANGE}|check|is ${CHA
 const RECEIPT = whole("(?:check|verify) (?:the )?(?:last |latest )?(?:run|receipt|result)");
 const PULL = whole("(?:check|verify|review|test)(?: out)?(?: the)?(?: (?:pr|pull request))? ?(?:#?(\\d+)|([\\w.-]+/[\\w.-]+)#(\\d+)|(https://\\S+/pull/\\d+)\\S*)");
 const MERGE = whole("merge(?: the)?(?: (?:pr|pull request))? ?#?(\\d+)");
+const MERGE_WHICH = whole("merge(?: all)?(?: (?:it|this|that|them|everything|(?:(?:the|my|this) )?(?:prs?|pull requests?)))?");
 const RELEASE = whole("(?:deploy|release|ship|publish|launch)(?: (?:it|this|that|(?:the|my|this) (?:app|site|website|change|changes|project|product)))?(?: (?:to|on|in) (?:the )?(?:preview|staging|production|prod|live|web|internet))?|go live|put (?:it|this) (?:live|online)");
 const SETUP = whole("(?:check|fix) (?:my |the |loki's )?(?:setup|set up|install|installation)|is (?:loki|everything) (?:set up|installed|working)(?: right| correctly)?");
 const HUB = whole("(?:open |show(?: me)? )?(?:the )?(?:hub|dashboard)");
@@ -104,6 +105,7 @@ export function sentence(raw: string, tail: readonly string[], f: Facts): Readin
     }
     const merge = MERGE.exec(s);
     if (merge) return { kind: "pick", question: `Merge pull request ${merge[1]} through Loki's checks? (y/N)`, picks: [{ key: "y", step: { argv: ["merge", "pr", merge[1]!], say: `Merging pull request ${merge[1]} when its checks allow it`, why: "you said yes" } }] };
+    if (MERGE_WHICH.test(s)) return { kind: "words", question: "Which pull request should Loki merge (its number)?", then: (r) => (/^#?\d+$/.test(r) ? sentence(`merge ${r.replace("#", "")}`, [], f) : TYPED) };
     const label = LABELLED.exec(s)?.[1];
     if (label && f.slug) return { kind: "pick", question: `Start one paid run for every open issue of ${f.slug} labelled ${label}? (y/N)`, picks: [{ key: "y", step: { argv: ["start", f.slug, "--label", label], say: `Starting a run for every open issue labelled ${label}`, why: `you said yes; the repository is this folder's origin` } }] };
   }
@@ -146,10 +148,16 @@ export function understand(args: readonly string[], f: Facts): Reading {
   if (cmd && !removed) {
     if (words.length < 2 || FREE_TEXT.has(cmd.name) || !SENTENCE_WORD.has(words[1]!.toLowerCase()) || cmd.subcommands?.some((c) => c.name === words[1]) || f.pathKind(words[1]!)) return TYPED;
     const text = words.join(" "), r = sentence(text, tail, f);
-    if (r.kind !== "do" || r.step.argv[0] !== "ask" && (r.step.argv[0] !== "start" || WORK.test(text) || GO_ON.test(text))) return r.kind !== "pick" || EVERYDAY.has(cmd.name) ? r : TYPED;
+    if (r.kind !== "do" || r.step.argv[0] !== "ask" && (r.step.argv[0] !== "start" || GO_ON.test(text))) return r.kind !== "pick" || EVERYDAY.has(cmd.name) ? r : TYPED;
     return EVERYDAY.has(cmd.name) ? unclear(text, tail) : TYPED;
   }
-  if (words.length > 1) return first === "route" || !onlyOptions(tail) ? TYPED : sentence(words.join(" "), tail, f);
+  if (words.length > 1) {
+    if (first === "route" || !onlyOptions(tail)) return TYPED;
+    const text = words.join(" "), r = sentence(text, tail, f);
+    // a removed command or a mistyped one never starts work by itself: it goes on as typed, to the line that says so
+    const starts = r.kind === "do" && r.step.argv[0] === "start";
+    return starts && (removed || (!WORK.test(text.replace(POLITE, "")) && suggestCommand(first) !== undefined)) ? TYPED : r;
+  }
   if (removed) return TYPED;
   return oneWord(first, tail, f);
 }

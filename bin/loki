@@ -494,6 +494,7 @@ fi
 _loki_front_door() {
     [ -z "$_loki_fronted" ] && [ -t 0 ] && [ -t 1 ] && [ -z "${CI:-}${LOKI_E10_STAGE:-}${LOKI_AGENT_ROLE:-}" ] || return 0
     [ "${LOKI_LANDING:-0}" != "1" ] && [ "${LOKI_HELP_ONLY:-0}" != "1" ] || return 0
+    [ "${LOKI_LEGACY_BASH:-0}" != "1" ] && [ "${LOKI_LEGACY_BASH:-}" != "true" ] || return 0
     local a b out rc=0
     local -a got=()
     case "${1:-}" in
