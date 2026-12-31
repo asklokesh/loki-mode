@@ -221,7 +221,7 @@ export function fold(events: EventEnvelope[]): Folded {
     else if (e.type === "run.completed") {
       f.run.completed = e;
       f.run.verdict = typeof e.data.verdict === "string" ? (currentLabel(e.data.verdict) as Verdict) : null; // a log an older Loki wrote reads in today's words
-    } else if (e.type === "run.resumed") { f.run.completed = null; f.run.verdict = null; } // it goes on: the earlier end is not how it stands
+    } else if (e.type === "run.resumed" && e.data.phase !== "publish") { f.run.completed = null; f.run.verdict = null; } // it goes on: the earlier end is not how it stands. A publish resume may stop with no new end
     else if (e.type === "tamper.detected") f.run.tampered = true;
     else if (e.type === "cost") {
       if (typeof e.data.input_tokens === "number") f.cost.inputTokens += e.data.input_tokens;

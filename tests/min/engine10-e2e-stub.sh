@@ -6765,7 +6765,8 @@ leg("JE11 every reply is at most three short sentences without a folder, a run i
 leg("JE12 a cost that arrives after a stage ended does not hide its record (a run whose base was lost tried to publish nothing)", late.type === "stage.completed" && late.data.base_sha === "b" && again.type === "heartbeat", [late, again]); }
 // JE13
 { const ev = await at("engine10/events.ts"), e = (seq: number, type: string, data: object = {}) => ({ v: 1, seq, ts: "2026-12-20T00:00:00Z", run: "r", type, stage: null, data }), f = ev.fold([e(0, "run.completed", { verdict: "NOT_PROVEN" }), e(1, "run.resumed")]);
-leg("JE13 a run that goes on is not shown with the end it had before", f.run.completed === null && f.run.verdict === null, f.run); }
+const p = ev.fold([e(0, "run.completed", { verdict: "NOT_PROVEN" }), e(1, "run.resumed", { phase: "publish" })]);
+leg("JE13 a run that goes on is not shown with the end it had before; a publish resume keeps it", f.run.completed === null && f.run.verdict === null && p.run.completed !== null && p.run.verdict === "NOT_PROVEN", [f.run, p.run]); }
 // JE14: the disk fills in the middle of a line (the file size limit stands for it, its signal ignored)
 { const log = join(D, "full.jsonl"), child = join(D, "full.ts"); writeFileSync(child, `const { EventLog } = await import(${JSON.stringify(join(root, "loki-ts/src/engine10/events.ts"))}); const l = new EventLog(${JSON.stringify(log)}, "r"); l.append("run.started", null, {}); try { l.append("run.started", null, { pad: "x".repeat(40000) }); console.log("wrote"); } catch { console.log("threw"); }`);
 const r = Bun.spawnSync(["bash", "-c", `trap '' XFSZ; ulimit -f 8; exec "${process.execPath}" "${child}"`]), text = readFileSync(log, "utf8");
