@@ -282,6 +282,11 @@ say("K12 both are told, each under its own key, and the second says its host in 
   JSON.stringify(keys) === JSON.stringify([`delivery:taken:${elsewhere}`, "delivery:taken:red/api"]) && got[toldBefore + 1]?.includes(`"Repository":"${elsewhere}"`), [keys, got.slice(toldBefore)]);
 say("K12 the repair recorded under owner/name is said for github.com, and not claimed for the other server", got[toldBefore]?.includes("A repair was started for this one.") &&
   got[toldBefore + 1]?.includes("repairs are recorded without the code host") && !got[toldBefore + 1].includes("A repair was started for this one."), got.slice(toldBefore));
+const was = got.length, older = { ...step, change: "41" }; // told before the upgrade under owner/name alone
+await tellDelivery(a.db, own, { ...older, name: "red/api" }, env);
+await tellDelivery(a.db, own, { ...older, name: noticeName(elsewhere, env) }, env);
+await tellDelivery(a.db, own, { ...older, name: noticeName(elsewhere, env) }, env);
+say("K12 one told under owner/name before is told once more under its host, then not again", got.length === was + 2 && got.at(-1)?.includes(`"Repository":"${elsewhere}"`), got.slice(was));
 for (const k of Object.keys(env)) delete process.env[k];
 hook.stop(true);
 

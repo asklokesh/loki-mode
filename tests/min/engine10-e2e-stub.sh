@@ -8245,6 +8245,19 @@ if mode == "mute":
         held.append(s.accept()[0]); open(sys.argv[3], "a").write("x\n")
 if mode == "late":
     time.sleep(3)
+if mode == "second": # drops the first request, then writes its listen line while the runner sleeps; every later request is answered
+    import threading
+    class H(http.server.SimpleHTTPRequestHandler):
+        asked = 0
+        def handle_one_request(self):
+            H.asked += 1
+            if H.asked == 1:
+                if len(sys.argv) > 4:
+                    threading.Timer(0.2, lambda: open(sys.argv[3], "a").write(sys.argv[4] + "\n")).start()
+                self.close_connection = True
+                return
+            super().handle_one_request()
+    http.server.ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
 http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler).serve_forever()
 PY
 apprec_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
@@ -8267,5 +8280,19 @@ ap="$(apprec_port)"; : > "$T/apprec/asked"; python3 "$T/apprec/app.py" mute "$ap
 apprec_up "$ap"; sleep 0.2; : > "$T/apprec/asked"; read -r got took <<< "$(LOKI_APP_PORT_RECONCILE_SECS=4 apprec mute "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
 asked="$(wc -l < "$T/apprec/asked" | tr -d ' ')"
 [ "$got" = "$ap" ] && [ "$asked" = 3 ] && ok "app start: a port that accepts and never answers is asked once in the loop" || bad "app start: mute port: $asked requests in all (expected 3), port '$got'"
+# The chosen port answers only when asked again, and a listen line arrives meanwhile: it wins when its port answers, never when it names a dead port or a
+# metrics endpoint. Plant: _parse_listen_port without the metrics lines left out (the metrics leg moves).
+apprec_second() { # <leg> <listen line with PORT for the other port, or empty> <other port serves: 1|0> -> sets ap, other, got, took
+    ap="$(apprec_port)"; other="$(apprec_port)"; local o="" app; mkdir -p "$T/apprec/$1/.loki/app-runner"
+    if [ "$3" = 1 ]; then python3 "$T/apprec/app.py" now "$other" >/dev/null 2>&1 & o=$!; apprec_up "$other"; fi
+    python3 "$T/apprec/app.py" second "$ap" "$T/apprec/$1/.loki/app-runner/app.log" ${2:+"${2//PORT/$other}"} >/dev/null 2>&1 & app=$!
+    sleep 1; read -r got took <<< "$(apprec "$1" "$ap" "$app")"; kill "$app" ${o:+"$o"} 2>/dev/null; wait "$app" ${o:+"$o"} 2>/dev/null
+}
+apprec_second front "Frontend listening on http://localhost:PORT" 1; a="$([ "$got" = "$other" ] && echo moved || echo "$got")"
+apprec_second dead "Frontend listening on http://localhost:PORT" 0; b="$([ "$got" = "$ap" ] && echo kept || echo "$got")"
+apprec_second quiet "" 0; c="$([ "$got" = "$ap" ] && [ "${took:-99}" -le 3 ] && echo kept || echo "$got/$took")"
+apprec_second metrics "Metrics server listening on http://localhost:PORT" 1; d="$([ "$got" = "$ap" ] && echo kept || echo "$got")"
+apprec_second mixed "Server listening on http://localhost:PORT (metrics at /metrics)" 1; d="$d $([ "$got" = "$other" ] && echo moved || echo "$got")"
+[ "$a $b $c $d" = "moved kept kept kept moved" ] && ok "app start: asked again, a listen line that answers moves the preview; a dead port, no line or a metrics line keeps the chosen port" || bad "app start: asked-again legs: $a $b $c $d (want moved kept kept kept)"
 
 finish

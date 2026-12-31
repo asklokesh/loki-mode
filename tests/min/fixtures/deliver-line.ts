@@ -1494,3 +1494,75 @@ for (const cut of ["take_back", null]) {
   const host = githubAdapter({ gh: async (args: string[]) => ({ code: args.join(" ") === "auth status --hostname github.com" ? 0 : 1, stdout: "", stderr: "" }) });
   row("another server's expired gh sign-in does not refuse github.com", true, (await host.can("https://github.com/o/r.git", {})).armMerge);
 }
+
+{ // taking a merge back through the real adapter and a stand-in gh: what a person is told depends on what the host then shows
+  const { chmodSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const { disarmByPerson, disarmAllByPerson, needReviewer, personArms } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
+  const { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { deliverLine } = await import(join(ROOT, "loki-ts/src/ship/merge_policy.ts"));
+  const base = join(process.argv[3]!, "taken-back"), bin = join(base, "bin"), head = "a".repeat(40), path = process.env["PATH"];
+  mkdirSync(bin, { recursive: true });
+  // state: OPEN, MERGED, CLOSED or gone (pr view fails). armed: whether an open pull request still shows auto-merge.
+  writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+state="$(cat "${base}/state")"; armed=null; [ -f "${base}/armed" ] && armed='{}'
+case "$1 $2" in
+  "api graphql") printf '{"data":{"repository":{"pullRequest":{"isInMergeQueue":%s}}}}' "$(cat "${base}/queue")" ;;
+  "pr view") [ "$state" != gone ] || exit 1; printf '{"state":"%s","headRefOid":"${head}","baseRefName":"main","autoMergeRequest":%s}' "$state" "$armed" ;;
+  *) exit 0 ;;
+esac
+`);
+  chmodSync(join(bin, "gh"), 0o755);
+  process.env["PATH"] = `${bin}:${path}`;
+  const host = (state: string, armed = false, queue = false): void => {
+    writeFileSync(join(base, "state"), state); writeFileSync(join(base, "queue"), String(queue));
+    execFileSync("rm", ["-f", join(base, "armed")]);
+    if (armed) writeFileSync(join(base, "armed"), "");
+  };
+  const checkout = (name: string): string => {
+    const dir = join(base, name);
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["remote", "add", "origin", `https://github.com/o/${name}.git`], { cwd: dir });
+    return dir;
+  };
+  try {
+    const pressed = checkout("pressed");
+    deliverLine(pressed, "Lee", { act: "arm", change: "1", head, about: "by_person" });
+    host("MERGED", false, true); // queued at the first read, merged by the time the pull request was read
+    const queued = await disarmByPerson(pressed, "1", "Lee");
+    row("a press that finds the change merged says there is nothing to take back and drops the press", [false, true, "Change 1 is merged already, so there is nothing to take back.", []],
+      [queued.ok, queued.over ?? false, queued.say, [...personArms(shipRecordDir(pressed)).keys()]]);
+    deliverLine(pressed, "Lee", { act: "arm", change: "2", head, about: "by_person" });
+    host("CLOSED");
+    const all = await disarmAllByPerson(pressed, "Lee");
+    row("turning delivery off reports nothing for a change that is closed already", [[], []], [all, [...personArms(shipRecordDir(pressed)).keys()]]);
+    deliverLine(pressed, "Lee", { act: "arm", change: "3", head, about: "by_person" });
+    host("OPEN", true);
+    const still = await disarmByPerson(pressed, "3", "Lee");
+    row("a change the host still shows armed stays pressed", [false, false, ["3"]], [still.ok, still.over ?? false, [...personArms(shipRecordDir(pressed)).keys()]]);
+
+    // a category a person now has to review: what is said of an armed change that could not be disarmed
+    const asked = async (name: string, state: string, armed = false): Promise<[string, any]> => {
+      const dir = checkout(name), record = shipRecordDir(dir), { repoId } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+      const r: any = fresh();
+      Object.assign(r, { repo: repoId(dir).key, state: "armed", category: "docs", head, armed_head: head, pr_url: `https://github.com/o/${name}/pull/1` });
+      line.writeRecord(record, r);
+      host(state, armed);
+      const said = await needReviewer(dir, "docs", "Lee");
+      return [said.join(" "), line.readRecords(record)[0]];
+    };
+    for (const [name, state, words] of [["merged-first", "MERGED", "is merged already"], ["closed-first", "CLOSED", "is closed already"]] as const) {
+      const [said, saved] = await asked(name, state);
+      row(`a change the host ${state.toLowerCase()} first is not said to be able to merge still`, [true, false, "armed"], [said.includes(words), said.includes("may still merge"), saved.state]);
+      if (state !== "MERGED") continue;
+      const w = world();
+      w.look.state = "merged"; w.look.merge_commit = "f".repeat(40);
+      row("the next pass records that merge", "f".repeat(40), (await line.step(saved, w.deps)).merge_commit);
+    }
+    for (const [name, state] of [["open-still", "OPEN"], ["unread", "gone"]] as const) {
+      const [said] = await asked(name, state, true);
+      row(`a disarm that fails on a change that is ${name === "unread" ? "not readable" : "open"} still says it may merge`, [true, false], [said.includes("may still merge by itself"), said.includes("already")]);
+    }
+  } finally { process.env["PATH"] = path; }
+}

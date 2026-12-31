@@ -426,9 +426,16 @@ for (const json of [false, true]) {
   const n = json ? JSON.parse(said.at(-1)).events.length : said.filter((s) => s.startsWith("Sample: ")).length;
   out.push(`${rc} ${n} ${took < 15000}`);
 }
+// A worker that ends on its own leaves no 500 ms drain timer behind, so the command exits at once.
+Bun.spawn = (_argv, o) => spawn(["/bin/sh", "-c", `echo "loki:store-event {\\"step\\":\\"complete\\",\\"words\\":\\"done\\"}"`], o);
+const set = globalThis.setTimeout, clear = globalThis.clearTimeout, left = new Set();
+globalThis.setTimeout = (f, ms, ...a) => { const t = set((...x) => { left.delete(t); f(...x); }, ms, ...a); if (ms === 500) left.add(t); return t; };
+globalThis.clearTimeout = (t) => { left.delete(t); clear(t); };
+const rc = await runDeliveryTour(true);
+out.push(`${rc} ${left.size}`);
 log(out.join(" | "));' 2>&1 | tail -1)"
 if [ -f "$T/tour-holder.pid" ]; then while read -r p; do kill "$p" 2>/dev/null; done < "$T/tour-holder.pid"; fi
-[ "$tourheld" = "0 401 true | 0 401 true" ] && ok "tour: a worker that exits with its stdout held open: the command returns with every event line, with and without --json" || bad "tour: held stdout: $tourheld"
+[ "$tourheld" = "0 401 true | 0 401 true | 0 0" ] && ok "tour: a worker that exits with its stdout held open: the command returns with every event line, with and without --json, and an ordinary end leaves no drain wait" || bad "tour: held stdout: $tourheld"
 # every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
 export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
 printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nif (process.env.C2_PID_LOG) require("fs").appendFileSync(process.env.C2_PID_LOG, process.pid + " " + process.argv.slice(2).join(" ") + "\\n");\nif (process.env.C2_IGNORE_TERM) process.on("SIGTERM", () => {});\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
