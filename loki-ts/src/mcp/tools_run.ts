@@ -16,6 +16,10 @@ import { readEvents as readEnvelopes } from "../engine10/events.ts";
 import { onlyWallPublish } from "../util/seal_drift.ts";
 import { safeGit, safeGitRun } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
+import { readBlocked, type BlockedRun } from "../features/blocked_answer.ts";
+import { lateReason, liveCheck, runDirEvents, writeDirective, type Ev } from "../util/steer_inbox.ts";
+import { readIntentRevisions, STEER_MAX_BYTES, type IntentRevision } from "../util/steer.ts";
+import { verifyRunPid } from "../util/run_pid.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -295,6 +299,103 @@ export function asRead(runDir: string, runId: string, verdict: unknown): Rec | n
   return { label: r.label, left: r.left.map((i) => i.what), who: r.who, next: r.next.say, command: r.next.command, ...(lowered ? { verdict: r.label, sealed_as: verdict } : {}) };
 }
 
+/** The folder `runs` sits in is a .loki of a checkout or a worktree; its parent is what the readers of a run take. Null for the repository's record, where
+ *  a run whose worktree is gone is kept: nothing can be answered or directed there. */
+const checkoutOf = (lokiDir: string): string | null => (basename(lokiDir) === ".loki" ? dirname(lokiDir) : null);
+/** What a person can still tell the run in `root`: answer its question, direct it, or neither and why. loki_v10_status shows what loki_v10_tell then does. */
+function tellWay(root: string, id: string): { way: "answer" | "direct" | null; why: string | null; blocked: BlockedRun | null; ev: Ev[] } {
+  const runDir = join(root, id), ev = runDirEvents(runDir), checkout = checkoutOf(dirname(root));
+  const read = checkout ? readBlocked(checkout, id) : null, blocked = read && typeof read !== "string" ? read : null;
+  const no = (why: string) => ({ way: null, why, blocked, ev });
+  const done = ev.findLastIndex((e) => e.type === "run.completed"), resumed = ev.findLastIndex((e) => e.type === "run.resumed");
+  if (resumed > done && done >= 0 && verifyRunPid(runDir, id).ok)
+    return no("the run is going on again after an answer");
+  if (blocked && done > resumed)
+    return verifyRunPid(runDir, id).ok ? no("the run is going on again already") : { way: "answer", why: null, blocked, ev };
+  const live = liveCheck(runDir, id, ev);
+  if (!live.ok)
+    return no(live.error);
+  const late = lateReason(ev);
+  return late ? no(late.error) : { way: "direct", why: null, blocked, ev };
+}
+
+// ---- loki_v10_tell ----
+export async function v10Tell(runId: string, repoPath: string, text: string): Promise<Rec> {
+  if (typeof text !== "string" || !text.trim() || text.includes("\0"))
+    return { error: "invalid text: must be non-empty text without a NUL byte" };
+  if (!repoPath)
+    return { error: "repo_path is required" };
+  let repo: string;
+  try {
+    repo = inProject(repoPath);
+  }
+  catch (e) {
+    return { error: (e as Error).message };
+  }
+  if (runId && !RUN_ID_RE.test(runId))
+    return { error: "invalid run_id" };
+  const at = runsRoot(repo, runId), id = runId || at.newest;
+  if (!id)
+    return { error: "no v10 runs found under .loki/runs" };
+  const runDir = join(at.root, id);
+  if (!existsSync(join(runDir, "events.jsonl")))
+    return { error: `no events.jsonl for run ${id}` };
+  const told = tellWay(at.root, id);
+  if (told.way === null)
+    return { error: told.why };
+  if (told.way === "direct") {
+    if (/^(0|false)$/i.test(process.env["LOKI_PROMPT_INJECTION"] ?? ""))
+      return { error: "LOKI_PROMPT_INJECTION is off, so the run would not read a direction; nothing was sent" };
+    let name = "";
+    try { name = safeGit(repo, ["config", "user.name"]).trim(); } catch { /* none set */ }
+    // the inbox splits on directive header lines: a line of the text that looks like one is quoted, so it cannot name another author or source
+    const body = text.replace(/\r\n?/g, "\n").replace(/^(?=## Operator directive)/gm, "> ");
+    if (Buffer.byteLength(body) > STEER_MAX_BYTES - 512) // room for the header line: a larger inbox is never read and refuses the run
+      return { error: `the direction is over ${STEER_MAX_BYTES - 512} bytes; nothing was sent` };
+    const w = writeDirective(dirname(at.root), body, name || process.env["USER"] || "", "mcp");
+    return w.ok ? { did: "directed", run_id: id, rev: w.rev } : { error: w.error, code: w.code };
+  }
+  let logDir: string;
+  try {
+    logDir = inProject(join(repo, ".loki")); // a link here would put the log outside the project
+  }
+  catch (e) {
+    return { error: (e as Error).message };
+  }
+  const rules = await companyRules(repo);
+  if (rules.refusal !== null)
+    return notStarted(rules.refusal);
+  const resumes = (): number => runDirEvents(runDir).filter((e) => e.type === "run.resumed").length, before = resumes();
+  mkdirSync(logDir, { recursive: true });
+  const logPath = join(logDir, `answer-mcp-${Date.now()}.log`);
+  const fd = openSync(logPath, "a");
+  let proc: ReturnType<typeof spawn>;
+  try {
+    // a text that starts with a dash is joined to its flag, so no part of the command line reads it as an option
+    proc = spawn(LOKI_BIN(), ["answer", id, ...(text.startsWith("-") ? [`--text=${text}`] : ["--text", text])], { cwd: repo, env: { ...runEnv(), ...rules.env }, stdio: ["ignore", fd, fd], detached: true });
+  }
+  catch (e) {
+    closeSync(fd);
+    return { error: `could not start loki: ${(e as Error).message}` };
+  }
+  closeSync(fd);
+  let spawnError: string | null = null;
+  proc.on("error", (e) => { spawnError = e.message; });
+  proc.unref();
+  const deadline = Date.now() + RUN_ID_WAIT_MS;
+  while (resumes() === before && Date.now() < deadline) { // a refused answer exits at once: say so instead of "answered"
+    if (spawnError)
+      return { error: `could not start loki: ${spawnError}` };
+    if (proc.exitCode === 0)
+      break;
+    if (proc.exitCode !== null || proc.signalCode !== null)
+      return { error: `loki answer exited ${proc.exitCode ?? proc.signalCode} before the run went on. Log tail:\n${logTail(logPath)}`, log_path: logPath };
+    await sleep(100);
+  }
+  // resumed false: loki answer was started and has not said yet that the run goes on; its log does
+  return { did: "answered", run_id: id, pid: proc.pid, log_path: logPath, resumed: resumes() > before };
+}
+
 // ---- loki_v10_status ----
 export function v10Status(runId: string, repoPath: string): Rec {
   if (!repoPath)
@@ -348,8 +449,11 @@ export function v10Status(runId: string, repoPath: string): Rec {
     }
   }
   const result: Rec = { run_id: id, phase: done ? "done" : [...open].sort().join("+") || "starting", done, verdict, cost_usd: sawCost && !unmeasured ? usd : null, events: events.length };
-  if (verdict === "BLOCKED")
-    result["blocked_question"] = question || "see the receipt";
+  const told = tellWay(at.root, id), checkout = checkoutOf(dirname(at.root)), since = Date.parse(String(events[0]?.["ts"]));
+  // directions are read from the folder's own record; a run kept in the repository record has none to read, which is unknown, not none
+  Object.assign(result, { run_dir: join(at.root, id), can_tell: told.way, why_not: told.why, directions: checkout && Number.isFinite(since) ? readIntentRevisions(checkout, since).filter((r: IntentRevision) => !done || r.at <= Date.parse(String(events.at(-1)?.["ts"]))) : null });
+  if (told.blocked || verdict === "SPEC_CONFLICT")
+    result["blocked_question"] = told.blocked?.question || question || "see the receipt";
   const logged = readEnvelopes(eventsPath);
   if (logged.length) {
     const now = summarize(id, logged, at.root, Date.now());
@@ -586,10 +690,23 @@ const v10Status_: ToolDef = {
     { name: "repo_path", type: "string", required: true, description: "Repository directory containing .loki/runs" },
     { name: "run_id", type: "string", default: "", description: "Run id (e10-...); defaults to the newest run" },
   ],
-  untrusted: ["run_id", "phase", "verdict", "blocked_question", "outcome", "blockers", "label", "left", "next", "command"],
+  untrusted: ["run_id", "phase", "verdict", "blocked_question", "outcome", "blockers", "label", "left", "next", "command", "directions"],
   readOnly: true,
   log: ["repo_path", "run_id"],
   run: (a) => v10Status(String(a["run_id"]), String(a["repo_path"])),
+};
+
+const v10Tell_: ToolDef = {
+  name: "loki_v10_tell",
+  description: "Answer or direct a Loki 10 run.\nA run that ended blocked on a question takes the text as its answer and goes on (loki answer). A live run that has not yet reached its last planning or implementing session takes it as one direction. Otherwise nothing changes and the reason comes back. loki_v10_status says which applies (can_tell, why_not).",
+  params: [
+    { name: "repo_path", type: "string", required: true, description: "Repository directory containing .loki/runs" },
+    { name: "text", type: "string", required: true, description: "The answer to the run's question, or the direction for it" },
+    { name: "run_id", type: "string", default: "", description: "Run id (e10-...); defaults to the newest run" },
+  ],
+  untrusted: ["error"],
+  log: ["repo_path", "run_id"],
+  run: (a) => v10Tell(String(a["run_id"]), String(a["repo_path"]), String(a["text"])),
 };
 
 const v10Verify_: ToolDef = {
@@ -697,4 +814,4 @@ const verifyPr_: ToolDef = {
   run: () => { throw new LokiToolError("invalid_argument", "A writable stdio session is required."); },
 };
 
-export const RUN_TOOLS: readonly ToolDef[] = [v10Run_, v10Status_, v10Verify_, sealDiff_, verifyFast_, verifyPr_];
+export const RUN_TOOLS: readonly ToolDef[] = [v10Run_, v10Status_, v10Tell_, v10Verify_, sealDiff_, verifyFast_, verifyPr_];
