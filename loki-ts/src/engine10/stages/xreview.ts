@@ -451,7 +451,8 @@ export async function issueLineCheck(ctx: RunContext, asks: string[], head: stri
   const cli = (process.env["LOKI_E10_INVOKER"] ?? "") === "cli", firstGroup = asks.slice(0, budgets ? asks.length : LINE_CHECK_ASK_GROUP); // with budgets every line is asked at once
   const fits = (t: string): boolean => t.length <= LINE_CHECK_DIFF_MAX && (!cli || Buffer.byteLength(lineCheckPrompt(firstGroup, t, files, checks, reply, facts, undefined, undefined, extra?.block)) <= REVIEW_ARG_BYTES);
   const partMax = cli ? Math.max(20_000, Math.min(LINE_CHECK_DIFF_MAX, REVIEW_ARG_BYTES - Buffer.byteLength(lineCheckPrompt(firstGroup, "", files, checks, reply, facts, { k: 1, n: 2, files, from: 1, lines: firstGroup.length })))) : LINE_CHECK_DIFF_MAX;
-  const dparts = fits(cd.text) ? [{ text: cd.text, files }] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
+  const split = fits(cd.text) ? [] : diffParts(cd.text, partMax, cli ? (t) => Buffer.byteLength(t) : undefined), groups: { from: number; asks: string[] }[] = [];
+  const dparts = split.length ? split : [{ text: cd.text, files }]; // an empty diff still gets its one call: with no part, no model is asked and every line reads as unmet
   for (let i = 0; i < asks.length; i += budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP) groups.push({ from: i + 1, asks: asks.slice(i, i + (budgets ? Math.max(1, asks.length) : LINE_CHECK_ASK_GROUP)) });
   const parts = dparts.length > 1 || groups.length > 1 || !fits(cd.text); // a prompt only the extra block puts over the argument goes without it
   const waiting = (k: number, n: number): void => { try { ctx.emit("session.waiting", null, { reason: `review part ${k} of ${n}`, heartbeat: true }); } catch { /* display only */ } };
