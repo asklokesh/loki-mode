@@ -745,13 +745,8 @@ export function realEdits(repoDir: string, from: string, to: string, only?: read
   const a = editedBetween(repoDir, from, to, only), b = a && editedBetween(repoDir, from, to, only, "--ignore-space-at-eol");
   return a && b ? [...new Set([...a, ...b.filter((x) => INDENT_MEANS.test(x))])] : null;
 }
-/** Is what closed a finding still so between two trees: the files of the change are the same (whitespace aside, where it means nothing), and so are the finding's own file and those its fix edited. A fix taken back to what the file was before the change leaves that file out of the change, so the change's files alone do not show it. */
-export const sameForFinding = (repoDir: string, change: readonly string[]) => (a: string, b: string, d: Defect): boolean => {
-  if (a === b) return true;
-  // in the finding's own file and those its fix edited only space at the end of a line is no difference: space inside a text can be the fix itself
-  const own = [...new Set([...(d.place ? [d.place.path] : []), ...(d.closed?.edited ?? [])])], rest = change.filter((f) => !own.includes(f));
-  return (realEdits(repoDir, a, b, rest) ?? ["?"]).length === 0 && (editedBetween(repoDir, a, b, own, "--ignore-space-at-eol") ?? ["?"]).length === 0;
-};
+/** Is what closed a finding still so between two trees: the files of the change, the finding's own file and those its fix edited are the same, space at the end of a line aside. Space inside a text can be the fix itself, in any of them: `edited` names only the finding's own file when it has a place. A fix taken back to what the file was before the change leaves that file out of the change, so the change's files alone do not show it. */
+export const sameForFinding = (repoDir: string, change: readonly string[]) => (a: string, b: string, d: Defect): boolean => a === b || (editedBetween(repoDir, a, b, [...new Set([...change, ...(d.place ? [d.place.path] : []), ...(d.closed?.edited ?? [])])], "--ignore-space-at-eol") ?? ["?"]).length === 0;
 /** The place of a finding, edited since the last tree it was found on: its file, or with no place any file of the change. */
 export const placeEdits = (repoDir: string, d: Defect, to: string, change: readonly string[] = []): string[] => { const f = realEdits(repoDir, d.tree, to, d.place ? [d.place.path] : change.length ? change : undefined) ?? []; return d.place ? f.filter((x) => x === d.place!.path) : f; };
 /** The ledger across readings: what an earlier reading held stays (its id, its text, how it stands), what a later one finds is added unless it is the same finding. `read`: `fresh` comes from a reader who has just read the change, so a finding it states again is open again, on the tree it read. Pure. */
