@@ -72,7 +72,7 @@ async function cli(args: string[], env: Record<string, string> = {}): Promise<{ 
 }
 
 // ===== the Hub =====
-mkdirSync(join(HOME, ".loki", "control"), { recursive: true, mode: 0o700 }); // `loki control start` makes this folder; createApp is handed a path in one that exists
+mkdirSync(join(HOME, ".loki", "control"), { recursive: true }); // serve.ts makes the store's folder; this driver opens the store itself
 const app = (loopbackOnly: boolean): any => createApp({ dbPath: join(HOME, ".loki", "control", "control.db"), token: "owner-token", owner: "me", loopbackOnly, repoDir: HOME, startBin: "loki", spawnImpl: async () => ({ pid: 0 }) as never, answerDir: join(HOME, "answers") });
 const hub = app(true), reached = app(false);
 const local = { requestIP: () => ({ address: "127.0.0.1" }) };

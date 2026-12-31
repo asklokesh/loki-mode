@@ -662,7 +662,7 @@ await leg("Q92 PostgreSQL lost COMMIT reply invalidates the writer without a ret
   const { PgDatabase } = await import(join(CP, "db/pg.ts"));
   const calls: string[] = [];
   const pg = Object.assign(Object.create(PgDatabase.prototype), {
-    depth: 0,
+    depth: 0, mark: null, // a Hub that has read no action yet takes the writer lock with one statement
     raw(sql: string) {
       calls.push(sql.split(" ")[0]!);
       if (sql === "commit") throw new Error("reply lost");
@@ -1291,7 +1291,7 @@ async function fixtureReader(dir: string, scope: {
     return raw;
   };
   const privateFields = [scope.receiver, scope.reader, head, public_key, dir];
-  return { enrollment, proof, file, pins, privateFields };
+  return { enrollment, proof, file, pins, privateFields, head, base_ref };
 }
 await leg("Local goal dependency requires a separate reader and keeps its enrollment private", async () => {
   const { createHash, generateKeyPairSync } = await import("node:crypto");
@@ -1332,7 +1332,7 @@ await leg("Local goal dependency requires a separate reader and keeps its enroll
     const observer = { public_key, max_age_s: 120, min_samples: 2, target: "orders", environment: "preview" };
     const observer_sha256 = hash(JSON.stringify(observer));
     env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo], observer });
-    const { enrollment, proof, pins, privateFields } = await fixtureReader(dir, { org, project, host, repo, requester,
+    const { enrollment, proof, pins, privateFields, head, base_ref } = await fixtureReader(dir, { org, project, host, repo, requester,
       scope_action, reader, reader_scope_action, receiver, observer_sha256 });
     const opaque = (value: unknown) => {
       const text = JSON.stringify(value);
@@ -1820,8 +1820,9 @@ fi
     } } }),
     landDeps: async () => [],
     ...(peerPath ? {} : { runCheck: async () => ({ exitCode: 0 }) }),
-    reprove: async () => ({ exit: 0, seconds: 0, proved: 1, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0,
-      lines: { "1": { proved: 1, failed: 0 } } }),
+    // the stand-in proves each line a part of these goals can carry: a second round's follow-up is the goal's second line, and an unproven line does not land
+    reprove: async () => ({ exit: 0, seconds: 0, proved: 2, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0,
+      lines: { "1": { proved: 1, failed: 0 }, "2": { proved: 1, failed: 0 } } }),
     verifyReceipt: async (receipt) => {
       if (signedOutput) return verifyReceipt(receipt);
       const record = JSON.parse(readFileSync(receipt, "utf8"));
@@ -1900,12 +1901,11 @@ fi
     LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
     LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
     LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
-  // Both receiver legs use the same remote identities. Each needs its own signed installation history.
-  if (independent || (receiverCase && !closePlanning)) {
-    const home = join(realpathSync(T), fixture + "-home");
+  // Every leg of this family states the same goal on the same repository, and Loki refuses a goal it knows from two folders on one machine
+  // (goal_in_two_folders). Each leg is a machine of its own.
+  { const home = join(realpathSync(T), fixture + "-home");
     mkdirSync(home, { mode: 0o700 });
-    process.env.HOME = home;
-  }
+    process.env.HOME = home; }
   if (independent) process.env.LOKI_WORKSPACES = "0";
   process.env.LOKI_HUB_GOALS = "1";
   delete process.env.LOKI_HUB_GOAL_RECEIVER;
@@ -2122,7 +2122,7 @@ fi
       process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
       try {
         const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-        eq(changed.body.destinations, independent ? [] : [{ repo, project, checkout_ready: true, observer: null }],
+        eq(changed.body.destinations, independent ? [] : [{ project, repo, checkout_ready: true, observer: null }],
           "a multi-repository policy withholds the single-repository measurement offer");
         eq((await submit()).body.code, independent ? "dependency_changed" : "observer_changed", "cannot take one member of a multi-repository policy");
       } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
@@ -2954,7 +2954,10 @@ fi
       if (!slot || slot.action !== ownerPhase) return;
       if (ownerPhase === "review") {
         const shown = await call(hub, "GET", goalPath, { tok: "own" });
-        const shownAgreement = shown.body.assigned_outcome as { id?: string } | undefined;
+        // before the first Go the agreement shows as assigned; the second round's plan carries the one that Go confirmed (routes/programs.ts goal view)
+        const later = twoRounds && resumes === 1;
+        eq(shown.body.outcome_state, later ? "confirmed" : "absent", "only an exact Go confirms the agreement");
+        const shownAgreement = (later ? shown.body.outcome : shown.body.assigned_outcome) as { id?: string } | undefined;
         ok(shown.body.waiting && shownAgreement?.id && shown.body.revision, "visible exact plan and original agreement");
         eq(shownAgreement?.id, expectedOutcome, "the original agreement is pinned with only the locally configured observer");
         if (observer) ok(!JSON.stringify(shownAgreement).includes(observer.public_key), "plan withholds the observer's raw key");
@@ -3710,7 +3713,10 @@ fi
           [200, true, false, undefined], "the confirmed writer composite alone cannot authorize a rehearsal without configured loopback targets");
         ok(review.body.held, "the rehearsal preview explains the hold");
         eq((await call(hub, "GET", delivery, { tok: person })).status, 403, "the operator cannot act as the owner in rehearsal review");
-        eq((await call(hub, "GET", delivery + "?environment=production", { tok: "own" })).status, 400, "production is outside the rehearsal path");
+        // production is not a rehearsal: that address reads what was learned there, and offers nothing while no observer is enrolled
+        const prod = await call(hub, "GET", delivery + "?environment=production", { tok: "own" });
+        eq([prod.status, prod.body], [200, { program: key.slice(0, 16), environment: "production", held: "No production observer is enrolled in this goal's agreement.", saved_examples: [] }],
+          "production is outside the rehearsal path");
         const forged = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
           target: "orders", environment: "staging", review_sha256: digest("unoffered target"),
           assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
@@ -4605,6 +4611,12 @@ fi
     eq([wrongHistory.status, wrongHistory.body.assignment_work], [404, undefined], "another assignment cannot inherit approval history");
     eq((await call(hub, "POST", goalPath, { tok: "own", body: { repo: fixture, revision, outcome_id, go: true, retain_only: true } })).status,
       409, "history cannot authorize another decision write");
+    { // the refused decision is itself recorded, as every plan action is: one refused row, and nothing else moves
+      const now = snapshot(), added = now.actions.slice(terminal!.actions.length) as { id: number; kind: string }[];
+      eq([now.row, now.actions.slice(0, terminal!.actions.length)], [terminal!.row, terminal!.actions], "the refusal changes nothing kept before it");
+      eq(added.map((r) => [r.kind, (db.query("select result from actions where id=?").get(r.id) as { result: string }).result]), [["goal.plan", "refused"]], "the refusal is recorded once");
+      terminal = now;
+    }
     const originalDecision = db.query("select id from actions where org_id=? and kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
       .get(org, item) as { id: number };
     const undo_historical_approval = queueProbe(db);
@@ -4876,8 +4888,9 @@ fi
         const early = await plan("staging");
         eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging cannot bypass the original preview");
         eq((await plan("preview", person)).status, 403, "requester cannot review owner targets");
-        eq((await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" })).status,
-          400, "production is outside the single-repository rehearsal path");
+        const prod = await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" });
+        eq([prod.status, prod.body], [200, { program: key.slice(0, 16), environment: "production", held: "No production observer is enrolled in this goal's agreement.", saved_examples: [] }],
+          "production is outside the single-repository rehearsal path");
         const foreign = await call(hub, "GET", delivery + query("preview").replace(assignment_sha256, digest("another assignment")), { tok: "own" });
         eq([foreign.status, foreign.body.approval], [409, undefined], "only the original assignment can resolve the checkout");
         let receipt: Record<string, unknown> | undefined;
@@ -5156,9 +5169,9 @@ fi
           const retained = await call(reopenedOperator, "GET", original, { tok: person });
           const retainedRow = publicRow(retained);
           eq([retained.status, retainedRow?.item_id, retainedRow?.request_ref, retainedRow?.agreement_sha256, retainedRow?.outcome_history],
-            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met", generation: 2,
-              value: 0, samples: observer.min_samples, observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at,
-              prior_misses: 1, agreement_sha256: outcome_id, evidence_sha256: fresh.sha256 }], "a new listener reads the exact signed operator history");
+            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met",
+              value: 0, samples: observer.min_samples, generation: 2, observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at,
+              evidence_sha256: fresh.sha256, prior_misses: 1, agreement_sha256: outcome_id }], "a new listener reads the exact signed operator history");
           const evidence = retainedRow?.rehearsal_evidence as { installation_sha256?: string; incident?: Record<string, string> } | undefined;
           eq([evidence?.installation_sha256, evidence?.incident?.state, evidence?.incident?.miss_sha256, evidence?.incident?.restored_sha256],
             [due.installation_sha256, "target_restored", first.sha256, fresh.sha256], "the same installation carries the original miss and recovery");
@@ -5323,8 +5336,7 @@ await leg("C2 switch on: add qualifies #N with the checkout's origin and dedupes
   eq(await c.run(["add", "#3", "acme/api#4", "#3"]), 0, "add");
   const o = c.outs.join("");
   ok(o.includes("queued: acme/api#3\n") && o.includes("queued: acme/api#4\n") && o.includes("already queued: acme/api#3\n") && o.includes("2 added, 2 in queue"), o);
-  cli(a, checkout("c2-web", "git@github.com:acme/web.git"), {}).run(["add", "#9"]);
-  await new Promise((r) => setTimeout(r, 50));
+  eq(await cli(a, checkout("c2-web", "git@github.com:acme/web.git"), {}).run(["add", "#9"]), 0, "add in another repository");
   c.outs.length = 0; eq(await c.run(["list", "--json"]), 0, "list"); eq(c.outs.join(""), '["acme/api#3","acme/api#4"]\n', "this repository only");
   c.outs.length = 0; await c.run(["remove", "3"]); ok(c.outs.join("").includes("removed: acme/api#3\n1 removed, 1 left"), c.outs.join(""));
   c.outs.length = 0; await c.run(["clear"]); ok(c.outs.join("").includes("1 removed, 0 left"), c.outs.join(""));
@@ -6377,13 +6389,19 @@ await leg("RT2 through both guards (owner token only, and tenancy): a run token 
   eq(auth.runActorOf(ten.mintRunToken("own", "q-7", new Date(Date.now() + 60_000))!, ten.ownerTokenSha256("own"), new Date())?.item, "q-7", "the actor carries the item id");
 });
 await leg("RT3 a queue worker gives its run a run token for the item, never its own Hub token; a worker with no token passes none", async () => {
+  // a Hub with an owner token answers the lease with a token of its own, good only while that lease is live (server/lease_credential.ts)
+  const { leaseRunActor } = await import(join(CP, "server/lease_credential.ts"));
   for (const own of ["own", undefined]) {
     const a = mk({ queue: true, ...(own ? { token: own } : {}) }), d = checkout(`rt3-${own ?? "none"}`), db = (a.db as unknown as { $client: import("bun:sqlite").Database }).$client;
     ok([200, 201].includes(add(db, "acme/api#5").status), "queued");
-    const seen: (string | undefined)[] = [], c = cli(a, d, own ? { LOKI_CONTROL_TOKEN: own } : {});
-    eq(await c.run(["work", "--once"], { runner: async (_r: string, o: { env?: Record<string, string | undefined> }) => { seen.push(o.env?.LOKI_CONTROL_TOKEN); return { rc: 0, output: "" }; } }), 0, `ran (${own ?? "no token"}): ${c.errs.join("")}`);
+    const seen: (string | undefined)[] = [], held: unknown[] = [], acts = (t: string) => leaseRunActor(t, ten.ownerTokenSha256(own), new Date(), db), c = cli(a, d, own ? { LOKI_CONTROL_TOKEN: own } : {});
+    eq(await c.run(["work", "--once"], { runner: async (_r: string, o: { env?: Record<string, string | undefined> }) => { const t = o.env?.LOKI_CONTROL_TOKEN; seen.push(t); const who = own && t ? acts(t) : null; held.push(who && [who.item, who.scopes]); return { rc: 0, output: "" }; } }), 0, `ran (${own ?? "no token"}): ${c.errs.join("")}`);
     eq(seen.length, 1, "one run");
-    if (own) ok(!!seen[0] && seen[0] !== own && seen[0]!.startsWith("lkr_") && ten.runTokenItem(ten.ownerTokenSha256(own), seen[0]!) !== null, "a run token, not the worker's");
+    if (own) {
+      ok(!!seen[0] && seen[0] !== own && seen[0]!.startsWith("lkr_"), "a run token, not the worker's");
+      eq(held, [[(db.query("select id from queue_items").get() as { id: string }).id, ["runs:ingest"]]], "it speaks for this item and only ships its run");
+      eq(acts(seen[0]!), null, "it ends with the lease");
+    }
     else eq(seen[0], undefined, "no token passed");
     ok(!c.outs.concat(c.errs).join("").includes("lkr_"), "the run token is never printed");
     a.close();

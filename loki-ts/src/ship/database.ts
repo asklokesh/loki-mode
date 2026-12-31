@@ -1,6 +1,7 @@
 // The database of an environment (#1008): created the same way in preview, staging and production through one provider of the adapters (Postgres is the
 // open default), with a yes for the target first, its address kept in the secrets broker and its creation in the ship record.
 import { adapterRefusal, databaseAdapter } from "./adapters/index.ts";
+import { loopbackOnly } from "./adapters/postgres.ts";
 import { appendShip, newShipId, readShip, sessionProblem, shipFile, standings, type Environment } from "./ledger.ts";
 import { actAt, changedSince, databaseLine, moveJournal, rehearsalMatches, running, unconfirmedDatabase, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { digest, rehearsalDigest, type DatabaseProvider } from "./providers.ts";
@@ -58,6 +59,8 @@ export async function createDatabase(p: Place, a: { target: string; environment:
   const request = { recordDir: p.recordDir, target, environment: a.environment, secrets: stepSecrets(place, target, "migrations", p.env, p.now()) };
   const op = { id: newShipId(p.now()), kind: "database", target: target.name, environment: a.environment, commit: null, by: a.by } as const;
   const data = { provider: provider.name, rehearsal: provider.rehearsal, target_sha256: yesTo(target).setup, ...actAt(p, null) };
+  // Said before the record says a database may exist: a bad address is refused here, where nothing was contacted.
+  if (target.database!.engine) try { loopbackOnly(request); } catch (e) { return { refused: [(e as Error).message] }; }
   // An interrupted provider call may have provisioned a billable database. A missing response must not allow another call.
   const blocked = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal" && provider.rehearsal);

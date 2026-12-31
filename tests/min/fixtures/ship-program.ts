@@ -511,6 +511,8 @@ if (missingPostgres().length && process.env.LOKI_ENTERPRISE_SIMULATION !== "1") 
       try { await app((c) => c.unsafe(sql)); } catch (e) { if (String(e).includes(said)) refused++; }
     }
     eq(refused, 4, "old writers are refused after the drop");
+    const lost = await reverseData(db, { ...place, secrets: {} }, step);
+    yes(!lost.ok && lost.blocked_before_write === true && !lost.write_unconfirmed && await column() === 0, "a reversal with no stored address is blocked before any write: " + lost.note);
     await run("update orders set backup = 'later' where id = 1");
     yes(!(await reverseData(db, place, step)).ok && await column() === 0, "changed data holds the reversal");
     await run("update orders set backup = 'row 1' where id = 1");

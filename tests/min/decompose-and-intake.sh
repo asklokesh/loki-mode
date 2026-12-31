@@ -34,7 +34,7 @@
 #            "not run here"; a failing setup is NOT PROVEN and teardown runs; a script that passes on base is not evidence; no script and a timeout are
 #            NOT PROVEN with the PR kept; a port held before setup is "port was not ours"; SIGINT during an ask leaves no recorded id alive and a resume reuses
 #            the prover's files; the harness stops a recorded id teardown forgot; the prover's brief has the issue and the fixed list, not the implementer's
-#            reply; its cost is in run.completed; the PR table comes first; a text goal and the opt-out never meet the stage. Data the
+#            reply; its cost is in run.completed; the PR table comes first; a text goal, checks in a container and the opt-out never meet the stage. Data the
 #            prover's own runs left never reaches the harness's clean pass. Repair (LOKI_E10_PROVE_REPAIR): two resumes that fix nothing leave
 #            NOT PROVEN; one that fixes the ask gives VERIFIED; =0 sends nothing back.
 #   milestones: `loki start prd.md` on a two-milestone PRD in a folder with no remote runs each milestone as its own local run, in order, the
@@ -1449,14 +1449,14 @@ console.log([m.headVerdict(p, "1", 2).reason, m.headVerdict(p, "2", 2).result, D
 pvhp="$(cat "$PVH/hang.pid" 2>/dev/null)"
 [ "$pvh" = "timed out after 2s | proved | fast | true:a process proven the pass's listens on it | proved | true | false" ] && [ -n "$pvhp" ] && ! kill -0 "$pvhp" 2>/dev/null && [ "$(cat "$PVH/td.log" 2>/dev/null)" = teardown ] \
     && ok "prove harness: a hung script is killed at its limit, the next ask still runs, teardown runs and its child (by recorded id) is gone; a recorded listener in its own session is accepted, and the id teardown forgot is stopped by the harness" || { bad "prove harness: '$pvh'; hang child '${pvhp}' alive $(kill -0 "$pvhp" 2>/dev/null && echo yes || echo no); teardown '$(cat "$PVH/td.log" 2>/dev/null)'"; [ -n "$pvhp" ] && kill -TERM "$pvhp" 2>/dev/null; }
-# Scope: an issue run on any provider meets the stage; a text goal and LOKI_E10_PROVE=0 never do (the issue-run no-loss signature runs under the opt-out; the text-goal one is in scope-and-fix.sh).
+# Scope: an issue run whose checks stay on this machine meets the stage; a text goal, a run whose checks go to a container (every agent but claude) and LOKI_E10_PROVE=0 never do (the issue-run no-loss signature runs under the opt-out; the text-goal one is in scope-and-fix.sh).
 pvsc="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const m = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/prove.ts");
 const o = (source) => ({ intake: { source }, implement: { exit: "done" } });
 const at = (p, s, env = {}) => [m.proveApplies(p, o(s), env), m.proveNotes(p, o(s), env).length, Object.keys(m.proveReceiptBlock(o(s))).length].join("/");
-console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {})].join(" "));' 2>&1)"
-[ "$pvsc" = "true/1/0 false/0/0 true/1/0 false/0/0 false/0/0" ] \
-    && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run on claude or opencode needs the stage's record (no record caps it); a text goal, =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
+console.log([at("claude", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "text", { LOKI_E10_PROVE: "1" }), at("opencode", "issue", { LOKI_E10_PROVE: "1" }), at("claude", "issue", { LOKI_E10_PROVE: "0" }), at("claude", "issue", {}), at("opencode", "issue", { LOKI_E10_PROVE: "1", LOKI_ISOLATION: "container" })].join(" "));' 2>&1)"
+[ "$pvsc" = "true/1/0 false/0/0 true/1/0 false/0/0 false/0/0 false/0/0" ] \
+    && ok "prove scope: off by default; with LOKI_E10_PROVE=1 an issue run whose checks stay on this machine needs the stage's record (no record caps it); a text goal, checks in a container (what an opencode run has), =0 and unset get no stage, no note and no receipt key" || bad "prove scope: $pvsc"
 # The base commit still counts after the first pass: an ask that passes there stays unproved when a later run passes on head again, an ask first proved by a
 # later run is run on base then, and a resumed run keeps the notes of the run that listed the asks. Plants: recheckProve reads a.reason again; drops
 # againstBase; prover.done written without notes.
@@ -3783,7 +3783,7 @@ const ROOT = process.env.ROOT, D = process.env.RP_DIR, f = [];
 const ir = await import(ROOT + "/loki-ts/src/commands/issues_run.ts"), dr = await import(ROOT + "/loki-ts/src/plan/driver.ts"), rg = await import(ROOT + "/loki-ts/src/plan/record.ts"), ev = await import(ROOT + "/loki-ts/src/engine10/events.ts");
 const { createApp } = await import(ROOT + "/packages/control-plane/src/server/app.ts");
 const fs = require("node:fs"), cp = require("node:child_process"), path = require("node:path");
-const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+const g = (d, ...a) => cp.execFileSync("git", ["-C", d, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: process.env }).trim(); // env named: bun 1.3 gives a child the environment bun started with, without the identity set below
 const gok = (d, ...a) => { try { cp.execFileSync("git", ["-C", d, ...a], { stdio: "ignore" }); return true; } catch { return false; } };
 let n = 0;
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
@@ -3860,7 +3860,7 @@ fs.mkdirSync(D + "/wk", { recursive: true });
   const bad = await h.call("POST", "/v1/queue/items", { kind: "part", ref: it.ref, dedupe_key: it.ref, repo: it.repo, request: { ...it.request, issue: { ...it.request.issue, order_context: advisory.replace("order=\"a\"", "order=\"b\"") } } });
   f.push("RP3-pack " + [advisory.includes("context only") && advisory.includes(a.pack.sha256), !it.request.issue.body.includes("context only"), c.issue?.order_context === advisory, !JSON.stringify(c.issue).includes("refused"), bad.status].join(" "));
   f.push("RP3 " + [w.rc, r.rc, run.calls.length, c.env.LOKI_CHANGE_ID === "program-" + key, c.env.LOKI_E10_PRESET_RUN_ID === a.run_id, c.env.LOKI_SPLIT_PART, c.cwd.startsWith(D + "/wk") || c.cwd.includes("/worktrees/"), g(R + ".git", "rev-parse", ev1 + "^") === br, evFiles.every((x) => x.startsWith(".loki/runs/" + a.run_id + "/")), evFiles.length,
-    it.state, it.result.head === br, a.state, a.result.head_sha === br, a.merge?.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result.receipt.includes("/remote/" + a.run_id + "/"),
+    it.state, it.result.head === br, a.state, a.result?.head_sha === br, a.merge?.state, gok(R, "cat-file", "-e", "refs/heads/loki/prog-" + key + ":a.txt"), q.acceptance.map((l) => l.id + ":" + l.state + ":" + (l.proven_on ? "tree" : "none")).join(","), a.result?.receipt?.includes("/remote/" + a.run_id + "/"),
     /^Outcome: +VERIFIED$/m.test(r.out), g(R, "symbolic-ref", "--short", "HEAD"), h.a.db.$client.query("select result from actions where kind = 'queue.stage' and target = ? order by id").all(it.id).map((x) => x.result).join("+")].join(" "));
   if (a.merge?.state !== "merged") f.push("RP3-why " + JSON.stringify({ state: a.state, history: a.history, stop: q.stop_reason, worker: w.err.slice(-600), driver: r.out.slice(-1500) })); h.a.close(); }
 
