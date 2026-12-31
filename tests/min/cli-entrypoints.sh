@@ -1929,6 +1929,33 @@ ob_h="$(ob --help)" && [[ "$ob_h" == *"loki onboard org"* && "$ob_h" == *"loki o
     && ok "onboard help keeps host actions separate" || bad "onboard help"
 ob --run >"$T/onboard-refusal"; ob_rc=$?
 [ "$ob_rc" = 2 ] && ok "onboard refuses unknown actions" || bad "onboard accepted --run"
+# onboard pr --require: a reach the host does not state is said and the pull request is opened; a classic repo scope writes nothing.
+# Plant: in runner/github_token.ts codeHostAccess give not_listed a wider entry, or in commands/onboard.ts runOnboardPr drop the wider refusal.
+mkdir -p "$T/obpr" && git -C "$T/obpr" init -q && git -C "$T/obpr" remote add origin https://github.com/acme/app.git
+ob_pr="$(cd "$T/obpr" && ROOT="$ROOT" bun --no-env-file -e '
+const { runOnboardPr } = await import(`${process.env.ROOT}/loki-ts/src/commands/onboard.ts`);
+const go = (scopes) => {
+  const writes = []; let said = "";
+  const gh = (a) => {
+    const c = a.join(" "), ok = (out) => ({ ok: true, out, err: "" }), no = { ok: false, out: "", err: "no" };
+    if (c.startsWith("api -X") || c.startsWith("pr create")) { writes.push(c); return ok("https://github.com/acme/app/pull/1"); }
+    if (c === "api -i repos/acme/app") return ok(`HTTP/2.0 200 OK\r\n${scopes}\r\n{"permissions":{"push":true}}`);
+    if (c.startsWith("api user")) return ok("octo");
+    if (c.startsWith("api repos/acme/app --jq")) return ok("main\tacme");
+    if (c.startsWith("api repos/acme/app/git/ref/")) return ok("a".repeat(40));
+    if (c.startsWith("pr list")) return ok("");
+    return no;
+  };
+  const put = (s) => { said += s; };
+  const rc = runOnboardPr(["--require"], { repoDir: process.cwd(), env: { PATH: process.env.PATH, HOME: process.env.HOME }, gh, out: put, err: put });
+  return { rc, writes, said };
+};
+const u = go(""), c = go("X-OAuth-Scopes: repo, read:org\r\n");
+const good = u.rc === 0 && u.said.includes("cannot be read") && u.said.includes("Opened the onboarding pull request") && u.writes.some((w) => w.startsWith("pr create"))
+  && c.rc === 1 && c.writes.length === 0 && c.said.includes("the repo scope reaches every repository") && c.said.includes("nothing was changed");
+console.log(good ? "held" : JSON.stringify({ u, c }));
+' 2>&1)"
+[ "$ob_pr" = held ] && ok "onboard pr --require opens with an unstated reach and says it cannot be read; a classic repo scope writes nothing" || bad "onboard pr --require: $ob_pr"
 # ---- LANE 9 legs end ----
 
 # ---- LAUNCH lane legs (#856) ----
