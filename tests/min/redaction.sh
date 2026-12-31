@@ -316,7 +316,8 @@ grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are ena
 # Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2); the air gap
 # test moved into _loki_telemetry_enabled (G4); funnel.ts sending build_verified for exit 0 again (G5).
 echo "TEST: air gap keeps every report on the machine"
-G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
+# The seal hook refuses a sender under a folder that others can write to, so G is closed to them whatever umask the machine has.
+G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; chmod 700 "$G"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
 printf '#!/usr/bin/env bash\nloki_emit_seal_hook_decision() { : > "$HOME/sealed-sent"; }\n' > "$G/stub.sh"; chmod 700 "$G/stub.sh"
 ghome() { mkdir -p "$G/$1/.loki"; printf 'TELEMETRY_ENABLED=true\nANALYTICS_ENABLED=true\n' > "$G/$1/.loki/config"; : > "$G/$1/calls"; }
 genv() { local h="$G/$1" a="$2"; shift 2; env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS -u LOKI_DIR HOME="$h" PATH="$G/bin:$PATH" LOKI_AIRGAP="$a" LOKI_NO_COMPLETIONS=1 LOKI_TTY_INTERACTIVE=1 "$@"; }

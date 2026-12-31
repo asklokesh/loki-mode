@@ -404,9 +404,9 @@ try {
         const before = asked.length; await page.click('button:text-is("Refresh")'); await page.waitForSelector('button:text-is("Refresh"):not([aria-busy])'); eq(asked.slice(before).sort(), ["?repo=acme%2Fapi&refresh=1", "?repo=acme%2Fweb&refresh=1"], "Refresh");
         work = []; await page.evaluate("location.hash = '#checks'"); await page.reload(); await page.fill(".lk-scroll form input, .lk-pad form input", "not a name"); await page.click('button:text-is("Add it to this page")'); await page.waitForSelector('form:has-text("Write it as owner/name")');
         await page.fill(".lk-scroll form input, .lk-pad form input", "https://github.com/acme/web"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/web#13"]');
-        await page.reload(); await page.waitForSelector('tr[data-row="acme/web#13"]'); await page.click('summary:text-is("Add a repository")'); await page.click('button:text-is("Remove")'); await page.waitForSelector(':text("Which repository?")');
+        await page.reload(); await page.waitForSelector('tr[data-row="acme/web#13"]'); await page.click('summary:text-is("Read another repository here")'); await page.click('button:text-is("Remove")'); await page.waitForSelector(':text("Which repository?")');
         work = Array.from({ length: 12 }, (_, i) => `acme/r${i}`); says["acme/new"] = () => Response.json(live(answer("acme/new", [pr("acme/new", 1, "Just added", check("FAILED", 1))])));
-        await page.reload(); await page.waitForSelector('main:has-text("2 more repositories were not read.")'); await page.click('summary:text-is("Add a repository")'); await page.fill(".lk-scroll form input, .lk-pad form input", "acme/new"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/new#1"]');
+        await page.reload(); await page.waitForSelector('main:has-text("2 more repositories were not read.")'); await page.click('summary:text-is("Read another repository here")'); await page.fill(".lk-scroll form input, .lk-pad form input", "acme/new"); await page.keyboard.press("Enter"); await page.waitForSelector('tr[data-row="acme/new#1"]');
       } finally { await close(); }
     });
   }

@@ -33,6 +33,13 @@ export const cutFailed = (why: string): string => `Loki could not go on with it 
 export const OFF_REASON = "stopped while the Hub was off";
 export const OFF_WHY = "the Hub was off when it stopped, so Loki cannot tell whether the restart cut it";
 
+/** What is said of a run this Hub ended because its process was gone before it wrote an end, by what the audit list recorded. Why is said only where it is known. */
+export function diedSay(detail: string | null): string {
+  const what = detail === CUT_REASON ? "This computer restarted while Loki worked on it." : detail === OFF_REASON ? "Loki's process ended while this Hub was off, and the Hub cannot tell why."
+    : "Loki's process ended before the run did, and nothing says why.";
+  return `${what} Start it again: Loki goes on from the steps it finished where it can, and otherwise starts over.`;
+}
+
 export interface CutRun { sourceId: string; runId: string; orgId: string | null; changeId: string | null; lastEventAt: string; settled: number; /** the Hub was off when the run was last alive */ unsure?: boolean }
 
 export function reconcileDeadRuns(db: Db, o: { now?: number; graceMs?: number; verify?: typeof verifyRunPid; /** when this computer started */ bootAt?: number; /** told of each run this call ended because a restart cut it off, or may have */ cut?: (r: CutRun) => void } = {}): number {
