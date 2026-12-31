@@ -982,3 +982,59 @@ for (const [who, token] of askers) {
   say("9.5 no retained subtotal does not become measured zero",
     missing.body.spent_usd === null && missing.body.spend_coverage === "partial" && missing.body.bought?.per_merged_usd === null, missing.body);
 }
+
+// ---- A company's own numbers (PUT and DELETE /v1/montrics/business): removal, redaction, and who sees them ----
+{
+  const { a, tokens } = hub(), goal = "g-1";
+  const send = (who: string, metric: string, source: string, value: number, measured_at: string) => call(a, "PUT", "/v1/montrics/business", tokens[who]!, { source, numbers: [{ goal, metric, value, measured_at }] });
+  const seen = async (who: string) => ((await call(a, "GET", "/v1/montrics", tokens[who]!)).body.company?.rows ?? []) as { metric: string; source: string; value: number }[];
+  const drop = (who: string, metric: string, source: string) => call(a, "DELETE", "/v1/montrics/business", tokens[who]!, { goal, metric, source });
+  await send("ann", "signups", "crm", 1, "2026-01-01");
+  await send("ann", "signups", "crm", 2, "2026-01-02");
+  const gone = await drop("ann", "signups", "crm"), after = await seen("ann"), unknown = await drop("ann", "signups", "crm");
+  await send("ann", "signups", "crm", 3, "2026-01-01");
+  const again = await seen("ann");
+  say("numbers 1: a removal takes away every earlier send, a later send shows again, an unknown number is 404",
+    gone.status === 200 && after.length === 0 && unknown.status === 404 && again.length === 1 && again[0]!.value === 3, [gone, after, unknown, again]);
+  await drop("ann", "signups", "crm");
+  const secret = "ghp_" + "Z9".repeat(18), long = "x".repeat(84) + " token=a"; // 92 characters sent, 101 once redacted
+  await send("ann", long, `crm ${secret}`, 1, "2026-01-01");
+  const shown = (await seen("ann"))[0]!, kept = JSON.stringify(a.db.$client.query("select detail from actions").all());
+  const removed = await drop("ann", shown.metric, shown.source);
+  say("numbers 2: a secret in a metric or source is stored redacted, and the number can still be removed by what is shown",
+    !JSON.stringify(shown).includes(secret) && !kept.includes(secret) && shown.metric.includes("token=[REDACTED]") && removed.status === 200 && (await seen("ann")).length === 0, [shown, removed]);
+  const { createCompany, holdTo, placeOrg, setCompanyMember } = await import(`${cp}/db/company.ts`);
+  await send("ann", "mrr", "billing", 5, "2026-01-03");
+  await send("cat", "mrr", "billing", 9, "2026-01-03");
+  const values = async (who: string) => (await seen(who)).map((r) => r.value).sort();
+  const red = await values("ann"), blue = await values("cat");
+  createCompany(a.db, { id: "co" }); placeOrg(a.db, "red", "co"); placeOrg(a.db, "blue", "co");
+  setCompanyMember(a.db, { company: "co", userId: "ann", role: "viewer" });
+  const both = await values("ann");
+  holdTo(a.db, { org: "red", userId: "bob", teams: [], repos: ["red/api"], by: "ann" });
+  const heldPage = await call(a, "GET", "/v1/montrics", tokens.bob!);
+  say("numbers 3: one organisation reads no other's, a company reader reads each, a held person gets no company field",
+    JSON.stringify(red) === "[5]" && JSON.stringify(blue) === "[9]" && JSON.stringify(both) === "[5,9]" && heldPage.status === 200 && !("company" in heldPage.body), [red, blue, both, heldPage.status]);
+}
+
+// ---- A goal's figures beside a company's number: a long goal (program- changes) and a wide change (wc-) count their work; an unknown goal has none ----
+{
+  const { a, tokens } = hub(), long = "0123456789abcdef", wide = "wc-0123456789ab";
+  for (const [i, change] of [`program-${long}`, `${wide}.ba9876543210`].entries()) await ingest(a, "src-goals", `goal-run-${i}`, eventsOf(`goal-run-${i}`, "red/api", "merged_new", 3, { change_id: change }));
+  for (const r of a.db.select().from(schema.runs).all()) if (r.prUrl) a.db.insert(schema.prState).values({ prUrl: r.prUrl, state: "merged", mergedAt: at(2), checkedAt: new Date(NOW).toISOString() }).onConflictDoNothing().run();
+  await call(a, "PUT", "/v1/montrics/business", tokens.ann!, { source: "crm", numbers: [long, wide, "0000000000000000"].map((goal) => ({ goal, metric: "signups", value: 1, measured_at: "2026-01-01" })) });
+  const rows = ((await call(a, "GET", "/v1/montrics", tokens.ann!)).body.company?.rows ?? []) as { goal: string; loki: Record<"delivered" | "spent", { n: number; value: number | null; rows: string }> | null }[];
+  const got: unknown[] = [];
+  let same = true;
+  for (const goal of [long, wide]) {
+    const loki = rows.find((r) => r.goal === goal)?.loki;
+    for (const f of loki ? [loki.delivered, loki.spent] : []) {
+      const listed = (await call(a, "GET", f.rows, tokens.ann!)).body.total;
+      got.push([goal, f.n, listed]);
+      same &&= f.n > 0 && listed === f.n;
+    }
+    same &&= !!loki;
+  }
+  say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, and an unknown goal has none",
+    same && rows.find((r) => r.goal === "0000000000000000")?.loki === null, [got, rows]);
+}
