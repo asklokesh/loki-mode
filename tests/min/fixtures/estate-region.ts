@@ -1,5 +1,6 @@
 // Guard cases for loki-ts/src/transform/region.ts: a region that is or may be production is never run in, and a case that differs or did not run is
 // never "equal", and the reasons hold no recorded value or error text. Run as: bun tests/min/fixtures/estate-region.ts <repo root> <work dir>. It prints "OK <leg>" or "NO <leg>".
+import "./home-guard.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { RegionRunner } from "../../../loki-ts/src/transform/region.ts";
