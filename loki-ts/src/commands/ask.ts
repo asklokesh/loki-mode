@@ -28,7 +28,7 @@ export async function runAsk(args: string[]): Promise<number> {
   if (passages.length === 0) {
     const say = read === 0 ? "No document was found here to read: a README, the docs folder, or what knowledge_sources in loki.yaml names."
       : `No passage matches that question in the ${read} document${read === 1 ? "" : "s"} read.`;
-    process.stdout.write(`${say}\nloki ask does not read code. For code: loki knowledge add . then loki knowledge find text <words>\n` + skipped.map((s) => `skipped ${s}\n`).join(""));
+    process.stdout.write(`${say}\nloki ask reads documents, and code only where knowledge_sources names it. To search code: loki knowledge add . then loki knowledge find text <words>\n` + skipped.map((s) => `skipped ${s}\n`).join(""));
     return 1;
   }
   process.stdout.write(passages.map((p, i) => `[${i + 1}] ${cite(p)}\n${p.text}\n`).join("\n") + skipped.map((s) => `\nskipped ${s}`).join("") + "\n");

@@ -242,7 +242,8 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
     if (json) out(JSON.stringify(r));
     else {
       syncLines(r).forEach(out);
-      if (r.ok) out(`Next: loki knowledge find text <words> --source ${source.name}`);
+      // a folder name may hold a space or another character a shell reads
+      if (r.ok) out(`Next: loki knowledge find text <words> --source ${/^[\w./@-]+$/.test(source.name) ? source.name : `'${source.name.replaceAll("'", `'\\''`)}'`}`);
     }
     return r.ok ? 0 : 1;
   }

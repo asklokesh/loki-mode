@@ -282,8 +282,8 @@ export async function makeRemote(db: Db, gh: GhRunner, folder: string, name: str
     return no(502, "host_refused", words(out.stderr) || "The code host's tool did not make the repository.");
   } finally { makingRemote.delete(folder); }
 }
-/** Display names only, sorted and de-duplicated, without a checkout a person disconnected. Only the shown list leaves it out: stop, withdraw and delivery
- *  still reach every folder of listedRepos. */
+/** Display names only, sorted and de-duplicated, without a checkout a person disconnected, unless runs name no other than its folder. Only the shown list
+ *  leaves it out: stop, withdraw and delivery still reach every folder of listedRepos. */
 export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
   const sqlite = (db as unknown as { $client?: import("bun:sqlite").Database }).$client;
   // with the layer off, Add could not end a disconnect, so none is applied
@@ -291,7 +291,8 @@ export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[
   const store = sqlite && !off ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
   // what cannot be read is not taken as a disconnect: the folder stays listed
   const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
-  return [...new Set(listedRepos(db, env).filter((r) => !gone(r.realpath)).map((r) => r.name))].sort();
+  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+  return [...new Set(listedRepos(db, env).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
