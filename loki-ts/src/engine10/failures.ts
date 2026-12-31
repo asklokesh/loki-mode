@@ -298,7 +298,7 @@ export function failureText(out: string, id: string): string[] | null {
 export function saysNoValue(lines: readonly string[] | undefined): boolean {
   const said = (lines ?? []).map(stripAnsi).filter((l) => !/^\s*(?:\u2139|#)\s/.test(l)).join("\n").replace(/evaluated to a falsy value:?[\s\S]*/i, "falsy").replace(/\b(?:code|name): '[^']*'|\[ERR_\w+\]|\(no diagnostics\)/g, "assertion")
     // node prints its whole message as a quoted string ('false == true', 'your words'): those quotes are no value. Quotes left inside are ones it saw.
-    .replace(/^(["'])(.*)\1(?=(?: assertion)+$)/gm, "$2").replace(/Expected "actual"/g, "Expected actual").trim();
+    .replace(/^(["'`])(.*)\1(?=(?: assertion)+$)/gm, "$2").replace(/Expected "actual"/g, "Expected actual").trim();
   return said === "" || (/assert|expect|falsy|truthy|\b(?:true|false)\b/i.test(said) && !/\d|(?<!\w)["'`]|\b(?:null|undefined|None|NaN|nil)\b/.test(said)); // a quote inside a word is an apostrophe
 }
 export const SILENT_IDS_NOTE = "red before and after; the runner printed no message for them, so they were compared by the lines naming the change";
