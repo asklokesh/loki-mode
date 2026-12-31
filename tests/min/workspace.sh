@@ -188,5 +188,25 @@ while IFS= read -r l; do
     esac
 done <<< "$res"
 grep -q '^PASS ' <<< "$res" || bad "holes: the driver printed no legs: $res"
+# Signing in to a company tool server, the door the Hub tool routes use (fixtures/tool-sign-in.ts).
+res="$(bun "$ROOT/tests/min/fixtures/tool-sign-in.ts" "$ROOT" 2>&1)"
+while IFS= read -r l; do
+    case "$l" in
+        "  PASS: "*) ok "tool sign-in: ${l#  PASS: }" ;;
+        "  FAIL: "*) bad "tool sign-in: ${l#  FAIL: }" ;;
+    esac
+done <<< "$res"
+grep -qx 'SIGNIN-DONE' <<< "$res" || bad "tool sign-in: the driver did not finish: $res"
+# The steps of an incident of GET /v1/proposals (server/incident_steps.ts; fixtures/incident-steps.ts).
+mkdir -p "$T/incident-steps"
+res="$(bun "$ROOT/tests/min/fixtures/incident-steps.ts" "$ROOT" "$T/incident-steps" 2>&1)"; steps_rc=$?
+[ "$steps_rc" = 0 ] || bad "incident-steps exited $steps_rc"
+while IFS= read -r l; do
+    case "$l" in
+        "PASS "*) ok "incident steps: ${l#PASS }" ;;
+        "FAIL "*) bad "incident steps: ${l#FAIL }" ;;
+    esac
+done <<< "$res"
+grep -q '^PASS ' <<< "$res" || bad "incident steps: the driver printed no legs: $res"
 
 finish

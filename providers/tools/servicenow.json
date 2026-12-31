@@ -1,0 +1,32 @@
+{
+  "id": "servicenow",
+  "title": "ServiceNow",
+  "address": "https://{instance}.service-now.com/sncapps/mcp-server/mcp/{server}",
+  "fields": [
+    {
+      "name": "instance",
+      "label": "Instance name"
+    },
+    {
+      "name": "server",
+      "label": "MCP server name"
+    }
+  ],
+  "client": [
+    "document",
+    "pasted"
+  ],
+  "issuer": null,
+  "key": null,
+  "read_only": null,
+  "unattended": {
+    "how": "as_person",
+    "say": "Runs act as the person who signed in, while that sign-in lasts."
+  },
+  "approve": "A ServiceNow administrator gives each person who connects the role sn_mcp_server.viewer, and registers Loki under System OAuth > CIMD Clients or registers an OAuth client and gives you its ID.",
+  "notes": [
+    "Needs the role sn_mcp_server.viewer.",
+    "Requests over 26 KB or answers over 64 KB may be refused.",
+    "Not checked against the vendor's own service."
+  ]
+}

@@ -157,7 +157,7 @@ export function writeEfficiencyRecord(lokiRoot: string, info: EfficiencySessionI
   // A session left out of the token sums (ambiguous resume) writes NO token keys: every reader treats a record without them as
   // unmeasured, where a written 0 would read as a measured zero.
   if (tokensUnmeasured(cost)) {
-    rec.tokens_measured = false; // explicit marker the efficiency readers key on (kpis, stats, efficiency_cost.py, dashboard)
+    rec.tokens_measured = false; // explicit marker the efficiency readers key on (kpis, stats, cost-summary.py, dashboard)
   } else {
     rec.input_tokens = cost.input_tokens;
     rec.output_tokens = cost.output_tokens;

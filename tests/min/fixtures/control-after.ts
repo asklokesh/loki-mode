@@ -299,5 +299,43 @@ await leg("P2: a waiting repair starts nothing while its repository is busy, the
   h.close();
 });
 
+// Plants: round seconds after taking minutes (V1); drop "--- " lines inside a hunk (V2); count "Added" with nothing to add (V3); cap "to" at 200 (V4); load lib/push only with Settings (V5).
+await leg("V1: a length of time never reads 60 seconds", async () => {
+  const { duration } = await import(join(ui, "src/lib/model.ts"));
+  ok(duration(59.7) === "1m 00s" && duration(119.7) === "2m 00s" && duration(3599.6) === "1h 00m", [59.7, 119.7, 3599.6].map(duration).join(", "));
+});
+await leg("V2: the change view keeps removed lines that begin with dashes and numbers past the no-newline note", async () => {
+  const { patchLines } = await import(join(ui, "src/lib/review.ts"));
+  const got = patchLines(["diff --git a/q.sql b/q.sql", "--- a/q.sql", "+++ b/q.sql", "@@ -1,2 +1,3 @@", "--- old note", "\\ No newline at end of file", "+++ new", "+two", " a"]).slice(1).map((l: { n: unknown; sign: string; text: string }) => `${l.n}${l.sign}${l.text}`);
+  ok(JSON.stringify(got) === JSON.stringify(["null--- old note", "1+++ new", "2+two", "3 a"]), JSON.stringify(got));
+});
+await leg("V3: a list with nothing to add says so, and no size is claimed when nothing is cloned", async () => {
+  const { headline, diskText } = await import(join(ui, "src/lib/connect_many.ts"));
+  const said = headline({ listed: 1, rows: [{ state: "already" }] }, true);
+  ok(said === "1 listed. 0 to add, 1 already here.", said);
+  ok(diskText({ need_kb: 0, free_kb: 1000 }) === null, String(diskText({ need_kb: 0, free_kb: 1000 })));
+});
+await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {
+  const { parseQuery } = await import(join(ui, "src/lib/router.ts"));
+  const to = "montrics?open=" + "x".repeat(400);
+  ok(parseQuery("to=" + encodeURIComponent(to)).to === to, "a long to= was dropped");
+});
+await leg("V5: a tapped notice is heard without Settings having been opened", async () => {
+  const { readFileSync } = await import("node:fs");
+  ok(/^import "\.\/lib\/push";$/m.test(readFileSync(join(ui, "src/App.tsx"), "utf8")), "App.tsx does not load lib/push");
+  let heard: ((e: unknown) => void) | undefined;
+  const g = globalThis as unknown as { window?: unknown }, win = { location: { hash: "" } }, had = g.window;
+  Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { addEventListener: (_: string, f: (e: unknown) => void) => { heard = f; } } });
+  try {
+    await import(join(ui, "src/lib/push.ts"));
+    g.window = win;
+    heard?.({ data: { open: "#needs" } });
+    ok(win.location.hash === "needs", "the notice moved nothing: " + win.location.hash);
+  } finally {
+    g.window = had;
+    delete (navigator as unknown as { serviceWorker?: unknown }).serviceWorker;
+  }
+});
+
 console.log(out.join("\n"));
 process.exit(out.some((l) => l.startsWith("FAIL")) ? 1 : 0);

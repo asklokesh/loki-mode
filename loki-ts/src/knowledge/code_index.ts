@@ -10,11 +10,10 @@ import { safeGit } from "../util/safe_git.ts";
 import { declaredBy, sourceModule, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
-import { builtInSearch, zoektSearch, SEARCH_INDEX, type Hit, type TextSearch } from "./text_search.ts";
+import { builtInSearch, zoektSearch, type Hit, type TextSearch } from "./text_search.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
 export type { Hit };
-export { SEARCH_INDEX };
 
 interface Indexer {
   language: string;
@@ -222,7 +221,7 @@ export class CodeIndex {
     const add = this.db.query("insert into occurrences (source_id, pkg, name, tail, path, line, def) values (?, ?, ?, ?, ?, ?, ?)");
     let report: IndexReport = { commit, seconds: 0, engine };
     this.db.transaction(() => {
-      const rows = changed === null ? found : this.differing(sourceId, found, reread, new Set(files));
+      const rows = changed === null ? found : this.differing(sourceId, found, reread, new Set(files), new Set(changed));
       if (changed === null) this.db.query("delete from occurrences where source_id = ?").run(sourceId);
       for (const f of rows) add.run(sourceId, f.pkg, f.name, f.tail, f.path, f.line, f.def);
       report = { commit, seconds: Math.round((Date.now() - started) / 100) / 10, engine, rows: rows.length, ...(changed === null ? {} : { changed: changed.length }) };
@@ -257,8 +256,8 @@ export class CodeIndex {
     return report;
   }
 
-  /** Of the rows an indexer gave, those of files whose rows are not the ones held; the held rows of those files, and of files that are gone, are removed. */
-  private differing<T extends { pkg: string; tail: string; path: string; line: number; def: number }>(sourceId: string, found: readonly T[], reread: readonly Indexer[], files: ReadonlySet<string>): T[] {
+  /** Of the rows an indexer gave, those of files whose rows are not the ones held; the held rows of those files, of files that are gone and of changed files nothing read again are removed. */
+  private differing<T extends { pkg: string; tail: string; path: string; line: number; def: number }>(sourceId: string, found: readonly T[], reread: readonly Indexer[], files: ReadonlySet<string>, changed: ReadonlySet<string>): T[] {
     const key = (r: { pkg: string; tail: string; line: number; def: number }): string => `${r.line}\0${r.def}\0${r.pkg}\0${r.tail}`;
     const mark = (rows: Iterable<{ path: string } & Parameters<typeof key>[0]>): Map<string, string> => {
       const by = new Map<string, string[]>();
@@ -270,7 +269,8 @@ export class CodeIndex {
     const drop = this.db.query("delete from occurrences where source_id = ? and path = ?");
     for (const path of held.keys()) {
       const mine = reread.some((ix) => ix.files.test(path));
-      if (!files.has(path) || (mine && now.get(path) !== held.get(path))) drop.run(sourceId, path);
+      // a changed file whose indexer failed or is missing: its rows name lines that are no longer there
+      if (!files.has(path) || (mine ? now.get(path) !== held.get(path) : changed.has(path))) drop.run(sourceId, path);
     }
     return found.filter((f) => now.get(f.path) !== held.get(f.path));
   }

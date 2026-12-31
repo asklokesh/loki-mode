@@ -116,7 +116,7 @@ runs without a bearer token:
   pod mounts the audit claim, the Deployment uses the Recreate strategy.
 - With a database, what runners send (receipts, event logs, app proof records,
   pictures) is kept as files on the Hub that took the request, and so are the keys
-  handed over in Settings. `persistence.hubFiles.existingClaim` names a
+  handed over in Settings and the secrets key that seals them. `persistence.hubFiles.existingClaim` names a
   ReadWriteMany claim that uid 1000 can write to, which every Hub mounts. Set it
   when `controlplane.replicas` is above 1, or each Hub keeps only its own. With
   no claim these files are lost when the pod is replaced. Without a database the
@@ -212,6 +212,10 @@ Kubernetes does not let a Job's pod be changed.
 Run [the check](#check-before-an-install-or-an-upgrade) first. Copy the Hub first ([Back up and restore](#back-up-and-restore)). A new version changes the database when it starts, and `helm rollback` puts back the
 manifests only, not the database. A Hub from this version on refuses to start on a store a newer version changed; **13.121.1 and earlier do not check**, and
 will start and write to it. Restore the copy before you roll back to one of those.
+
+From this version on, when the first new Hub of a release starts and changes the database, the older Hubs stop, so that they write nothing more, and the
+rollout replaces them. Until it does, Kubernetes may start an older one again, and it refuses to start. Earlier versions do not stop: they keep running and
+writing until the rollout ends them.
 
 A repository assigned to an organisation before this version keeps its earlier history with that organisation: no record says what was moved. Taking the
 repository out returns none of it and holds its open work; deleting that organisation deletes it (the dry run counts it first).

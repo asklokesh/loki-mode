@@ -510,9 +510,13 @@ export const checksHeld = (url: string | null | undefined, now = Date.now()): Pr
   return c && (c.red.length || c.running.length) && now - c.at < CHECKS_HELD_MS ? c : null;
 };
 /** The same, for a record of one organisation: a run that names a pull request of another organisation's repository learns nothing of its checks. */
-export const checksFor = (db: Db, org: string | null | undefined, url: string | null | undefined): PrChecks | null => {
+export const checksFor = (db: Db, org: string | null | undefined, url: string | null | undefined): PrChecks | null =>
+  checksHeld(url) ? checksReadFor(db, org, url) : null; // memory first: the lists ask this for every row
+/** The same gate and age limit, also for a read with nothing red or running; null only when there is no fresh read this organisation may see. */
+export const checksReadFor = (db: Db, org: string | null | undefined, url: string | null | undefined): PrChecks | null => {
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+$/.exec(url ?? "")?.[1];
-  const held = checksHeld(url); // memory first: the lists ask this for every row
+  const c = url ? checkReads.get(url) : undefined;
+  const held = c && Date.now() - c.at < CHECKS_HELD_MS ? c : null;
   return held && repo && tenantOf(db, repo) === (org || ownerOrg(db)) ? held : null;
 };
 /** One sentence for a check that holds a merge; red wins over running. A check name is outside text: shown, cleaned and cut, never run. */

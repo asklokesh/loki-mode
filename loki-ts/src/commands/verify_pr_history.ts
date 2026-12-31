@@ -19,6 +19,7 @@ import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { canonicalJson, parseOnce } from "../util/receipt_signer.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
+import { processStartTime } from "../util/run_pid.ts";
 import { byOthers } from "../util/pr_lessons.ts";
 import { checkLine, dockerBin, ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
 import { PLANTED_STATEMENT, type PlantedJob as PlantedRunJob, type PlantedPr, type PlantedRow } from "./verify_pr_planted.ts";
@@ -31,7 +32,7 @@ export const DEFAULT_BUDGET_S = 3600;
 export const HISTORY_MAX = 200;
 
 export interface MergedPr { number: number; title: string; body: string; mergedAt: string; /** reviews by somebody else; null: not read */ others: number | null }
-export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; not_judged?: number[]; expected_s: number }
+export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; host?: string; pid: number; started_at: string; ended_at: string | null; prs: number[]; reverted: number[]; not_judged?: number[]; expected_s: number; /** when process `pid` began: a number the system gave out again is not this job */ pid_start?: string | null }
 export type HistoryLabel = "VERIFIED" | "TESTED" | "NOT PROVEN" | "FAILED" | "BLOCKED";
 export interface HistoryRow { number: number; label: HistoryLabel; no_proof: boolean; reason: string; seconds: number; label_definition_version: number; result: VerifyPrResult }
 export interface HistorySummary {
@@ -130,7 +131,7 @@ export function summaryLines(s: HistorySummary, running: boolean): string[] {
     `${s.repo}: ${done} of ${s.asked} merged pull requests accounted for${running ? ", still running" : ""}`,
     ...(s.pending ? [`  Awaiting a result for ${s.pending}.`] : []),
     ...s.by_runner.map(r => `  ${r.runner}: ${r.attempted} attempted, ${r.blocked} blocked, ${r.no_proof} without runnable proof. ${Object.entries(r.by_basis).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ")}.`),
-    ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} merged without review, not judged.`] : []),
+    ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} with no review by somebody else that could be read, not judged.`] : []),
     `  Labels: ${(["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const).map((l) => `${l} ${s.counts[l]}`).join(", ")}`,
     `  Historical wrong-hold proxy: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}. The denominator includes all judged, reviewed merges without a recorded revert. Review and merge status do not establish correctness.`,
     `  NOT PROVEN: ${share(s.not_proven.count, s.not_proven.of)}, ${s.not_proven.nothing_to_run} of them without runnable proof.`,
@@ -501,7 +502,7 @@ writes one result for each. With no N, as many as fit in an hour. Needs Docker a
 export async function runHistoryJob(dir: string, judge: (ref: PrRef) => VerifyPrResult | Promise<VerifyPrResult>, out: (s: string) => void): Promise<number> {
   const job = readJson<HistoryJob>(join(dir, "job.json"));
   if (!job) return 2;
-  const mine = { ...job, pid: process.pid };
+  const mine = { ...job, pid: process.pid, pid_start: processStartTime(process.pid, "UTC") };
   writeWhole(join(dir, "job.json"), `${JSON.stringify(mine, null, 2)}\n`);
   if ((job.schema as string) === PLANTED_SCHEMA) {
     const planted = await import("./verify_pr_planted.ts");
@@ -542,9 +543,12 @@ export function productionHistoryDeps(env: NodeJS.ProcessEnv, host: string): His
 }
 
 /** A job that has not ended and whose process is there, or was asked to start less than 30 seconds ago. */
-function isRunning(job: { pid: number; started_at: string; ended_at: string | null } | null): boolean {
+function isRunning(job: { pid: number; pid_start?: string | null; started_at: string; ended_at: string | null } | null): boolean {
   if (job === null || job.ended_at !== null) return false;
-  return job.pid > 0 ? alive(job.pid) : Date.now() - Date.parse(job.started_at) < 30_000;
+  if (!(job.pid > 0)) return Date.now() - Date.parse(job.started_at) < 30_000;
+  if (!alive(job.pid)) return false;
+  const began = job.pid_start ? processStartTime(job.pid, "UTC") : null; // unread stays running
+  return began === null || began === job.pid_start;
 }
 
 /** Runs `start` while holding the folder, so two commands cannot both start a job while the pull requests are still being listed. */
@@ -575,7 +579,7 @@ function pickRecent(repo: string, n: number, deps: HistoryDeps, err: (s: string)
   try { picked = pickMerged(deps.list(repo, Math.max(100, n * 2), n), n, repo); } catch (e) { return (err(`loki verify-pr: could not list the merged pull requests of ${clean(repo)}: ${clean(String((e as { stderr?: unknown }).stderr || (e as Error).message)).slice(0, 200)}\n`), 2); }
   const window = picked.prs.length + picked.not_judged.length;
   if (!window) return (err(`loki verify-pr: ${clean(repo)} has no merged pull request\n`), 1);
-  if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} was reviewed by somebody else, so there is nothing to judge\n`), 1);
+  if (!picked.prs.length) return (err(`loki verify-pr: none of the last ${window} merged pull requests of ${clean(repo)} has a review by somebody else that could be read, so there is nothing to judge\n`), 1);
   return picked;
 }
 

@@ -8,7 +8,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { readResult, type Lowered } from "../integrity.ts";
 import { stoppedFor } from "../stopper.ts";
-import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
+import { costedRuns, firingsOf, getLine, lineId, listLines, newestDue, runOfFiring, startsOf, startValuesOf, turnOff, turnOn, undecided, usdOf, webhookSeen, type FiringRow, type LineRow } from "../../db/lines.ts";
 import { join } from "node:path";
 import { dropFresh, noteAlert, problemId, setFiring, type ProblemRow } from "../../db/problems.ts";
 import { fireNow, folderOf, gateOf, orgOfKey, outsideOrg, runsHere, specOf, startKeeper, type Keeper } from "../lines_keeper.ts";
@@ -16,7 +16,7 @@ import type { Need, NeedAction, NeedJob } from "./needs.ts";
 import { outcomeClass } from "./stats.ts";
 import type { RouteCtx } from "./index.ts";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
-import { leaveEnded, LINES_DIR, mayOpenReady, oldRead, parseLine, readLine, slug, writeLineNew, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
+import { leaveEnded, LINES_DIR, mayOpenReady, oldRead, parseLine, proposeOff, readLine, slug, startResult, writeLineNew, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
 import { trigger, type Trigger } from "../../../../../loki-ts/src/lines/trigger.ts";
 import { periodMs, lastDue, whenOf } from "../../../../../loki-ts/src/lines/schedule.ts";
 import { unsteadyOf } from "../../../../../loki-ts/src/e10ext/repomemory.ts";
@@ -257,6 +257,16 @@ export function mount(ctx: RouteCtx): void {
       why: moved.length ? `${moved.length === 1 ? "It is" : "They are"} off. Turn on what should start by itself again.` : "These old schedules did not become recurring jobs.", jobs: jobs(moved), left_out: left,
       actions: [...both(moved, "Turn them all on", "Leave them all off"), ...(left.length ? [{ id: "seen" as const, label: "I have read what was left out", primary: false, method: "POST" as const, path: "/v1/jobs/left-out", body: {}, ask: [], confirm: null, instead: null }] : [])] });
     if (files.length) out.push({ ...base, id: "jobs:new", title: files.length === 1 ? "A recurring job waits for your yes" : "Recurring jobs wait for your yes", repo: one(files), at: null, why: "A file in the repository asks Loki to start this work by itself. Nothing starts until you turn it on.", jobs: jobs(files), actions: both(files, "Turn them all on", "Leave them all off") });
+    // jobs that cost money and gave nothing anyone accepted: proposed for turning off, never turned off here
+    const idle = all.filter((v) => !v.off && !v.waits).flatMap((v) => {
+      const line = lineOf(v.id), spec = line && fileOf(line).spec;
+      const say = spec && proposeOff(spec, startValuesOf(sqlite, v.id, org).map((r) => ({
+        usd: r.cost_usd, result: r.accepted_elsewhere ? "accepted" as const : r.tampered !== 0 ? null : startResult({ ended: r.ended_at !== null, failed: outcomeClass({ verdict: r.verdict, tampered: 0, attested: 1, sigChecked: 1 }) === "failed", pr_url: r.pr_url, pr_state: r.pr_state }),
+      })));
+      return say ? [{ v, note: say.say }] : [];
+    });
+    if (idle.length) out.push({ ...base, id: "jobs:no_result", title: idle.length === 1 ? "A job costs money and nothing from it was accepted" : "Some jobs cost money and nothing from them was accepted", repo: one(idle.map((x) => x.v)), at: null, why: "Turn off what is not worth its cost. Nothing is turned off until you do.",
+      jobs: idle.map(({ v, note }) => ({ id: v.id, name: v.name, repo: v.repo, when: v.when, what: v.what, note, actions: [act("off", "Turn off", v)] })), actions: [] });
     // a job whose last run did not pass has that run's own card: the same thing is not asked twice
     for (const v of all.filter((x) => x.lamp === "red" && !x.failed)) out.push({ ...base, id: `job:${v.id}`, title: `The job ${v.name} needs a look`, repo: v.repo, at: v.runs[0]?.fired_at ?? null, why: v.lamp_why, jobs: [{ id: v.id, name: v.name, repo: v.repo, when: v.when, what: v.what, note: null, actions: [] }], actions: v.actions });
     return out;
