@@ -22,7 +22,7 @@ const write = (root: string, files: Record<string, string>): void => {
 const git = (cwd: string, ...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd, encoding: "utf8" }).trim();
 
 /** `base` is committed; `change` is written on top and is the changed list. `tools` are the stand-ins on PATH. */
-async function verify(base: Record<string, string>, change: Record<string, string>, tools: string[] = []) {
+async function verify(base: Record<string, string>, change: Record<string, string>, tools: string[] = [], all?: string[]) {
   const dir = join(T, `case${++n}`), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "log");
   mkdirSync(repo, { recursive: true }); mkdirSync(bin);
   for (const t of ["bash", "python3", "git"]) symlinkSync(Bun.which(t)!, join(bin, t));
@@ -33,7 +33,7 @@ async function verify(base: Record<string, string>, change: Record<string, strin
   write(repo, change);
   const ctx = { repoDir: repo, runDir: "", baseSha, emit: () => {}, outputs: () => ({}) } as unknown as RunContext;
   const checks: VerifyCheck[] = [];
-  const { na } = await runKindChecks(ctx, Object.keys(change), new AbortController().signal, checks, { path: bin });
+  const { na } = await runKindChecks(ctx, Object.keys(change), new AbortController().signal, checks, { path: bin, ...(all ? { all } : {}) });
   const ran = readFileSync(log, "utf8").split("\n").filter(Boolean);
   const env = readFileSync(`${log}.env`, "utf8").split("\n").filter(Boolean);
   return { na, checks, ran, env, names: checks.map((c) => `${c.name} ${c.result}`) };
@@ -48,6 +48,10 @@ try {
   is("tf without .terraform: the fmt command", r.ran, ["terraform fmt -check -diff infra/main.tf"]);
 
   r = await verify({ "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
+  is("a committed .terraform: validate is not run", r.names, ["lint:terraform-fmt pass"]);
+  r = await verify({ "infra/.terraform/keep": "", "infra/HEAD": "ref: refs/heads/main\n", "infra/objects/keep": "", "infra/refs/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
+  is("a folder shaped like a repository does not hide its committed .terraform", r.names, ["lint:terraform-fmt pass"]);
+  r = await verify({ ".gitignore": ".terraform/\n", "infra/.terraform/keep": "" }, { "infra/main.tf": "locals {}\n" }, ["terraform"]);
   is("tf with .terraform: fmt and validate", r.names, ["lint:terraform-fmt pass", "lint:terraform-validate:infra pass"]);
   is("tf with .terraform: nothing but fmt and validate ran", r.ran, ["terraform fmt -check -diff infra/main.tf", "terraform validate -no-color"]);
   is("tf with .terraform: still no plan", r.na, [PLAN]);
@@ -72,7 +76,7 @@ try {
   is("kustomize: the build command", r.ran, ["kubectl kustomize k"]);
   r = await verify({ "k/kustomization.yaml": "resources:\n- https://example.invalid/d.yaml\n" }, { "k/x.yaml": "a: 1\n" }, ["kubectl"]);
   is("kustomize with a remote resource: nothing runs", [r.ran, r.names], [[], []]);
-  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource or one outside the repository, and Loki reaches no network"]);
+  is("kustomize with a remote resource: says so", r.na, ["kustomize not run in k: it names a remote resource or one outside the repository, or holds more than one document, and Loki reaches no network"]);
 
   const nb = (...cells: string[]): string => JSON.stringify({ metadata: { language_info: { name: "python" } }, nbformat: 4, cells: cells.map((source) => ({ cell_type: "code", source })) });
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nif True:\n    !ls\nfiles = !ls", "def broken(:\n    pass") });
@@ -81,6 +85,40 @@ try {
   is("notebook: cells were not run", r.na, ["cells were not run"]);
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nimport os\nraise SystemExit(3)", "%%bash\necho (") });
   is("notebook with magic lines: compiles and runs nothing", r.names, ["lint:notebook pass"]);
+
+  r = await verify({}, { "kustomization.yaml": "resources: []\n---\nk: 1\n" }, ["kubectl"]);
+  is("kustomization of two documents: not run", r.names, []);
+  r = await verify({}, { "kustomization.yaml": "resources: []\n---\n" }, ["kubectl"]);
+  is("a closing document marker is still one document", r.names, ["lint:kustomize:. pass"]);
+
+  r = await verify({}, { "kustomization.yaml": "Resources:\n- https://example.invalid/a\n" }, ["kubectl"]);
+  is("kustomization with a capital field name and a remote resource: not run", r.names, []);
+  r = await verify({}, { "kustomization.yaml": "resources:\n- https://example.invalid/a\n", "https:/example.invalid/a": "x\n" }, ["kubectl"]);
+  is("a local file spelled like the address does not make it local", r.names, []);
+  r = await verify({}, { "w.ipynb": "{\"worksheets\": 5}" });
+  is("a notebook of the wrong shape fails and does not stop verify", r.names, ["lint:notebook fail"]);
+
+  r = await verify({ "gen/p.yaml": "kind: ConfigMapGenerator\nfiles: [\"k=https://example.invalid/x\"]\n", "gen/kustomization.yaml": "resources:\n- p.yaml\n" }, { "kustomization.yaml": "generators:\n- gen\n" }, ["kubectl"]);
+  is("a generator folder whose configuration names an address: not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"$ref\": \"https://example.invalid/s\"}" }, ["helm"]);
+  is("a values schema that refers elsewhere: helm is not run", [r.names, r.ran.filter((l) => !l.startsWith("helm version"))], [[], []]);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"$dynamicRef\": \"https://example.invalid/s\"}" }, ["helm"]);
+  is("a schema behind a byte order mark is read: helm is not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
+  is("a schema behind a byte order mark that refers only inside itself: helm runs", r.names, ["lint:helm:c pass"]);
+  for (const [what, schema] of [["an unknown meta-schema", "{\"$schema\": \"https://json-schema.org/nope\"}"], ["a schema that cannot be read", "{ not json"]] as const) {
+    r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": schema }, ["helm"]);
+    is(`${what}: helm is not run`, r.names, []);
+  }
+  r = await verify({ "gen/kustomization.yaml": "patches:\n- patch: |-\n    files: [\"k=https://example.invalid/x\"]\n" }, { "kustomization.yaml": "generators:\n- gen\n" }, ["kubectl"]);
+  is("an inline patch in generator configuration that names an address: not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/charts/d-1.0.0.tgz": "x" }, ["helm"]);
+  is("a packaged subchart: helm is not run", r.names, []);
+  r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
+  is("a schema that refers only inside itself: helm runs", r.names, ["lint:helm:c pass"]);
+
+  r = await verify({}, { "app.py": "x = 1\n" }, [], ["Dockerfile", "app.py"]);
+  is("a round that lints only what changed since still names the unchecked file", r.na, ["not checked: Loki runs no check for a Dockerfile: Dockerfile"]);
 
   r = await verify({ "migrations/0001_init.sql": "create table a (id int);\n" }, { "migrations/0001_init.sql": "create table a (id bigint);\n" });
   is("edited base migration: fails", r.names, ["lint:migrations fail"]);

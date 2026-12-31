@@ -9,7 +9,7 @@
 import type { Database } from "bun:sqlite";
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { kidOf, ownPublicKeys } from "../../../../../loki-ts/src/util/receipt_signer.ts";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { drizzle } from "drizzle-orm/bun-sqlite";
@@ -18,7 +18,7 @@ import { FILES_SCHEMA, MANIFEST, readPlain, safeRel, sha256Of, SUMS, type LeftOu
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { hasColumn, tableNames, type Db } from "../../db/migrate.ts";
+import { hashOf, hasColumn, tableNames, type Db } from "../../db/migrate.ts";
 import { PgDatabase } from "../../db/pg.ts";
 import * as schema from "../../db/schema.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
@@ -40,15 +40,6 @@ const KEPT = "doors/keys.key";
 const DUMP = "This Hub keeps its data in a database server: copy it with that server's own dump tool";
 
 const onServer = (s: unknown): boolean => s instanceof PgDatabase;
-const hashOf = (file: string): string => {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
-  try {
-    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
-  } finally {
-    closeSync(fd);
-  }
-  return hash.digest("hex");
-};
 
 // ---- receipts, logs, pictures and proof pages ----
 export const KEYS_FOLDER = "receipt-keys";

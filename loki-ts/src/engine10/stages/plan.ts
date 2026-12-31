@@ -194,8 +194,11 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
   const ref = ((): string | null => { try { return instructionRef(repoDir, { ...process.env, ...(baseSha ? { LOKI_E10_BASE_SHA: baseSha } : {}) }); } catch { return null; } })();
   return { task: splitComments(task).text, comments, isTest: isTestSidePath, fileAtBase: (p) => (ref && !p.includes("..") ? filesAtRef(repoDir, ref, [p])[0]?.text ?? null : null) };
 }
+const SUMMARY_MAX = 240;
+/** The card's line. Where it has to be clipped, the system readers' file path goes behind their counts, so the counts are what stays. */
+export const questionSummary = (q: string): string => cleanLine(q.length > SUMMARY_MAX ? q.replace(/( The list: .*?estate-list\.txt\.)(.*)$/, "$2$1") : q, SUMMARY_MAX);
 /** The stage data that stops the run on the questions a person has to settle; `q` is the one the card offers. */
-const blockedData = (blocked: Understanding["questions"]): Record<string, unknown> => ({ question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(blocked[0]!.question, 240), choices: blocked[0]!.choices.filter((c) => c.length <= 80).slice(0, 4) } });
+const blockedData = (blocked: Understanding["questions"]): Record<string, unknown> => ({ question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: questionSummary(blocked[0]!.question), choices: blocked[0]!.choices.filter((c) => c.length <= 80).slice(0, 4) } });
 type AskCtx = Pick<RunContext, "runDir" | "emit" | "holdClock">;
 /** The files are searched for the task only where a file name says a system may be there; what was found is handed on to the understand call. */
 function readersFeed(runDir: string, repoDir: string, task: string, map: RepoMap | null): { feed: EstateFeed; pointed?: Pointed } {
