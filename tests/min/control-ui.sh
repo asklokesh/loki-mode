@@ -1026,6 +1026,15 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
         case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+    # montrics-row-link.ts: an opened row of the Montrics rows dialog, in a browser. Beside control-montrics.ts.
+    if [ "$fx" = control-montrics ]; then
+        mkdir -p "$T/home-row-link" "$T/row-link"
+        row_link="$(LOKI_CONTROL=0 HOME="$T/home-row-link" bun "$ROOT/tests/min/fixtures/montrics-row-link.ts" "$ROOT" "$T/row-link" 2>&1)" || bad "montrics row link driver exited $?"
+        while IFS= read -r l; do
+            case "$l" in PASS\ *) ok "montrics row link: ${l#PASS }" ;; FAIL\ *) bad "montrics row link: ${l#FAIL }" ;; SKIP\ *) echo "$l" ;; esac
+        done <<< "$row_link"
+        case "$row_link" in *PASS*|SKIP\ *) ;; *) bad "montrics row link driver printed no legs: $(head -3 <<< "$row_link" | tr '\n' ' ')" ;; esac
+    fi
     if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] && [ "$fx" = control-programs-routes ]; then
         goal_roster_rc="$fixture_rc"
         goal_roster_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
