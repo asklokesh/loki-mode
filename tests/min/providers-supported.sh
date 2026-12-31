@@ -496,6 +496,16 @@ grep -q 'Provider:.* opencode' <<< "$out" && ok "saved opencode with no LOKI_PRO
 mkdir -p "$T/plan"; rm -f "$T/plan/oc.log"; stand_in "$T/plan" "E2E_OPENCODE_LOG=$T/plan/oc.log"
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_PROVIDER OPENROUTER_API_KEY=sk-or-test-not-a-key PATH="$OCBIN:$FIX/bin:$PATH" E2E_OPENCODE_LOG="$T/plan/oc.log" "${TO[@]}" bash "$ROOT/bin/loki" plan "add a function" --spec </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ -s "$T/plan/oc.log" ] && ok "loki plan --spec with opencode saved runs its session on opencode" || bad "plan saved opencode: rc=$rc sessions=$(wc -l < "$T/plan/oc.log" 2>/dev/null || echo 0) out=$(printf '%s' "$out" | tail -2)"
+# plan's own options. The session runner is a stand-in that throws, so no model session can start whatever the parsing does.
+cat > "$T/plan/args.ts" <<EOF
+const { main } = await import("$ROOT/loki-ts/src/contrib/plan_cmd.ts");
+const none = async (): Promise<never> => { throw new Error("no session in this test"); };
+process.exit(await main(process.argv.slice(2), new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : none) }) as never));
+EOF
+out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_BUDGET_LIMIT LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --max-cost=5 </dev/null 2>&1)"; rc=$?
+grep -qF 'cap $5.00 (--max-cost)' <<< "$out" && ok "loki plan --max-cost=5 is the cap" || bad "plan --max-cost=5: rc=$rc out=$(printf '%s' "$out" | head -3)"
+out="$(cd "$G" && rm -rf .loki/specs && env LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --no-such-option </dev/null 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && grep -qF 'unknown option --no-such-option' <<< "$out" && ok "loki plan: an unknown option exits 2" || bad "plan unknown option: rc=$rc out=$(printf '%s' "$out" | head -3)"
 printf 'cline\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bun "$LOKI_TS_ENTRY" estimate </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)

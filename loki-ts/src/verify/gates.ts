@@ -11,6 +11,7 @@ import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
 import { mockScanGate } from "./mock_scan.ts";
+import { hasScript } from "./boot_gate.ts";
 import type { GateRow } from "./record.ts";
 
 export type Severity = "Critical" | "High" | "Medium" | "Low" | "Info";
@@ -73,7 +74,7 @@ const quiet = (cmd: string, args: readonly string[], cwd?: string): boolean => s
 export async function buildGate(c: Change, f: Findings): Promise<void> {
   const has = (n: string): boolean => existsSync(join(c.tree, n));
   const builds: { when: boolean; runner: string; argv: string[]; said: string; short: string; file: string }[] = [
-    { when: /"build"\s*:/.test(read(join(c.tree, "package.json"))), runner: "npm", argv: ["npm", "run", "build"], said: "npm run build", short: "npm run build", file: "package.json" },
+    { when: hasScript(read(join(c.tree, "package.json")), "build"), runner: "npm", argv: ["npm", "run", "build"], said: "npm run build", short: "npm run build", file: "package.json" },
     { when: has("go.mod") && onPath("go") !== null, runner: "go", argv: ["go", "build", "./..."], said: "go build ./...", short: "go build", file: "go.mod" },
     { when: has("Cargo.toml") && onPath("cargo") !== null, runner: "cargo", argv: ["cargo", "build"], said: "cargo build", short: "cargo build", file: "Cargo.toml" },
   ];
@@ -187,6 +188,9 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
   const none = ranNoTests(s.runner, r.out, c.tree);
   if (none && r.code === 0) return f.gate("tests", "inconclusive", s.runner, "runner ran but executed zero tests (source_without_runnable_tests)");
   if (none && r.code === 5 && s.runner === "unittest") return f.gate("tests", "inconclusive", s.runner, "runner ran but discovered zero tests (source_without_runnable_tests)");
+  // pytest exits 5 when it collects no test. Under npm that code is pytest's only when the script is that one command and pytest says so.
+  if (r.code === 5 && s.runner === "pytest" && (s.argv[0] === "pytest" || (/^(?:python3? -m )?pytest(?:\s[^;&|<>$`()\n]*)?$/.test(testScript(c.tree)) && (none || /no tests ran/.test(r.out)))))
+    return f.gate("tests", "inconclusive", s.runner, "runner ran but collected zero tests (source_without_runnable_tests)");
   if (r.code === 0 && (s.argv[0] === "npm" || s.runner === "node-test")) {
     const measured = classifyCheck({ kind: "test", ok: true, out: r.out });
     if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
@@ -200,13 +204,15 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
 export async function staticGate(c: Change, f: Findings): Promise<void> {
   if (c.names.length === 0) return f.gate("static_analysis", "skipped", "", "no changed files in diff");
   const typescript = onPath("tsc") ? "tsc" : "bun";
+  // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
+  const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);
   const python = await findIsolatedPython3();
   const kinds: { files: RegExp; ready: boolean; language: string; source: string; said: string; ok: (rel: string) => boolean }[] = [
-    { files: /\.jsx?$/, ready: onPath("node") !== null, language: "JavaScript", source: "node-check", said: "(node --check failed)", ok: (rel) => quiet("node", ["--check", at(c.top, rel)]) },
+    { files: /\.js$/, ready: onPath("node") !== null, language: "JavaScript", source: "node-check", said: "(node --check failed)", ok: (rel) => quiet("node", ["--check", at(c.top, rel)]) },
+    { files: /\.jsx$/, ready: true, language: "JavaScript", source: "bun", said: "(bun syntax check failed)", ok: parses },
     { files: /\.tsx?$/, ready: true, language: "TypeScript", source: typescript, said: `(${typescript} syntax check failed)`, ok: (rel) => typescript === "tsc"
       ? quiet("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], c.top)
-      // `bun build` reads the module and never runs it; the two options keep the project's own bunfig and .env out.
-      : quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top) },
+      : parses(rel) },
     { files: /\.py$/, ready: python !== null, language: "Python", source: "py_compile", said: "(py_compile failed)", ok: (rel) => quiet(python!, ["-I", "-S", "-c", "import sys; compile(open(sys.argv[1],'rb').read(), sys.argv[1], 'exec', dont_inherit=True)", at(c.top, rel)]) },
     { files: /\.(sh|bash)$/, ready: true, language: "Shell", source: "bash-n", said: "(bash -n failed)", ok: (rel) => quiet("bash", ["-n", at(c.top, rel)]) },
   ];

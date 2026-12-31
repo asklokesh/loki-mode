@@ -8,7 +8,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ChatAdapter, ChatMention } from "../integrations/chat.ts";
 import { installRoot } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
@@ -142,6 +141,8 @@ export async function handleSlackEvent(state: InboundState, deps: InboundDeps, p
     await deps.post(channel, threadTs, NOT_ALLOWED);
     return { status: 200, body: "forbidden" };
   }
+  // A thread mention arrives as both app_mention and message (two event ids, one ts): act on the first only.
+  if (wouldAct && !firstSeen(state, `msg:${channel}:${ts}`, false)) return { status: 200, body: "duplicate" };
   if ((ev.type === "message" || ev.type === "app_mention") && existing?.state === "blocked" && ev.thread_ts && text) {
     const combined = `${existing.task}\n\nClarification answering "${existing.question ?? "the blocked question"}": ${text}`;
     if (Buffer.byteLength(combined) > MAX_TASK_BYTES) { await deps.post(channel, threadTs, TASK_TOO_LONG); return { status: 200, body: "rejected" }; }
@@ -171,19 +172,6 @@ function blockedQuestion(repoDir: string, runId: string): string | undefined {
     return typeof why === "string" ? why.replace(/[\x00-\x1f\x7f]+/g, " ").slice(0, 500) : undefined;
   } catch { return undefined; }
 }
-/** Walks up from this module (src/features or the bundled dist) until bin/loki exists. */
-export function findRepoRoot(startDir: string = dirname(fileURLToPath(import.meta.url))): string {
-  let d = startDir;
-  for (let i = 0; i < 12; i++) {
-    if (existsSync(join(d, "bin", "loki"))) return d;
-    const up = dirname(d);
-    if (up === d) break;
-    d = up;
-  }
-  return join(startDir, "..", "..", "..");
-}
-export const REPO_ROOT = findRepoRoot();
-
 export const TASK_HINT = "Please describe the task in a few words (for example: fix owner/repo#12 login bug).";
 /** A task must be 2+ words and not start with "-"; a lone token like `reset` or `share` would reach a legacy subcommand via bin/loki. */
 export function isValidTaskText(text: string): boolean {
@@ -201,13 +189,13 @@ export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export const slackSafe = (t: string): string => redactSecrets(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 type SpawnFn = (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: "ignore" }) => ReturnType<typeof spawn>;
-/** Default run launcher: spawns REPO_ROOT/bin/loki "<task>" (never argv[1]) and discovers the run dir it creates. */
+/** Default run launcher: spawns <install>/bin/loki "<task>" (never argv[1]) and discovers the run dir it creates. */
 type ExecFn = (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout: number }, cb: (err: Error | null, stdout: string, stderr?: string) => void) => unknown;
-export function spawnRunDeps(repoDir: string, env: NodeJS.ProcessEnv, cliPath: string = join(REPO_ROOT, "bin", "loki"), spawnFn: SpawnFn = spawn as SpawnFn, execFn: ExecFn = execFile as unknown as ExecFn): Pick<InboundDeps, "startRun" | "steer"> {
+export function spawnRunDeps(repoDir: string, env: NodeJS.ProcessEnv, cliPath: string = join(installRoot(), "bin", "loki"), spawnFn: SpawnFn = spawn as SpawnFn, execFn: ExecFn = execFile as unknown as ExecFn): Pick<InboundDeps, "startRun" | "steer"> {
   const runsDir = join(repoDir, ".loki", "runs");
   const list = (): string[] => [...(existsSync(runsDir) ? readdirSync(runsDir) : []), ...managedRunIds(repoDir)];
-  return {
-    async startRun(task) {
+  let launching: Promise<unknown> = Promise.resolve(); // one launch at a time until its run dir is found, so two mentions never claim one run id
+  const launch: InboundDeps["startRun"] = async (task) => {
       const before = new Set(list());
       const child = spawnFn(cliPath, [task], { cwd: repoDir, env: childEnv(env), stdio: "ignore" });
       let exited = false, spawnErr: Error | undefined;
@@ -221,6 +209,12 @@ export function spawnRunDeps(repoDir: string, env: NodeJS.ProcessEnv, cliPath: s
       if (!runId && (spawnErr || child.pid === undefined)) throw new Error(`could not launch the CLI (${spawnErr?.message ?? "spawn failed"})`);
       if (!runId) runId = `pid-${child.pid}`;
       return { runId, done: done.then((code) => ({ code, question: code === 4 ? blockedQuestion(repoDir, runId) : undefined })) };
+  };
+  return {
+    startRun(task) {
+      const next = launching.then(() => launch(task));
+      launching = next.catch(() => undefined);
+      return next;
     },
     async steer(actor, text) {
       const note = text.replace(/[\r\n]+/g, " ").trim();
@@ -304,7 +298,7 @@ export async function runSlackCli(args: string[], env: NodeJS.ProcessEnv = proce
   if (!Number.isInteger(port) || port < 0 || port > 65535) { process.stderr.write("slack: invalid --port\n"); return 2; }
   const state = newInboundState(join(process.cwd(), ".loki", "slack-seen-events"));
   state.allowedUsers = parseAllowedUsers(env.LOKI_SLACK_ALLOWED_USERS);
-  if (!state.allowedUsers) process.stderr.write("slack: warning: LOKI_SLACK_ALLOWED_USERS is not set, so every mention is rejected (set user IDs, or * to allow anyone)\n");
+  if (!parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS)) process.stderr.write(`slack: warning: ${env.LOKI_SLACK_ALLOWED_USERS_FILE ? "the LOKI_SLACK_ALLOWED_USERS_FILE allow file is unreadable or lists nobody" : "LOKI_SLACK_ALLOWED_USERS is not set"}, so every mention is rejected (set user IDs, or * to allow anyone)\n`);
   const deps: InboundDeps = { ...spawnRunDeps(process.cwd(), env, join(installRoot(), "bin", "loki")), post: slackPoster(token), update: slackUpdater(token), allowed: () => parseAllowedUsers(readAllowFile(env) ?? env.LOKI_SLACK_ALLOWED_USERS), ...opts.deps };
   const serve = opts.serve ?? ((o) => Bun.serve(o));
   const server = serve({ hostname: host, port, fetch: makeSlackFetch(secret, state, deps) });

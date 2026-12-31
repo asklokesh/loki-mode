@@ -67,12 +67,14 @@ export function recordPush(store: KnowledgeStore, p: Push): { source: SourceRow;
   if (p.branch !== null && wanted !== null && p.branch !== wanted) return { ignored: `only pushes to ${wanted} are read` };
   return { source, state: recordMove(store, source, p.commit) };
 }
-/** Writes down that a repository is at this commit now, whoever said so. */
+/** Writes down that a repository is at this commit now, whoever said so. A row that is being read stays taken, so that no second process moves the same
+ *  clone meanwhile: the reader's settle hands the newer commit on (and a reader that died is taken over as before). */
 export function recordMove(store: KnowledgeStore, source: SourceRow, commit: string): PushRow["state"] {
   const state = source.commit_sha === commit ? "done" : "waiting";
   const at = store.now().toISOString();
   store.db.query(`insert into knowledge_pushes (tenant, source_id, commit_sha, received_at, state, started_at, indexed_at, note) values (?, ?, ?, ?, ?, null, ?, null)
-    on conflict (tenant, source_id) do update set commit_sha = excluded.commit_sha, received_at = excluded.received_at, state = excluded.state, started_at = null, indexed_at = excluded.indexed_at, note = null`)
+    on conflict (tenant, source_id) do update set commit_sha = excluded.commit_sha, received_at = excluded.received_at, state = case when knowledge_pushes.state = 'indexing' then 'indexing' else excluded.state end,
+      started_at = case when knowledge_pushes.state = 'indexing' then knowledge_pushes.started_at else null end, indexed_at = excluded.indexed_at, note = null`)
     .run(store.tenant, source.id, commit, at, state, state === "done" ? at : null);
   return state;
 }
@@ -92,14 +94,19 @@ export function takeNext(db: Database, now = new Date()): PushRow | null {
   let got: PushRow | null = null;
   db.transaction(() => {
     got = db.query(`select * from knowledge_pushes where ${TAKEABLE} order by received_at limit 1`).get(...limits(now)) as PushRow | null;
-    if (got) db.query("update knowledge_pushes set state = 'indexing', started_at = ? where tenant = ? and source_id = ?").run(now.toISOString(), got.tenant, got.source_id);
+    if (!got) return;
+    got.state = "indexing";
+    got.started_at = now.toISOString(); // settle knows its own take by this
+    db.query("update knowledge_pushes set state = 'indexing', started_at = ? where tenant = ? and source_id = ?").run(got.started_at, got.tenant, got.source_id);
   }).immediate();
   return got;
 }
 /** Writes how a read ended, unless a newer push came while it ran: that one still waits. */
 export function settle(db: Database, row: PushRow, how: { ok: true } | { ok: false; note: string }, now = new Date()): boolean {
-  return db.query("update knowledge_pushes set state = ?, indexed_at = ?, note = ? where tenant = ? and source_id = ? and commit_sha = ? and state = 'indexing' returning 1 x")
+  const ended = db.query("update knowledge_pushes set state = ?, indexed_at = ?, note = ? where tenant = ? and source_id = ? and commit_sha = ? and state = 'indexing' returning 1 x")
     .all(how.ok ? "done" : "failed", how.ok ? now.toISOString() : null, how.ok ? null : how.note.slice(0, 500), row.tenant, row.source_id, row.commit_sha).length > 0;
+  if (!ended) db.query("update knowledge_pushes set state = 'waiting', started_at = null where tenant = ? and source_id = ? and state = 'indexing' and started_at = ?").run(row.tenant, row.source_id, row.started_at);
+  return ended;
 }
 
 /** A person read the repository again themselves, and this push is in what they read. */

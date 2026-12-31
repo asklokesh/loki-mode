@@ -489,9 +489,7 @@ helm test autonomi --namespace autonomi
 
 This runs one test pod, `<release>-autonomi-test-controlplane-health`
 (`templates/tests/test-controlplane-health.yaml`): it requests the readiness
-path (`/ready`) on the control-plane Service and retries for a minute. The
-files under `deploy/helm/autonomi/tests/` are outside `templates/`, so Helm
-does not render or run them.
+path (`/ready`) on the control-plane Service and retries for a minute.
 
 ## Trying it on a cluster
 

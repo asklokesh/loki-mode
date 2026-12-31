@@ -4045,6 +4045,11 @@ PY
     else
         bad "Hub chart render failed: $(head -c 300 "$T/hub-chart.err")"
     fi
+    has "Hub chart: the pod names a seccomp profile, which a restricted namespace asks for" "$(cat "$T/hub-chart.yaml")" 'type: RuntimeDefault'
+    t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set persistence.retainOnUninstall=null 2>&1)"
+    has "Hub chart: an unset retainOnUninstall keeps the claim" "$t" 'helm.sh/resource-policy: keep'
+    t="$(helm install rel "$HC" --dry-run=client --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
+    has "Hub chart: with TLS the printed address is https" "$t" 'LOKI_CONTROL_URL=https://127.0.0.1:'
     for nm in ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
         t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set "secretKeys={$nm}" 2>&1)"; rc=$?
         if [ "$rc" -ne 0 ] && case "$t" in *"secretKeys names $nm, a model provider key"*) true ;; *) false ;; esac; then ok "Hub chart: refuses $nm in secretKeys"; else bad "Hub chart rendered $nm from secretKeys (rc=$rc)"; fi
@@ -4101,6 +4106,12 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     [ -n "$j1" ] && [ "$j1" = "$j2" ] && [ "$j1" != "$j3" ] && ok "job mode: the same values keep the Job, and a new image makes a new one (Kubernetes refuses a changed pod in the same Job)" || bad "job mode names: '$j1' '$j2' '$j3'"
     t="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true 2>&1)"; t2="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true --set keda.minReplicaCount=1 2>&1)"
     grep -q 'selectPolicy: Disabled' <<< "$t" && ! grep -q 'selectPolicy: Disabled' <<< "$t2" && ok "queue scaling: with minReplicaCount 0 no single pod is removed while others build; with 1 or more it can scale in" || bad "queue scaling: scale-in rules are wrong"
+    k1="$(helm template rel "$H" --set secrets.controlToken=E3ONE | grep 'checksum/token')"; k2="$(helm template rel "$H" --set secrets.controlToken=E3TWO | grep 'checksum/token')"
+    [ "$(grep -c . <<< "$k1")" = 2 ] && [ "$k1" != "$k2" ] && ! helm template rel "$H" | grep -q 'checksum/token' && ok "a new secrets.controlToken restarts the Hub and the workers; a generated one is not hashed" || bad "token checksum: '$k1' '$k2'"
+    t="$(helm template rel "$H" --set persistence.controlDb.enabled=false 2>&1)"
+    has "a Hub with only the audit claim is replaced, not rolled beside itself" "$t" 'type: Recreate'
+    t="$(helm template rel "$H" --show-only templates/tests/test-controlplane-health.yaml --set security.containerSecurityContext.readOnlyRootFilesystem=true 2>&1)"
+    has "helm test: the probe can write its body with a read-only root filesystem" "$t" 'mountPath: /tmp'
     for f in production ha; do check "helm lint: values-$f.yaml" helm lint "$H" -f "$H/values-$f.yaml"; done
     if helm package "$H" --version 9.8.7 --app-version 9.8.7 --destination "$T" >/dev/null 2>&1 && helm template rel "$T/autonomi-9.8.7.tgz" --set secrets.controlToken=E3PINNED > "$T/pk.yaml" 2>&1; then
         [ "$(grep -c 'image: asklokesh/loki-mode:9.8.7$' "$T/pk.yaml")" = 2 ] && ok "the packaged chart renders with the image of its own release" || bad "the packaged chart does not use its release's image: $(grep 'image:' "$T/pk.yaml" | tr '\n' ' ')"
@@ -4119,11 +4130,14 @@ echo "kubectl $*" >> "$EX_LOG"
 case "$*" in
   *"get secret"*) printf 'exercise-token' | base64 ;;
   *port-forward*) exec sleep 600 ;;
-  *"component=controlplane"*) cat "$EX_DIR/uid" ;;
+  *"component=controlplane"*) [ "$EX_BAD" = uid ] && [ "$(cat "$EX_DIR/uid")" = uid-1 ] && exit 1; cat "$EX_DIR/uid" ;;
   *"component=worker"*) if [ -f "$EX_DIR/keda" ]; then [ "$EX_BAD" = scale ] && exit 0; printf 'header = "Authorization: Bearer exercise-token"\n' | curl -s --config - "$EX_URL/v1/queue/stats" | python3 -I -c 'import json, sys
-for i in range(min(3, json.load(sys.stdin)["workers_wanted"])): print("pod-%d" % i)'
+n = min(3, json.load(sys.stdin)["workers_wanted"])
+if not n and sys.argv[1] == "blind": sys.exit(1)  # the cluster stops answering instead of saying none
+for i in range(n): print("pod-%d" % i)' "$EX_BAD"
     else echo pod-0; fi ;;
   *"get crd"*) [ "$EX_BAD" != nokeda ] ;;
+  *"delete namespace"*) [ "$EX_BAD" != leftover ] ;;
 esac
 SH
     cat > "$EX/bin/helm" <<'SH'
@@ -4154,13 +4168,60 @@ SH
     grep -q ' old.tgz ' "$EX/log" && grep -q '^kubectl --context stand-in delete namespace loki-exercise-' "$EX/log" && ! grep -vE -- '--(kube-)?context stand-in( |$)' "$EX/log" | grep -q . && ok "exercise: it starts from the earlier chart, names the cluster in every call and removes only its own namespace" || bad "exercise calls: $(cut -c1-120 "$EX/log" | head -20 | tr '\n' '|')"
     { cat "$EX/log"; printf '%s\n' "$r"; } | grep -c 'made-up-value-for-this-test\|exercise-token' > "$EX/leaks"; [ "$(cat "$EX/leaks")" != 0 ] && bad "exercise: a credential is on a command line or in its output" || ok "exercise: no key or token is printed or put on a command line"
     r="$(ex nokeda)"; [ "$(grep -c '^SKIP  ' <<< "$r")" = 2 ] && [ "$(grep -c '^PASS  ' <<< "$r")" = 2 ] && grep -qx 'rc=0' <<< "$r" && ok "exercise: with no KEDA and no issue, both steps are said to be skipped" || bad "exercise without KEDA: $r"
-    for how in "install:install" "test:install" "lose:data" "same:data" "scale:scaling"; do
+    for how in "install:install" "test:install" "lose:data" "same:data" "scale:scaling" "blind:scaling" "uid:data"; do
         r="$(ex "${how%%:*}")"; grep -q "^FAIL  ${how#*:}: " <<< "$r" && grep -qx 'rc=1' <<< "$r" && ok "exercise: ${how%%:*} going wrong is a FAIL of the ${how#*:} step" || bad "exercise ${how%%:*}: $r"
     done
+    r="$(ex leftover)"; grep -q '^exercise: namespace loki-exercise-.* was not deleted: ' <<< "$r" && ok "exercise: a namespace that could not be removed is named" || bad "exercise leftover: $r"
     bash "$ROOT/deploy/helm/exercise.sh" >/dev/null 2>&1; [ "$?" = 2 ] && ok "exercise: no cluster is assumed; without --context it does nothing" || bad "exercise without --context did not stop"
 else
     bad "chart exercise requires the Control Plane's installed dependencies"
 fi
+
+# The workspace seed of job mode, run as written in the chart against a local repository: a retry after a failed checkout must not skip.
+SEED="$T/seed"; mkdir -p "$SEED/ws"
+git init -q "$SEED/src" && echo base > "$SEED/src/file" && git -C "$SEED/src" add file && git -C "$SEED/src" -c user.name=t -c user.email=t@example.invalid commit -qm base && git -C "$SEED/src" tag good
+awk '/# Idempotent seed:/ { on = 1 } on && /^  volumeMounts:/ { exit } on' "$ROOT/deploy/helm/autonomi/templates/_helpers.tpl" | sed "s|^      ||; s|/workspace|$SEED/ws|g" > "$SEED/seed.sh"
+seed() { LOKI_CLONE_REPO="$SEED/src" LOKI_CLONE_REF="$1" LOKI_CLONE_TOKEN="" LOKI_CLONE_SPEC_PATH="" sh -e "$SEED/seed.sh" >/dev/null 2>&1; }
+! seed nosuch && ! seed nosuch && seed good && [ "$(cat "$SEED/ws/file")" = base ] && [ ! -e "$SEED/ws/.git/loki-seeding" ] && [ ! -e "$SEED/ws/.loki-seed" ] \
+    && ok "workspace seed: a failed checkout fails again on retry, and a good ref then completes it" || bad "workspace seed: a half-done seed was taken as done"
+
+# cluster.py check, with kubectl and helm answered in process.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, io, json, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def answer(args, **kw):
+    if "namespace" in args:
+        return subprocess.CompletedProcess(args, 1, "", "Error from server (Forbidden): namespaces is forbidden")
+    out = "{}"
+    if "list" in args:
+        out = "[]"
+    elif "version" in args:
+        out = json.dumps({"serverVersion": {"gitVersion": "v1.31.0"}})
+    elif "create" in args:
+        out = ""
+    elif "storageclass" in args:
+        out = '{"items": []}'
+    return subprocess.CompletedProcess(args, 0, out, "")
+
+tried = []
+cluster.run, cluster.try_objects = answer, lambda *args: tried.append(1)
+a = types.SimpleNamespace(context="c", namespace="n", release="r", chart="x", values=[], set=[], copy=None)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    cluster.cmd_check(a)
+print("refused-read", bool(tried) and "does not exist" not in out.getvalue())
+
+hub = {"kind": "Deployment", "metadata": {"name": "h"}, "spec": {"template": {"spec": {"containers": [{"name": "controlplane"}]}}}}
+report = cluster.Report()
+with contextlib.redirect_stdout(out):
+    cluster.check_upgrade(report, a, [], {"status": "deployed"}, {}, [], lambda text, name: ([hub], []))
+print("hub-removed", report.blocked == 1)
+PY
+)"
+[ "$r" = $'refused-read True\nhub-removed True' ] && ok "cluster check: a refused namespace read still tries the objects, and removing a Hub whose record is in its pod is a STOP" || bad "cluster check: $r"
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()

@@ -18,7 +18,7 @@ import { modelRank } from "../runner/model_rank.ts";
 import { policyInForce } from "../runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../util/claude_model.ts";
 import type { BlameLayer, Confidence } from "./blame.ts";
-import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, runsHere, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason, type Trust } from "./improve.ts";
+import { fixPlaceOf, improveWindow, readRunDir, recordsFor, runLessonIdsOf, runsHere, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason, type Trust } from "./improve.ts";
 
 export interface CauseGroup {
   key: string;                 // layer + "|" + cause
@@ -290,7 +290,8 @@ export const runCauses: LaneMain = async (argv) => {
   const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(dirname(at.get(id) ?? ""), id).events).length > 0 });
   const held = await heldRows(repoDir, records, new Map(at), Date.now());
   rep.holds = { contradicted: contradictedHolds(held), agreed: wrongHolds(held) };
-  if (since === null && at.size > records.length) rep.window.older_not_read = at.size - records.length;
+  // --since leaves runs out on purpose; a full window means some inside the period were not read too
+  if ((since === null || records.length === improveWindow()) && at.size > records.length) rep.window.older_not_read = at.size - records.length;
   // a window that --since emptied is not a repository with no runs: say which it is
   const sinceEmpty = since !== null && rep.window.runs_read === 0;
   process.stdout.write(json ? JSON.stringify(rep, null, 2) + "\n" : sinceEmpty ? `No run here started after ${say(since, 40)}. Use a longer --since, or leave it out.\n` : renderCauses(rep, detail));
