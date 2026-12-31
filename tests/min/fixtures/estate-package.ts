@@ -159,7 +159,7 @@ await leg("an include change gives a shared row", async () => {
   const dir = fresh();
   await p.deploy(request(dir, before));
   const got = await deployed(dir, after);
-  return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: unknown) => JSON.stringify(row).includes("shared")) &&
+  return Array.isArray(got.m.needs_yes) && got.m.needs_yes.some((row: { why: string }) => row.why === "shared") &&
     got.m.lists.some((l: { path: string }) => l.path === "reach.json");
 });
 rmSync(T, { recursive: true, force: true });

@@ -5,8 +5,10 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH, SECRET_SCAN_FILES } from "../../engine10/stages/deep.ts";
+import type { Estate } from "../../estate/index.ts";
 import { safeGit, safeGitSpawn } from "../../util/safe_git.ts";
 import { changeOf, type ChangedFile } from "../change.ts";
+import type { Reach } from "../change_reach.ts";
 import { readShipJournal } from "../ledger.ts";
 import { type DeployPlan, type DeployRequest, type DeployResult } from "../providers.ts";
 
@@ -16,7 +18,7 @@ interface Manifest {
   schema: typeof SCHEMA; commit: string; base: string | null; files: { path: string; status: Status; sha256: string | null }[];
   systems: string[] | null; touched: string[] | null; dependents: unknown[] | null; unread: unknown[] | null;
   lists: { path: string; sha256: string }[];
-  earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: unknown[] | null; proof: Proof | null; not_done: string[];
+  earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; not_done: string[];
 }
 type Released = "unknown" | { by: string; at: string };
 interface Proof {
@@ -27,7 +29,7 @@ interface Unit { id: string; kind: string; name: string; file: string }
 interface Logged { environment: string; commit: string; paths: string[] }
 interface Built { dir: string; manifest: Manifest; out: Map<string, string | Buffer>; newest: string | null }
 type Entry = { mode: string; sha: string };
-interface Seen { estate: unknown; systems: string[]; units: Unit[]; touched: string[]; dependents: unknown[]; unread: unknown[] }
+interface Seen { estate: Estate; reach: Reach | null; reachFailed: string; systems: string[]; units: Unit[]; touched: string[]; dependents: unknown[]; unread: unknown[] }
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 const inside = (path: string): boolean => path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
@@ -77,8 +79,8 @@ function logged(root: string): Logged[] {
   });
 }
 
-/** What the estate readers see in one commit, from a copy of its files under `scratch` that is removed again. */
-async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>, asked: string[]): Promise<Seen> {
+/** What the estate readers see in one commit, from a copy of its files under `scratch` that is removed again. With `change`, also what that change reaches. */
+async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>, asked: string[], change?: { files: ChangedFile[]; was: Estate | null }): Promise<Seen> {
   const estate = await import("../../estate/index.ts");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, ".tree-"));
@@ -90,8 +92,16 @@ async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>,
     }
     const e = estate.readEstate(root, [...files.keys()]);
     const touched: string[] = estate.unitsIn(e, asked).map((u: string | { id: string }) => (typeof u === "string" ? u : u.id));
+    let reach: Reach | null = null, reachFailed = "";
+    if (change) {
+      try {
+        reach = (await import("../change_reach.ts")).reachOf(root, [...files.keys()], change.files, change.was);
+      } catch (error) {
+        reachFailed = said(error);
+      }
+    }
     const seen: Seen = {
-      estate: e,
+      estate: e, reach, reachFailed,
       systems: e.systems.map((s: { kind: string }) => s.kind) as string[],
       units: e.systems.filter((s: { kind: string }) => s.kind === "salesforce").flatMap((s: { facts: { units: Unit[] } }) => s.facts.units) as Unit[],
       touched,
@@ -269,20 +279,6 @@ function releases(recordDir: string, target: string): (environment: string, comm
   };
 }
 
-/** What needs a person's yes, as change_reach says it. Its type is not imported, so anything but a list of rows and known systems is unknown, never an empty list. */
-async function reachFor(now: unknown, files: string[], was: unknown): Promise<{ whole: unknown; rows: unknown[] | null; why: string }> {
-  try {
-    // @ts-ignore change_reach.ts arrives on its own branch; a literal path so the built CLI includes it.
-    const { reachOf } = await import("../change_reach.ts");
-    const whole = (await reachOf(now, files, was)) as { systems?: unknown; rows?: unknown } | null | undefined;
-    if (whole?.systems === null) return { whole, rows: null, why: "the systems the change reaches are not known" };
-    if (!Array.isArray(whole?.systems) || !Array.isArray(whole.rows)) return { whole: null, rows: null, why: "the reach of the change does not hold what it should" };
-    return { whole, rows: whole.rows, why: "" };
-  } catch (e) {
-    return { whole: null, rows: null, why: said(e) };
-  }
-}
-
 // ---------- the package ----------
 
 async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Built | { refused: string }> {
@@ -323,9 +319,9 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
 
   let now = null as Seen | null, was = null as Seen | null;
   try {
-    now = await estateOf(r.repoDir, r.recordDir, head, paths);
     const removed = files.filter((f) => f.status === "deleted").map((f) => f.path);
     if (base && removed.length) was = await estateOf(r.repoDir, r.recordDir, treeOf(r.repoDir, base), removed);
+    now = await estateOf(r.repoDir, r.recordDir, head, paths, { files, was: was?.estate ?? null });
   } catch (e) {
     now = was = null;
     not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
@@ -345,9 +341,9 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     out.set("region-proof.json", measured.body);
   }
 
-  const reach = now ? await reachFor(now.estate, paths, was?.estate ?? null) : { whole: null, rows: null, why: "the code could not be read" };
-  if (!reach.rows) not.push(`what needs a person's yes is unknown: ${reach.why}`);
-  if (reach.whole) out.set("reach.json", JSON.stringify(reach.whole, null, 2) + "\n");
+  const reach = now?.reach ?? null, needs = reach?.systems ? reach.needs_yes : null;
+  if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || "the systems the change reaches are not known"}`);
+  if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
 
   const manifest: Manifest = {
     schema: SCHEMA, commit: r.commit, base,
@@ -358,7 +354,7 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     unread: now && unique([...now.unread, ...(was?.unread ?? [])]),
     // Every other file of the package; those under files/ have theirs above.
     lists: [...out].filter(([name]) => !name.startsWith("files/")).map(([path, body]) => ({ path, sha256: sha256(body) })),
-    earlier, release_by: r.target.approvers, needs_yes: reach.rows, proof, not_done: not,
+    earlier, release_by: r.target.approvers, needs_yes: needs, proof, not_done: not,
   };
   out.set("manifest.json", JSON.stringify(manifest, null, 2) + "\n");
   return { dir, manifest, out, newest };
