@@ -25,6 +25,9 @@ const ACCESS_KINDS: ReadonlySet<string> = new Set(["permission-set"]);
 /** A line that starts a GRANT or REVOKE statement, in any file but a document. */
 const GRANT_LINE = /^\s*(GRANT|REVOKE)\b/im;
 
+/** A file that belongs to a Salesforce or SAP system by its name, read by a reader or not. */
+const SYSTEM_PARTS: readonly (readonly [string, RegExp])[] = [["salesforce", /-meta\.xml$|(^|\/)(lwc|aura|staticresources|email)\//], ["abap", /\.(abap|asddls|asdcls|asddlxs|asbdef|srvdsrv)$/i]];
+
 /** A reach nothing could be worked out for. */
 export const unknownReach = (): Reach => ({ systems: null, units: [], unread: [], elsewhere: [], removed: [], needs_yes: [] });
 
@@ -38,8 +41,13 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   for (const s of now.systems) {
     for (const unit of unitsIn({ systems: [s] }, here.map((f) => f.path))) found.push({ unit, system: s.kind, change: added.has(unit.file) ? "added" : "modified", from: now });
   }
+  // a unit of the tree before that no file holds now went with a deleted file, or out of a changed one
+  const still = new Set(now.systems.flatMap((s) => s.facts.units.map((u) => `${s.kind} ${u.id}`)));
+  const edited = here.filter((f) => f.status === "modified").map((f) => f.path);
   for (const s of was?.systems ?? []) {
-    for (const unit of unitsIn({ systems: [s] }, gone)) found.push({ unit, system: s.kind, change: "deleted", from: was! });
+    for (const unit of unitsIn({ systems: [s] }, gone)) if (!still.has(`${s.kind} ${unit.id}`)) found.push({ unit, system: s.kind, change: "deleted", from: was! });
+    // a program or copybook that is only named by the file that uses it is not a unit that file held
+    for (const unit of unitsIn({ systems: [s] }, edited)) if (!still.has(`${s.kind} ${unit.id}`) && !/^(missing-|supplied-)|^utility$/.test(unit.kind)) found.push({ unit, system: s.kind, change: "deleted", from: was! });
   }
   const systems = [...new Set([...now.systems.map((s) => s.kind), ...found.map((f) => f.system)])];
   if (systems.length === 0) return { systems: [], units: [], unread: [], elsewhere: [], removed: [], needs_yes: [] };
@@ -72,6 +80,14 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   });
   for (const f of changed) if (!isDocument(f.path) && (GRANT_LINE.test(f.added) || GRANT_LINE.test(f.removed))) needs.push({ why: "access", what: f.path, detail: "a GRANT or REVOKE line was added or removed" });
   const unread = unreadIn(now, here.map((f) => f.path)).map((u) => ({ kind: u.kind, file: u.file, line: u.line, why: u.why }));
+  // a reader that stopped on the tree before leaves removed units unknown
+  for (const s of was?.systems ?? []) for (const u of s.facts.unread) if (u.file === ".") unread.push({ kind: s.kind, file: u.file, line: u.line, why: `before the change: ${u.why}` });
+  // a changed part of a system that no reader has a unit in or opens is not one that nothing depends on
+  for (const f of here) {
+    const kind = SYSTEM_PARTS.find(([k, re]) => systems.includes(k) && re.test(f.path))?.[0];
+    if (!kind || /(^|\/)__tests__\//.test(f.path) || isDocument(f.path) || claimedIn(now, f.path) || unitsIn(now, [f.path]).length) continue;
+    unread.push({ kind, file: f.path, line: null, why: "no reader reads this kind of file, so what depends on it is unknown" });
+  }
   for (const u of unread) needs.push({ why: "not_read", what: u.file, detail: u.why });
   const removed = was === null && now.systems.length > 0 ? gone : [];
   for (const file of removed) needs.push({ why: "removed", what: file, detail: "the tree before the change was not read" });

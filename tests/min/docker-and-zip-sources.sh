@@ -3354,12 +3354,12 @@ for line in step.split("\n"):
     m = re.match(r"\s*cp\s+(.*)$", line)
     if not m:
         continue
-    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith("-") and t != "||" and t != "true"]
-    toks = [t for t in toks if not t.startswith(("release/", "$", ">", "2>"))]
-    srcs += toks[:-1] if len(toks) > 1 else []
+    toks = [t for t in shlex.split(m.group(1), comments=True) if not t.startswith(("-", ">", "2>")) and t != "||" and t != "true"]
+    srcs += toks[:-1]  # the last word is the destination; every word before it is a source
 srcs = [s for s in srcs if not s.startswith(("release", "$"))]
 missing = [s for s in dict.fromkeys(srcs) if not exists(s) and s != "LICENSE"]
 res("release.yml zip step: %d copied sources exist in git" % len(set(srcs)), missing)
+res("release.yml zip step: ships the script `loki export vibe-kanban` runs by path", [s for s in ("scripts/sync-to-vibe-kanban.sh",) if s not in srcs])
 if len(set(srcs)) < 10:
     res("release.yml zip step: parsed too few sources (%d)" % len(set(srcs)), ["parse"])
 
@@ -5200,7 +5200,7 @@ import json, re, shlex
 def res(name, bad): print("OK " + name if not bad else "NO %s: %s" % (name, " ".join(bad)))
 def final(df): return re.split(r"(?m)^FROM\s", open(df).read())[-1]
 def copied(df): return [a for l in final(df).split("\n") if re.match(r"\s*COPY\s", l) and "--from" not in l for a in shlex.split(l)[1:-1] if not a.startswith("--")]
-need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "tests/detect-*.sh"]
+need = ["src/policies/", "src/audit/", "schemas/*.json", "scripts/usage-governor.py", "scripts/vpr-pytest-boot/", "scripts/verify-pr-sandbox.sh", "scripts/sync-to-vibe-kanban.sh", "tests/detect-*.sh"]
 for df in ("docker/Dockerfile", "docker/Dockerfile.sandbox"):
     res("%s copies what is loaded by path" % df, [n for n in need if n not in copied(df)])
 d = final("docker/Dockerfile")
@@ -5212,9 +5212,27 @@ res("the compose stack passes the Jira email and the OpenRouter key", [k for k i
 bad = [f for f in ("deploy/ecs/loki-watch-task.json", "deploy/ecs/control-plane-task.json") for t in [json.load(open(f))] if any("secrets" in c for c in t["containerDefinitions"]) and "executionRoleArn" not in t]
 res("an ECS task with secrets names an execution role", bad)
 res("docker/.env.example names the .env the compose file loads", [] if "cp docker/.env.example .env" in open("docker/.env.example").read() else ["text"])
+res("the Hub image carries the outside-tool catalog", [] if "providers/tools" in copied("deploy/hub/Dockerfile") else ["providers/tools"])
+box = open("docker/Dockerfile.sandbox").read().replace("\\\n", " ")
+oc = r'''$(node -p 'require.resolve("opencode-linux-"+process.arch+"/bin/opencode",{paths:["/usr/lib/node_modules/opencode-ai"]})')"'''
+res("the sandbox image runs no opencode script and asks the checksum-held program itself, at build and at its link",
+    [m for m, ok_ in (("install", "opencode-ai@${OPENCODE_VERSION} --ignore-scripts" in box and "npm rebuild" not in box), ("version", oc + " --version" in box), ("link", "ln -sf \"" + oc + " /usr/bin/opencode" in box)) if not ok_])
+res("the Hub compose runner can be given an https Hub address, never from the shell's LOKI_CONTROL_URL", [] if "LOKI_CONTROL_URL: ${LOKI_HUB_RUNNER_URL:-http://hub:47821}" in open("deploy/hub/compose.yaml").read() else ["fixed http address"])
+sb = open("autonomy/sandbox.sh").read()
+res("loki sandbox prints a dashboard address only if its image holds a Control Plane",
+    [] if "packages/control-plane" in box or ("Dashboard: http" not in sb and "Dashboard: none" in sb and "LOKI_DASHBOARD=true" not in sb) else ["dead URL"])
+res("no page says loki sandbox has a dashboard port", [f for f, say in (("docs/DOCKER.md", "(`loki sandbox`, compose)"), ("wiki/Environment-Variables.md", "`loki sandbox` and `loki docker` use"), ("wiki/Sandbox-Mode.md", "sandbox's host dashboard port")) if say in open(f).read()])
+tf = lambda p: open("deploy/terraform/modules/" + p).read()
+tfvar = lambda p, v: re.search(r'(?ms)^variable "%s" \{.*?^\}' % v, tf(p)).group(0)
+res("terraform: the default EKS version is left to EKS", [] if re.search(r"(?m)^\s*default\s*=\s*null\s*$", tfvar("aws/variables.tf", "cluster_version")) else ["pinned version"])
+res("terraform: the default AKS version is left to AKS", [] if re.search(r"(?m)^\s*default\s*=\s*null\s*$", tfvar("azure/variables.tf", "kubernetes_version")) else ["pinned version"])
+res("terraform: with no domain dashboard_url names a port-forward, not an address no service has",
+    [m for m in ("aws", "azure", "gcp") if "kubectl port-forward -n ${var.helm_namespace} svc/autonomi-controlplane" not in tf(m + "/outputs.tf") or ":47821\"" in tf(m + "/outputs.tf")])
+res("terraform: vpc_id, vnet_id and network_name say what they take",
+    [v for p, v, say in (("aws", "vpc_id", "create_cluster = false"), ("azure", "vnet_id", "existing subnet"), ("gcp", "network_name", "create_cluster = false")) if say not in tfvar(p + "/variables.tf", v)])
 PY
 )"
-[ "$(grep -c '^OK ' <<< "$dep_out")" = 7 ] || bad "image and deploy checks did not all pass: $dep_out"
+[ "$(grep -c '^OK ' <<< "$dep_out")" = 16 ] || bad "image and deploy checks did not all pass: $dep_out"
 while IFS= read -r l; do case "$l" in "OK "*) ok "${l#OK }" ;; "NO "*) bad "${l#NO }" ;; esac; done <<< "$dep_out"
 
 finish

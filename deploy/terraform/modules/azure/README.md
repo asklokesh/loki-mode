@@ -51,13 +51,13 @@ module "autonomi" {
 |------|-------------|------|---------|
 | location | Azure region | string | eastus |
 | resource_group_name | Resource group name | string | autonomi-rg |
-| vnet_id | Existing VNet ID (empty = create new) | string | "" |
+| vnet_id | ID of an existing subnet, not the VNet (empty = create a new VNet and subnet) | string | "" |
 | create_cluster | Create new AKS cluster | bool | true |
 | cluster_name | AKS cluster name | string | autonomi |
 | node_vm_size | VM size | string | Standard_D2s_v3 |
 | node_count | Node count | number | 3 |
 | storage_account_name | Storage account name prefix | string | autonomistorage |
-| domain_name | Dashboard domain | string | "" |
+| domain_name | Dashboard domain; needs the Application Gateway Ingress Controller already in the cluster, the module installs none | string | "" |
 | helm_values | Additional Helm values | map(string) | {} |
 | tags | Resource tags | map(string) | {ManagedBy=terraform} |
 
@@ -67,7 +67,7 @@ module "autonomi" {
 |------|-------------|
 | cluster_name | AKS cluster name |
 | resource_group | Resource group name |
-| dashboard_url | Dashboard URL |
+| dashboard_url | Dashboard URL, or without domain_name the `kubectl port-forward` command that reaches it |
 | kubeconfig_command | kubectl config command |
 | storage_account_name | Storage account name |
 | storage_container_name | Blob container name |

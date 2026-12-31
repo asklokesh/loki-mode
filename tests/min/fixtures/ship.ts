@@ -3456,8 +3456,9 @@ await leg("O4 an attempt is not a rollback or a live deploy and an incident need
 await leg("W1 GET /v1/ship/history gives each environment with its build and every check and rollback, to the owner on this machine only", async () => {
   const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
   const { requiredScope } = await import(join(ROOT, "packages/control-plane/src/server/auth.ts"));
-  const dir = mkRepo();
+  const dir = mkRepo({ targets: [target({ approvers: ["Dana"] })] });
   await move(dir, "preview");
+  eq((await said(() => runDeployCli(["recovery", "--target", "web", "--environment", "preview", "--off", "--by", "Dana", "--dir", dir]))).code, 0, "a named approver says whether recovery is on");
   const cp = createApp({ dbPath: join(T, "ship-hub.db"), loopbackOnly: true, repoDir: dir });
   const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, s) => cp.app.fetch(req, { requestIP: s.requestIP.bind(s) }) });
   try {
@@ -3465,7 +3466,7 @@ await leg("W1 GET /v1/ship/history gives each environment with its build and eve
     const j = (await r.json()) as { repos: { repo: string; environments: { environment: string; commit: string }[]; history: { kind: string; trusted: boolean }[] }[] };
     eq((j as unknown as { can_decide?: boolean }).can_decide, true, "the owner on this machine may decide");
     const mine = j.repos.find((x) => x.repo === ledgerKey(dir))!;
-    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true]]], "history");
+    eq([r.status, mine.environments.map((e) => [e.environment, e.commit]), mine.history.map((l) => [l.kind, l.trusted])], [200, [["preview", head(dir)]], [["deploy", true], ["recovery", true]]], "history");
   } finally {
     void hub.stop(true);
     cp.close();
@@ -5941,6 +5942,18 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "held promotion does not change staging");
     };
     eq((await programMeasurement(home, request, process.env)).observation, "pending", "preview has no observer report yet");
+    const outcomeText = async (...more: string[]) => {
+      const cli = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", src("cli.ts"), "deploy", "outcome", request.program,
+        "--move", request.move, "--target", request.target, "--environment", request.environment, "--sha256", request.composite_sha256, ...more],
+        { cwd: home, env: process.env, stdout: "pipe", stderr: "pipe" });
+      const [code, out] = await Promise.all([cli.exited, new Response(cli.stdout).text()]);
+      eq(code, 0, "the outcome is read " + out);
+      return out;
+    };
+    const spoken = await outcomeText(), machine = JSON.parse(await outcomeText("--json"));
+    yes(spoken.includes("Hub running on this machine at a loopback address") && spoken.includes("submit each window with --report"),
+      "the text answer says when a window is collected and how to send it otherwise");
+    yes(machine.say.startsWith("No observation has been admitted") && !/loopback|--report|Next generation/.test(machine.say), "--json carries none of the text-only lines");
     // The Hub's collector takes the observer's file through the same admission as a submitted report.
     const { collectProgramOutcome, measuredProgramOutcome, outcomeInbox } = await import(src("ship/program_deploy.ts"));
     const inbox = outcomeInbox(home, ask.program, process.env).path;
@@ -5963,6 +5976,43 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
         generation: next_generation, started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(),
         observed_at: new Date().toISOString(), samples: readings.length, value: readings.filter(Boolean).length, complete: true as const };
       return { ...fields, signature: sign(null, Buffer.from(outcomeMessage(fields)), observer.privateKey).toString("hex") };
+    };
+    // The Hub's own minute pass takes the observer's file; the card of an overdue reading says why it was refused.
+    const collectedCard = async (good: OutcomeReport) => {
+      const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+      const { goalWaits } = await import(join(ROOT, "packages/control-plane/src/server/routes/work.ts"));
+      const { goalCheckouts } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
+      const { outcomeInbox } = await import(src("ship/program_deploy.ts"));
+      const every = globalThis.setInterval, passes: (() => void)[] = [];
+      globalThis.setInterval = ((f: () => void, ms: number) => ms === 60_000 ? (passes.push(f), every(() => {}, ms)) : every(f, ms)) as typeof setInterval;
+      let hub: ReturnType<typeof createApp>;
+      try { hub = createApp({ dbPath: join(T, "outcome-card.db"), loopbackOnly: true, repoDir: home }); } finally { globalThis.setInterval = every; }
+      try {
+        const name = goalCheckouts(hub.db, home).find((c: { dir: string }) => c.dir === realpathSync(home))!.name;
+        const ended = new Date(Date.now() - 7_200_000).toISOString();
+        const card = (repo: string): string => goalWaits({ repo, program_id: ask.program, state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+          metric: "wrong_cart_totals", target: 0, direction: "decrease", window_seconds: 1, measurement: { scope: "deployment", environment: "preview", sha256: "a".repeat(64), value: 0,
+            ended_at: ended, observed_at: ended, expires_at: ended } } } } as any)[0]!.why;
+        const inbox = outcomeInbox(home, ask.program, process.env);
+        mkdirSync(join(inbox.path, ".."), { recursive: true, mode: 0o700 });
+        const left = async (report: unknown, mode: number, done: (why: string) => boolean, what: string) => {
+          writeFileSync(inbox.path, JSON.stringify(report));
+          chmodSync(inbox.path, mode);
+          for (const end = Date.now() + 30_000; ;) {
+            for (const pass of passes) pass();
+            await Bun.sleep(200);
+            if (done(card(name))) return;
+            yes(Date.now() < end, what + ": " + card(name));
+          }
+        };
+        const due = "A new outcome reading is due. The last one no longer counts.", refused = " The observer's last file was refused: ";
+        await left(good, 0o644, why => why === due + refused + "Unsafe observation file.", "a file others can read");
+        eq(card(name + "-namesake"), due, "another repository's goal of the same id has no refusal");
+        const { signature: _signature, ...fields } = good, skipped = { ...fields, generation: fields.generation + 1 };
+        await left({ ...skipped, signature: sign(null, Buffer.from(outcomeMessage(skipped)), observer.privateKey).toString("hex") }, 0o600,
+          why => why === due + refused + "Outcome windows must be consecutive generations without overlap.", "a skipped generation");
+        await left(good, 0o600, why => why === due, "a recorded report removes the reason");
+      } finally { rmSync(outcomeInbox(home, ask.program, process.env).path, { force: true }); hub.close(); }
     };
     const route = new URL(services[0]!.urls.preview).pathname + "/hello", original = rehearsalRoutes.get(route)!;
     rehearsalRoutes.set(route, url => url?.searchParams.get("factor") === "4" ? new Response("wrong cart total") : original(url));
@@ -6006,6 +6056,7 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       yes(stored.state === "confirmed", "the agreed outcome is readable");
       eq((await measuredProgramOutcome(home, stored.outcome, process.env)).observation, "missed", "the collected miss is what the goal now reads");
       rmSync(inbox);
+      await collectedCard(miss);
       const read = await programMeasurement(home, request, process.env, miss);
       eq([read.observation, read.measurement?.value], ["missed", 1], "valid signed observation records a real fixture cart error");
       missRecord = read.measurement!.record;
@@ -9133,6 +9184,47 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   refused(() => outcomeHistory(root, boundary), /deployment record could not be confirmed/, "truncated journal cannot expose a trusted prefix");
   refused(() => admitOutcome(root, boundary, window(boundary, 3, -2_000, 0), current),
     /deployment record could not be confirmed/, "new observations cannot append after a torn journal");
+});
+
+await leg("K1 one person at a time cuts or restores traffic: a second is told who is running it, a dead start blocks nothing, a running move is named", async () => {
+  const { containProgram } = await import(src("ship/program_deploy.ts"));
+  const wait = "echo run >> ran; i=0; while [ ! -f go ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done";
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"], isolate: ["sh", "-c", wait], restore: ["sh", "-c", wait] } })] });
+  const root = place(dir).recordDir, program = "0123456789abcdef", composite_sha256 = "a".repeat(64);
+  const add = (kind: string, data: Record<string, unknown>, id?: string): string => {
+    const now = at(), line = id ?? ledger.newShipId(now);
+    ledger.appendShip(root, { id: line, at: now.toISOString(), kind, target: "web", environment: "preview", commit: kind === "program" ? null : head(dir), by: "Dana", data });
+    return line;
+  };
+  const move = add("program", { program, composite_sha256, ok: true });
+  add("deploy", { end: "accepted", program_move: move });
+  const ask = { program, move, target: "web", environment: "preview", composite_sha256 };
+  const act = (step: "isolate" | "restore", by: string) => containProgram(dir, { ...ask, act: step, by }, process.env);
+  const ran = () => readFileSync(join(dir, "ran"), "utf8").trim().split("\n").length;
+  const before = ledger.standings(place(dir).lines);
+  const first = act("isolate", "Dana"); // its start is recorded before it first waits
+  for (const step of ["isolate", "restore"] as const) {
+    const second = await act(step, "Sam");
+    yes(!second.ok && second.say.includes("Dana is running the isolate command"), "a second " + step + " names who is running: " + second.say);
+  }
+  writeFileSync(join(dir, "go"), "");
+  const done = await first;
+  yes(done.ok, done.say);
+  eq(ran(), 1, "the platform command ran once");
+  add("journey", { act: "traffic_contain", step: "isolate", state: "started", move, program, pid: spawnSync("true").pid });
+  const after = await act("restore", "Sam");
+  yes(after.ok, "a start left by a process that is gone does not block: " + after.say);
+  eq(ran(), 2, "the next command ran");
+  // the Hub reads this same file, whatever its database: the contain lines verify and move no environment
+  eq([ledger.readShipJournal(root).complete, ledger.standings(place(dir).lines)], [true, before], "contain lines leave the record readable and the standings alone");
+  const deploying = add("deploy", { end: "started", pid: process.pid });
+  const during = await act("isolate", "Dana");
+  yes(!during.ok && during.say.includes(deploying), "a running deploy is named: " + during.say);
+  add("deploy", { end: "accepted" }, deploying);
+  const moving = add("program", { program, composite_sha256, end: "started", pid: process.pid });
+  const held = await act("isolate", "Dana");
+  yes(!held.ok && held.say.includes(moving), "a running program move is named: " + held.say);
+  eq(ran(), 2, "nothing ran during a move");
 });
 
 server.stop(true);
