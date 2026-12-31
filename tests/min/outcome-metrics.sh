@@ -965,7 +965,7 @@ grep -qx "sum-ok" <<<"$dv" && ok "DV1 acts per delivered change is the acts of i
 grep -qx "back-ok" <<<"$dv" && ok "DV2 a taken-back change is not counted as live" || bad "DV2: $dv"
 
 # LEARNING (13.22.0): one fixture per lane.
-for k in follow earn hub; do
+for k in follow earn; do # learning-hub runs in control-ui.sh
     f="$ROOT/tests/min/fixtures/learning-$k.ts"
     [ -f "$f" ] || { echo "skipped: learning-$k (no fixture)"; continue; }
     mkdir -p "$T/learning-$k/home" # the drivers refuse a HOME outside their own folder
