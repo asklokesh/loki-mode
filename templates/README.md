@@ -10,38 +10,23 @@ claude --dangerously-skip-permissions
 # Then: "Loki Mode with PRD at templates/saas-starter.md"
 
 # Or via CLI
-./autonomy/run.sh templates/e-commerce.md
-
-# Or scaffold a new project from a template
-loki init my-project --template saas-starter
+loki start templates/e-commerce.md
 ```
 
 ## Templates
 
-The tier below is the complexity that Loki Mode's `detect_complexity` routine
-(`autonomy/run.sh`) actually assigns to each PRD. Complexity is auto-detected
-from the PRD's structure (its section count and length), not from the size of
-the finished product. A short, lightly-sectioned spec like `simple-todo-app`
-detects as Simple; a richly-sectioned spec (more than 10 h2/h3 sections, or
-more than 1000 words) detects as Complex, even when the app it describes is a
-single static page. So a few visually small projects (for example
-`static-landing-page`) land under Complex purely because their PRD is deeply
-sectioned. The Est. Time column reflects build effort, which does not always
-track the detected tier.
+The groups below reflect how long and how deeply sectioned each PRD is, not the
+size of the finished product, so a few visually small projects (for example
+`static-landing-page`) are listed under Complex. The Est. Time column reflects
+build effort.
 
 ### Simple
-
-PRD detects as Simple: fewer than 3 sections, fewer than 5 features, and under
-200 words.
 
 | Template | Description | Tech Stack | Est. Time |
 |----------|-------------|------------|-----------|
 | [simple-todo-app.md](simple-todo-app.md) | Minimal todo app for testing Loki Mode basics | HTML, CSS, vanilla JS (localStorage) | 15-20 min |
 
 ### Standard
-
-PRD detects as Standard: between the Simple and Complex thresholds (roughly
-3 to 10 sections and under 1000 words).
 
 | Template | Description | Tech Stack | Est. Time |
 |----------|-------------|------------|-----------|
@@ -54,9 +39,8 @@ PRD detects as Standard: between the Simple and Complex thresholds (roughly
 
 ### Complex
 
-PRD detects as Complex: more than 10 sections, OR more than 15 features, OR
-more than 1000 words. Most templates land here because their PRDs are deeply
-sectioned, regardless of the finished app's size.
+Most templates are here because their PRDs are deeply sectioned, regardless of
+the finished app's size.
 
 | Template | Description | Tech Stack | Est. Time |
 |----------|-------------|------------|-----------|
@@ -95,7 +79,7 @@ Every template follows a consistent structure:
 
 ## Choosing a Template
 
-**First time using Loki Mode?** Start with `simple-todo-app.md` (the one Simple-tier template) or `api-only.md`. Both complete quickly and validate your setup. Note that `api-only.md` detects as Complex despite finishing fast, because its PRD is heavily sectioned.
+**First time using Loki Mode?** Start with `simple-todo-app.md` (the one template listed under Simple) or `api-only.md`. Both complete quickly and validate your setup. Note that `api-only.md` is listed under Complex despite finishing fast, because its PRD is heavily sectioned.
 
 **Testing full capabilities?** Use `full-stack-demo.md`. It exercises frontend, backend, database, and code review agents without taking too long.
 
