@@ -1211,9 +1211,7 @@ If you need machine-readable output, redirect the sample command to stderr and c
 
 ### Try the whole flow locally
 
-Known fault: the example currently stops partway, after it reports the simulated earlier reviews, and exits 1. It does not reach the merge, release or rollback steps described below.
-
-Run `loki tour --delivery` with a working Bun runtime, Bash, Git, Node.js 20+, Python 3 and loopback access.
+Run `loki tour --delivery` with a working Bun runtime, Bash, Git, Node.js 20+ and loopback access. Python 3 is not needed.
 If you have an npm archive, follow the [archive commands](#check-an-extracted-archive) to run without installing.
 Allow several minutes. Use a private temporary directory that permits running scripts.
 The question is whether two screens agree about stock after a customer reserves five of seven units.

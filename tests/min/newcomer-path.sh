@@ -65,11 +65,20 @@
 #   31. util/first_label.ts roadNext: swap the git and model checks: the one-next-step check fails.
 #   32. util/first_label.ts firstFix: change the regex: the first-thing-to-fix check fails.
 # No network, no model, no real key: the fake key never leaves the machine (stubs answer every call).
+#   --rehearsal: instead of the suite, follows docs/QUICKSTART.md on 15 public repositories in fresh containers (fixtures/quickstart-rehearsal.ts).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun
 need git
 cd "$ROOT" || exit 2
+
+# Not part of the suite: needs Docker and the network, and runs only when asked.
+if [ "${1:-}" = --rehearsal ]; then
+    shift
+    need docker
+    bun --no-env-file "$ROOT/tests/min/fixtures/quickstart-rehearsal.ts" "$@"
+    exit $?
+fi
 
 echo "TEST: newcomer path (loki tour)"
 
