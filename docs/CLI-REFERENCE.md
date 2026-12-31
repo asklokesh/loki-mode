@@ -92,7 +92,6 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control link` | Print a new one-time owner link for this computer's Hub, for set-up or when nothing else lets you in |
 | `loki control connect` | Make this computer use the Hub at an address as you (a code, then Connect in the Hub); connect off forgets it |
 | `loki control unattended` | Opt-in login helper that continues open programs after a reboot or logout |
-| `loki issues close owner/repo#N` | Close an issue whose pull request is merged: shows the comment it writes on the issue (what was asked, what Loki's own run showed, what a person was asked to read), then links the pull request, gives the issue its labels and closes it. `--pr N` names the pull request, `--dry-run` changes nothing |
 | `loki practice` | Replay reviewed changes from issues and report test results. Include cost, time and the reason for each result |
 | `loki practice status` | How far the last practice is, with the result and reason of each change |
 | `loki practice stop` | End the running practice; finished changes keep their result |
