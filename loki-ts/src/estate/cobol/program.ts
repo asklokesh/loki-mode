@@ -21,7 +21,7 @@ export interface Program {
   entries: string[];
   dds: Map<string, DdUse>;
   /** Filled in once every program is known. */
-  callees: Program[];
+  callees: { program: Program; certain: boolean }[];
 }
 /** Values a data name takes: literals, other names moved to it, and whether something else is moved to it too. */
 interface Values { literals: Set<string>; from: Set<string>; other: boolean }
@@ -31,6 +31,9 @@ interface Work extends Program {
   recordOf: Map<string, string>;
   names: Set<string>;
   values: Map<string, Values>;
+  items: Map<string, Item[]>;
+  /** Names that a statement writes to: what lies above and under them changes too. */
+  written: Set<string>;
   conditions: Map<string, { item: string; value: string }>;
   records: Records;
   /** What needs every value of the program first. */
@@ -119,7 +122,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     facts.unit(id, "program", name, at, true);
     const made: Work = {
       id, name, file: at.file, line: at.line, parent: up, up, inner: new Map(), common, calls: [], entries: [], dds: new Map(), callees: [], files: new Map(), recordOf: new Map(),
-      names: new Set(), values: new Map(), conditions: new Map(), later: [], records: new Records({ unit: id, facts, miss, lp64, fragment: false }),
+      names: new Set(), values: new Map(), items: new Map(), written: new Set(), conditions: new Map(), later: [], records: new Records({ unit: id, facts, miss, lp64, fragment: false }),
     };
     up?.inner.set(name, made);
     return made;
@@ -143,6 +146,22 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     for (let at: Work | null = w; at; at = at.up) if (at.names.has(name)) return at;
     return w;
   };
+  const written = (w: Work, name: string): void => {
+    const at = owner(w, name);
+    valuesOf(at, name).other = true;
+    at.written.add(name);
+  };
+  /** Whether a group above the item, or an item under it, is written to. */
+  const changedAround = (w: Work, name: string): boolean =>
+    (w.items.get(name) ?? []).some((item) => {
+      for (let up = item.parent; up; up = up.parent) if (w.written.has(up.name)) return true;
+      const under = [...item.children];
+      for (const c of under) { // grows while it is walked
+        if (w.written.has(c.name)) return true;
+        under.push(...c.children);
+      }
+      return false;
+    });
   /** The names an operand can stand for. Only a literal is certain. */
   const namesOf = (w: Work, operand: readonly Word[]): { names: string[]; sure: boolean; other: boolean; variable: string } => {
     const first = operand[0];
@@ -158,6 +177,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
         other = true;
         break;
       }
+      other ||= changedAround(at, name);
       const v = at.values.get(name);
       if (!v || (v.literals.size === 0 && v.from.size === 0)) other = true;
       if (!v) continue;
@@ -212,6 +232,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     if (item.level !== 66) lastItem = item;
     if (item.name !== "FILLER") {
       w.names.add(item.name);
+      w.items.set(item.name, [...(w.items.get(item.name) ?? []), item]);
       if (item.value !== null) valuesOf(w, item.name).literals.add(item.value);
       if (item.level === 1 && currentFile !== null) w.recordOf.set(item.name, currentFile);
     }
@@ -287,6 +308,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
       const d = rest[i]!;
       if (d.kind !== "word" || d.up === "(" || d.up === ")") continue;
       const v = valuesOf(owner(w, d.up), d.up);
+      if (!(from.kind === "word" && FIGURATIVE.test(from.up))) owner(w, d.up).written.add(d.up);
       if (simple && from.kind === "literal") v.literals.add(literalText(from.text));
       else if (simple && from.kind === "word" && FIGURATIVE.test(from.up)) { /* blank: no name */ }
       else if (simple && from.kind === "word" && !/^[\d+-]/.test(from.up)) v.from.add(from.up);
@@ -302,6 +324,13 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
       case "CALL": {
         const operand = next.up === "STATIC" || next.up === "DYNAMIC" ? words.slice(i + 2, i + 4) : words.slice(i + 1, i + 3);
         sinkOf(w).call(operand, verb, true);
+        let passed = false, copy = false;
+        for (const x of operands(i + 1)) {
+          if (x.up === "USING" || x.up === "RETURNING" || x.up === "GIVING") passed = true, copy = false;
+          else if (x.up === "CONTENT" || x.up === "VALUE") copy = true;
+          else if (x.up === "REFERENCE") copy = false;
+          else if (passed && !copy && x.kind === "word" && x.up !== "(" && x.up !== ")") written(w, x.up);
+        }
         if (operand[0]?.kind === "literal" && IMS.has(programName(literalText(operand[0].text)))) miss(verb.file, verb.line, "an IMS database is read or written through DL/I: which one is in the PSB, which is not read");
         return;
       }
@@ -322,9 +351,11 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
         }
         return;
       }
-      case "INTO":
+      case "INTO": // UNSTRING can have several targets
+        for (const x of operands(i + 1)) if (x.kind === "word" && x.up !== "(" && x.up !== ")") written(w, x.up);
+        return;
       case "ACCEPT":
-        if (next.kind === "word") valuesOf(owner(w, next.up), next.up).other = true;
+        if (next.kind === "word") written(w, next.up);
         return;
       case "OPEN": {
         let how: "reads" | "writes" | "both" | null = null;
@@ -369,7 +400,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     else if (language === "CICS") {
       readCics(body, sinkOf(w));
       body.forEach((x, i) => { // INTO(NAME) and SET(NAME) change the item
-        if ((x.up === "INTO" || x.up === "SET") && body[i + 1]?.up === "(" && body[i + 2]?.kind === "word") valuesOf(owner(w, body[i + 2]!.up), body[i + 2]!.up).other = true;
+        if ((x.up === "INTO" || x.up === "SET") && body[i + 1]?.up === "(" && body[i + 2]?.kind === "word") written(w, body[i + 2]!.up);
       });
     } else miss(start.file, start.line, language === "DLI" ? "an IMS database is read or written with EXEC DLI, which is not read" : `EXEC ${language} is not read`);
     return end + 1;
@@ -389,7 +420,9 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
     currentFile = lastItem = null;
   };
   const fileLinks = (w: Work, f: FileUse): void => {
-    const link = (to: string, certain: boolean): void => {
+    const firm = [f.at, ...f.assign, f.reads, f.writes, f.both].every((x) => x === null || facts.sure(x, true));
+    const link = (to: string, sure: boolean): void => {
+      const certain = sure && firm;
       if (f.reads) facts.link(w.id, to, "reads", f.reads, certain);
       if (f.writes) facts.link(w.id, to, "writes", f.writes, certain);
       if (f.both && !f.reads && !f.writes) for (const how of ["reads", "writes"] as const) facts.link(w.id, to, how, f.both, false);
@@ -404,7 +437,7 @@ export function readPrograms(file: string, words: readonly Word[], c: Context): 
       const held = w.dds.get(dd);
       w.dds.set(dd, {
         reads: held?.reads || f.reads !== null || (f.both !== null && !f.writes), writes: held?.writes || f.writes !== null || (f.both !== null && !f.reads),
-        certain: certain && (f.reads !== null || f.writes !== null) && (held?.certain ?? true),
+        certain: certain && firm && (f.reads !== null || f.writes !== null) && (held?.certain ?? true),
       });
     };
     if (target?.kind === "literal") return place(literalText(target.text).trim(), true);

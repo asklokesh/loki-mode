@@ -464,7 +464,7 @@ function withReplace(words: Word[], miss: Miss): Word[] {
 export interface Library {
   /** The words of a copybook. Null when no file has this name. */
   open(name: string, library: string | null, from: string): { file: string; words: readonly Word[] } | null;
-  /** Supplied with the compiler, CICS or Db2, and never a part of another record. */
+  /** Supplied with the compiler, CICS or Db2. */
   supplied(name: string): boolean;
 }
 /** Words that copybooks may add to one program. Copybooks that copy others twice each would grow without end. */
@@ -516,7 +516,8 @@ export function expand(file: string, source: readonly Word[], library: Library, 
       const found = library.open(name, lib, w.file);
       if (!found) {
         miss(w.file, w.line, library.supplied(name) ? `copybook ${name} comes with the compiler, CICS or Db2 and is not among the files` : `copybook ${name} is not among the files: its fields and code are missing here`);
-        if (!library.supplied(name)) out.push({ text: name, up: name, kind: "gap", glued: false, file: w.file, line: w.line });
+        // Supplied ones too: some are placed inside a record. Only the DATA DIVISION heeds a gap.
+        out.push({ text: name, up: name, kind: "gap", glued: false, file: w.file, line: w.line });
       } else if (within.includes(found.file)) {
         miss(w.file, w.line, `copybook ${name} copies itself: it is not read again`);
       } else if (full || (copied += found.words.length) > MAX_COPIED) {

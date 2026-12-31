@@ -1,7 +1,7 @@
 // estate/cobol.ts: reads the source of a mainframe system: COBOL programs, copybooks, JCL and procs, with embedded CICS and Db2 SQL.
 // Reading only: no model, no network, nothing run. What it cannot read it names in `unread`, so a gap never looks like an empty answer.
-import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { Facts, type Place } from "./cobol/facts.ts";
 import { jclStatements, readJcl } from "./cobol/jcl.ts";
 import { type Call, type DdUse, holdsProgram, type Program, readCopybook, readPrograms } from "./cobol/program.ts";
@@ -34,7 +34,7 @@ function kindOf(path: string): Kind | null {
 const stemOf = (path: string): string => basename(path, extname(path)).toUpperCase();
 
 /** Programs that come with the system: they have no source here, and none is missed. */
-const UTILITY = /^(?:IDCAMS|ICEMAN|ICETOOL|ICEGENER|SORT|DFSORT|SYNCSORT|FTP|GIMSMP|AMASPZAP|HEWL|ASMA90|CBLTDLI|AIBTDLI|MQ(?:CONNX?|DISC|OPEN|CLOSE|GET|PUT1?|INQ|SET|CMIT|BACK|BEGIN)|(?:IEB|IEF|IEH|IEW|IGY|IGZ|ILBO|IKJ|DSN|DFS|DFH|ADR|CEE|BPX|IRX|EZA|CSQ)[A-Z0-9]*)$/;
+const UTILITY = /^(?:IDCAMS|ICEMAN|ICETOOL|ICEGENER|SORT|DFSORT|SYNCSORT|FTP|GIMSMP|AMASPZAP|HEWL|ASMA90|CBLTDLI|AIBTDLI|MQ(?:CONNX?|DISC|OPEN|CLOSE|GET|PUT1?|INQ|SET|CMIT|BACK|BEGIN)|IEBGENER|IEBCOPY|IEBUPDTE|IEBCOMPR|IEBPTPCH|IEFBR14|IEHLIST|IEHPROGM|IKJEFT01|IKJEFT1A|IKJEFT1B|ADRDSSU|DSNUTILB|DSNTEP2|DSNTEP4|DSNTIAD|DSNTIAUL|DSNTIAR|DSNTIAC|DSNHLI|DFSRRC00|DFHCSDUP|CEE3ABD|CEEDAYS)$/;
 const SUPPLIED = /^(?:SQLCA|SQLDA|DFH[A-Z0-9]+|DLIUIB|CMQ[A-Z0-9]+|CEE[A-Z0-9]+|EZA[A-Z0-9]+)$/;
 
 // ---- text ----
@@ -49,7 +49,10 @@ function linesOf(root: string, file: string): string[] | string {
     if (at.isSymbolicLink()) return "a link to another file is not followed";
     if (!at.isFile()) return "not a file";
     if (at.size > MAX_BYTES) return `larger than ${MAX_BYTES} bytes`;
-    data = readFileSync(join(root, file));
+    const path = realpathSync(join(root, file)); // a folder on the way can be a link
+    const inside = relative(realpathSync(root), path);
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return "a symbolic link that leads outside the repository: not read";
+    data = readFileSync(path);
   } catch (e) {
     return `it could not be opened (${(e as NodeJS.ErrnoException).code ?? "unknown"})`;
   }
@@ -96,7 +99,7 @@ function read(root: string, files: readonly string[]): EstateFacts {
     return made;
   };
   const copybooks = new Set<string>(); // grows while it is walked
-  const pick = (name: string, library: string | null, from: string): { file: string; certain: boolean } | null => {
+  const pick = (name: string, library: string | null, from: string): { file: string; certain: boolean; all: string[] } | null => {
     let all = (members.get(name) ?? []).filter((f) => f !== from);
     const real = all.filter((f) => kinds.get(f) !== "program");
     if (real.length > 0) all = real;
@@ -104,11 +107,13 @@ function read(root: string, files: readonly string[]): EstateFacts {
     if (inLibrary.length > 0) all = inLibrary;
     const beside = all.filter((f) => dirname(f) === dirname(from));
     const first = beside[0] ?? all[0];
-    return first === undefined ? null : { file: first, certain: all.length === 1 };
+    return first === undefined ? null : { file: first, certain: all.length === 1, all };
   };
   const library: Library = {
     open: (name, lib, from) => {
       const found = pick(name, lib, from);
+      if (found && (!found.certain || facts.doubtful.has(from))) facts.doubtful.add(found.file);
+      if (found && !found.certain) miss(from, null, `copybook ${name} is in ${found.all.join(" and ")}: ${found.file} is read, and what comes from it is not certain`);
       const source = found && sourceOf(found.file, true);
       return source ? { file: found.file, words: source.words } : null;
     },
@@ -138,7 +143,7 @@ function read(root: string, files: readonly string[]): EstateFacts {
     }, miss);
 
   // Programs.
-  const outer = new Map<string, Program[]>(), byFile = new Map<string, Program[]>(), entries = new Map<string, Program>(), short = new Map<string, Program>();
+  const outer = new Map<string, Program[]>(), byFile = new Map<string, Program[]>(), entries = new Map<string, Program[]>(), short = new Map<string, Program>();
   const all: Program[] = [];
   for (const [file, kind] of kinds) {
     if (kind === "copybook") copybooks.add(file);
@@ -166,7 +171,7 @@ function read(root: string, files: readonly string[]): EstateFacts {
     made.sort((a, b) => a.line - b.line);
     for (const p of made) {
       all.push(p);
-      for (const e of p.entries) if (!entries.has(e)) entries.set(e, p);
+      for (const e of new Set(p.entries)) entries.set(e, [...(entries.get(e) ?? []), p]);
       if (p.parent) continue;
       outer.set(p.name, [...(outer.get(p.name) ?? []), p]);
       if (!short.has(p.name.slice(0, 8))) short.set(p.name.slice(0, 8), p);
@@ -207,7 +212,10 @@ function read(root: string, files: readonly string[]): EstateFacts {
     const exact = outer.get(name);
     if (exact) return { id: exact[0]!.id, program: exact[0]!, certain: exact.length === 1 };
     const entry = entries.get(name);
-    if (entry) return { id: entry.id, program: entry, certain: true };
+    if (entry) {
+      if (entry.length > 1) miss(at.file, at.line, `more than one program declares ENTRY ${name}: it is linked to the first one`);
+      return { id: entry[0]!.id, program: entry[0]!, certain: entry.length === 1 };
+    }
     // The system sees eight characters, and a load module can have the name of its member.
     const near = byFile.get(name)?.[0] ?? (name.length >= 8 ? short.get(name.slice(0, 8)) : undefined);
     if (near && (byFile.has(name) || name.length > 8 || near.name.length > 8)) return { id: near.id, program: near, certain: false };
@@ -223,7 +231,7 @@ function read(root: string, files: readonly string[]): EstateFacts {
     const link = (c: Call): void => {
       const to = resolve(c.name, c.at, p);
       facts.link(p.id, to.id, "calls", c.at, c.certain && to.certain);
-      if (to.program) p.callees.push(to.program);
+      if (to.program) p.callees.push({ program: to.program, certain: facts.sure(c.at, c.certain && to.certain) });
     };
     p.calls.forEach(link);
   }
@@ -232,14 +240,17 @@ function read(root: string, files: readonly string[]): EstateFacts {
     let out = reach.get(main);
     if (out) return out;
     reach.set(main, (out = new Map()));
+    const firm = new Set([main]); // reached by certain calls alone
+    for (const p of firm) for (const c of p.callees) if (c.certain) firm.add(c.program); // grows while it is walked
     const seen = new Set([main]);
-    for (const p of seen) { // grows while it is walked
-      for (const [dd, use] of p.dds) {
+    for (const p of seen) {
+      for (const [dd, own] of p.dds) {
+        const use = firm.has(p) ? own : { ...own, certain: false };
         const held = out.get(dd);
         if (held) held.push({ program: p, use });
         else out.set(dd, [{ program: p, use }]);
       }
-      for (const c of p.callees) seen.add(c);
+      for (const c of p.callees) seen.add(c.program);
     }
     return out;
   };

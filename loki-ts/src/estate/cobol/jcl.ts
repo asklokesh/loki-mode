@@ -118,8 +118,9 @@ const unresolved = (s: string): string[] => [...s.matchAll(/&&?[A-Z$#@][A-Z0-9$#
 
 // ---- steps ----
 
-interface Dd extends Place { name: string; params: Param[]; data: Statement["data"] }
-interface Step extends Place { name: string; program: string; parm: string; dds: Dd[] }
+/** `certain` is false for what comes from a proc or include member that was one of several with its name. */
+interface Dd extends Place { name: string; params: Param[]; data: Statement["data"]; certain: boolean }
+interface Step extends Place { name: string; program: string; parm: string; dds: Dd[]; certain: boolean }
 
 /** What the program side knows, for the names in EXEC PGM=. */
 export interface Programs {
@@ -161,23 +162,25 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
     return all[0] ? { member: all[0], id: from.get(all[0])!, certain: all.length === 1 } : null;
   };
 
-  interface Scope { owner: string; inStream: Map<string, { id: string; body: Statement[] }>; stack: string[]; /** Report symbols with no value. */ strict: boolean; /** Shared by every proc a job opens. */ count: { n: number } }
+  interface Scope { owner: string; inStream: Map<string, { id: string; body: Statement[]; certain: boolean }>; /** Inside a member that may not be the one used. */ doubt: boolean; stack: string[]; /** Report symbols with no value. */ strict: boolean; /** Shared by every proc a job opens. */ count: { n: number } }
 
   /** Runs through the statements of a job or proc and gives its steps, procs opened up and symbols filled in. */
   const walk = (body: readonly Statement[], symbols: Symbols, scope: Scope): Step[] => {
     const out: Step[] = [];
-    let current: { at: Statement; params: Param[]; dds: Dd[]; symbols: Symbols } | null = null;
+    let current: { at: Statement; params: Param[]; dds: Dd[]; symbols: Symbols; certain: boolean } | null = null;
     let ddName = "";
-    let inside: { id: string; until: number }[] = []; // the include members the walk is in
+    let inside: { id: string; until: number; certain: boolean }[] = []; // the include members the walk is in
+    let guessedSet = false; // a SET of a doubtful member holds for all that follows
+    const sureHere = (): boolean => !scope.doubt && !guessedSet && inside.every((x) => x.certain);
     const complete = (): void => {
       if (!current) return;
-      const { at, params, dds } = current;
+      const { at, params, dds, certain } = current;
       const env = current.symbols;
       current = null;
       const pgm = paramOf(params, "PGM");
       if (pgm !== undefined) {
         if (pgm.startsWith("*.")) return miss(at.file, at.line, `step ${at.name} runs the program that ${pgm} names: it is not known`);
-        out.push({ name: at.name, program: unquoted(pgm).toUpperCase(), parm: unquoted(paramOf(params, "PARM") ?? ""), dds, file: at.file, line: at.line });
+        out.push({ name: at.name, program: unquoted(pgm).toUpperCase(), parm: unquoted(paramOf(params, "PARM") ?? ""), dds, certain, file: at.file, line: at.line });
         return;
       }
       const name = (paramOf(params, "PROC") ?? params.find((x) => x.key === "")?.value ?? "").toUpperCase();
@@ -188,11 +191,12 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
       if (!id) {
         const gone = `proc:${name}`;
         if (!facts.has(gone)) miss(at.file, at.line, `proc ${name} is not among the files: the programs and datasets of its steps are not known`);
-        facts.link(scope.owner, facts.unit(gone, "missing-proc", name, at), "runs", at, unresolved(name).length === 0);
+        facts.link(scope.owner, facts.unit(gone, "missing-proc", name, at), "runs", at, certain && unresolved(name).length === 0);
         for (const d of dds) if (paramOf(d.params, "DSN", "DSNAME") !== undefined) miss(d.file, d.line, `DD ${d.name} goes to proc ${name}, which is not among the files: whether its dataset is read or written is not known`);
         return;
       }
-      facts.link(scope.owner, id, "runs", at, own !== undefined || found!.certain);
+      const sure = certain && (own ? own.certain : found!.certain);
+      facts.link(scope.owner, id, "runs", at, sure);
       if (found) used.add(found.member);
       if (scope.stack.includes(id) || scope.stack.length > 15) return miss(at.file, at.line, `proc ${name} runs itself: it is not opened again`);
       const inner = new Map(env);
@@ -201,7 +205,7 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
       const given = new Map(params.filter((x) => x.key && !x.key.includes(".")).map((x) => [x.key, unquoted(x.value)]));
       if (head) for (const d of paramsOf(head.operand)) if (d.key) inner.set(d.key, withSymbols(unquoted(d.value), inner));
       for (const [k, v] of given) inner.set(k, v);
-      const steps = walk(statements.filter((s) => s !== head && s.op !== "PEND" && s.op !== "END"), inner, { ...scope, stack: [...scope.stack, id] });
+      const steps = walk(statements.filter((s) => s !== head && s.op !== "PEND" && s.op !== "END"), inner, { ...scope, doubt: !sure, stack: [...scope.stack, id] });
       override(steps, dds, at);
       for (const p of params) {
         const [key, step] = p.key.split(".");
@@ -229,7 +233,7 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
           const end = body.findIndex((s, k) => k > i && s.op === "PEND");
           const to = end < 0 ? body.length : end;
           const id = `proc:${scope.owner.slice(scope.owner.indexOf(":") + 1)}.${st.name}`;
-          scope.inStream.set(st.name, { id: facts.unit(id, "proc", st.name, st, true), body: body.slice(i, to) });
+          scope.inStream.set(st.name, { id: facts.unit(id, "proc", st.name, st, true), body: body.slice(i, to), certain: sureHere() });
           if (end < 0) miss(st.file, st.line, `proc ${st.name} has no PEND`);
           i = to;
           break;
@@ -239,26 +243,28 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
           const found = pick(name, includes);
           if (!found) {
             if (!facts.has(`jcl-include:${name}`)) miss(st.file, st.line, `include member ${name} is not among the files: its statements are missing here`);
-            facts.link(scope.owner, facts.unit(`jcl-include:${name}`, "missing-include", name, st), "includes", st, unresolved(name).length === 0);
+            facts.link(scope.owner, facts.unit(`jcl-include:${name}`, "missing-include", name, st), "includes", st, sureHere() && unresolved(name).length === 0);
           } else if (inside.some((x) => x.id === found.id) || inside.length > 15) miss(st.file, st.line, `include member ${name} includes itself: it is not read again`);
           else {
             used.add(found.member);
-            facts.link(scope.owner, found.id, "includes", st, found.certain);
+            const sure = found.certain && sureHere();
+            facts.link(scope.owner, found.id, "includes", st, sure);
             // Its statements stand here as if written here, so its DDs belong to the step that is open.
             const added = found.member.statements.filter((s) => s.op !== "END");
             body = [...body.slice(0, i + 1), ...added, ...body.slice(i + 1)];
-            inside = [...inside.map((x) => ({ ...x, until: x.until + added.length })), { id: found.id, until: i + 1 + added.length }];
+            inside = [...inside.map((x) => ({ ...x, until: x.until + added.length })), { id: found.id, until: i + 1 + added.length, certain: sure }];
+            guessedSet ||= !sure && added.some((s) => s.op === "SET");
           }
           break;
         }
         case "EXEC":
           complete();
-          current = { at: st, params: paramsOf(operand), dds: [], symbols: new Map(symbols) };
+          current = { at: st, params: paramsOf(operand), dds: [], symbols: new Map(symbols), certain: sureHere() };
           ddName = "";
           break;
         case "DD": {
           ddName = st.name || ddName; // no name: joined to the DD before it
-          const dd: Dd = { name: ddName, params: paramsOf(operand), data: st.data, file: st.file, line: st.line };
+          const dd: Dd = { name: ddName, params: paramsOf(operand), data: st.data, certain: sureHere(), file: st.file, line: st.line };
           if (current) (current as { dds: Dd[] }).dds.push(dd);
           else if (ddName) libraries(scope.owner, dd);
           break;
@@ -293,7 +299,7 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
         const replaced = new Set(params.map((p) => (p.key === "DSNAME" ? "DSN" : p.key)));
         const renewed = d.data !== null || d.params.some((p) => p.key === "" && /^(?:\*|DATA|DUMMY)$/i.test(p.value));
         const kept = renewed ? [] : held.params.filter((p) => !replaced.has(p.key === "DSNAME" ? "DSN" : p.key) && !(p.key === "" && replaced.has("DSN")));
-        Object.assign(held, { params: [...d.params, ...kept], data: d.data, file: d.file, line: d.line });
+        Object.assign(held, { params: [...d.params, ...kept], data: d.data, certain: d.certain && held.certain, file: d.file, line: d.line });
       }
     }
   };
@@ -323,22 +329,22 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
   };
   const libraries = (owner: string, d: Dd): void => {
     const ds = datasetOf(d, owner, new Map(), "");
-    if (ds) facts.link(owner, ds.id, "reads", d, ds.certain);
+    if (ds) facts.link(owner, ds.id, "reads", d, d.certain && ds.certain);
   };
 
   /** Programs a step starts by way of a utility: DSN RUN under TSO, and the program parameter of an IMS region. */
-  const runBy = (s: Step): { name: string; at: Place }[] => {
+  const runBy = (s: Step): { name: string; at: Place; certain: boolean }[] => {
     if (s.program === "DFSRRC00") {
       const name = s.parm.replace(/^\(|\)$/g, "").split(",")[1]?.trim().toUpperCase();
       miss(s.file, s.line, "an IMS region: which databases it reads and writes is in the PSB, which is not read");
-      return name ? [{ name, at: s }] : [];
+      return name ? [{ name, at: s, certain: s.certain }] : [];
     }
     if (!TSO.has(s.program)) return [];
-    const out: { name: string; at: Place }[] = [];
-    const scan = (text: string, at: (index: number) => Place): void => {
-      for (const m of text.matchAll(/\bRUN[ \n+-]{1,200}PROG(?:RAM)?[ \n]{0,80}\([ \n]{0,80}([A-Z0-9$#@&]+)|\bCALL +\*?'?[A-Z0-9.$#@&]{0,44}\(([A-Z0-9$#@&]+)\)/gi)) out.push({ name: (m[1] ?? m[2])!.toUpperCase(), at: at(m.index) });
+    const out: { name: string; at: Place; certain: boolean }[] = [];
+    const scan = (text: string, at: (index: number) => Place, certain: boolean): void => {
+      for (const m of text.matchAll(/\bRUN[ \n+-]{1,200}PROG(?:RAM)?[ \n]{0,80}\([ \n]{0,80}([A-Z0-9$#@&]+)|\bCALL +\*?'?[A-Z0-9.$#@&]{0,44}\(([A-Z0-9$#@&]+)\)/gi)) out.push({ name: (m[1] ?? m[2])!.toUpperCase(), at: at(m.index), certain });
     };
-    scan(s.parm, () => s);
+    scan(s.parm, () => s, s.certain);
     for (const d of s.dds) {
       if (d.name !== "SYSTSIN") continue;
       if (!d.data) {
@@ -356,15 +362,15 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
       scan(lines.join("\n"), (index) => {
         while (k + 1 < starts.length && starts[k + 1]! <= index) k++;
         return { file: d.file, line: line + k };
-      });
+      }, s.certain && d.certain);
     }
     if (out.length === 0) miss(s.file, s.line, `step ${s.name} runs TSO commands: none that starts a program was found`);
     return out;
   };
 
   /** DD names and datasets that the control statements of IDCAMS copy between. */
-  const copiedBy = (s: Step, owner: string): Map<string, "reads" | "writes"> => {
-    const out = new Map<string, "reads" | "writes">();
+  const copiedBy = (s: Step, owner: string): Map<string, { how: "reads" | "writes"; certain: boolean }> => {
+    const out = new Map<string, { how: "reads" | "writes"; certain: boolean }>();
     if (s.program !== "IDCAMS") return out;
     for (const d of s.dds) {
       if (d.name !== "SYSIN") continue;
@@ -377,8 +383,9 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
         for (const m of l.matchAll(/\b(INFILE|IFILE|OUTFILE|OFILE|INDATASET|IDS|OUTDATASET|ODS) {0,40}\( {0,40}'?([A-Z0-9$#@.&-]+)/gi)) {
           const how = m[1]!.toUpperCase().startsWith("I") ? "reads" : "writes";
           const name = m[2]!.toUpperCase();
-          if (/FILE$/i.test(m[1]!)) out.set(name, how);
-          else facts.link(owner, facts.unit(`dataset:${name}`, "dataset", name, at), how, at, unresolved(name).length === 0);
+          const sure = s.certain && d.certain;
+          if (/FILE$/i.test(m[1]!)) out.set(name, { how, certain: sure });
+          else facts.link(owner, facts.unit(`dataset:${name}`, "dataset", name, at), how, at, sure && unresolved(name).length === 0);
         }
         const other = /^\s*(DELETE|DEFINE|DEF|DEL|ALTER|BLDINDEX|BIX|EXPORT|IMPORT)\b/i.exec(l);
         if (other) miss(at.file, at.line, `IDCAMS ${other[1]!.toUpperCase()} changes the catalog: which datasets it names is not read`);
@@ -391,32 +398,36 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
     const earlier = new Map<string, Dataset>();
     for (const s of steps) {
       const main = programs.resolve(s.program, s);
-      facts.link(owner, main.id, "runs", s, main.certain && unresolved(s.program).length === 0);
-      const mains = main.program ? [main.program] : [];
+      const sure = s.certain && main.certain && unresolved(s.program).length === 0;
+      facts.link(owner, main.id, "runs", s, sure);
+      const mains = main.program ? [{ program: main.program, certain: sure }] : [];
       for (const r of runBy(s)) {
         const got = programs.resolve(r.name, r.at);
-        facts.link(owner, got.id, "runs", r.at, got.certain && unresolved(r.name).length === 0);
-        if (got.program) mains.push(got.program);
+        const firm = r.certain && got.certain && unresolved(r.name).length === 0;
+        facts.link(owner, got.id, "runs", r.at, firm);
+        if (got.program) mains.push({ program: got.program, certain: firm });
       }
       const copied = copiedBy(s, owner);
       const tool = TOOL[s.program];
       for (const d of s.dds) {
         const ds = datasetOf(d, owner, earlier, s.name);
         if (!ds) continue;
-        if (!earlier.has(`${s.name}.${d.name}`)) earlier.set(`${s.name}.${d.name}`, ds);
-        const link = (from: string, reads: boolean, writes: boolean, certain: boolean): void => {
+        if (!earlier.has(`${s.name}.${d.name}`)) earlier.set(`${s.name}.${d.name}`, { id: ds.id, certain: ds.certain && s.certain && d.certain });
+        const link = (from: string, reads: boolean, writes: boolean, sure: boolean): void => {
+          const certain = sure && s.certain && d.certain;
           if (reads) facts.link(from, ds.id, "reads", d, certain && ds.certain);
           if (writes) facts.link(from, ds.id, "writes", d, certain && ds.certain);
         };
-        const uses = mains.flatMap((m) => programs.ddsOf(m).get(d.name) ?? []);
+        const uses = mains.flatMap((m) => (programs.ddsOf(m.program).get(d.name) ?? []).map((x) => ({ program: x.program, use: { ...x.use, certain: x.use.certain && m.certain } })));
         for (const { program, use } of uses) {
           link(program.id, use.reads, use.writes, use.certain);
           link(owner, use.reads, use.writes, use.certain);
         }
         if (uses.length > 0) continue;
-        const how = copied.get(d.name) ?? (tool && READS[tool]!.test(d.name) ? "reads" : tool && WRITES[tool]!.test(d.name) ? "writes" : LIBRARIES.has(d.name) ? "reads" : null);
+        const copy = copied.get(d.name);
+        const how = copy?.how ?? (tool && READS[tool]!.test(d.name) ? "reads" : tool && WRITES[tool]!.test(d.name) ? "writes" : LIBRARIES.has(d.name) ? "reads" : null);
         if (how) {
-          link(owner, how === "reads", how === "writes", true);
+          link(owner, how === "reads", how === "writes", copy?.certain ?? true);
           continue;
         }
         // No program here says how it uses the DD, so the status in DISP is only a hint.
@@ -432,7 +443,7 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
     let job: { id: string; body: Statement[] } | null = null;
     let loose = false;
     const run = (): void => {
-      if (job) emit(walk(job.body, new Map(), { owner: job.id, inStream: new Map(), stack: [], strict: true, count: { n: 0 } }), job.id);
+      if (job) emit(walk(job.body, new Map(), { owner: job.id, inStream: new Map(), doubt: false, stack: [], strict: true, count: { n: 0 } }), job.id);
       job = null;
     };
     if (!has(m, "JOB")) continue;
@@ -456,7 +467,7 @@ export function readJcl(members: readonly Member[], facts: Facts, programs: Prog
     for (const d of paramsOf(head.operand)) if (d.key) symbols.set(d.key, withSymbols(unquoted(d.value), symbols));
     const before = used.has(m);
     // A job that runs it gives the names; on its own, a proc has only its defaults.
-    const steps = walk(m.statements.filter((s) => s !== head && s.op !== "PEND" && s.op !== "END"), symbols, { owner: id, inStream: new Map(), stack: [id], strict: !before, count: { n: 0 } });
+    const steps = walk(m.statements.filter((s) => s !== head && s.op !== "PEND" && s.op !== "END"), symbols, { owner: id, inStream: new Map(), doubt: false, stack: [id], strict: !before, count: { n: 0 } });
     emit(steps, id);
   }
   for (const [m, id] of includes) {

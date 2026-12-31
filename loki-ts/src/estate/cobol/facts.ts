@@ -10,6 +10,11 @@ export class Facts {
   private readonly links = new Map<string, EstateLink>();
   private readonly fields: EstateField[] = [];
   private readonly unread = new Map<string, EstateFacts["unread"][number]>();
+  /** Copybooks that were one of several with the name: nothing their words say is certain. */
+  readonly doubtful = new Set<string>();
+  sure(at: Place, certain: boolean): boolean {
+    return certain && !this.doubtful.has(at.file);
+  }
 
   /** A unit named before it is declared moves to the place that declares it. Returns the id. */
   unit(id: string, kind: string, name: string, at: Place, declared = false): string {
@@ -23,7 +28,8 @@ export class Facts {
     return this.units.has(id);
   }
   /** One link per pair and kind, at its first place. A certain one takes the place of one that is not. */
-  link(from: string, to: string, kind: EstateLink["kind"], at: Place, certain: boolean): void {
+  link(from: string, to: string, kind: EstateLink["kind"], at: Place, sure: boolean): void {
+    const certain = this.sure(at, sure);
     const key = `${from}\0${to}\0${kind}`;
     const held = this.links.get(key);
     if (!held || (certain && !held.certain)) this.links.set(key, { from, to, kind, file: at.file, line: at.line, certain });
