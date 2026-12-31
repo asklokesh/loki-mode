@@ -801,7 +801,7 @@ async function workspaceChecks(f: Found, id: string, target: string, ctx: RouteC
 }
 type Fail = { status: 404 | 409; code: string; error: string };
 /** The goal's record, found by its id in the folders this machine knows. The same goal text in two folders is two goals with one id: say which, never guess. */
-function locate(db: Db, repoDir: string, id: string, repo?: string, assigned?: (f: Found) => boolean): Found | Fail {
+export function locate(db: Db, repoDir: string, id: string, repo?: string, assigned?: (f: Found) => boolean): Found | Fail {
   const hits: Found[] = [], bad: Checkout[] = [];
   if (ID.test(id)) for (const c of goalCheckouts(db, repoDir)) {
     const path = join(c.dir, ".loki", "milestones", `${id}.json`), rec = readRecord(path);
