@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
-import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
+import { approved, MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
 import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
 import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
@@ -278,8 +278,6 @@ function compared(db: Db, pieces: readonly Piece[], tried: ReadonlySet<string>, 
 }
 
 /** The labels that let a change through. */
-const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
-
 const unclassifiedReason = "Legacy Change reports lack independently confirmed deployment scope or identity.";
 function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
   const teamScope = s.team ? db.select().from(teamRepos).where(eq(teamRepos.teamId, s.team)).all() : null;
@@ -362,6 +360,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
+    scorecard: [fig("first_useful"), fig("approved_waiting"), shipFigure("unattended"), shipFigure("recovery_in_policy")],
     versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p, figures), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
@@ -376,7 +375,8 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     check: lastCheck(db),
     rule: ruleFor(db, a.view, p),
     filters: { orgs: uniq(f.pieces.map((x) => x.org)), teams: uniq(f.pieces.flatMap((x) => x.teams)), repos: uniq(f.pieces.map((x) => x.repo)), models: uniq(f.pieces.flatMap((x) => x.tries.map((t) => t.model))) },
-    names: f.names ?? { orgs: {}, teams: {} },
+    // whoever sees the whole Hub gets every organisation's name, with work or without: the limits say whose they are when there are several
+    names: a.view ? f.names ?? { orgs: {}, teams: {} } : { teams: f.names?.teams ?? {}, orgs: Object.fromEntries(db.select({ id: orgs.id, name: orgs.name }).from(orgs).all().map((o) => [o.id, o.name || o.id])) },
     people_names: a.names,
     definitions: (Object.values(MEASURES) as (typeof MEASURES)[MeasureId][]).map((m) => ({ id: m.id, name: m.name, say: m.say, rule: m.rule, unmeasured: m.unmeasured })),
   };
@@ -640,6 +640,8 @@ const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" 
 /** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
 const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.now]];
 const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"], ["stand", "standing"]];
+/** stand narrows Asked only, so the list of another number is not named by it; cost per accepted change refuses it instead. */
+const onlyNarrowing = (a: Asked, id: string): void => { if (id !== "asked" && id !== ACCEPTED_COST.id) delete a.scope.stand; };
 /** The scope of a list of rows, in words. */
 const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
 /** The tries behind "Cost per accepted change", for the caller GET /v1/montrics/accepted-cost answers and no other: a person held to repositories is refused there
@@ -693,12 +695,12 @@ export function mount(ctx: RouteCtx): void {
     const coverage = deploymentCoverage(db, a);
     const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
       const fig = figure(id, a.f, a.scope, a.p, addr);
-      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts"].includes(id)
+      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts", "unattended", "recovery_in_policy"].includes(id)
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
     const more = csvScope(a, ["org", "team", "repo", "goal", "model", "person", "stand"]);
-    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([, v]) => v)].map(cell).join(",") + "\n";
+    const line = (values: (string | number | null)[]): string => [...values, ...more.map(([k, v]) => (k === "scope_stand" ? "" : v))].map(cell).join(",") + "\n";
     const unclassified = held ? line(["unclassified_change_activity", "Unclassified Change reports", held.count,
       "Excluded from deployment and recovery counts", held.first_at, held.last_at, unclassifiedReason]) : "";
     const got = acceptedFor(db, c, a);
@@ -728,6 +730,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     const from = Math.max(Number.parseInt(c.req.query("cursor") ?? "0", 10) || 0, 0);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
@@ -752,6 +755,7 @@ export function mount(ctx: RouteCtx): void {
     if (id instanceof Response) return id;
     const a = ask(ctx, c);
     if (a instanceof Response) return a;
+    onlyNarrowing(a, id);
     let all: Row[];
     if (id === ACCEPTED_COST.id) {
       const got = acceptedFor(db, c, a);

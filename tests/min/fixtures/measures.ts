@@ -292,6 +292,21 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   const by = (p: any, person: string) => ({ ...p, tries: p.tries.map((t: any) => ({ ...t, person })) });
   const two = C.split(only(by(pieces[15], "ben"), by(pieces[0], "ana")), {}, P, "person", addr).map((r: any) => r.name);
   leg("M48 the split by person is in name order", two.join() === "ana,ben", two);
+  const out = C.csvOf([fig("asked"), fig("delivered")], P, [["scope_stand", "delivered"]]).trim().split("\n");
+  leg("M49 the CSV names a stand on the Asked line only, the one number it narrows", out[1]!.endsWith(",delivered") && out[2]!.endsWith(","), out);
+  const useful = fig("first_useful", {}, P, only(pieces[0], pieces[1]));
+  const late = { ...pieces[1], id: "p-unread", asked_at: "2026-10-01T00:00:00Z", pr: { ...pieces[1].pr, state: null, merged_at: null } };
+  const unsure = fig("first_useful", {}, P, only(pieces[0], late));
+  const cut = fig("first_useful", {}, P, { ...only(pieces[0]), history_cut: true }), choice = fig("first_useful", { person: "ana" }, P, only(pieces[0], pieces[1]));
+  leg("M50 the first useful result is one repository's first merge, from the first work asked there, and an earlier unread pull request makes it not known", useful.n === 1 && useful.value === 4 * H && unsure.n === 0 && unsure.value === null && unsure.text === "Not known" && unsure.unmeasured !== null && cut.value === null && cut.text === "Not known" && choice.value === null, [useful, unsure, cut, choice]);
+  const open = withPr(pieces[0], { state: "open", merged_at: null }), held = { ...open, id: "p-held", tries: open.tries.map((t: any) => ({ ...t, label: "NOT_PROVEN" })) };
+  const still = fig("approved_waiting", {}, P, only(open, held)), unread = fig("approved_waiting", {}, P, only(withPr(pieces[0], { state: null, merged_at: null })));
+  leg("M51 only an approved open pull request waits as approved, and an unread one is not 0", still.n === 1 && still.value === 1 && unread.value === null && unread.text === "Not known" && fig("approved_waiting", {}, P, only({ ...open, distrusted: true }, { ...open, id: "p-else", elsewhere: true }, { ...open, id: "p-older", pr_unapproved: true })).n === 0, [still, unread]);
+  const went = (n: number) => ({ ...facts, delivered: Array.from({ length: n }, (_, i) => ({ id: `acme/api#${i}`, piece_id: null, org: "acme", repo: "acme/api", change: `${i}`, title: "t", run_id: null, opened_at: "2026-10-01T00:00:00Z", live_at: "2026-10-02T00:00:00Z", acts: i === 0 ? 1 : 0, taken_back: false })) });
+  const ten = fig("unattended", {}, P, went(10)), nine = fig("unattended", {}, P, went(9)), none = fig("unattended", {}, P, { ...facts, delivered: undefined });
+  leg("M52 finished without a person is n of the changes that went live, not known under 10 or with no delivery record", ten.n === 9 && ten.of === 10 && ten.text === "9 of 10 (90%)" && nine.value === null && nine.text === "Not enough yet: 8 of 9 (10 are needed)" && none.value === null && none.text === "Not known", [ten, nine, none]);
+  const rec = fig("recovery_in_policy");
+  leg("M53 recovery within policy reads not known over the deploys it would be judged on, never 0 or met", rec.n === 1 && rec.of === 1 && rec.value === null && rec.text === "Not known" && rec.unmeasured !== null, rec);
 }
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");

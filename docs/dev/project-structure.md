@@ -62,7 +62,7 @@ Line counts approximate; re-run `wc -l` for exact.
 |---|---|---|
 | `autonomy/loki` | `wc -l` | The commands that still run in bash (dispatch at `loki:main`) |
 | `autonomy/lib/project_registry.py` | `wc -l` | The project list the bash CLI writes (`~/.loki/dashboard/projects.json`) |
-| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server with up to 45 tools, 2 resources and 2 prompts. See [MCP capabilities](mcp-capabilities.md). |
+| `loki-ts/src/mcp/server.ts` | `wc -l` | MCP server with up to 46 tools, 2 resources and 2 prompts. See [MCP capabilities](mcp-capabilities.md). |
 | `providers/loader.sh` | ~185 | Provider loader |
 
 ### Key Function Lookup
@@ -132,7 +132,7 @@ Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" f
 A task (a goal, a PRD file or an issue ref) enters through `bin/loki`, which sources `autonomy/route.sh` to decide the route and hands the run to the Loki 10 engine (`loki-ts/src/engine10/supervisor.ts`): intake, plan, implement, verify, review, seal and pull request, each stage writing its events to `.loki/runs/<run id>/events.jsonl` and the run sealing a signed receipt. The previous bash loop (`run.sh`) was removed; `--engine legacy` is refused in one line by `route.sh`, and a PRD of any size runs (one over 100000 bytes is handed to the engine as its file, `--prd PATH`).
 
 **Deprecated entrypoints:**
-- `loki run <issue-ref>` is a deprecated alias for `loki start <issue-ref>` since v6.84.0. Emits a `cli_command_deprecated` telemetry event. See `autonomy/loki:4436-4456`. Prefer `loki start`.
+- `loki run` was removed and exits 2. Use `loki start` with the same arguments.
 
 The fuller codebase knowledge graph lives in local Claude project memory
 (`~/.claude/projects/<sanitized-repo-path>/memory/CODEBASE-KNOWLEDGE-GRAPH.md`),

@@ -381,6 +381,12 @@ for (const [who, token] of askers) {
   for (const [id, evs] of Object.entries(logs)) { const d = join(repo, ".loki/runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${evs.map((e) => JSON.stringify(e)).join("\n")}\n`); await ingest(l, "src-local", id, evs); }
   const here = local.localFacts(repo, NOW), there = mf.factsOf(l.db, undefined, NOW), MS = ["waiting", "not_delivered", "finished_no_pr", "sessions", "spent"];
   say("M7 this checkout with no Hub counts the same logs as the Hub", MS.every((m) => JSON.stringify(ids(here, m)) === JSON.stringify(ids(there, m))) && ids(here, "waiting").length > 0 && !ids(here, "sessions").includes("cmd"), MS.map((m) => [m, ids(here, m), ids(there, m)]));
+  // a long goal's part run names its goal only in its change id. Plant: local.ts without goalOfChange: null.
+  const goalDir = join(scratch, "goal-checkout"), part = join(goalDir, ".loki/runs/part-l"), goal = "cd".repeat(8);
+  mkdirSync(part, { recursive: true });
+  writeFileSync(join(part, "events.jsonl"), `${eventsOf("part-l", "red/api", "failed", 2, { change_id: `program-${goal}` }).map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const parts = local.localFacts(goalDir, NOW).pieces;
+  say("M7 with no Hub a long goal's part run is counted under its goal", parts.length === 1 && parts[0].goal_id === goal, parts.map((p: any) => p.goal_id));
   // a run that arrives shows at once, in Needs you and here
   const waitsNow = async (): Promise<[number, number]> => [(await call(h, "GET", "/v1/montrics", "owner-token")).body.six[2].n, (await call(h, "GET", "/v1/needs", "owner-token")).body.total];
   const w0 = await waitsNow(); await ingest(h, "src-new", "new-1", eventsOf("new-1", "red/api", "failed", 1)); const w1 = await waitsNow();

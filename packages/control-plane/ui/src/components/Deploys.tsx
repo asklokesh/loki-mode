@@ -3,19 +3,22 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type AccessPageFinding, type DeployChecks, type KeptAccessibility, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { actionFailure, outcomeUnknown, useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
-import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
+import { Button, CopyButton, Fold, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
+import { Affected } from "./Affected";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
+import { ServiceRecord } from "./ServiceRecord";
+import { Settlement } from "./Settlement";
 import { changeName, changesOf, ChangeView, moveResult, RecordedMove, SchemaWrites, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -179,7 +182,53 @@ export function Checks({ c }: { c: DeployChecks }) {
         c.lines ? `App checks: ${ended(c.lines.note)}${missed.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason || x.state.replace(/_/g, " ")}`)}`).join("")}` : "No app checks were recorded for this build.")}
       {row(c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad", `${c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}${c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`).join("")}`)}
       {row(state !== "watched" || new_errors == null || allowed == null ? "idle" : new_errors > allowed ? "bad" : "ok", `Errors after it: ${c.errors.note}`)}
+      {(c.numbers ?? []).map((n, i) => <Fragment key={i}>{row(n.state === "within" ? "ok" : n.state === "over" ? "bad" : "idle",
+        `${n.name}: ${n.value ?? "unknown"}${n.unit ? ` ${n.unit}` : ""}, limit ${n.direction === "max" ? "at most" : "at least"} ${n.limit}${n.state !== "within" && n.note ? `. ${ended(said(n.note, n.name))}` : ""}`)}</Fragment>)}
+      {c.availability ? row(c.availability.state === "met" ? "ok" : c.availability.state === "not met" ? "bad" : "idle",
+        `${percent(c.availability.ratio)} of ${c.availability.samples} health sample${s(c.availability.samples)} answered over ${c.availability.window_s} seconds, target ${percent(c.availability.target)}${c.availability.state === "unknown" && c.availability.note ? `. ${ended(said(c.availability.note, "availability"))}` : ""}`) : null}
     </div>
+  );
+}
+
+/** A watch note without the name its row already starts with. */
+const said = (note: string, name: string): string => (note.startsWith(`${name}: `) ? note.slice(name.length + 2) : note);
+
+/** A share as a percent, cut and never rounded up, so a miss does not read as the target. Not measured is a word, never 0. */
+const percent = (x: number | null): string => (x === null ? "unknown" : `${Math.floor(x * 10_000 + 1e-6) / 100}%`);
+
+/** The kept accessibility reading of one place: what is new since the build before, then the rest, the pages nobody read and what no program can judge. */
+export function Accessibility({ kept, build, at }: { kept: KeptAccessibility; build: string | null; /** when the latest change at this place was recorded */ at?: string }) {
+  const [open, setOpen] = useState(false);
+  const { last, compared, cannot_judge } = kept;
+  const read = last.pages.filter((p) => p.state === "read").length, unread = last.pages.filter((p) => p.state === "not_read");
+  const key = (f: AccessPageFinding): string => JSON.stringify([f.page, f.rule, f.element]);
+  const added = new Set((compared?.new ?? []).map(key));
+  const fresh = last.findings.filter((f) => added.has(key(f))), rest = last.findings.filter((f) => !added.has(key(f)));
+  const list = (items: AccessPageFinding[], label: string): ReactNode => <ul aria-label={label}>{items.map((f, i) => <li key={i} className="lk-long">{f.page} <code>{f.element}</code>: {f.detail}</li>)}</ul>;
+  const other = !build || last.build !== build;
+  const apart = compared?.not_compared ?? [], both = last.pages.some((p) => p.state === "read" && !apart.includes(p.page));
+  const limited = last.pages.filter((p) => p.state === "read" && p.note);
+  const noted = (pages: typeof unread): string => pages.map((p) => (p.note ? `${p.page} (${p.note})` : p.page)).join(", ");
+  return (
+    <section className="lk-field" aria-label="Accessibility" data-testid="accessibility">
+      <h3>Accessibility</h3>
+      {other ? <p>This build was not checked. The last reading was of {last.build ? `build ${short(last.build)}` : "a build that was not recorded"}.</p> : <>
+      <p className="lk-f2">Read on {day(last.at)}.</p>
+      {at && Date.parse(last.at) < Date.parse(at) ? <p>This reading is older than the latest change recorded here.</p> : null}
+      {!read ? <p>Accessibility was not checked: no page was read.</p> : <>
+        {compared === null ? <p className="lk-f2">There is no earlier build to compare with.</p> :
+          fresh.length ? <><p>New since the build before:</p>{list(fresh, "New findings")}</> :
+          !both ? <p>No page was read in both builds, so nothing was compared.</p> : <p>Nothing new {apart.length ? "on the pages both builds read" : "since the build before"}.</p>}
+        {apart.length ? <p className="lk-long">Read in only one of the two builds, so not compared: {apart.join(", ")}</p> : null}
+        {rest.length ? <><Fold label={compared === null ? "Findings" : "Other findings"} count={rest.length} open={open} onToggle={() => setOpen(!open)} />{open ? list(rest, "Other findings") : null}</> :
+          fresh.length ? null : <p>No findings on the {read} page{s(read)} read.</p>}
+      </>}
+      {limited.length ? <p className="lk-long">Read in part: {noted(limited)}</p> : null}
+      {unread.length ? <p className="lk-long">Not read: {noted(unread)}</p> : null}
+      </>}
+      <p>An automatic check cannot judge:</p>
+      <ul>{cannot_judge.map((x) => <li key={x}>{x}</li>)}</ul>
+    </section>
   );
 }
 
@@ -556,7 +605,8 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
 }
 
 function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fence }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean; fence: DecisionFence; onReceipt?: OnDecisionReceipt }) {
-  const [all, setAll] = useState(false), phone = usePhone();
+  const [all, setAll] = useState(false), phone = usePhone(), record = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (all) record.current?.focus(); }, [all]); // "Show all" goes away once pressed
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const current = !historical && c.mark === "Live" ? currentPaymentDeployment(c.now, lines) : null;
   const moves = lines.filter(l => l.trusted && (l.kind === "deploy" || l.kind === "rollback") && l.id === c.now?.deploy);
@@ -620,6 +670,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
+      {c.mark === "Live" && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {typeof image === "string" && image ? <p className="lk-long">Recorded image <code>{image}</code> <CopyButton small text={image} what="image digest" />. The Hub has not read the image that is serving.</p> : null}
@@ -685,7 +736,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open {a.name} in {env}</Button></div> : null}
       {lines.length ? (
         <details><summary>Record of this place ({lines.length})</summary>
-          <div role="list">{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
+          <div role="list" ref={record} tabIndex={-1}>{(all ? lines : lines.slice(0, SHOWN)).map((l, i) => <Line key={`${l.id}-${i}`} l={l} />)}</div>
           {lines.length > SHOWN && !all ? <Button small onClick={() => setAll(true)}>Show all {lines.length}</Button> : null}
         </details>
       ) : null}
@@ -853,6 +904,7 @@ function PaymentIncidents({ repo, record, selected }: { repo: string; record: Sh
           {p.orders?.length ? <details><summary>{p.orders.length} affected {p.orders.length === 1 ? "order" : "orders"}</summary>
             <ul>{p.orders.map(order => <li key={order}><code className="lk-long">{order}</code></li>)}</ul>
           </details> : null}
+          {exactRepo ? <Settlement repo={exactRepo} incident={p.id} /> : null}
         </li>;
       })}</ul>
       : withheld || unlinked ? null : <p>{selected ? "The selected incident could not be confirmed for this deployment, environment and revision." : "No payment incident is linked to this deployment in the available record."}</p>}
@@ -928,6 +980,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
           </> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}
         </section> : null}
         {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
+        {!historical && (!at || at === "production") && a.repo.repo.startsWith("github.com/") ? <section className="lk-sect" aria-label="Who was affected"><h2>Who was affected</h2><Affected key={a.repo.repo} repo={repoName(a.repo.repo)} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>
     </SidePanel>
@@ -1110,7 +1163,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const heldCols: Column<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = [
     { key: "what", label: "Held", cell: (h) => <span className="lk-line"><span className="lk-cut"><b className="lk-name">{h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}</b> <span className="lk-f2">{h.a ? "held, waiting for a yes" : "waits for a yes at one of its steps"}</span></span></span> },
     { key: "age", label: "Held since", w: 124, num: true, cell: (h) => <Time at={h.a ? h.a.cells[h.env!].at : h.change!.latest.at} /> },
-    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
+    { key: "go", label: "", w: 96, num: true, cell: (h) => <Button small aria-label={`Open ${h.a ? `${h.a.name} to ${h.env}` : changeName(h.change!.latest)}`} onClick={() => (h.a ? openCell(h.a.id, h.env!) : onOpen(h.id))}>Open</Button> },
   ];
 
   const matrixCols: Column<App>[] = [
@@ -1186,6 +1239,12 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   );
 }
 const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${nameOf(repos[0]!)}` : "");
+
+/** The service record, folded. It is read only once opened: the Hub asks each declared cost source for it. */
+function Services() {
+  const [shown, setShown] = useState(false);
+  return <details className="lk-sect" onToggle={(e) => { if (e.currentTarget.open) setShown(true); }}><summary className="lk-tap">Service record</summary>{shown ? <ServiceRecord /> : null}</details>;
+}
 
 export function Deploys() {
   const route = useRoute();
@@ -1285,7 +1344,7 @@ export function Deploys() {
   const open = conflictingIncident || conflictingDeployment ? "unavailable-record" :
     app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
   const lead = acknowledgment || null;
-  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
     commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
 }

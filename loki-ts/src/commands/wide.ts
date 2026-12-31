@@ -122,7 +122,7 @@ const KIND_WORDS: Record<string, string> = {
   "wide.created": "started this change", "wide.scope.read": "read the repositories", "wide.scope.proposed": "proposed what applies", "wide.scope.changed": "changed the scope",
   "wide.scope.approved": "let the scope go", "wide.wave.started": "started a wave", "wide.item.started": "started a run", "wide.item.ended": "a run ended", "wide.wave.ended": "a wave ended",
   "wide.way.written": "wrote the way", "wide.way.edited": "edited the way", "wide.way.approved": "approved the way", "wide.held": "held the change", "wide.let_go": "let it go on",
-  "wide.item.again": "sent one again", "wide.item.left_out": "left one out", "wide.stopped": "stopped the change", "wide.resumed": "let the stopped change go on", "wide.done": "finished", "wide.undo.planned": "worked out how to take it back", "wide.undo.applied": "took it back",
+  "wide.item.again": "sent one again", "wide.item.left_out": "left one out", "wide.stopped": "stopped the change", "wide.resumed": "let it go on after a stop", "wide.done": "finished", "wide.undo.planned": "worked out how to take it back", "wide.undo.applied": "took it back",
   "wide.scope.widened": "searched again with other words", "wide.owner.told": "told the owners on the pull request", "wide.ready": "marked pull requests ready for review",
   "wide.left.read": "looked for what is left of the old way", "wide.answer.started": "answered an owner on a pull request",
 };
@@ -132,7 +132,9 @@ const eventLine = (e: WideEvent): string => {
   return `${e.at.slice(0, 19).replace("T", " ")}  ${e.by.kind === "loki" ? "Loki" : e.by.id}: ${KIND_WORDS[e.kind] ?? e.kind}${bits.length ? ` (${bits.join("; ")})` : ""}`;
 };
 
-type ByOwner = { owner: string; repos: number; open: number };
+/** merged, said_no and not_started are absent from an older Hub. */
+type ByOwner = { owner: string; repos: number; open: number; merged?: number; said_no?: number; not_started?: number };
+const ownerLine = (b: ByOwner): string => [plural(b.repos, "repository", "repositories"), b.merged ? `${b.merged} merged` : "", b.open ? `${b.open} open now` : "", b.said_no ? `${b.said_no} said no` : "", b.not_started ? `${b.not_started} not started` : ""].filter(Boolean).join(", ");
 type View = WideSummary & { needs?: unknown[]; can?: { act: boolean; whole?: boolean; start: boolean; why_not: string | null }; headline?: string; by_owner?: ByOwner[] };
 const shortWho = (w: Who): string => (w.kind === "loki" ? "Loki" : w.id);
 
@@ -174,10 +176,11 @@ function nextStep(v: View, items: readonly WideItem[]): string[] {
       const first = items.find((i) => i.wave === 0 && tryOf(i)?.run_id);
       return [...(first ? [`To see one real change before you decide: loki wide diff ${id} --repo ${first.repo}`] : []), `Next: read the way above. Change it with loki wide way ${id} --edit <file>, or approve it for all the rest with loki wide way ${id} --approve`];
     }
-    case "held": if (v.held?.kind === "waits_merge") return [`Next: wait for the pull requests above to be merged, or let the others go now with: loki wide go ${id} --others [--use-version "<version>"]`];
+    case "stopped": return v.can?.whole === false ? [] : [`Go on with: loki wide go ${id}`];
+    case "held": if (v.held?.kind === "owner_no") return [`Next: send them anyway with loki wide go ${id} --rest again (or --again <repo>), or leave them out with --rest leave-out (or --leave-out <repo>).`];
+      if (v.held?.kind === "waits_merge") return [`Next: wait for the pull requests above to be merged, or let the others go now with: loki wide go ${id} --others [--use-version "<version>"]`];
       return v.held && v.held.repos.length === 0 ? [`Next: let it go on with loki wide go ${id}, or stop it with loki wide stop ${id}`] : [`Next: decide what happens to each that did not make it: loki wide again ${id} <repo> --note "<what to try>", or loki wide go ${id} --leave-out <repo> --stand <repo> --again <repo>, or --rest again|leave-out|stand for all of them.`];
     case "pilot": case "rolling": return [`It goes on as long as the command that carries it, or a Hub on this machine, is running. If that was stopped: loki wide run ${id}`, `Look again with: loki wide show ${id}   Stop it with: loki wide stop ${id}`];
-    case "stopped": return [`Next: to let it go on where it was: loki wide go ${id}`];
     default: return v.stage === "done" ? [`To search again for what is left: loki wide look ${id}`, `To take it back: loki wide undo ${id}`] : [];
   }
 }
@@ -208,7 +211,7 @@ function describe(v: View, items: readonly WideItem[], o: { hits: number; all: b
   if ((v.stage === "scope_waiting" || v.stage === "way_waiting") && v.counts.in > 0) {
     const pilot = v.waves.find((w) => w.n === 0)?.repos.length ?? 0;
     L.push("", `The plan: ${v.forecast ? forecastText(v.forecast, { ...v.plan, pilot }) : `${plural(v.counts.in, "run")}, ${v.plan.at_once} at once.`}`, ...planLimits(v).map((l) => `  ${l}`));
-    if (v.by_owner?.length) L.push("  By owner:", ...v.by_owner.slice(0, 12).map((b) => `    ${b.owner}: ${plural(b.repos, "repository", "repositories")}${b.open ? `, ${b.open} open now` : ""}`), ...(v.by_owner.length > 12 ? [`    and ${v.by_owner.length - 12} more owners`] : []));
+    if (v.by_owner?.length) L.push("  By owner:", ...v.by_owner.slice(0, 12).map((b) => `    ${b.owner}: ${ownerLine(b)}`), ...(v.by_owner.length > 12 ? [`    and ${v.by_owner.length - 12} more owners`] : []));
     if (pilot > 0) L.push(`  ${pilot === 1 ? "The first one is a draft pull request" : `The first ${pilot} are draft pull requests`} and nobody is told until you approve the way.`);
   }
   if (v.held?.kind === "waits_merge" && v.held.waits?.length) L.push("", ...v.held.waits.map((w) => `  ${w.repo} waits for its pull request to be merged${w.pr_url ? ` (${w.pr_url})` : ""}${w.owners.length ? `, owners: ${w.owners.slice(0, 4).join(", ")}` : ""}`));
@@ -614,16 +617,18 @@ export async function runWide(argv: readonly string[], env: NodeJS.ProcessEnv = 
     } else if (sub === "go") {
       const v = await b.view(id);
       if (!v) return fail(`No wide change ${id}.`);
+      if (v.stage === "stopped" && ["--again", "--leave-out", "--stand", "--rest", "--note", "--others", "--use-version"].some((f) => p.flags.has(f))) return fail(`This change is stopped. Let it go on with only: loki wide go ${id}`, 2);
       if (p.flags.has("--others") && v.stage !== "held") return fail("Nothing waits for a pull request to be merged, so there are no others to let go.", 2);
       if (v.stage === "scope_waiting") a = { act: "scope", go: true };
+      else if (v.stage === "stopped") a = { act: "go" };
       else if (v.stage === "held") {
         if (p.flags.has("--others") && v.held?.kind !== "waits_merge") return fail("Nothing waits for a pull request to be merged, so there are no others to let go.", 2);
         const items = [...many(p, "--again").flatMap(names).map((repo) => ({ repo, do: "again" as AfterEnd, ...(one(p, "--note") ? { note: one(p, "--note")! } : {}) })), ...many(p, "--leave-out").flatMap(names).map((repo) => ({ repo, do: "leave_out" as AfterEnd })), ...many(p, "--stand").flatMap(names).map((repo) => ({ repo, do: "stand" as AfterEnd }))];
         const rest = one(p, "--rest")?.replace("-", "_");
         if (rest !== undefined && !["again", "leave_out", "stand"].includes(rest)) return fail("--rest takes again, leave-out or stand", 2);
+        if (v.held?.kind === "owner_no" && (p.flags.has("--stand") || rest === "stand")) return fail("Send them anyway (--again) or leave them out (--leave-out).", 2);
         a = { act: "go", ...(items.length ? { items } : {}), ...(rest ? { all: rest as AfterEnd } : {}), ...(one(p, "--note") ? { note: one(p, "--note")! } : {}), ...(p.flags.has("--others") ? { others: true } : {}), ...(one(p, "--use-version") ? { use_version: one(p, "--use-version")! } : {}) };
-      } else if (v.stage === "stopped") a = { act: "go" };
-      else { out(`Nothing is waiting for go. ${STAGE_WORDS[v.stage]}`); return 0; }
+      } else { out(`Nothing is waiting for go. ${STAGE_WORDS[v.stage]}`); return 0; }
     } else if (sub === "way") {
       if (p.flags.has("--edit") && p.flags.has("--approve")) return fail("Edit the way first, read it, then approve it: they are two steps.", 2);
       if (p.flags.has("--approve")) a = { act: "way", approve: true };

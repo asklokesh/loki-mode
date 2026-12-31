@@ -151,7 +151,7 @@ loki quick "refactor the database connection pool to use async/await"
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (up to 45 tools) over stdio from any project
+Launch the Loki Mode MCP server (up to 46 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
@@ -173,7 +173,7 @@ exit code and output summary. Paths must be inside the project root.
 ```bash
 loki mcp                       # launch over stdio (default)
 loki mcp --transport http      # launch over HTTP, bound to 127.0.0.1:8421
-loki mcp --read-only           # offer only the 18 read tools
+loki mcp --read-only           # offer only the 21 read tools
 loki mcp lsp                   # language-server proxy (symbols, references, diagnostics)
 loki mcp install --client cursor --print
 loki mcp --help
@@ -451,30 +451,15 @@ loki dashboard url
 
 ---
 
-### `loki serve` / `loki api`
+### `loki control serve`
 
-Manage the HTTP API server (alias for dashboard).
-
-```bash
-loki serve [OPTIONS]
-loki api [SUBCOMMAND] [OPTIONS]
-```
-
-**Examples:**
+Start the Control Plane, the dashboard and HTTP API server.
 
 ```bash
-# Start API server
-loki serve
-loki api start
-
-# Start on a custom port (these commands bind 127.0.0.1 only)
-loki serve --port 9000
-
-# Stop API server
-loki api stop
-
-# Check status
-loki api status
+loki control serve                            # start the server
+LOKI_CONTROL_PORT=9000 loki control serve     # on a custom port
+loki control status                           # check status
+loki control stop                             # stop it
 ```
 
 ---
@@ -1045,7 +1030,6 @@ Aliases](#deprecated-command-aliases)).
 
 ```bash
 loki report scorecard        # what became of the changes Loki labelled, by kind
-loki report metrics          # the same as loki metrics
 loki report cost             # token cost breakdown     (was: loki cost)
 loki report export json      # export session data      (was: loki export)
 
@@ -1088,9 +1072,6 @@ the live table.
 |---|---|
 | `loki cost` | `loki report cost` |
 | `loki export` | `loki report export` |
-| `loki share` | `loki receipt share <run id>` (the session report it shared was removed) |
-| `loki run` | `loki start <issue-ref>` |
-| `loki serve` | `loki api start` |
 | `loki otel` | `loki telemetry` |
 | `loki explain` | removed; use `loki chat` |
 | `loki heal` | `loki modernize heal` |
@@ -1386,7 +1367,7 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `loki improve` | Why runs fail and where each cause is fixed: `causes`, `why <run>`, `loop`, `mark`, `agreement`, `export --training`; `--detail`, `--since 30d` |
 | `loki metrics --by model --agents [--write]` | Print (or write under `.claude/agents/`) a Claude Code agent for each kind of change where the record chose a model |
 | `loki practice <repo>` | `--models a,b` compares models on the same changes; `--unreviewed` adds merged changes nobody else reviewed |
-| `loki review eval build\|run\|report\|propose\|confirm` | Measure a reviewer on changes with a known outcome |
+| `loki review eval build\|run\|report\|propose\|confirm\|permit` | Measure a reviewer on changes with a known outcome. `run` and `report` use a case only after a person allows it with `permit <id>` or `permit --all` |
 
 ### Hub: `loki control <name>`
 
@@ -1421,7 +1402,6 @@ Commands and flags not covered above. Older names listed here still run but are 
 | `loki models [--local] [--json]` | Model routes per provider |
 | `loki onboard org <owner>`, `loki onboard pr` | Scan an owner's repositories (`--stop <owner/name>`); open a PR that adds `loki.yaml` and a CODEOWNERS line |
 | `loki modernize edge record\|replay\|show` | Record the old system's answers (`--old <address>`) and replay them against the new one (`--new <address>`) |
-| `loki factory "<task>"` | Same as `loki start` |
 | `loki setup-skill` | Install the Loki Mode skill into the Claude Code skills folder |
 | `loki agents list\|new\|show\|export` | Your own child agents in `.loki/agents/` |
 | `loki magic generate\|update\|list\|remove\|registry\|debate` | Spec-driven component generation |

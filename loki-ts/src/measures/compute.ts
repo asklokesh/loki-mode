@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, pieceAt, STAY_DAYS, sessionRows, unpricedSession, whenAsked } from "./defs.ts";
+import { approved, CHANGE_PCT_MIN, DAY_MS, firstUseful, MEASURES, newestTry, pieceAt, STAY_DAYS, sessionRows, unpricedSession, whenAsked } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -132,7 +132,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
   const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
   if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
-  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live" && !(id === "unattended" && f.delivered?.length)) return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {
@@ -194,6 +194,40 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       value = median(ms);
       text = value === null ? "Nothing delivered" : durText(value);
       note = value === null ? "no time to show" : `middle case; slowest tenth over ${durText(slowestTenth(ms))}`;
+      break;
+    }
+    case "first_useful": {
+      const ms = rows.map((r) => r.ms!), left = firstUseful(sf, p).unread;
+      value = median(ms);
+      text = value === null ? "Not known" : durText(value);
+      note = [n ? `middle of ${n} ${plural(n, "repository", "repositories")}` : left ? "" : "no repository had its first delivery here in this period", left ? `${left} left out: an earlier pull request was not read` : ""].filter(Boolean).join("; ");
+      // "first" needs the whole history of each repository: removed runs or a narrower choice of work cannot show it
+      const why = f.history_cut || f.removed_runs ? "older records were removed, so the first is not known" : s.team || s.model || s.person || s.goal ? "asked of a repository's whole history, not of this choice" : "";
+      if (why) { value = null; text = "Not known"; note = why; }
+      if (value === null || left) unmeasured = m.unmeasured;
+      break;
+    }
+    case "approved_waiting": {
+      const left = sf.pieces.filter((x) => x.pr?.state === null && !x.elsewhere && !x.distrusted && !x.pr_unapproved && approved(newestTry(x)?.label ?? "")).length;
+      note = left ? `${left} approved ${plural(left, "pull request")} not read` : "";
+      if (left) { unmeasured = m.unmeasured; if (!n) { value = null; text = "Not known"; } else text = `at least ${n}`; }
+      break;
+    }
+    case "unattended": {
+      if (sf.delivered === undefined) return { ...base, n: 0, value: null, text: "Not known", note: "no delivery record was read", unmeasured: m.unmeasured };
+      const live = MEASURES.person_acts.rows(sf, s, p).length;
+      base.of = live;
+      value = live < KEPT_MIN ? null : n;
+      text = live === 0 ? "Not known" : live < KEPT_MIN ? `Not enough yet: ${n} of ${live} (${KEPT_MIN} are needed)` : `${n} of ${live} (${Math.round((n / live) * 100)}%)`;
+      if (live < KEPT_MIN) unmeasured = m.unmeasured;
+      break;
+    }
+    case "recovery_in_policy": {
+      base.of = n;
+      value = null;
+      text = "Not known";
+      note = n ? `${n} ${plural(n, "deploy")} failed or taken back; no recovery time is set` : "no deploy failed or was taken back";
+      unmeasured = m.unmeasured;
       break;
     }
     case "person_acts": {
@@ -385,5 +419,5 @@ const cell = (v: string | number | null): string => {
 /** The figures as CSV: measure,name,value,text,from,to,definition. more: columns a caller adds after them, the same on every line (the Hub's scope and read time). */
 export function csvOf(figs: readonly Figure[], p: Period, more: readonly (readonly [string, string])[] = []): string {
   const head = ["measure,name,value,text,from,to,definition", ...more.map(([k]) => k)].join(",");
-  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([, v]) => v)].map(cell).join(","))].join("\n") + "\n";
+  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([k, v]) => (k === "scope_stand" && g.id !== "asked" ? "" : v)) /* stand narrows Asked only */].map(cell).join(","))].join("\n") + "\n";
 }

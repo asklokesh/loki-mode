@@ -13,6 +13,7 @@ import { deployEnds, isMove, readShipJournal, type ReadLine } from "../ship/ledg
 import { readOutcomes, recordDir, repoId, repoRuns, type RunOutcome } from "../util/repo_record.ts";
 import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
 import { readResult } from "../../../packages/control-plane/src/server/integrity.ts";
+import { goalOfChange } from "../../../packages/control-plane/src/server/routes/programs.ts";
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
@@ -55,7 +56,7 @@ function localSnapshot(repoDir: string, now: number) {
     delete piece.predicted; delete piece.moved; // the newest run's own, like the kind
     Object.assign(piece, routingOfRun(evs));
     piece.title = title ?? row.issueRef ?? row.runId;
-    piece.goal_id = row.goalId ?? wideOfChange(row.changeId) ?? piece.goal_id;
+    piece.goal_id = goalOfChange(row.changeId) ?? row.goalId ?? wideOfChange(row.changeId) ?? piece.goal_id;
     const app = appOf(here, row.originRepo);
     if (app) piece.app = true;
     const waits = ended ? waitingOf({ verdict: label, pr: piece.pr?.state, hasPr: piece.pr !== null, outcome, app: !!app }).waiting : paused ? { on: "paused" as const, why: "The watch paused the run" } : null;

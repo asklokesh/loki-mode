@@ -13,6 +13,7 @@ import { useFrame } from "./Shell";
 import { Audit, auditKey, CopyRow, givenRole, RetentionForm, RolesTable, roleOptions, Tenants, Tokens, useDo } from "./Admin";
 import { Button, Checkbox, ConfirmDialog, Dialog, PageHead, Segmented, Select, SidePanel, Switch, TextArea, TextField, CopyButton } from "./Controls";
 import { DataPlaces } from "./DataPlaces";
+import { AccessStatement } from "./AccessStatement";
 import { Icon } from "./Icon";
 import { OrgReady } from "./OrgReady";
 import { Playbooks } from "./Playbooks";
@@ -44,7 +45,7 @@ export function NotAdmin({ who }: { who: WhoAmI | null }) {
   return <Empty icon="lock" title="These pages are for admins">{`Ask an admin of your organisation if you need them.${who?.role ? ` Your role here is ${who.role}.` : ""}`}</Empty>;
 }
 /** Why a part is not shown to this sign-in, and the command that does the same. */
-function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
+export function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
   const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
   return denied
     ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` Run this ${AT_HUB_STORE}: ${cli}` : ""}</NotAllowed>
@@ -232,7 +233,7 @@ export function InviteDialog({ org, company, onClose, onDone }: { org: string | 
       {url ? (
         <>
           <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
-          <TextField kind="url" label="Invite link" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+          <TextField kind="url" label="Invite link" autoFocus readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
           {here ? <Note tone="warn" icon="alert">Only this computer can open this link now. Let people on your network open this Hub first (Settings, This Hub), then make a new link.</Note> : null}
           <CopyButton text={url} label="Copy the link" />
         </>
@@ -285,7 +286,7 @@ function PersonGoal({ item, name, others, busy, onPriority, onHandOver }: { item
   const what = (item.repo ?? item.id).replace(/^github\.com\//, ""), n = Number(priority), ok = priority.trim() !== "" && Number.isInteger(n) && n >= -100 && n <= 100;
   const next = others.find((p) => p.user_id === to);
   return (
-    <div className="lk-field">
+    <div className="lk-field" role="group" aria-label={what}>
       <p className="lk-long"><b>{what}</b>, {item.state}, updated <Time at={item.updated_at} /></p>
       <form className="lk-line" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) onPriority(n); }}>
         <TextField kind="number" label="Priority, -100 to 100, higher first" type="number" min="-100" max="100" step="1" value={priority} onChange={(e) => setPriority(e.target.value)} width="s" />
@@ -356,7 +357,7 @@ export function PeopleLimits({ who, tick = 0 }: { who: WhoAmI | null; tick?: num
     },
   };
   const cols: Column<Person>[] = [
-    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span><b className="lk-name lk-cut">{nameOf(m)}</b>{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
+    { key: "who", label: "Person", cell: (m) => <span className="lk-line"><span className="lk-face" aria-hidden="true">{nameOf(m).slice(0, 1).toUpperCase()}</span>{m.user_id ? <button type="button" className="lk-name lk-cut" onClick={() => setQuery({ org, open: m.user_id })}>{nameOf(m)}</button> : <b className="lk-name lk-cut">{nameOf(m)}</b>}{m.email && m.email !== nameOf(m) ? <span className="lk-f3 lk-cut">{m.email}</span> : null}</span> },
     { key: "role", label: "Role", w: 120, cell: (m) => m.role },
     { key: "spent", label: `Spent, ${monthWords(held?.month)}`, w: 190, num: true, cell: (m) => (m.spent_usd !== null && m.unpriced_runs > 0 ? spentText(m.spent_usd, m.unpriced_runs) : <Money usd={m.spent_usd} missing="Not measured" />) },
     { key: "cap", label: "Monthly cap", w: 170, num: true, cell: (m) => { if (!m.user_id) return null; const c = capOf(m, capRows ?? []), shown = c ?? each; const state = capState(heldCap(m, capRows ?? [], each), m.spent_usd); return <span>{!caps.data ? <span className="lk-f3">{caps.err ? "Not read" : "Reading"}</span> : shown ? `${cap$(shown.usd)}${c ? "" : " each"}` : <span className="lk-f3">No cap</span>}{state ? <> <b>{state === "reached" ? "Reached" : "Near the limit"}</b></> : null}</span>; } },
@@ -426,6 +427,7 @@ export function Access({ who, tick = 0 }: { who: WhoAmI | null; tick?: number })
       <section className="lk-sect" aria-label="Roles"><h2>What each role may do</h2><RolesTable /></section>
       <CompanySignIn key={org ?? ""} org={org} mayChange={owner} />
       <DataPlaces key={org ?? ""} org={org} owner={owner} tick={tick} />
+      <AccessStatement key={`statement ${org ?? ""}`} org={owner ? org : undefined} name={(owner ? org : who?.org) || ""} />
       {load(keep, "how long records are kept", (d) => <RetentionForm key={JSON.stringify([org, d])} retention={d} onSet={async (r) => { keep.set((await setRetention(org, r)).retention); }} />)}
       {load(tens, "the organisations", (d) => <Tenants tenants={d} onAdd={owner ? async (id, name) => { tens.set((await addTenant(id, name)).orgs); } : null} onRepo={owner ? async (id, repo) => { tens.set((await addTenantRepo(id, repo)).orgs); } : null}
         onRemove={owner ? async (id, repo) => { const r = await removeTenantRepo(id, repo); tens.set(r.orgs); return [...r.stopped, ...r.not_reached, ...r.remains]; } : null} />)}

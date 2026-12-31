@@ -2,16 +2,16 @@
 // New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPgUrl, openDb, openReadOnly, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { hashOf, isPgUrl, openDb, openReadOnly } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
-import { pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { orgRowCounts, pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { PgDatabase } from "../../../packages/control-plane/src/db/pg.ts";
 import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
-import { collectFiles, keptValues, NEVER_COPIED, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
+import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
 import { agentSeated } from "../util/agent_identity.ts";
@@ -19,9 +19,9 @@ import { hubHeaders } from "../util/credential_env.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { readPlain, sha256Of, verifyFiles } from "./export_verify.ts";
-import { defaultPort, liveControlPlane, storeAt } from "./control.ts";
+import { hubAnswers, storeAt } from "./control.ts";
 
-const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID] [--files-only]\n       loki control backup <file> --check   (offline: the copy and its files against their checksums)\n";
+const BACKUP_USAGE = "Usage: loki control backup <file> [--with-keys | --org ID] [--files-only]\n       loki control backup <file> --check   (offline: the copy and its files against their checksums, and its receipts against the keys in it)\n";
 const RESTORE_USAGE = "Usage: loki control restore <file> [--org ID --into COPY [--dry-run]]\n       loki control restore --loaded    (after loading a database server dump, before the Hub starts)\n";
 /** What the whole-Hub copy does not carry (routes/backup.ts takes the database, the files and doors/keys.key). */
 const NOT_COPIED = `${NEVER_COPIED} Keep those yourself.`;
@@ -167,6 +167,9 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         writeFileSync(`${file}.sha256`, createHash("sha256").update(data).digest("hex"), { flag: "wx", mode: 0o600 });
         out(JSON.stringify(copy.counts));
         orgFiles(db, store, file, org, sha256Of(data), env);
+        const behind = orgRowCounts(db, org).filter((t) => t.rows !== 0 && !(t.table in selection));
+        const written = ORG_SETTINGS.filter((t) => existsSync(`${file}.files/settings/${t}.json`));
+        if (behind.length) out(`Not carried in the records of this copy, so a restore does not bring them: ${behind.map((t) => `${t.table} (${t.rows ?? "not counted"})`).join(", ")}.${written.length ? ` Of these, ${written.join(", ")} are written to ${file}.files/settings to read.` : ""} A copy of the whole Hub (loki control backup <file>) has all of them.`);
         process.stderr.write("This organisation copy carries its queue items with their requests and results, its grants and its knowledge. It does not carry campaigns: a copy of the whole Hub (loki control backup <file>) does.\n");
       } else {
         const data = readFileSync(file);
@@ -189,6 +192,9 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         if (limits.length) out(`This archive carries no ${limits.join(" or ")}: check limits, notes and work in the copy against the Hub before work starts.`);
         if (absent.includes("budget_reservations")) out("This archive carries no budget_reservations: nothing is set aside for runs that were still going when it was made.");
         validate(copy);
+        // a checksum written beside the copy before stays a true one; one that no longer matched is left to fail
+        const stampThere = !!lstatSync(`${path}.sha256`, { throwIfNoEntry: false }), stamp = readPlain(`${path}.sha256`)?.toString("utf8").trim();
+        const stamped = stampThere ? stamp !== undefined && stamp === hashOf(path) : true;
         db.exec("pragma foreign_keys=on");
         db.exec("begin immediate");
         try {
@@ -197,15 +203,25 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         } catch (e) { db.exec("rollback"); throw e; }
         out(`${dry ? "Dry run" : "Restored"} ${org} ${JSON.stringify(copy.counts)}`);
         out(WORK_NOT_CARRIED);
-        if (existsSync(`${file}.files`)) out(`The files of the organisation are not put back by this: they stay readable in ${resolve(`${file}.files`)}.`);
+        const folder = resolve(`${file}.files`);
+        if (!dry && existsSync(folder)) {
+          const files = verifyFiles(folder);
+          if (files.ok && files.manifest?.records_sha256 === sha256Of(data)) restoreFiles(folder, seenHome(requestsOf(store)), files.manifest.files.map((f) => f.path));
+          else out(`The files in ${folder} were not put back: ${files.problems[0] ?? "they were written for another copy"}.`);
+        }
+        // with another reader on the copy the file does not hold everything yet, and no checksum may say it does
+        if (!dry && stamped && (db.query("pragma wal_checkpoint(truncate)").get() as { busy: number }).busy === 0) {
+          writeFileSync(`${path}.sha256`, hashOf(path), { mode: 0o600 });
+          out(`To make this copy the store of a Hub: stop that Hub, then loki control restore ${path}`);
+        }
       }
     } finally { db.close(); }
     return 0;
   } catch (e) { return fail(what, redactSecrets((e as Error).message).slice(0, 200)); }
 }
 
-/** Offline: the copy against its checksum, and the folder of files against its list. Needs no Hub. */
-function checkCopy(path: string): number {
+/** Offline: the copy against its checksum, the folder of files against its list, and its receipts against its keys. Needs no Hub. */
+async function checkCopy(path: string): Promise<number> {
   const problems: string[] = [];
   const data = readPlain(path);
   let records: string | null = null;
@@ -218,9 +234,12 @@ function checkCopy(path: string): number {
   const of = files.manifest?.records_sha256;
   if (of && of !== records) problems.push("the files were written for another copy than this one");
   if (!data && of) problems.push(`there is no file ${path}`);
+  const receipts = !problems.length && files.manifest ? await (await import("../engine10/verify_cmd.ts")).checkReceipts(`${path}.files`, KEYS_FOLDER, files.manifest.files.map((f) => f.path), files.manifest.left_out.map((l) => l.path)) : null;
+  problems.push(...(receipts?.tampered ?? []));
   if (problems.length) return fail("backup", problems.join("\n"));
   out(`${data ? "The copy matches its checksum. " : ""}${files.files} files match the list. The list is not signed, so this does not show who made the copy.`);
-  return 0;
+  if (receipts) out(receipts.said);
+  return receipts?.unchecked ? 3 : 0;
 }
 
 export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
@@ -284,36 +303,10 @@ function restoreFiles(folder: string, home: string, paths: readonly string[]): v
       put++;
     } catch { refused.push(path); }
   }
-  out(`Put back ${put} files${kept ? `; ${kept} were there already and were left as they are` : ""}. Run folders stay readable in ${join(folder, "runs")}.`);
+  out(`Put back ${put} files under ${home}${kept ? `; ${kept} were there already and were left as they are` : ""}. Run folders stay readable in ${join(folder, "runs")}.`);
   if (refused.length) out(`Could not put back:\n${refused.map((p) => `  ${p}`).join("\n")}`);
 }
 
-/** True when a Hub that uses this store, or one that does not say which it uses, answers on this computer. */
-async function hubAnswers(env: NodeJS.ProcessEnv, store: string): Promise<boolean> {
-  if (!env["LOKI_CONTROL_URL"] && (await liveControlPlane(env, { replace: false }))) return true;
-  let port = env["LOKI_CONTROL_PORT"] || String(defaultPort(env));
-  if (env.LOKI_CONTROL_URL) {
-    try {
-      const u = new URL(env.LOKI_CONTROL_URL);
-      if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && u.port) port = u.port;
-    } catch { /* the configured port still needs checking */ }
-  }
-  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return true;
-  try {
-    const h = (await (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })).json()) as { service?: string; db?: string | null };
-    return h.service === "loki-control" && (!h.db || h.db === storeLabel(store));
-  } catch { return false; }
-}
-
-const hashOf = (file: string): string => {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
-  try {
-    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
-  } finally {
-    closeSync(fd);
-  }
-  return hash.digest("hex");
-};
 
 /** Why this version cannot take the copy, or null. */
 function refusalOf(file: string): string | null {

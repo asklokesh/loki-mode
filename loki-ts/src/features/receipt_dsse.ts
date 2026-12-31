@@ -4,7 +4,7 @@ import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem, repeatedNameProblem } from "../util/receipt_signer.ts";
+import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem, repeatedNameProblem, signingKeyProblem } from "../util/receipt_signer.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { CHANGE_EVENT_REQUIRED } from "../engine10/types.ts";
 import { readVerdict } from "../util/label_gate.ts";
@@ -132,7 +132,7 @@ export async function exportDsseReceipt(a: ExportArgs): Promise<number> {
   if (mismatch) return fail(1, mismatch);
   if (isEnvelope(parsed)) return fail(1, "the input is already a DSSE envelope; export takes a receipt, not an envelope");
   const r = await a.verify(a.receiptPath, { ...a.deps, read: (p) => (p === a.receiptPath ? text : rd(p)) });
-  if (!a.key) return fail(66, "no signing key found (set LOKI_RECEIPT_SIGNING_KEY_FILE)");
+  if (!a.key) return fail(66, signingKeyProblem() ?? "no signing key found (set LOKI_RECEIPT_SIGNING_KEY_FILE)");
   if (r.verdict !== "VERIFIED") return fail(r.verdict === "TAMPERED" ? 1 : 2, `receipt is ${r.verdict}; refusing to export`);
   const outcome = outcomeOf(parsed);
   const why = readVerdict(parsed).why;

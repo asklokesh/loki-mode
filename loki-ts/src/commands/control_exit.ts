@@ -1,14 +1,14 @@
 // loki control upgrade-preview and loki control leave: what an upgrade would change, and what is left to do before a Hub is gone. Both only read; they
 // delete, migrate and uninstall nothing. New file: no command file owns upgrading or leaving.
 import { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
+import { basename, dirname, join, resolve } from "node:path";
+import { hashOf, isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { lokiHome } from "../ship/secret_stores.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { defaultPort, storeAt, unattendedFiles } from "./control.ts";
+import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
 
 const PREVIEW_USAGE = "Usage: loki control upgrade-preview [--db STORE] [--json]\n";
 const LEAVE_USAGE = `Usage: loki control leave [export | verify | delete | uninstall] [--export FILE] [--db STORE] [--json]
@@ -70,13 +70,6 @@ function isSqlite(file: string): boolean | null {
   } catch { return null; }
 }
 
-function sha256(file: string): string {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
-  try {
-    for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
-  } finally { closeSync(fd); }
-  return hash.digest("hex");
-}
 
 const isFile = (file: string): boolean => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 const runCount = (db: Database): number => Number((db.query("select count(*) n from runs").get() as { n: number }).n);
@@ -98,7 +91,7 @@ function verifyChecks(file: string | undefined, store: string): Check[] {
   const sum = "the copy matches its checksum";
   try {
     if (!existsSync(`${file}.sha256`)) out.push(one(sum, "unknown", `${file}.sha256 is not there`));
-    else out.push(sha256(file) === readFileSync(`${file}.sha256`, "utf8").trim()
+    else out.push(hashOf(file) === readFileSync(`${file}.sha256`, "utf8").trim()
       ? one(sum, "done", "it is unchanged since the checksum was written")
       : one(sum, "not done", "the file does not match its .sha256 file: it was changed or is not whole"));
   } catch (e) { out.push(one(sum, "unknown", why(e))); }
@@ -141,7 +134,12 @@ function deleteChecks(store: string, env: NodeJS.ProcessEnv): Check[] {
     finally { db?.close(); }
   } else {
     const left = ["", "-wal", "-shm", "-journal"].map((t) => store + t).filter((f) => existsSync(f));
-    out.push(one(data, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing at ${store}`));
+    let unread = "";
+    try { // the copies an upgrade keeps beside the store (db/migrate.ts) hold what it held, sign-ins included
+      const folder = dirname(store), name = basename(store);
+      if (existsSync(folder)) left.push(...readdirSync(folder).filter((n) => n.startsWith(`${name}.before-upgrade-`) || n.startsWith(`.${name}.upgrade-temp-`)).map((n) => join(folder, n)));
+    } catch (e) { unread = why(e); }
+    out.push(one(data, left.length ? "not done" : unread ? "unknown" : "done", left.length ? `still there: ${left.join(", ")}` : unread || `nothing at ${store}`));
   }
 
   const dir = dirname(instancePath(env)), kept = "the Hub's own folder is empty or gone";
@@ -156,6 +154,12 @@ function deleteChecks(store: string, env: NodeJS.ProcessEnv): Check[] {
     const at = join(lokiHome(env), "secrets"), there = existsSync(at);
     out.push(one(secrets, there ? "not done" : "done", there ? `${at} is still there` : `nothing at ${at}`));
   }
+  // a Hub keeps these beside its store, and on a database server under this computer's home
+  const home = seenHome(isPgUrl(store) ? null : join(dirname(store), "requests")), sent = "receipts, pictures and proof pages the Hub kept are gone";
+  try {
+    const left = ["seen", "proof-pages", "requests"].map((d) => join(home, d)).filter((d) => existsSync(d) && readdirSync(d).length > 0);
+    out.push(one(sent, left.length ? "not done" : "done", left.length ? `still there: ${left.join(", ")}` : `nothing kept under ${home}`));
+  } catch (e) { out.push(one(sent, "unknown", why(e))); }
   out.push(one("access given to the Hub elsewhere is ended", "unknown", "apps, webhooks and keys registered at your code host, model provider, chat and trackers cannot be read from here: revoke them there"));
   return out;
 }
