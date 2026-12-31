@@ -73,7 +73,7 @@ export function withScope(address: string, q: Record<string, string>): string {
 }
 /** What the page was asked for, in words, for the line a printed copy carries. */
 export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">, soFar = false): string {
-  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
+  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo, (p.scope as { goal?: string }).goal ? "one goal or wide change" : ""].filter(Boolean).join(", ");
   return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${soFar ? ", so far" : ""}${scope ? `, ${scope}` : ""}. Read ${(p.read_at.now ?? p.read_at.runs).slice(0, 16).replace("T", " ")} UTC.`;
 }
 
@@ -516,7 +516,7 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
   const end = (t: string): string => (/[.!?]$/.test(t) ? `${t} ` : `${t}. `);
 
   const asked: WeekRow = account
-    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
+    ? { q: "What was asked?", lead: lead(account.asked), more: [account.asked.note ? end(account.asked.note) : "", account.asked.unmeasured ? end(account.asked.unmeasured) : "", ...account.stands.flatMap((s, i): Say[] => [i ? ", " : "", { text: `${s.n} ${s.stand}`, rows: s.rows }])], changes: changes(account.asked) }
     : { q: "Worked on", lead: lead(a.sessions), more: [`Started on ${a.pieces} ${plural(a.pieces, "piece", "pieces")} of work.`], changes: changes(a.sessions) };
 
   const shipped: Say[] = [];
@@ -538,13 +538,15 @@ export function weekRows(page: MontricsPage, o: WeekAsked): WeekRow[] {
 
   const first = page.causes[0];
   const failed: Say[] = first ? ["First cause: ", { text: `${first.cause} (${first.n})`, rows: first.rows }, ". "] : [];
-  if (account) failed.push("Came back: ", lead(account.came_back), ".");
+  // a count over merges or pull requests not read in full says so beside it
+  if (account) failed.push("Came back: ", lead(account.came_back), account.came_back.note ? ` (${account.came_back.note}).` : ".");
   else if (kept?.note) failed.push(end(kept.note));
 
   const oldest = page.waits.flatMap((w) => (w.oldest ? [w.oldest] : [])).sort()[0];
   const oldestOf = page.waits.some((w) => !w.oldest) ? "The oldest with a known start" : "The oldest";
   const decide: Say[] = oldest ? [`${oldestOf} began waiting ${ago(oldest, o.now)}. `] : page.waits.length ? ["How long the oldest has waited is not measured. "] : [];
   const need = o.needs?.count, harm = o.needs?.groups?.harm ?? 0;
+  if (waiting) decide.push("Counted now, not over the period. ");
   decide.push(`${o.filtered ? "Needs you, whole Hub" : "Needs you"}: `, o.needs === undefined ? "reading" : need === undefined ? "could not be read" : { text: String(need), rows: href.home() }, harm > 0 ? ` (${harm} could cause harm).` : ".");
 
   return [

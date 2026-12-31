@@ -819,6 +819,9 @@ for (const [who, token] of askers) {
   say("with a wait of unknown age the oldest is only the oldest with a known start", waits.includes("The oldest with a known start began waiting"), waits);
   const soFarSay = m.sayOfWeekSoFar("Loki delivered 4 pieces of work in the last 7 days, 2 more than the 7 days before. Nothing waits on people.", "2 more than the 7 days before");
   say("the Hub's sentence for a week in progress compares with nothing", soFarSay === "Loki delivered 4 pieces of work in this week so far. Nothing waits on people.", soFarSay);
+  const counted = m.weekText(m.weekRows({ ...page, account: { asked: { ...fig("asked", 3, "3"), unmeasured: "Some starts are not recorded" }, stands: [], came_back: { ...fig("came_back", 1, "1"), note: "2 pull requests not read" } } }, { needs: null, filtered: false, soFar: false }));
+  say("the counts the Hub sends keep what was not read beside them, and waiting says it is counted now", counted.includes("Some starts are not recorded") && counted.includes("Came back: 1 (2 pull requests not read).") && counted.includes("Counted now, not over the period."), counted);
+  say("a copy of one goal's numbers says so", m.printLine({ period: { from: "2026-12-21T00:00:00Z", to: "2026-12-28T00:00:00Z" }, scope: { goal: "g1" }, read_at: { runs: "2026-12-30T00:00:00Z" } }).includes("one goal or wide change"));
   const people = m.splitRows([{ key: "b", name: "Zed" }, { key: "a", name: "Amy" }], "person").map((r: any) => r.name);
   say("people are listed by name", JSON.stringify(people) === JSON.stringify(["Amy", "Zed"]), people);
 }
