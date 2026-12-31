@@ -500,6 +500,15 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
     out.tg_none = String(await sr.guardReviewTurn(tb.d, tb.base, ts.snapshotDiff(tb.d, tb.base), () => [{ path: "tests/t_a.txt" }], runT(tb.d)));
     out.tg_note = sr.turnGuardNote(g1 ?? undefined).join("").startsWith("review turn reverted: tests/t_a.txt passed before the turn and failed after it") && sr.turnGuardNote(g2 ?? undefined).length === 0 ? "yes" : "no";
     out.tg_knob = [sr.reviewTurnGuardOn({}), sr.reviewTurnGuardOn({ LOKI_E10_REVIEW_TURN_GUARD: "1" })].join(",");
+    // a nested repository is its own entry (not a crash): a change in it is seen, and a restore that would have to write it throws
+    try { const tn = repo("ts-nested", { "lib.txt": "1\n" }), nest = join(tn.d, "vendor"); mkdirSync(nest);
+      const gn = (...a: string[]) => ex2("git", ["-C", nest, "-c", "user.name=n", "-c", "user.email=n@example.invalid", ...a], { stdio: "pipe" });
+      const clean = ts.snapshotDiff(tn.d, tn.base); gn("init", "-q"); writeFileSync(join(nest, "a.txt"), "a\n"); gn("add", "-A"); gn("commit", "-q", "-m", "n");
+      const one = ts.snapshotDiff(tn.d, tn.base); ts.applyDiff(tn.d, one); writeFileSync(join(nest, "a.txt"), "b\n"); const two = ts.snapshotDiff(tn.d, tn.base);
+      ts.applyDiff(tn.d, [{ path: "vendor/", kind: "delete" }]); // git's listing of it: left in place
+      let kept = "restored"; try { sr.restoreTurnPaths(tn.d, tn.base, clean, sr.turnChangedPaths(clean, two)); } catch { kept = "threw"; }
+      out.ts_nested = `${one.map((e: { kind: string; path: string }) => `${e.kind}:${e.path}`)}|${sr.turnChangedPaths(one, two)}|${kept}|${rd(nest, "a.txt").trim()}`;
+    } catch (e) { out.ts_nested = (e as Error).message; }
   }
   const src = (f: string) => rf(join(SRC, f), "utf8");
   out.sr_wired = src("engine10/stages/implement.ts").includes("if (selfReviewWanted(before, mode)) { const fin = verifiedFinishOn() ? verifiedFinishBrief(ctx.repoDir, ctx.baseSha, before, task) : null, preTurn = fin || reviewTurnGuardOn() ? snapshotDiff(ctx.repoDir, ctx.baseSha) : null; const r = fin ? await runVerifiedFinish(") && src("engine10/stages/implement.ts").includes(": await resumeForSelfReview(") && src("engine10/stages/implement.ts").includes("guard = preTurn && !signal.aborted ? await reviewTurnGuard(ctx, preTurn,") && src("engine10/stages/implement.ts").includes("if (!guard?.reverted && !r.session.killed") && src("engine10/stages/seal.ts").includes("for (const n of turnGuardNote(") && src("engine10/stages/implement.ts").includes("...(selfReview ? { self_review: selfReview } : {}),") && src("util/conflict_resume.ts").includes('resumeWith(ctx, { ...first, maxTurns }, firstSession, brief, "-rv")') && src("engine10/stages/seal.ts").includes("...selfReviewReceiptBlock(o.implement)") ? "yes" : "no"; }
@@ -545,6 +554,11 @@ const tw = (repo: string, task: string, files = ["pkg/mod.py"]) => wf(repo, file
   const d2 = repo("de-2", { ...RULE, "lib/rules/color/README.md": "# color\n\nFlags named colors.\n" }); writeFileSync(join(d2.d, "lib/rules/color/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\nexport function check(o) { return optionsMatches(o, 'ignoreFunctions'); }\n");
   out.de_not_enumerating = one(d2, "docs");
   out.de_off = one(d1, "docs", "Add an option", { LOKI_E10_DOC_ENUM: "0" });
+  // non-ASCII paths: the base tree listings and the sibling search read real names, not git's quoted escapes
+  const cls = (n: string) => `class ${n}:\n    def __deepcopy__(self, memo):\n        return None\n`;
+  const u = repo("de-utf8", { ...Object.fromEntries(Object.entries(RULE).map(([f, t]) => [f.replace("color", "coulé"), t])), "pkg/main.py": cls("Base"), "pkg/racíne.py": cls("Root") });
+  writeFileSync(join(u.d, "lib/rules/coulé/index.mjs"), "export const secondary = { ignore: ['inside-function'], ignoreProperties: [], ignoreFunctions: [] };\n"); writeFileSync(join(u.d, "lib/rules/coulé/extra.mjs"), "export const n = 1;\n"); writeFileSync(join(u.d, "pkg/main.py"), cls("Base").replace("None", "self"));
+  out.de_utf8 = `${one(u, "docs").split(":")[0]},${one(u, "stray_files").split(":")[0]},${sr.siblingDefinitions(u.d, u.base, sr.treeStaged(u.d, u.base)).join(";")}`;
   // WC: the stated cases go to the Wall as required cases, with a fire-marker file; once the Wall wrote tests, the cases item reads auto, not a token match
   const TT = "# Negative defaults fail\n\n```\nparse_default('-1')\n```\n\nError: Found `-`.\n\nSimilar error when wrapping it in `{-1}`.\n";
   const rd = join(T, "wc-run"); mkdirSync(rd, { recursive: true });
@@ -842,6 +856,7 @@ eqv tr_off null "TR LOKI_E10_SCAFFOLD_TRACE=0 records no skip reason"
 eqv tr_block '[{"release_note_skipped":"why"},{},{}]' "TR the receipt carries release_note_skipped only when the writer skipped"
 rn de_flag 'flagged: docs that list what the change extends but not the new entry: lib/rules/color/README.md lists' "DE a rule README that lists the rule's options but not the new one is flagged"
 rn de_flag 'but not the new `ignoreFunctions`' "DE the flag names the new option the README lacks"
+eqv de_utf8 'flagged,ok,pkg/racíne.py:2 (__deepcopy__)' "DE non-ASCII paths: the doc is flagged, a new file in a tracked folder is not stray, and the sibling definition is found"
 rn de_after 'ok:' "DE once the README lists the new option the item is ok"
 rn de_not_enumerating 'ok:' "DE a doc that does not enumerate the options is never flagged"
 eqv de_off none "DE LOKI_E10_DOC_ENUM=0 adds no docs item"
@@ -903,6 +918,7 @@ eqv tg_both "false|bad after" "TG a test that also fails without the turn keeps 
 eqv tg_none null "TG a turn that changed nothing runs no test"
 eqv tg_note yes "TG the receipt line names the test and that the pre-turn diff was kept; a kept turn adds no line"
 eqv tg_knob "false,true" "TG knob: off by default until measured, LOKI_E10_REVIEW_TURN_GUARD=1 on"
+eqv ts_nested "dir:vendor|vendor|threw|b" "treeswap: a nested repository is compared as an entry, a change in it is seen, and it is never written or deleted"
 eqv sr_wired yes "SR wiring: implement runs the bounded -rv resume only when wanted and records self_review; seal puts it on the receipt; TG snapshots before the turn, guards it, keeps the pre-turn result on a revert and names it on the receipt"
 eqv tr_wired yes "TR wiring: the scaffold hook returns the record, the machine keeps the skip, seal puts it on the receipt"
 eqv sn_pick "The loader now skips unreadable files instead of aborting the whole scan" "FW summary: the maintainer-style sentence is picked over narration and markers"

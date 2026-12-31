@@ -132,6 +132,11 @@ res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'PLANTED-DONE' <<< "$res" || { bad "the planted-judging fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 
+# ---- start, status and stop of a planted run (loki-ts/src/commands/verify_pr_history.ts) ----
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-planted-cli.ts" "$ROOT" "$T/fx-planted-cli" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
+grep -qx 'PLANTED-CLI-DONE' <<< "$res" || { bad "the planted-command fixture did not finish (exit $rc)"; tail -15 <<< "$res" | sed 's/^/    | /'; }
+
 # ---- sandbox ----
 SB="$ROOT/scripts/verify-pr-sandbox.sh"
 mkdir -p "$T/repo" "$T/deps" "$T/out"; echo hi > "$T/repo/a.txt"

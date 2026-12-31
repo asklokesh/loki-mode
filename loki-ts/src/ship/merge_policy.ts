@@ -12,7 +12,7 @@
 //   a confirmed journey passes on this commit (13.23.0): a check that runs, not a case a reader judges
 // The delivery switch lives here too: off unless the newest signed deliver line of a person says on. Anything that cannot be read is off.
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { githubAppId } from "../integrations/adapter.ts";
@@ -496,8 +496,6 @@ function appendDeliver(repoDir: string, env: NodeJS.ProcessEnv, by: string | nul
   const record = shipRecordDir(repoDir, env), file = shipFile(record);
   const stat = lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(UNREADABLE_DELIVERIES);
-  // A torn last row must never swallow an off or pause. Preserve the fragment for review.
-  if (stat && !readFileSync(file, "utf8").endsWith("\n")) appendFileSync(file, "\n");
   const now = new Date();
   appendShip(record, { id: newShipId(now), kind: "deliver", at: now.toISOString(), target: null, environment: null, commit: null, by, data: { targets: [], until: null, limit_usd: null, usd: null, about: null, why: null, change: null, head: null, ...data, ids: data.ids ?? actIds(env), trace_id: data.trace_id ?? null } });
 }

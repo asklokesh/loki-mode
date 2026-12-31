@@ -24,7 +24,7 @@ export interface BoxDriver {
   list(kind: "box" | "disk", labels: Partial<BoxLabels>): Promise<Box[]>;
   run(box: string, command: string[], detached: true): Promise<Job>;
   status(job: Job): Promise<JobStatus>;
-  logs(job: Job, offset: number): Promise<{ text: string; next: number }>;
+  logs(job: Job, offset: number, last?: boolean): Promise<{ text: string; next: number }>; // last: the job has ended, so a cut character is not waited for
   put(box: string, tar: Uint8Array, dir: string): Promise<void>;
   fetch(box: string, path: string): Promise<Uint8Array>;
   renew(box: string, end_time: string): Promise<void>;
@@ -32,4 +32,3 @@ export interface BoxDriver {
   delete(box: string): Promise<void>;
 }
 /** Today's folder on this machine, for the statement only: no wall, and nothing can be listed. */
-export const HOST_FLAGS: BoxFlags = { isolation: "none", max_life_seconds: null, end_notice_seconds: 0, cpu_kinds: [], docker_inside: false, egress_pin: false, can_list: "no", ambient_identity: null, box_can_change_its_network: true };
