@@ -1140,7 +1140,7 @@ export function mount(ctx: RouteCtx): void {
       const until = (sqlite.query("select max(at) until from signals where proposal_id = ? and org_id = ?").get(id, org) as { until: string | null }).until;
       const cause = causeFrom(p);
       const traces = live && cause && until ? await causeTraces(dir, cause, until) : "";
-      repair = { dir, extra, live, request: rec.ids?.work ?? null, traces, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }, traces) };
+      repair = { dir, extra, live, traces, request: rec.ids?.work ?? null, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }, traces) };
     }
     let proposed = repair ? markOf(repair.brief) : briefOf(id, org);
     let feedbackCurrent = () => false;

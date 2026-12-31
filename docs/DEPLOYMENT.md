@@ -2726,6 +2726,8 @@ neither the cause nor a successful repair. Rehearsals produce no production outc
 ### Merging without a reviewer
 
 Loki requires 9 of the newest 10 settled changes of that kind by Loki here to have stood after review or checks, with none taken back.
+It also requires 10 planted wrong versions of this repository's merged pull requests to have been judged and none to have passed
+(`loki verify-pr --history planted`). A planted wrong version that passes takes the kind back.
 `loki merge policy` shows each record. The first revert, rollback or linked incident takes the kind back, and so does `loki merge policy take-back docs --by Dana`.
 `loki merge policy log` lists both. A change to data, to `.github/`, `.loki/`, an `.env` file or CODEOWNERS, and one that adds or moves a link, always needs a person.
 A kind that only the policy file names, as before 13.22.0, needs a reviewer until a person allows it with the command.
