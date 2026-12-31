@@ -301,20 +301,4 @@ function mapContract(items, files) {
   return { matched, unmatched };
 }
 
-// Test ids the runner reported as PASSED (never skipped, todo, ignored or failed): node TAP and spec,
-// pytest -rA, go -v, cargo, jest/vitest check marks. Coverage requires membership here.
-function passing(out) {
-  const ids = new Set();
-  const add = (x) => { if (x) ids.add(x.trim()); };
-  for (const m of out.matchAll(/^\s*ok \d+ - (.+?)\s*$/gm)) if (!/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) add(m[1].replace(/\s+#\s.*$/, ''));
-  for (const m of out.matchAll(/^\s*[\u2714\u2713\u221a] (.+?)\s*$/gm)) {
-    if (/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) continue;
-    add(m[1].replace(/\s+\(?\d[\d.]*\s?ms\)?$/, '').split(' > ').pop());
-  }
-  for (const m of out.matchAll(/^PASSED (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^\s*--- PASS: (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^test (\S+) \.\.\. ok$/gm)) add(m[1]);
-  return [...ids];
-}
-
-module.exports = { passing, deriveContract, mapContract, extractItems, keywords, testNames, ASSERT };
+module.exports = { lex, deriveContract, mapContract, extractItems, keywords, testNames, ASSERT };

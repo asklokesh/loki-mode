@@ -87,6 +87,12 @@ export type PrDecision = {
   requested?: { head: string; base: string };
 } | { outcome: 'unknown'; merge_authorized: false };
 
+// The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
+const DONE = new Set(['ok', 'saved', 'updated', 'removed', 'delivered', 'published', 'done', 'added', 'lifted', 'claimed']);
+// run.answer is recorded as the HTTP status.
+const succeeded = (a: { kind?: string; result?: string }): boolean =>
+  a.kind === 'run.answer' ? /^2\d\d$/.test(a.result ?? '') : DONE.has(a.result ?? '');
+
 export class AutonomiClient {
   private baseUrl: string;
   private token?: string;
@@ -346,7 +352,7 @@ export class AutonomiClient {
         if (params?.action !== undefined && a.kind !== params.action) continue;
         if (params?.start_date !== undefined && ts < params.start_date) continue;
         if (params?.end_date !== undefined && ts >= `${params.end_date}\uffff`) continue;
-        out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: a.result === 'ok' });
+        out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: succeeded(a) });
       }
       cursor = page?.next_cursor ?? null;
     }

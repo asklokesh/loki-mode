@@ -50,6 +50,10 @@ const named = (r) => ({ ...r, id: `${r.source_id}:${r.run_id}` });
 function unavailable(method, instead) {
     return Promise.reject(new errors_js_1.NotAvailableOnControlPlaneError(0, method, undefined, instead));
 }
+// The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
+const DONE = new Set(['ok', 'saved', 'updated', 'removed', 'delivered', 'published', 'done', 'added', 'lifted', 'claimed']);
+// run.answer is recorded as the HTTP status.
+const succeeded = (a) => a.kind === 'run.answer' ? /^2\d\d$/.test(a.result ?? '') : DONE.has(a.result ?? '');
 class AutonomiClient {
     baseUrl;
     token;
@@ -272,7 +276,7 @@ class AutonomiClient {
                     continue;
                 if (params?.end_date !== undefined && ts >= `${params.end_date}\uffff`)
                     continue;
-                out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: a.result === 'ok' });
+                out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: succeeded(a) });
             }
             cursor = page?.next_cursor ?? null;
         }
