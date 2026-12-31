@@ -305,6 +305,27 @@ try {
     const r = spawnSync("sh", ["-c", TIDY.replaceAll(BOX_WORK, '"$2"'), "loki-tidy", git(dir, "rev-parse", "HEAD"), dir], { encoding: "utf8" });
     check("kept environment: a file a session hid from git is not kept", r.status === 0 && !existsSync(join(dir, "planted.py")) && existsSync(join(dir, "tracked.txt")), r.stderr);
   }
+  { // Review read of a run by its own provider (engine10/stages/xreview.ts), through a box. Plant: drop the copy's "!/<reply>" ignore line, or stop rewriting paths in env values.
+    const { crossReview } = await import(src("engine10/stages/xreview.ts"));
+    delete process.env["LOKI_REVIEW_PROVIDER"]; delete process.env["LOKI_XVENDOR_DEFAULT"];
+    for (const provider of ["codex", "gemini", "loki"]) {
+      const dir = repo(join(work, `repo-review-${provider}`)), baseSha = git(dir, "rev-parse", "HEAD"), s = standIn("container", []), clk = clockFor();
+      writeFileSync(join(dir, ".gitignore"), ".loki/\n*.md\n");
+      writeFileSync(join(dir, "tracked.txt"), "work\n");
+      git(dir, "commit", "-q", "-am", "work");
+      mkdirSync(join(dir, ".loki", "state"), { recursive: true });
+      writeFileSync(join(dir, ".loki", "state", "risk-tier.json"), JSON.stringify({ tier: "high" }));
+      let ran = "";
+      const session = async (o: { cwd: string; brief: string }): Promise<unknown> => {
+        const answer = `p=$(printf '%s\\n' "$LOKI_E10_BRIEF" | sed -n 's/.*to the file \\(.*\\) and write no other file.*/\\1/p'); printf 'VERDICT: BLOCK\\n- DEFECT: planted-in-box\\n' > "$p"`;
+        const r = await runInBox(s.d, plan(o.cwd, { command: ["sh", "-c", answer], runDir: null, env: { LOKI_E10_BRIEF: o.brief } }), { out: () => undefined, err: (l: string) => { ran += l; }, signal: new AbortController().signal, store: null, now: clk.now, sleep: clk.sleep });
+        ran += JSON.stringify(r);
+        return { exit: r.exit, killed: false, markers: {}, durationS: 0 };
+      };
+      const xr = await crossReview({ runId: "xrb", repoDir: dir, runDir: mkdtempSync(join(work, "run-")), baseSha, branch: "main", provider, model: "", deep: false, capS: Infinity, emit: () => undefined, outputs: () => ({}), clock: { now: () => Date.now() }, sessions: { run: session } }, "VERIFIED", git(dir, "rev-parse", "HEAD"));
+      check(`review: a ${provider} run's reply comes back from the box`, xr?.provider === provider && xr.level === "block" && JSON.stringify(xr.notes).includes("planted-in-box"), `${JSON.stringify(xr)} ${ran}`);
+    }
+  }
   { // Loki folder: the one line, the work change and the replaced stores.
     const lean = await import(src("features/lean_prefix.ts")), { dropSet } = await import(src("e10ext/commit_filter.ts"));
     const memory = await import(src("e10ext/repomemory.ts")), knowledge = await import(src("util/knowledge.ts"));
