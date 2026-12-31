@@ -1586,7 +1586,7 @@ export function setRecovery(p: Place, a: { target: string; environment: Environm
 /** Puts the earlier version back, then the data: the old code first, so new code never runs on an old schema. When the code cannot go back the data
  *  stays as it is, because the code that is still there needs it. The same when nobody sees the earlier version run (unseen): that data waits for the person
  *  who accepts the rollback. A build that never arrived needs none of its own data. */
-async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: Installation & { invocation?: string; commit: string; step: DataStep | null; owner: "current" | "new" | "absent"; deliveryOn?: () => boolean; rollbackCurrent?: () => boolean }): Promise<TakenBack> {
+async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: Installation & { invocation?: string; commit: string; step: DataStep | null; owner: "current" | "new" | "absent"; deliveryOn?: (reservation?: string) => boolean; rollbackCurrent?: () => boolean }): Promise<TakenBack> {
   const { to, since } = earlier(p.lines, target, environment, bad.commit);
   // every schema change since that build, newest first: a build can go back over one that was held, or over an earlier deploy of itself
   const all = [{ id, step: bad.step }, ...since.map((l) => ({ id: l.id, step: stepOf(p, l) }))].filter((s): s is { id: string; step: DataStep } => s.step?.applied === true);
@@ -1614,8 +1614,8 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   // A later rollback spends its own grant only at a guarded provider write.
   const permitted = () => {
     try {
-      return owns() && (bad.owner !== "current" || (bad.deliveryOn?.() !== false &&
-        bad.rollbackCurrent?.() === true && bad.deliveryOn?.() !== false && owns()));
+      return owns() && (bad.owner !== "current" || (bad.deliveryOn?.(id) !== false &&
+        bad.rollbackCurrent?.() === true && bad.deliveryOn?.(id) !== false && owns()));
     } catch { return false; }
   };
   const localOwner = () => bad.owner === "new" ? siteMatches(p, dest, id, bad.commit)
@@ -1726,7 +1726,7 @@ function after(b: TakenBack, bad: string, previous?: string, failed?: Installati
 }
 
 /** A monitor request is scoped to the exact installed build, operator configuration and confirmed inputs. */
-export function targetMonitor(p: Place, t: TargetSpec, environment: Environment): JourneyMonitor | null {
+export function targetMonitor(p: Place, t: TargetSpec, environment: Environment, seen: (lines: readonly ReadLine[]) => readonly ReadLine[] = (lines) => lines): JourneyMonitor | null {
   const monitor = t.journey_monitor;
   if (!monitor || t.provider === "rehearsal" || !t.environments.includes(environment)) return null;
   const installed = standing(linesFor(p.lines, t), t.name, environment);
@@ -1741,11 +1741,12 @@ export function targetMonitor(p: Place, t: TargetSpec, environment: Environment)
     const journal = readShipJournal(p.recordDir);
     const spec = productionPolicy(p.repoDir).targets.find(x => x.name === t.name);
     if (!journal.complete || !spec || yesTo(spec).setup !== site.setup) return false;
-    const now = standing(linesFor(journal.lines, spec), t.name, environment);
+    const lines = [...seen(journal.lines)];
+    const now = standing(linesFor(lines, spec), t.name, environment);
     return now?.deploy === installed.deploy && now.provider_id === installed.provider_id && now.at === installed.at &&
       now.commit === installed.commit && now.state === "live" && now.healthy && !now.rehearsal &&
-      atSetup(journal.lines, spec, now) && !!liveUrl(spec, environment, now.url) &&
-      (spec.provider !== "gitops" || !!controllerObservation({ ...p, lines: journal.lines }, spec, now)) &&
+      atSetup(lines, spec, now) && !!liveUrl(spec, environment, now.url) &&
+      (spec.provider !== "gitops" || !!controllerObservation({ ...p, lines }, spec, now)) &&
       journeyRequest(p.repoDir, site, monitor.max_age_s, p.env, p.recordDir)?.boundary_sha256 === request.boundary_sha256;
   };
   return current() ? { request, public_key: monitor.public_key, current } : null;
@@ -2995,7 +2996,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
 }
 
 /** `loki deploy rollback`: requests the earlier healthy build, then attempts to reverse applicable migrations. */
-export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string; expectedDeploy?: string; classification?: "policy" | "defect" | "unknown"; program_move?: string; deliveryOn?: () => boolean }): Promise<MoveResult> {
+export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string; expectedDeploy?: string; classification?: "policy" | "defect" | "unknown"; program_move?: string; deliveryOn?: (reservation?: string) => boolean }): Promise<MoveResult> {
   const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
   const waiting = pendingPipeline(asked.lines, target.name, a.environment);
