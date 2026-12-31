@@ -3,7 +3,7 @@
 // New file: routes/service.ts is the Hub's own service and no module answers for the services an organisation runs.
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { recordDir } from "../../../../loki-ts/src/util/repo_record.ts";
-import { healthUrl, liveUrl } from "../../../../loki-ts/src/ship/after_deploy.ts";
+import { healthUrl, installedUrl, liveUrl } from "../../../../loki-ts/src/ship/after_deploy.ts";
 import { linesFor } from "../../../../loki-ts/src/ship/environments.ts";
 import { readShip, standings } from "../../../../loki-ts/src/ship/ledger.ts";
 import { keptReadings, numberSource, seriesOf } from "../../../../loki-ts/src/ship/watched_numbers.ts";
@@ -82,7 +82,7 @@ function readingsOf(key: string, t: TargetSpec): Pick<ServiceRow, "numbers" | "a
   let at: { live: string | null; dir: string } | null = null;
   if (declared.length) try {
     const dir = recordDir(key), here = standings(linesFor(readShip(dir), t)).find((s) => s.target === t.name && s.environment === "production");
-    at = { dir, live: liveUrl(t, "production", here?.url ?? null) };
+    at = { dir, live: liveUrl(t, "production", installedUrl(t, here?.url ?? null)) };
   } catch { /* unknown below */ }
   const read = declared.map((d): LastReading => {
     const kept = at ? keptReadings(seriesOf(at.dir, t.name, at.live), d.filed, d.source(at.live)) : null;

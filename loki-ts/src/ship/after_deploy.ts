@@ -297,6 +297,8 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
 }
 
 export const liveUrl = (t: TargetSpec, environment: Environment, deployed: string | null): string | null => t.url?.[environment] ?? deployed;
+/** A rollback records the health address it asked as the installation's url, so health_path comes off again before that url is used as the live one. */
+export const installedUrl = (t: TargetSpec, url: string | null): string | null => (url && t.health_path && t.health_path !== "/" && url.endsWith(t.health_path) ? url.slice(0, -t.health_path.length) || url : url);
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
 /** The accessibility of the live pages, against the prior build. A report only. */

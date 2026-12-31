@@ -19,7 +19,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { healthUrl, liveUrl } from "./after_deploy.ts";
+import { healthUrl, installedUrl, liveUrl } from "./after_deploy.ts";
 import { seriesOf, watchAvailability, watchNumbers, type AvailabilityResult, type NumberResult } from "./watched_numbers.ts";
 import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { exposureWords } from "./deploy.ts";
@@ -947,7 +947,7 @@ async function targetCmd(word: "serving" | "recovery", options: readonly string[
     const now = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === where);
     // the answer first, then the declared numbers: a reading changes neither the answer nor the exit code
     const answer = async (ok: boolean, say: string, more: object = {}): Promise<number> => {
-      const got = where === "production" && (t.numbers || t.availability) ? await readBetween(p, t, liveUrl(t, where, now?.url ?? null), env) : null;
+      const got = where === "production" && (t.numbers || t.availability) ? await readBetween(p, t, liveUrl(t, where, installedUrl(t, now?.url ?? null)), env) : null;
       const code = answerWith(a, ok, say, { ...more, ...(got ?? {}) });
       if (got && !a.has("--json")) for (const x of [...(got.numbers ?? []), ...(got.availability ? [got.availability] : [])]) out(x.note);
       return code;

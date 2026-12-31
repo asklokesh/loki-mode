@@ -42,6 +42,9 @@ row = await rowOf();
 say("one health sample is unknown against the target and says whether it answered", row.availability.state === "unknown" && row.availability.answered === false && row.availability.value === null, row.availability);
 say("another installation of the same target has its own series", W.keptReadings(W.seriesOf(recordDir(key), "web", "http://127.0.0.1:10"), "latency", W.numberSource(number))?.length === 0);
 
+const A = await import(`${root}/loki-ts/src/ship/after_deploy.ts`);
+say("the health address a rollback records is not asked with health_path twice", A.healthUrl({ health_path: "/health" }, A.installedUrl({ health_path: "/health" }, "https://shop.example/health")) === "https://shop.example/health" && A.installedUrl({}, "https://shop.example") === "https://shop.example");
+
 policy(web);
 row = await rowOf();
 say("a number removed from the policy, and a target without the fields, show nothing", row.numbers.length === 0 && row.availability === null, row);
