@@ -2,7 +2,7 @@
 // delete, migrate and uninstall nothing. New file: no command file owns upgrading or leaving.
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { isPgUrl, openReadOnly, postgresRefusal, previewMigrations, storeLabel, storeRefusal, tableNames, type MigrationPreview } from "../../../packages/control-plane/src/db/migrate.ts";
 import { instancePath, isLoopbackHttp } from "../../../packages/control-plane/src/shipper/discover.ts";
@@ -82,6 +82,16 @@ function sha256(file: string): string {
 const isFile = (file: string): boolean => statSync(file, { throwIfNoEntry: false })?.isFile() === true;
 const runCount = (db: Database): number => Number((db.query("select count(*) n from runs").get() as { n: number }).n);
 
+const isStore = (file: string, store: string): boolean => !isPgUrl(store) && existsSync(store) && realpathSync(file) === realpathSync(store);
+function holdsHub(file: string): boolean {
+  if (isSqlite(file) !== true) return false;
+  let db: Database | null = null;
+  try {
+    db = new Database(file, { readonly: true });
+    return tableNames(db).includes("__drizzle_migrations");
+  } catch { return false; } finally { db?.close(); }
+}
+
 function exportChecks(file: string | undefined, store: string): Check[] {
   const one = check("export"), what = "a copy of the Hub exists";
   if (!file) {
@@ -90,12 +100,14 @@ function exportChecks(file: string | undefined, store: string): Check[] {
   }
   const s = statSync(file, { throwIfNoEntry: false });
   if (!s?.isFile() || s.size === 0) return [one(what, "not done", `there is no file with content at ${resolve(file)}`)];
-  return [isSqlite(file) === true ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "unknown", `${resolve(file)} is not a SQLite file, so this cannot tell whether it is a copy of the Hub`)];
+  if (isStore(file, store)) return [one(what, "not done", `${resolve(file)} is the store itself, not a copy of it`)];
+  return [holdsHub(file) ? one(what, "done", `${resolve(file)}, ${s.size} bytes`) : one(what, "unknown", `${resolve(file)} cannot be read as a SQLite Hub store, so this cannot tell whether it is a copy of the Hub`)];
 }
 
 function verifyChecks(file: string | undefined, store: string): Check[] {
   const one = check("verify");
   if (!file || !isFile(file)) return [one("the copy is whole and can be read", "unknown", "there is no copy to read: name it with --export <file>")];
+  if (isStore(file, store)) return [one("the copy is whole and can be read", "not done", `${resolve(file)} is the store itself, not a copy of it`)];
   const out: Check[] = [];
   const sum = "the copy matches its checksum";
   try {
@@ -110,8 +122,12 @@ function verifyChecks(file: string | undefined, store: string): Check[] {
   try {
     if (!existsSync(folder)) out.push(one(beside, "unknown", `${folder} is not there: the copy holds no receipts, logs or pictures`));
     else {
-      const f = verifyFiles(folder), own = f.ok && f.manifest?.records_sha256 === sha256(file);
-      out.push(one(beside, own ? "done" : "not done", own ? `${f.files} files match the list` : (f.problems[0] ?? "they were written for another copy")));
+      const f = verifyFiles(folder), of = f.manifest?.records_sha256;
+      if (f.ok && !of) out.push(one(beside, "unknown", `${f.files} files match the list, which names no database copy (backup --files-only)`));
+      else {
+        const own = f.ok && of === sha256(file);
+        out.push(one(beside, own ? "done" : "not done", own ? `${f.files} files match the list` : (f.problems[0] ?? "they were written for another copy")));
+      }
     }
   } catch (e) { out.push(one(beside, "unknown", why(e))); }
 

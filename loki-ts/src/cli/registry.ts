@@ -503,7 +503,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("audit", "HIDE", "bash", "Export who or what started each run and what was done through the Hub", "Enterprise", { subcommands: [
     sub("export", "Export Hub actions or compare outbound decisions to an independent log", { flags: [
       str("--since", "<ISO_DATE>", "Start of the export window"), str("--until", "<ISO_DATE>", "End of the comparison window"),
-      str("--format", "<jsonl|csv>", "Format for Hub actions"), str("--org", "<ID>", "Organization to export"), dbFlag,
+      str("--goal", "<ID>", "The trail of one goal"), str("--format", "<jsonl|csv>", "Format for Hub actions"), str("--org", "<ID>", "Organization to export"), dbFlag,
       bool("--outbound", "Read local worker network decisions"), str("--network-log", "<FILE>", "Independent observations"),
       str("--allowlist", "<FILE>", "Approved destinations for this organization"),
     ] }),

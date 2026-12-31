@@ -107,6 +107,13 @@ try {
   check("leaving: a file that is not a store is not reported as a copy of the Hub", (await leaving("export", note))[0]?.state === "unknown");
   const beside = async (): Promise<string | undefined> => (await leaving("verify", a.copy)).find((c) => c.what === "the files beside the copy are whole")?.state;
   check("leaving: a copy with no folder of files is unknown there", (await beside()) === "unknown");
+  const self: string[] = [];
+  for (const step of ["export", "verify"]) {
+    let text = "";
+    await controlExitCmd("leave", [step, "--db", a.file, "--export", a.file, "--json"], { HOME: join(root, "leaving-home") }, { out: (t: string) => void (text += t) });
+    self.push((JSON.parse(text) as { checks: { state: string }[] }).checks[0]!.state);
+  }
+  check("leaving: the store named as its own copy is not done", self.join() === "not done,not done");
   mkdirSync(`${a.copy}.files`);
   check("leaving: a folder of files that does not check out is not done", (await beside()) === "not done");
 
