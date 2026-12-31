@@ -8,6 +8,7 @@ const CP = join(ROOT, "packages/control-plane/src");
 const { createApp } = await import(join(CP, "server/app.ts"));
 const { toolNeeds } = await import(join(CP, "server/tool_needs.ts"));
 const { operationId } = await import(join(CP, "server/tool_effects.ts"));
+const { sending } = await import(join(CP, "server/routes/tools.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 
 const OWNER = "tool-needs-owner-token", ARG = "argument-that-stays-private", ANSWER = "answer-that-stays-private";
@@ -61,6 +62,16 @@ await leg("a removed tool server is named as removed", async () => {
   db.query("update tool_servers set removed_at = '2026-01-02T00:00:00Z' where id = 'srv-2'").run();
   eq((await cards(admin))[1].title, "Did create_ticket on a removed tool server happen?", "title");
 });
+await leg("a call with no recorded end says it may still arrive and sends the second yes", async () => {
+  db.query("update tool_calls set ms = null where id = ?").run(newer);
+  const no = (await cards(admin))[1].actions[1];
+  eq([no.body, no.confirm.startsWith("No end of this send is recorded")], [{ verdict: "not_done", confirm_unfinished: true }, true], "the not_done press");
+  db.query("update tool_calls set ms = 5 where id = ?").run(newer);
+});
+await leg("a call still being sent has no card", async () => {
+  sending.add(newer);
+  try { eq((await cards(admin)).map((n) => n.id), [`tool:${older}`], "while sending"); } finally { sending.delete(newer); }
+});
 await leg("done and not_done each take the card off the next read", async () => {
   const press = async (id: string, verdict: string) => eq((await api("POST", `/v1/tools/calls/${id}/decide`, admin, { verdict })).status, 200, verdict);
   await press(older, "done");
@@ -68,7 +79,7 @@ await leg("done and not_done each take the card off the next read", async () => 
   await press(newer, "not_done");
   eq(await cards(admin), [], "after not_done");
 });
-await leg("an unreadable tool_calls table gives no card and no error", async () => {
+await leg("a missing tool_calls table gives no card and no error", async () => {
   db.exec("drop table tool_calls");
   eq(toolNeeds({ sqlite: db, db: hub.db } as never, { kind: "user", label: "ana", orgId: "acme", tokenId: "t", userId: "ana", role: "admin", scopes: ["org:admin"], repos: null, company: null }), [], "no cards");
 });

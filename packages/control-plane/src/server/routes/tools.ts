@@ -104,7 +104,7 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
 }
 
 /** The operations this process is sending now: no status read and no person settles one of these as not done. */
-const sending = new Set<string>();
+export const sending = new Set<string>();
 // The key_ref of a server whose key or client was pasted on a page: a mark, not an environment variable.
 const MADE = /^env:TOOL_[0-9A-F]{12}_KEY$/;
 const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : undefined);
