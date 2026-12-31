@@ -1221,7 +1221,7 @@ The question is whether two screens agree about stock after a customer reserves 
 5. A read-only production plan waits for a fresh review. No production deployment is requested. Staging returns to the original display.
 6. The example makes the preview shelf return two consecutive server errors. Watch the monitor automatically restore the previous builds in reverse order and check both views again.
 
-Use `loki tour --delivery --json` for the ordered events and build identities. Look for exit 0, `"ok":true` and a final
+Use `loki tour --delivery --json` for the ordered events and build identities. Each event's `since_previous_ms` shows how long passed since the event before it. Look for exit 0, `"ok":true` and a final
 `complete` event with 45 health checks, including six during setup and two deliberate failures. Save the output before closing the terminal.
 To stop, press Ctrl+C once and let cleanup finish. The example removes its temporary projects on normal exit or a handled stop.
 A forced kill can leave files behind. For an incomplete run, check the last event, local tools, loopback and temporary directory

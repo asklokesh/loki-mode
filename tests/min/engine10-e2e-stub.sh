@@ -8148,4 +8148,40 @@ fs.writeFileSync(d + "/r/new.txt", "a\nb\n"); out.push(cr.diffFiles(d + "/r", "H
 console.log(out.join(","));' 2>&1)"
 [ "$UWO" = "true,false,0,1,0,1,2" ] && ok "util reads: line 3 of a two-line file is not cited, and a heading underline is not a marker while a new ======= line is, also one more under a blank line than an overline heading has; a two-line new file counts two added lines" || bad "util reads gave: $UWO"
 
+# App start port reconcile (autonomy/app-runner.sh): a quiet app that binds its chosen port late is found by asking again, well inside the 12 s window; a
+# listen line naming another port still wins; a port that accepts and never answers is asked once in the loop (3 requests in all: before, in and after it).
+# Planted defects: the loop never asks again (the late leg takes the whole window); ask_port stays true after a hung request (more than 3 requests).
+mkdir -p "$T/apprec/late" "$T/apprec/moved" "$T/apprec/mute"
+cat > "$T/apprec/app.py" <<'PY'
+import http.server, socket, sys, time
+mode, port = sys.argv[1], int(sys.argv[2])
+if mode == "mute":
+    s = socket.socket(); s.bind(("127.0.0.1", port)); s.listen(16); held = []
+    while True:
+        held.append(s.accept()[0]); open(sys.argv[3], "a").write("x\n")
+if mode == "late":
+    time.sleep(3)
+http.server.HTTPServer(("127.0.0.1", port), http.server.SimpleHTTPRequestHandler).serve_forever()
+PY
+apprec_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+apprec_up() { for _ in $(seq 50); do python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
+apprec() { # <leg> <chosen port> <app pid> -> "<port kept> <whole seconds>"
+    NO_PROXY=localhost no_proxy=localhost bash -c 'log_info() { :; }; log_warn() { :; }; log_error() { :; }; log_step() { :; }; register_pid() { :; }
+export TARGET_DIR="$2"; source "$1" >/dev/null 2>&1 || exit 90
+_app_runner_dir; _APP_RUNNER_PORT="$3"; _APP_RUNNER_PID="$4"; _APP_RUNNER_URL="http://localhost:$3"; SECONDS=0
+_app_runner_reconcile_port >/dev/null 2>&1
+echo "$_APP_RUNNER_PORT $SECONDS"' apprec "$ROOT/autonomy/app-runner.sh" "$T/apprec/$1" "$2" "$3"
+}
+ap="$(apprec_port)"; python3 "$T/apprec/app.py" late "$ap" >/dev/null 2>&1 & app=$!
+read -r got took <<< "$(apprec late "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$ap" ] && [ "${took:-99}" -le 9 ] && ok "app start: an app that binds after 3 s and logs nothing is found on its chosen port in ${took} s, not after the whole window" || bad "app start: quiet late app: port '$got' (chosen $ap) after '$took' s"
+ap="$(apprec_port)"; other="$(apprec_port)"; python3 "$T/apprec/app.py" now "$other" >/dev/null 2>&1 & app=$!
+mkdir -p "$T/apprec/moved/.loki/app-runner"; echo "Server listening on http://localhost:$other" > "$T/apprec/moved/.loki/app-runner/app.log"
+apprec_up "$other"; read -r got took <<< "$(apprec moved "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+[ "$got" = "$other" ] && ok "app start: an app that logged it listens on another port is recorded on that port" || bad "app start: moved app: port '$got', expected $other"
+ap="$(apprec_port)"; : > "$T/apprec/asked"; python3 "$T/apprec/app.py" mute "$ap" "$T/apprec/asked" >/dev/null 2>&1 & app=$!
+apprec_up "$ap"; sleep 0.2; : > "$T/apprec/asked"; read -r got took <<< "$(LOKI_APP_PORT_RECONCILE_SECS=4 apprec mute "$ap" "$app")"; kill "$app" 2>/dev/null; wait "$app" 2>/dev/null
+asked="$(wc -l < "$T/apprec/asked" | tr -d ' ')"
+[ "$got" = "$ap" ] && [ "$asked" = 3 ] && ok "app start: a port that accepts and never answers is asked once in the loop" || bad "app start: mute port: $asked requests in all (expected 3), port '$got'"
+
 finish
