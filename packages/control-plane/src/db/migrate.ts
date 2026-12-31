@@ -84,12 +84,14 @@ function refuseNewer(sqlite: Database, newest: number, store: string, journal: J
   sqlite.close();
   const copy = isPgUrl(store) ? null : keptCopy(store, journal);
   // quoted when a shell would split it; dated, because a copy from an earlier upgrade does not hold what came after it
-  const arg = copy && (/^[A-Za-z0-9_./:@+-]+$/.test(copy) ? copy : `'${copy.replaceAll("'", "'\\''")}'`);
-  const way = copy ? `put it back with: loki control restore ${arg} (a copy made ${statSync(copy).mtime.toISOString()})` : "restore a copy made before the upgrade";
+  const quoted = (path: string): string => (/^[A-Za-z0-9_./:@+-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+  // restore writes over the store LOKI_CONTROL_DB names, so the command names this one: it may have been opened with --db
+  const way = copy ? `put it back with: LOKI_CONTROL_DB=${quoted(resolve(store))} loki control restore ${quoted(copy)} (a copy made ${statSync(copy).mtime.toISOString()})` : "restore a copy made before the upgrade";
   throw new Error(`this Hub's data was changed by a newer version of Loki: start that version or a later one, or ${way}`);
 }
 
-function hashOf(file: string): string {
+/** The sha256 of a file of any size, as the .sha256 beside a copy of a store holds it. */
+export function hashOf(file: string): string {
   const hash = createHash("sha256"), chunk = Buffer.alloc(1 << 20), fd = openSync(file, "r");
   try {
     for (let n = readSync(fd, chunk); n > 0; n = readSync(fd, chunk)) hash.update(chunk.subarray(0, n));
@@ -99,12 +101,15 @@ function hashOf(file: string): string {
   return hash.digest("hex");
 }
 
+/** The temporary names of this store's copies. A process killed while copying leaves one, a whole copy with sign-ins. */
+const leftoverPrefix = (store: string): string => `.${basename(store)}.upgrade-temp-`;
+
 /** Copies the store before it is migrated. True when the copy is there, made here or by an opener that has migrated since. A copy of the same name that is
  *  there while the store is still unmigrated is replaced: it may be from before a restore and lack what was done after it. Never throws: an upgrade is not refused for this.
  *  The copy and its sha256 are written under temporary names, then named under the write lock: no migration can commit and no other opener can name its own
  *  copy meanwhile, so what gets the name is the store before the upgrade, and the sha256 beside it is its own. The sha256 is named first. */
 function keepCopy(sqlite: Database, copy: string, last: number): boolean {
-  const temp = join(dirname(copy), `.upgrade-copy-${randomUUID()}`), sum = `${temp}.sha256`;
+  const temp = join(dirname(copy), `${leftoverPrefix(copy.slice(0, copy.lastIndexOf(".before-upgrade-")))}${randomUUID()}`), sum = `${temp}.sha256`;
   try {
     closeSync(openSync(temp, "wx", 0o600)); // vacuum writes into an empty file and keeps its mode
     sqlite.query("vacuum into ?").run(temp);
@@ -128,14 +133,16 @@ function keepCopy(sqlite: Database, copy: string, last: number): boolean {
   }
 }
 
-/** Removes this store's copies from earlier upgrades, each by its exact name: only a tag that comes before `tag` in this journal, with or without .sha256. */
+/** Removes this store's copies from earlier upgrades, each by its exact name: only a tag that comes before `tag` in this journal, with or without .sha256;
+ *  and what a killed copy of this store left. Run once the store is migrated: an opener still copying then finds its copy no longer needed. */
 function dropEarlierCopies(store: string, journal: Journal, tag: string): void {
   const prefix = basename(copyPrefix(store)), dir = dirname(resolve(store));
   const earlier = new Set(journal.slice(0, Math.max(0, journal.findIndex((e) => e.tag === tag))).map((e) => e.tag));
   let names: string[];
   try { names = readdirSync(dir); } catch { return; }
   for (const name of names) {
-    if (!name.startsWith(prefix) || !earlier.has(name.slice(prefix.length).replace(/\.sha256$/, ""))) continue;
+    const old = name.startsWith(prefix) && earlier.has(name.slice(prefix.length).replace(/\.sha256$/, ""));
+    if (!old && !name.startsWith(leftoverPrefix(store))) continue;
     try { unlinkSync(join(dir, name)); } catch { /* it stays; the next upgrade tries again */ }
   }
 }

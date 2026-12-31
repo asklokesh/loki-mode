@@ -87,7 +87,7 @@ try {
   const newer = new Database(a.file);
   newer.query("insert into __drizzle_migrations (hash, created_at) values ('newer', ?)").run(journal[journal.length - 1]!.when + 1);
   newer.close();
-  check("a newer store is refused and the kept copy is named", open(a.file).threw.includes(`put it back with: loki control restore ${a.copy} (a copy made `));
+  check("a newer store is refused and the kept copy is named", open(a.file).threw.includes(`put it back with: LOKI_CONTROL_DB=${a.file} loki control restore ${a.copy} (a copy made `));
   rmSync(a.copy);
   check("without a kept copy the sentence names no path", open(a.file).threw.endsWith("or restore a copy made before the upgrade"));
 

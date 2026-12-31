@@ -441,7 +441,7 @@ await upgrade("processes that start together on a 13.121.1 store all open it, an
   for (const store of stores("together.db", 30)) {
     const at = String(Date.now() + 3000);
     const procs = [1, 2, 3, 4].map(() => Bun.spawn(["bun", "-e", code, join(CP, "db/migrate.ts"), store, at], { stdout: "ignore", stderr: "pipe" }));
-    const ends = await Promise.all(procs.map(async (p) => [await p.exited, (await new Response(p.stderr).text()).slice(0, 300)]));
+    const ends = await Promise.all(procs.map(async (p) => [await p.exited, (await new Response(p.stderr).text()).replace(/^loki control: the database is about to be changed for this version\..*\n/m, "").slice(0, 300)])); // a Postgres store says once that it is changing
     eq(ends, [[0, ""], [0, ""], [0, ""], [0, ""]], storeLabel(store).slice(0, 12));
     const { sqlite } = openDb(store); eq(applied(sqlite), all.length, "applied once"); sqlite.close();
   }
