@@ -4866,6 +4866,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         } finally { phone.stop(); }
         const join = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
         try { const p = await open(`${join.url}#join/tok1`, 1280, "light", ".signin"); const text = await body(p); for (const w of ["Join Acme on Loki Hub", "You are invited as member.", "Your name", "Your email address", "Join"]) ok(text.includes(w), `join lacks "${w}"`); await p.close(); } finally { join.stop(); }
+        const back = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
+        try {
+          const p = await b.newPage(); p.setDefaultTimeout(10_000); let first = true;
+          await p.route("**/auth/invite/**", (r: any) => (first ? ((first = false), r.fulfill({ status: 503, json: {} })) : r.continue()));
+          await p.goto(`${back.url}#join/tok1`); await p.waitForSelector("text=Loki Hub is restarting"); await p.waitForSelector("text=Join Acme on Loki Hub"); await p.close();
+        } finally { back.stop(); }
         const used = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "used", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
         try { const p = await open(`${used.url}#join/tok1`, 1280, "light", ".signin"); ok((await body(p)).includes("Ask Ana for a new one."), "a used invite names who to ask"); await p.close(); } finally { used.stop(); }
       });

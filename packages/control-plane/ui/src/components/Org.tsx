@@ -2,7 +2,7 @@
 // the endpoints, how long records are kept, the organisations, the keys for programs) and the Audit log. Shown only when the server reports tenancy on and
 // only to the Hub's owner or an admin; the server refuses everybody else as well. Each part loads and fails alone. The figures of the company are on Montrics.
 // The parts of Access and of the audit are in Admin.tsx.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getEndpoints, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setEndpoint, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
   type AllowedEndpoint, type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
@@ -88,7 +88,7 @@ const nameOf = (m: Person): string => m.name ?? m.user_id;
 const cap$ = (v: number): string => `$${v.toFixed(2)}`;
 
 /** The sign-ins of one person: end every one of them at once and, where the company has no sign-in, make one link that signs them in once. The link is shown only here, once. */
-export function SignInsPart({ user, name, company, qs = "", onLink }: { user: string; name: string; company: boolean | null; qs?: string; onLink?: (r: { url: string; ends_at: string }) => void }) {
+export function SignInsPart({ user, name, company, qs = "" }: { user: string; name: string; company: boolean | null; qs?: string }) {
   const { busy, run } = useDo();
   const [link, setLink] = useState<{ url: string; ends_at: string } | null>(null), [ask, setAsk] = useState(false);
   const path = `/v1/org/members/${encodeURIComponent(user)}`;
@@ -97,7 +97,7 @@ export function SignInsPart({ user, name, company, qs = "", onLink }: { user: st
       <p className="lk-f2">{company === null ? `How ${name} signs in is not read.` : company ? `${name} signs in through the company sign-in.` : `${name} signs in with an invite link.`}</p>
       <div className="lk-acts">
         <Button disabled={busy} onClick={() => setAsk(true)}>Sign out everywhere</Button>
-        {company === false ? <Button disabled={busy} onClick={() => void run(async () => { const r = await sendJson<{ url: string; ends_at: string }>("POST", `${path}/link${qs}`, {}); setLink(r); onLink?.(r); return "The link is made. It works once."; })}>Make a sign-in link</Button> : null}
+        {company === false ? <Button disabled={busy} onClick={() => void run(async () => { const r = await sendJson<{ url: string; ends_at: string }>("POST", `${path}/link${qs}`, {}); setLink(r); return "The link is made. It works once."; })}>Make a sign-in link</Button> : null}
       </div>
       {link ? <><CopyRow label="Sign-in link" text={link.url} /><p className="lk-f2 lk-sm">It works once and ends <Time at={link.ends_at} ago={false} />. It is not shown again.</p></> : null}
       {ask ? <ConfirmDialog title={`Sign ${name} out everywhere?`} say={`Every browser and computer where ${name} is signed in stops working now. ${name} can sign in again.`} verb="Sign out" busy={busy} onClose={() => setAsk(false)} onConfirm={() => void run(async () => { await sendJson("DELETE", `${path}/sessions${qs}`, {}); setAsk(false); return `${name} is signed out everywhere.`; })} /> : null}
@@ -192,7 +192,7 @@ export function InviteDialog({ org, company, onClose, onDone }: { org: string | 
     const made = await makeInvite(org, role); setUrl(made.url); setHere(made.only_here === true); onDone(); return "The link is made. It works once.";
   });
   return (
-    <Dialog title="Invite" slim onClose={onClose} foot={url ? <Button kind="main" onClick={onClose}>Done</Button> : <><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={company ? !user.trim() : false} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
+    <Dialog title="Invite" slim onClose={onClose} foot={url ? <Button kind="main" onClick={onClose}>Done</Button> : <><Button onClick={onClose}>Cancel</Button><Button kind="main" busy={busy} disabled={company === null || (company && !user.trim())} onClick={go}>{company ? "Invite" : "Make a link"}</Button></>}>
       {url ? (
         <>
           <p>Send this link to the person. It works once and ends on its own date. This Hub keeps only a hash, so it is not shown again.</p>
@@ -202,7 +202,7 @@ export function InviteDialog({ org, company, onClose, onDone }: { org: string | 
         </>
       ) : (
         <>
-          {company ? <TextField kind="code" label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">This Hub has no company sign-in, so Loki makes a link for the person to open.</p>}
+          {company ? <TextField kind="code" label="Name or email" value={user} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(e) => setUser(e.target.value)} placeholder="sam@example.com" help="They come in through the company sign-in, with this name." /> : <p className="lk-f2">{company === null ? "How people sign in here is not read, so nobody can be invited yet." : "This Hub has no company sign-in, so Loki makes a link for the person to open."}</p>}
           <div className="lk-field"><span className="lk-label">Role</span><Select label="Role" value={role} options={roleOptions} onChange={setRoleOf} /></div>
         </>
       )}
@@ -445,6 +445,12 @@ export function bodyOf(f: SignInForm): Record<string, unknown> {
   return b;
 }
 const domainsOf = (t: string): string[] => t.split(/[\s,]+/).map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
+/** What a person typed that a press did not send, to keep over the read that follows it. start: the form as the server had it. */
+export function typedKept(form: SignInForm, start: SignInForm, dirty: boolean, sent: "settings" | "domains" | "required"): Partial<SignInForm> {
+  const { domains, ...settings } = form, typed = domains === start.domains ? {} : { domains };
+  if (sent === "settings") return typed;
+  return { ...(dirty ? settings : {}), ...(sent === "required" ? typed : {}) };
+}
 /** What to register at the provider for a Hub at this address; the same paths the server answers (routes/sso.ts). Empty while the address is not one. */
 export function toRegister(kind: "oidc" | "saml", base: string, org: string): [string, string][] {
   let at = "";
@@ -532,7 +538,8 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
   const r = useRead(() => get<SignInRead>(`/v1/org/sign-in${qs}`), [qs]);
   const [form, setForm] = useState<SignInForm | null>(null), [saved, setSaved] = useState(false), [confirm, setConfirm] = useState(false);
   const { busy, run } = useDo();
-  useEffect(() => { if (r.data) { setForm(formOf(r.data)); setSaved(false); } }, [r.data]);
+  const kept = useRef<{ qs: string; typed: Partial<SignInForm> } | null>(null);
+  useEffect(() => { if (r.data) { setForm({ ...formOf(r.data), ...(kept.current?.qs === qs ? kept.current.typed : {}) }); kept.current = null; setSaved(false); } }, [r.data]);
   if (r.err) return <section className="lk-sect"><Refused what="the company sign-in" err={r.err} retry={r.again} /></section>;
   if (!r.data || !form) return <section className="lk-sect"><Loading what="Reading the company sign-in" rows={3} /></section>;
   if (!mayChange) {
@@ -544,18 +551,19 @@ export function CompanySignIn({ org, mayChange = true }: { org: string | undefin
     );
   }
   const start = formOf(r.data), dirty = JSON.stringify(bodyOf(form)) !== JSON.stringify(bodyOf(start)) || form.client_secret !== start.client_secret || form.idp_cert !== start.idp_cert;
-  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); r.again(); };
+  const reread = (sent: "settings" | "domains" | "required"): void => { kept.current = { qs, typed: typedKept(form, start, dirty, sent) }; r.again(); };
+  const save = async (): Promise<void> => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { ...bodyOf(form), wait: true }); setSaved(true); reread("settings"); };
   return <CompanyView read={r.data} form={form} dirty={dirty} busy={busy} saved={saved} confirm={confirm} onForm={setForm} onConfirm={setConfirm}
     onSave={() => void run(async () => { await save(); return r.data?.unreadable ? "Saved." : "Saved. Test it, then switch it on."; })}
     onTest={() => void run(async () => { if (dirty) await save(); const t = await sendJson<{ url: string }>("POST", `/v1/org/sign-in/test${qs}`, {}); location.assign(t.url); return "Opening the provider. Sign in with your own account."; })}
-    onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); r.again(); return "Company sign-in is on."; })}
-    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); r.again(); return "Domains saved."; })}
-    onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); r.again(); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
+    onOn={() => void run(async () => { await sendJson("POST", `/v1/org/sign-in/on${qs}`, {}); reread("settings"); return "Company sign-in is on."; })}
+    onDomains={() => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { domains: domainsOf(form.domains) }); reread("domains"); return "Domains saved."; })}
+    onRequire={(to) => void run(async () => { await sendJson("PUT", `/v1/org/sign-in${qs}`, { required: to }); setConfirm(false); reread("required"); return to ? "Everyone signs in through the company sign-in now." : "Other sign-ins work again."; })} />;
 }
 
 /** The Invite dialog for the owner's own organisation, read for itself: Settings and the set-up steps open it without the People page. */
 export function InviteHere({ onClose }: { onClose: () => void }) {
-  const r = useRead(() => get<{ provider: unknown; enabled?: boolean }>("/v1/org/sign-in").then((x) => x.enabled ?? !!x.provider).catch(() => false), []);
-  if (r.data === null) return null;
+  const r = useRead(() => get<{ provider: unknown; enabled?: boolean }>("/v1/org/sign-in").then((x) => x.enabled ?? !!x.provider), []);
+  if (r.data === null && !r.err) return null;
   return <InviteDialog org={undefined} company={r.data} onClose={onClose} onDone={() => undefined} />;
 }
