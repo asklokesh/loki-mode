@@ -780,7 +780,13 @@ async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, i
     return move(r, deps, before, "answering", { act: "answer" });
   }
   if (intent.act === "disarm") {
-    if (v.armed) return switchedOff(r, deps, before);
+    if (v.armed) {
+      if (intent.key.startsWith("off:disarm:")) return switchedOff(r, deps, before);
+      // delivery is on: the cancellation did not take, so it is asked again and the change stays watched
+      r.intent = null;
+      r.armed_head ??= r.head;
+      return await disarmed(r, deps, before) ?? move(r, deps, before, "opened", { act: "disarm" });
+    }
     r.intent = null;
     if (!r.done.includes(intent.key)) r.done.push(intent.key);
     r.armed_head = null;
@@ -1445,7 +1451,7 @@ export async function withdrawQueue(r: DeliveryRecord, deps: DeliverDeps, why: s
   r.withdraw_reason ??= why;
   delete r.recheck_host;
   r.done = r.done.filter(k => k !== mayKey(r));
-  r.waits = `${r.withdraw_reason} Check the original GitHub queue entry and remove it on the host if present. Confirm both policy statuses. An open PR needs signed removal evidence.`;
+  r.waits = `${r.withdraw_reason} Check the original GitHub queue entry and remove it on the host if present. Confirm both policy statuses. An open PR needs signed removal evidence.${r.queue_request?.entry ? "" : " Loki recorded no queue entry for this request: if the host shows none and the pull request still has the same commit, closing it ends this."}`;
   deps.save(r);
   const terminal = await deps.queueTerminal?.(r).catch(() => null);
   if (terminal !== "closed" && terminal !== "merged" && terminal !== "removed") return r;

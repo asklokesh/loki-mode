@@ -3132,7 +3132,13 @@ await leg("G2 loki merge policy sets and shows the kinds, prints the branch rule
     eq([invalid.code, invalid.err.startsWith("loki merge policy:")], [2, true], "not an exact positive App ID");
   }
   eq((await cli(["rule", ...pin, ...pin])).code, 2, "no duplicate ID");
-  eq((await cli(["allow", "docs", "--by", "Lee", ...pin])).code, 0, "a signed grant can bind the sender");
+  const unbound = await cli(["allow", "docs", "--by", "Lee"]);
+  yes(unbound.out.includes("loki merge policy allow docs --by NAME --github-app-id N"), "a permit with no sender says how to sign one: " + unbound.out);
+  git(dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  const bound = await cli(["allow", "docs", "--by", "Lee", ...pin]);
+  eq(bound.code, 0, "a signed grant can bind the sender");
+  yes(bound.out.includes("merge policy rule --branch trunk --github-app-id 314159"), "the preview names the default branch: " + bound.out);
+  yes(bound.out.includes("Delivery is off here") && (await cli([])).out.includes("Delivery is off here"), "a permit says that nothing merges while delivery is off: " + bound.out);
   eq([merge.trustedApp(dir, "docs"), merge.trustedApp(dir, "tests"), JSON.parse((await cli(["log", "--json"])).out).at(-1).github_app_id], [314159, null, 314159], "only one category is bound");
   const other = mkRepo({ targets: [target()], merge_without_review: ["docs"] });
   git(other, "remote", "add", "origin", "https://github.com/acme/other.git");
@@ -3145,6 +3151,18 @@ await leg("G2 loki merge policy sets and shows the kinds, prints the branch rule
   const r = await cli(["check", "--base", "HEAD~1", "--post"]);
   eq([r.code, r.err], [1, ""], r.out);
   yes(readFileSync(join(HOME, "gh.log"), "utf8").startsWith(`api --method POST repos/acme/shop/statuses/${head(dir)} -f state=failure -f context=Loki merge policy`), readFileSync(join(HOME, "gh.log"), "utf8"));
+  // a pull request whose head is only on the host is fetched, not refused. plant: check --pr without the fetch
+  const remote = dir + ".git", other2 = dir + ".elsewhere", prFile = join(HOME, "gh.pr"), prior = existsSync(prFile) ? readFileSync(prFile) : null;
+  git(dir, "clone", "-q", "--bare", ".", remote);
+  git(dir, "config", `url.${remote}.insteadOf`, "https://github.com/acme/shop.git");
+  git(dir, "clone", "-q", remote, other2);
+  git(other2, "commit", "-q", "--allow-empty", "-m", "only on the host");
+  git(other2, "push", "-q", "origin", "HEAD:refs/heads/elsewhere");
+  writeFileSync(prFile, JSON.stringify({ number: 9, headRefOid: head(other2), baseRefOid: head(dir) }));
+  try {
+    const far = await cli(["check", "--pr", "9"]);
+    eq([far.code, far.err], [1, ""], far.out);
+  } finally { if (prior) writeFileSync(prFile, prior); else rmSync(prFile); }
 });
 
 // ---------- O: what happened after deploy (#772) ----------
@@ -4675,6 +4693,10 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     eq((await real.look(record)).ok, false, "a draft waits");
     bad.changes[0].draft = false;
     bad.rules.main.strict_statuses = [merge.STATUS_NAME];
+    bad.rules.main.required_statuses = ["ci"];
+    forge.write(bad);
+    yes((await real.rules(record)).value?.say.includes("loki merge policy rule --branch main"), "a missing required status says where the rule is previewed");
+    bad.rules.main.required_statuses = [merge.STATUS_NAME, "ci"];
     bad.rules.main.merge_queue = true;
     forge.write(bad);
     const queued = await real.rules(record);
@@ -4692,7 +4714,9 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     forge.write(bad);
     eq((await real.rules(record)).value?.requires_status, true, "the sender matches the signed permit");
     await allow(dir, kind);
-    eq((await real.rules(record)).value?.requires_status, false, "a later permit without the sender cancels this trust");
+    const untrusted = (await real.rules(record)).value;
+    eq(untrusted?.requires_status, false, "a later permit without the sender cancels this trust");
+    yes(untrusted?.say.includes(`loki merge policy allow ${kind} --by NAME --github-app-id N`), "and says how to sign one: " + untrusted?.say);
     await bind();
     const missing = join(T, "missing-repository.git");
     git(dir, "config", "--unset", `url.${forge.bare}.insteadOf`);
