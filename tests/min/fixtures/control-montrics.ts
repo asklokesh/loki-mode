@@ -1069,3 +1069,35 @@ for (const [who, token] of askers) {
   say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, and an unknown goal has none",
     same && rows.find((r) => r.goal === "0000000000000000")?.loki === null, [got, rows]);
 }
+
+// Load (tests/night/load.ts times it at 10,000 runs): the facts behind every Montrics page are read in as many statements for 40 more
+// runs as for none, and events by run and type, and actions by kind and target, are read through their own index.
+{
+  const mf = await import(`${cp}/server/montrics_facts.ts`);
+  const { a } = hub(), client = a.db.$client as any;
+  const add = async (from: number, to: number) => { for (let i = from; i < to; i++) await ingest(a, "src-load", `load-${i}`, eventsOf(`load-${i}`, "red/api", "merged_new", 2)); };
+  const reads = (): number => {
+    mf.factsOf(a.db, undefined); // whatever the first read after a write brings up to date is not counted
+    mf.forgetFacts(a.db);
+    let n = 0;
+    const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: client.query, prepare: client.prepare };
+    for (const how of ["query", "prepare"] as const) client[how] = function (...args: unknown[]) {
+      const s = (real[how] as any).apply(client, args);
+      if (seen.some((x) => x.s === s)) return s;
+      const own: Record<string, unknown> = {};
+      for (const run of ["all", "get", "values"]) { const f = s[run]; own[run] = f; s[run] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+      seen.push({ s, own });
+      return s;
+    };
+    try { mf.factsOf(a.db, undefined); } finally { Object.assign(client, real); for (const x of seen) Object.assign(x.s, x.own); }
+    return n;
+  };
+  await add(0, 5);
+  const few = reads();
+  await add(5, 45);
+  const many = reads();
+  say("load: the Montrics facts take no more statements for 45 runs than for 5", few > 0 && many <= few + 2, { few, many });
+  const plan = (sql: string): string => JSON.stringify(client.query(`explain query plan ${sql}`).all());
+  const byRun = plan("select data from events where run_id in ('a', 'b') and type = 'cost'"), byTarget = plan("select id from actions where kind = 'x' and target = 'y'");
+  say("load: events by run and type, and actions by kind and target, use their index", byRun.includes("events_run_type") && byTarget.includes("actions_kind_target"), { byRun, byTarget });
+}
