@@ -2,7 +2,7 @@
 // after a deploy. New file: after_deploy.ts decides what the findings mean; this reads them and keeps the dated readings. An unreadable number is unknown.
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { healthTries, probeHealth } from "./record.ts";
 import type { AvailabilitySpec, ErrorsSpec, WatchedNumberSpec } from "./targets.ts";
 
@@ -53,22 +53,37 @@ export interface AvailabilityResult {
 export interface Series { file: string; site: string }
 const keyOf = (site: string, name: string, source: string): string => createHash("sha256").update(JSON.stringify([site, name, source])).digest("hex").slice(0, 24);
 
-/** The earlier known readings of a series, then these added to it. A file that cannot be read or written costs the history only, never the check. */
-function keep(series: Series | null, name: string, source: string, readings: readonly { at: string; value: number | null }[]): Drift | null {
-  if (!series) return null;
+/** The series of one installation of a target: after_deploy.ts writes it, `loki deploy serving` adds to it and the Hub reads it. live tells installations apart. */
+export const seriesOf = (recordDir: string, target: string, live: string | null): Series => ({ file: join(recordDir, "deploys", "numbers.jsonl"), site: JSON.stringify([target, live]) });
+/** What a number's readings are filed under besides its name: the address and field read. Availability is filed under the health address. */
+export const numberSource = (spec: WatchedNumberSpec): string => `${spec.url}\n${spec.field}`;
+/** value null: the read failed, or (answered set) it was one health sample, which is no ratio. */
+export interface Kept { at: string; value: number | null; answered?: boolean }
+/** Every reading kept for one name and source, oldest first; a cut line is skipped. [] when nothing is kept, null when the file cannot be read. */
+export function keptReadings(series: Series, name: string, source: string): Kept[] | null {
   const key = keyOf(series.site, name, source);
-  const before: { at: string; value: number }[] = [];
-  try {
-    for (const text of readFileSync(series.file, "utf8").split("\n")) {
-      try {
-        const l = JSON.parse(text) as { key?: unknown; at?: unknown; value?: unknown };
-        if (l.key === key && typeof l.at === "string" && typeof l.value === "number") before.push({ at: l.at, value: l.value });
-      } catch { /* a cut line */ }
-    }
-  } catch { /* no history yet */ }
+  let text = "";
+  try { text = readFileSync(series.file, "utf8"); } catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? [] : null; }
+  return text.split("\n").flatMap((line): Kept[] => {
+    try {
+      const l = JSON.parse(line) as { key?: unknown; at?: unknown; value?: unknown; answered?: unknown };
+      return l.key === key && typeof l.at === "string" && (typeof l.value === "number" || l.value === null)
+        ? [{ at: l.at, value: l.value, ...(typeof l.answered === "boolean" ? { answered: l.answered } : {}) }] : [];
+    } catch { return []; }
+  });
+}
+
+/** The earlier known readings of a series, then these added to it. A file that cannot be read or written costs the history only, never the check. */
+function keep(series: Series | null, name: string, source: string, readings: readonly Kept[]): Drift | null {
+  if (!series) return null;
+  const before = (keptReadings(series, name, source) ?? []).flatMap((r) => (r.value === null ? [] : [{ at: r.at, value: r.value }]));
   try {
     mkdirSync(dirname(series.file), { recursive: true });
-    appendFileSync(series.file, readings.map((r) => `${JSON.stringify({ key, name, at: r.at, value: r.value })}\n`).join(""));
+    let cut = false;
+    try { const had = readFileSync(series.file, "utf8"); cut = had !== "" && !had.endsWith("\n"); } catch { /* no file yet */ }
+    const key = keyOf(series.site, name, source);
+    // a line cut by a stopped write is ended first, so it does not take this reading with it
+    appendFileSync(series.file, (cut ? "\n" : "") + readings.map((r) => `${JSON.stringify({ key, name, ...r })}\n`).join(""));
   } catch { /* the record of this deploy still holds the readings */ }
   return before.length ? { first: before[0]!, previous: before[before.length - 1]!, readings: before.length } : null;
 }
@@ -90,7 +105,7 @@ export function watchNumbers(specs: readonly WatchedNumberSpec[], a: { errors: E
     const samples = read.map(({ at, value }) => ({ at, value }));
     const state = read.some((r) => r.state === "over") ? "over" : !read.length || read.some((r) => r.state === "unknown") ? "unknown" : "within";
     const value = read[read.length - 1]?.value ?? null;
-    const drift = keep(a.series, spec.name, `${spec.url}\n${spec.field}`, samples);
+    const drift = keep(a.series, spec.name, numberSource(spec), samples);
     const unit = spec.unit ? ` ${spec.unit}` : "";
     const bound = `limit ${spec.direction === "max" ? "at most" : "at least"} ${spec.limit}${unit}`;
     const seen = samples.map((s) => (s.value === null ? "not read" : `${s.value}${unit}`)).join(" then ");
@@ -102,7 +117,7 @@ export function watchNumbers(specs: readonly WatchedNumberSpec[], a: { errors: E
 
 /** Asks the health address once per interval (LOKI_DEPLOY_HEALTH_INTERVAL) through the window and records the share that answered 2xx.
  *  With no window there is one sample, which is not a ratio anything can be judged by. */
-export async function watchAvailability(spec: AvailabilitySpec, a: { url: string | null; window_s: number; series: Series | null; env: NodeJS.ProcessEnv; skip?: string }): Promise<AvailabilityResult> {
+export async function watchAvailability(spec: AvailabilitySpec, a: { url: string | null; window_s: number; series: Series | null; env: NodeJS.ProcessEnv; skip?: string; /** one sample was asked for, between deploys */ once?: boolean }): Promise<AvailabilityResult> {
   let samples = 0, answered = 0;
   const skip = a.skip ?? (a.url ? undefined : "no address is set for this environment");
   if (!skip) {
@@ -120,8 +135,9 @@ export async function watchAvailability(spec: AvailabilitySpec, a: { url: string
   const at = new Date().toISOString();
   const ratio = samples > 1 ? answered / samples : null;
   const state = ratio === null ? "unknown" : ratio >= spec.target ? "met" : "not met";
-  const drift = keep(a.series, "availability", a.url ?? "", [{ at, value: ratio }]);
+  const drift = keep(a.series, "availability", a.url ?? "", [{ at, value: ratio, ...(samples === 1 ? { answered: answered === 1 } : {}) }]);
   const note = skip ? `availability: unknown, ${skip}`
+    : a.once ? `availability: one health sample ${answered ? "answered" : "did not answer"}, target ${spec.target}, unknown because one sample is not a ratio${driftWords(drift)}`
     : ratio === null ? `availability: unknown, ${samples} health sample (no watch window is set)`
       : `availability: ${answered} of ${samples} health samples answered in ${a.window_s} seconds (${ratio.toFixed(4)}), target ${spec.target}, ${state}${driftWords(drift)}`;
   return { target: spec.target, ratio, samples, answered, window_s: a.window_s, at, state, drift, note };

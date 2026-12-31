@@ -441,7 +441,7 @@ export const REGISTRY: readonly CmdSpec[] = [
         str("--migration-deploy", "<id>", "Original migration deployment ID, required unless using --automatic"), str("--by", "<name>", "Permitted operator"),
         str("--reason", "<text>", "Why the operator reviewed this state"), str("--dir", "<path>", "Original repository directory"), json],
     }),
-    sub("serving", "Ask the target what serves real requests now. Read only", { flags: [str("--target", "<name>", "Target"), str("--environment", "<environment>", "preview, staging or production"), str("--dir", "<path>", "Repository directory"), json] }),
+    sub("serving", "Ask the target what serves real requests now. For a production target with numbers or availability, also keeps one reading of each", { flags: [str("--target", "<name>", "Target"), str("--environment", "<environment>", "preview, staging or production"), str("--dir", "<path>", "Repository directory"), json] }),
     sub("recovery", "Turn automatic take-back on or off for a target, by a named approver. With a database it also reverses the release's applied migrations", { flags: [str("--target", "<name>", "Target"), str("--environment", "<environment>", "preview, staging or production"), bool("--on", "Turn it on"), bool("--off", "Turn it off"), str("--by", "<name>", "Who decides"), str("--dir", "<path>", "Repository directory"), json] }),
     sub("history", "Every deploy, check and rollback", { flags: [json] }),
     sub("watch", "Say what looking after this app is doing now, or turn it on or off (asks the Hub)", { positionals: [{ name: "target", type: "string" }], flags: [bool("--on", "Start work for each problem your monitoring reports"), bool("--off", "Stop that")] }),

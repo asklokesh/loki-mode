@@ -24,6 +24,13 @@
 #   R1ae keep-record  make _keep_address_record return True without copying (the keep-record cells fail)
 #   R1af keep-clone   remove the clone in done() whatever the exit code (the failed-run keep cell fails)
 #   R1ag root-release move root.mkdir back above its try in _address_on_clone (the unusable review root cell raises, the mark stays)
+#   R1ah hands-off    drop the HANDS_OFF_LABEL check in _address_on_clone (the loki-hands-off review runs address)
+#   R1ai steward      drop the STEWARD_LABEL check (the steward-labelled inline comment runs address)
+#   R1aj both-labels  test HANDS_OFF_LABEL before STEWARD_LABEL (the both-labels cell names loki-hands-off)
+#   R1ak exact-name   compare lower-cased names, or by substring (the look-alike label cells are skipped)
+#   R1al not-checked  drop the "step-aside not checked" suffix (the missing-labels cells fail)
+#   R1am bad-entry    drop the isinstance(l, dict) / str name filter (the string and null entry cell raises)
+#   R1an skip-mark    move the label checks below _ADDRESS_LIVE.add (the next review after a skip says already running)
 #   cli               make --resume leave paused true
 #   http-e2e          route workflow_run to handle_issues_event in TRIGGERS
 #   B1 restart        (lane B1, LOKI_QUEUE=control) submit always keeps jobs in memory (drop the cpq branch in Dispatcher.submit): the
@@ -307,6 +314,38 @@ s, st = mod.dispatch_event("pull_request_review", review())
 check("review: a second event while an address runs for the PR is skipped",
       "already running" in str(st) and len(run_calls()) == 0)
 mod._ADDRESS_LIVE.discard("acme/calc#5")
+def labelled(*names):
+    return {"pull_request__labels": [{"name": n} for n in names]}
+HANDS, STEWARD = "loki-hands-off", "claude-pr-steward-watching"
+reset(rc=0)
+s, st = mod.dispatch_event("pull_request_review", review(**labelled(HANDS)))
+check("review: loki-hands-off starts no run", st == "skipped (carries the label loki-hands-off: a person is working on it; remove the label to give it back)"
+      and s is None and len(run_calls()) == 0 and "acme/calc#5" not in mod._ADDRESS_LIVE)
+s, st = mod.dispatch_event("pull_request_review", review(**labelled()))
+check("review: after a skip the next review without the label runs", st == "fired" and len(run_calls()) == 1
+      and "step-aside not checked" not in s)
+reset(rc=0)
+s, st = mod.dispatch_event("pull_request_review_comment", review_comment(**labelled(STEWARD)))
+check("review comment: PR Steward's label starts no run", st == "skipped (carries the label claude-pr-steward-watching: PR Steward owns the fixes there)"
+      and len(run_calls()) == 0)
+reset(rc=0)
+s, st = mod.dispatch_event("pull_request_review", review(**labelled(HANDS, STEWARD)))
+check("review: with both labels the steward one is named", STEWARD in st and HANDS not in st and len(run_calls()) == 0)
+reset(rc=0)
+s, st = mod.dispatch_event("pull_request_review", review(**labelled(HANDS)), dry_run=True)
+check("review: dry run gives the same skip", st.startswith("skipped (carries the label loki-hands-off") and len(run_calls()) == 0)
+for name in ("Loki-Hands-Off", "loki-hands-off-later"):
+    reset(rc=0)
+    s, st = mod.dispatch_event("pull_request_review", review(**labelled(name)))
+    check("review: the label %s is not a step-aside label" % name, st == "fired" and len(run_calls()) == 1)
+for desc, kw in (("no labels key", {}), ("labels not a list", {"pull_request__labels": "loki-hands-off"})):
+    reset(rc=0)
+    s, st = mod.dispatch_event("pull_request_review", review(**kw))
+    check("review: %s runs address and says not checked" % desc, st == "fired" and len(run_calls()) == 1
+          and s.endswith(", labels not in the event: step-aside not checked"))
+reset(rc=0)
+s, st = mod.dispatch_event("pull_request_review", review(pull_request__labels=["loki-hands-off", None, {"name": 3}]))
+check("review: an entry that is no object or has no string name is ignored", st == "fired" and len(run_calls()) == 1)
 os.environ.pop("LOKI_TRIGGER_ADDRESS_POST", None)
 reset(rc=0)
 s, st = mod.dispatch_event("pull_request_review", review())

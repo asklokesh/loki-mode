@@ -385,5 +385,5 @@ const cell = (v: string | number | null): string => {
 /** The figures as CSV: measure,name,value,text,from,to,definition. more: columns a caller adds after them, the same on every line (the Hub's scope and read time). */
 export function csvOf(figs: readonly Figure[], p: Period, more: readonly (readonly [string, string])[] = []): string {
   const head = ["measure,name,value,text,from,to,definition", ...more.map(([k]) => k)].join(",");
-  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([, v]) => v)].map(cell).join(","))].join("\n") + "\n";
+  return [head, ...figs.map((g) => [g.id, g.name, g.value, g.text, p.from, p.to, MEASURES[g.id].rule, ...more.map(([k, v]) => (k === "scope_stand" && g.id !== "asked" ? "" : v)) /* stand narrows Asked only */].map(cell).join(","))].join("\n") + "\n";
 }
