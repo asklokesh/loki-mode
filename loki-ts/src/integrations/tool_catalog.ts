@@ -7,11 +7,13 @@ import { REPO_ROOT } from "../util/paths.ts";
 export interface CatalogRow {
   id: string;
   title: string;
-  /** May hold {name} places, one for each of `fields`. */
+  /** May hold {name} places. `address` and `issuer` together name each of `fields`. */
   address: string;
-  fields: { name: string; label: string }[];
+  /** `allowed`, when given, is every value the field takes. A field that ends a host after fixed text needs it. */
+  fields: { name: string; label: string; allowed?: string[] }[];
   /** How Loki becomes a client, in the order to try: a client ID metadata document, dynamic registration, a client the customer registered. */
   client: ("document" | "register" | "pasted")[];
+  /** May hold {name} places; fill it with issuerOf. */
   issuer: string | null;
   /** The word before a pasted key; null when the server takes no key. */
   key: null | "Bearer" | "Basic" | "Sentry-Bearer";
@@ -43,20 +45,34 @@ function readOnlyFits(v: unknown): boolean {
   return keys[0] === "header" && Array.isArray(h) && h.length === 2 && h.every((x) => text(x) && !/[\r\n]/.test(x));
 }
 
+const placesIn = (template: string): string[] => [...template.matchAll(PLACE)].map((m) => m[1]!);
+
+/** The place that ends the host after fixed text ("mcp.{site}"), where a value could pick another domain; null when there is none or the host is one place. */
+function openEnd(template: string): string | null {
+  const host = template.slice("https://".length).split(/[/?#\\]/)[0]!.replace(/:\d*$/, "").replace(/\.+$/, "");
+  const end = /\{([^{}]*)\}$/.exec(host);
+  return end && end[0] !== host ? end[1]! : null;
+}
+
 /** What does not fit, or null when the file is a row. */
 function misfit(j: Record<string, unknown>, id: string): string | null {
   if (j["id"] !== id) return "id is not the file name";
   if (!text(j["title"])) return "title is missing";
   const fields = j["fields"];
   if (!Array.isArray(fields) || !fields.every((f) => text(obj(f)["name"]) && text(obj(f)["label"]))) return "fields must each have a name and a label";
-  const names = (fields as { name: string }[]).map((f) => f.name);
+  const listed = fields as CatalogRow["fields"];
+  if (!listed.every((f) => f.allowed === undefined || (Array.isArray(f.allowed) && f.allowed.length > 0 && f.allowed.every((v) => text(v) && VALUE.test(v))))) return "allowed is not a list of plain values";
+  const names = listed.map((f) => f.name);
   const address = j["address"];
   if (!text(address) || !address.startsWith("https://") || !httpsUrl(address.replace(PLACE, "x"))) return "address is not an https URL";
-  const places = [...address.matchAll(PLACE)].map((m) => m[1]!);
-  if (places.some((p) => !names.includes(p)) || names.some((n) => !places.includes(n))) return "address and fields do not name the same places";
+  const issuer = j["issuer"];
+  if (issuer !== null && !(text(issuer) && issuer.startsWith("https://") && httpsUrl(issuer.replace(PLACE, "x")))) return "issuer is not null or an https URL";
+  const urls = issuer === null ? [address] : [address, issuer];
+  const places = urls.flatMap(placesIn);
+  if (places.some((p) => !names.includes(p)) || names.some((n) => !places.includes(n))) return "address, issuer and fields do not name the same places";
+  if (urls.map(openEnd).some((p) => p !== null && !listed.find((f) => f.name === p)!.allowed)) return "a field that ends a host needs an allowed list";
   const client = j["client"];
   if (!Array.isArray(client) || client.length === 0 || !client.every((c) => oneOf(c, ["document", "register", "pasted"]))) return "client is not a list of document, register or pasted";
-  if (j["issuer"] !== null && !(text(j["issuer"]) && httpsUrl(j["issuer"]))) return "issuer is not null or an https URL";
   if (j["key"] !== null && !oneOf(j["key"], ["Bearer", "Basic", "Sentry-Bearer"])) return "key is not null, Bearer, Basic or Sentry-Bearer";
   if (!readOnlyFits(j["read_only"])) return "read_only is not null, a header or a suffix";
   const u = obj(j["unattended"]);
@@ -92,16 +108,30 @@ function load(env: NodeJS.ProcessEnv): { rows: CatalogRow[]; problems: string[] 
 export const catalog = (env: NodeJS.ProcessEnv = process.env): CatalogRow[] => load(env).rows;
 export const catalogProblems = (env: NodeJS.ProcessEnv = process.env): string[] => load(env).problems;
 
-/** The address with each {name} filled from `fields`, or one sentence that says why not. */
-export function addressOf(row: CatalogRow, fields: Record<string, string>): { address: string } | { no: string } {
+function fill(row: CatalogRow, template: string, fields: Record<string, string>): { url: string } | { no: string } {
   let no: string | null = null;
-  const address = row.address.replace(PLACE, (_, name: string) => {
+  const url = template.replace(PLACE, (_, name: string) => {
     const v = Object.hasOwn(fields, name) ? fields[name]! : "";
-    const label = row.fields.find((f) => f.name === name)?.label ?? name;
+    const field = row.fields.find((f) => f.name === name);
+    const label = field?.label ?? name;
     if (!v) no ??= `${label} is needed.`;
     else if (!VALUE.test(v)) no ??= `${label} may hold only letters, digits, dots and dashes.`;
+    else if (field?.allowed && !field.allowed.includes(v)) no ??= `${label} must be one of: ${field.allowed.join(", ")}.`;
     return v;
   });
   if (no) return { no };
-  return httpsUrl(address) ? { address } : { no: "This is not an https address." };
+  return httpsUrl(url) ? { url } : { no: "This is not an https address." };
+}
+
+/** The address with each {name} filled from `fields`, or one sentence that says why not. */
+export function addressOf(row: CatalogRow, fields: Record<string, string>): { address: string } | { no: string } {
+  const f = fill(row, row.address, fields);
+  return "no" in f ? f : { address: f.url };
+}
+
+/** The issuer filled the same way; null when the row names none. */
+export function issuerOf(row: CatalogRow, fields: Record<string, string>): { issuer: string | null } | { no: string } {
+  if (row.issuer === null) return { issuer: null };
+  const f = fill(row, row.issuer, fields);
+  return "no" in f ? f : { issuer: f.url };
 }
