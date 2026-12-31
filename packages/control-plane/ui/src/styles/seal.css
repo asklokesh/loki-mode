@@ -43,18 +43,3 @@
 .lk-row1-r .lk-lw{width:148px} .lk-row1-r time{min-width:56px;text-align:right;font-family:var(--mono);font-size:var(--t-xs);font-variant-numeric:tabular-nums}
 /* the filters of a list inside a padded page start where its text starts */
 .lk-pad .lk-bar{padding-left:0;padding-right:0}
-/* AA repairs that find no room in parts.css (at its ceiling). This sheet comes first in the bundle, so each selector outweighs the rule it mends. */
-/* the folded side bar hides the words of a link from the eye only: without them a link with a count is named by the count */
-.is-folded .lk-side .lk-nav a>.w{display:block;position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-/* the chosen row of the search is not told by colour alone */
-.lk-base .lk-row[aria-selected=true]{box-shadow:inset 3px 0 0 var(--ac)}
-/* the crumbs cut what overflows: the focus ring is drawn inside the link */
-.lk-base .lk-crumb a:focus-visible{outline-offset:-2px}
-/* a choice in a menu is read whole */
-.lk-menu .lk-cut{white-space:normal;overflow-wrap:anywhere}
-@media (max-width:619px){
-.lk-top h1.lk-cut,.lk-panel header h2.lk-cut{white-space:normal;overflow-wrap:anywhere}
-/* room at the end as wide as the fade, so the last tab can be scrolled clear of it */
-.lk-base nav.lk-tabs{padding-right:var(--s-6)}
-}
-.lk-base .lk-page:has(.lk-panel) nav.lk-tabs:not(.lk-in-page){padding-right:var(--s-7)}
