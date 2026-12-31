@@ -200,15 +200,15 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
       const ms = rows.map((r) => r.ms!), left = firstUseful(sf, p).unread;
       value = median(ms);
       text = value === null ? "Not known" : durText(value);
-      note = [n ? `middle of ${n} ${plural(n, "repository", "repositories")}` : "no repository had its first delivery here in this period", left ? `${left} left out: an earlier pull request was not read` : ""].filter(Boolean).join("; ");
+      note = [n ? `middle of ${n} ${plural(n, "repository", "repositories")}` : left ? "" : "no repository had its first delivery here in this period", left ? `${left} left out: an earlier pull request was not read` : ""].filter(Boolean).join("; ");
       // "first" needs the whole history of each repository: removed runs or a narrower choice of work cannot show it
-      const why = f.history_cut || f.removed_runs ? "older runs were removed, so the first is not known" : s.team || s.model || s.person || s.goal ? "asked of a repository's whole history, not of this choice" : "";
+      const why = f.history_cut || f.removed_runs ? "older records were removed, so the first is not known" : s.team || s.model || s.person || s.goal ? "asked of a repository's whole history, not of this choice" : "";
       if (why) { value = null; text = "Not known"; note = why; }
       if (value === null || left) unmeasured = m.unmeasured;
       break;
     }
     case "approved_waiting": {
-      const left = sf.pieces.filter((x) => x.pr?.state === null && !x.elsewhere && !x.distrusted && approved(newestTry(x)?.label ?? "")).length;
+      const left = sf.pieces.filter((x) => x.pr?.state === null && !x.elsewhere && !x.distrusted && !x.pr_unapproved && approved(newestTry(x)?.label ?? "")).length;
       note = left ? `${left} approved ${plural(left, "pull request")} not read` : "";
       if (left) { unmeasured = m.unmeasured; if (!n) { value = null; text = "Not known"; } else text = `at least ${n}`; }
       break;
