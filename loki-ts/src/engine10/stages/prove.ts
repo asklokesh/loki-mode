@@ -480,7 +480,7 @@ export async function recheckProve(ctx: RunContext, rec: ProveRecord, leftS: num
   const unseen = asks.filter((a) => a.result === "proved" && a.base === "base not run"), leftovers = [...rec.leftovers, ...p.leftovers];
   const left = leftS - (ctx.clock.now() - began) / 1000;
   let base = rec.base;
-  if (unseen.length && left >= 30 && !signal.aborted) { const line = await againstBase(ctx, dir, join(dir, `run-base-${round}`), unseen, leftovers, signal, { ...opts, passS: Math.floor(left) }); if (base !== "run") base = line; }
+  if (unseen.length) { const line = left >= 30 && !signal.aborted ? await againstBase(ctx, dir, join(dir, `run-base-${round}`), unseen, leftovers, signal, { ...opts, passS: Math.floor(left) }) : "base not run: not enough stage time left"; if (base !== "run") base = line; }
   for (const n of asks) ctx.emit("prove.ask", "prove", { round, id: n.id, text: n.text, exit: n.head.exit, result: n.result, recheck: true });
   return { ...rec, asks, base, setup: p.setup, endpoints: p.endpoints, leftovers, rounds: [...rec.rounds, { round, failing: asks.filter((a) => a.result !== "proved").map((a) => a.id) }], tree_fp: treeFingerprint(ctx.repoDir, ctx.baseSha), tree_restored: [...rec.tree_restored, ...back], notes: back.length ? [...rec.notes, `prove: the scripts changed ${back.length} file(s) in the tree; they were put back: ${clean(back.join(", "), 200)}`] : rec.notes };
 }
