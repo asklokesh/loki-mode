@@ -5,6 +5,18 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.139.0 - A worker's large upload holds the Hub for less time
+
+### In the queue
+
+- A worker and `loki issues` find the commit identity of a run through the same step, signed in the way the queue says. A machine without `gh` still works without that identity.
+
+### In the Hub
+
+- The events of one upload are looked up and stored together, not one by one. With 500 events in one upload the Hub took 85 ms, before 310 ms, on Postgres (65 and 114 ms on SQLite, one machine, median of nine). Small uploads take about as long as before.
+- The list of work and the list of what needs you no longer start git for every registered repository on each read. What a repository's policy file says is kept until that file changes.
+- Montrics names cards about delivery or a service as that. Before, it called them cards about a change in every repository.
+
 ## v13.138.0 - Traffic commands name the build that runs now
 
 ### Delivery
