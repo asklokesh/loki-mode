@@ -4,7 +4,7 @@ import "../home-guard.ts";
 // the temp dir given, and the driver refuses to start unless HOME is inside that temp dir's parent (marks and keys live under HOME).
 // Usage: bun data.ts <temp dir>
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -284,6 +284,15 @@ await leg("D9 improve_data.ts has no network call and no session or provider imp
   ok(!/\bfetch\(/.test(s), "fetch("); ok(!/\b(spawn|exec)(Sync)?\(/.test(s), "a process call");
   const imports = [...s.matchAll(/(?:from|import\()\s*["']([^"']+)["']/g)].map((m) => m[1]!);
   eq(imports.filter((p) => /provider|session|invoker|claude|opencode|runner\//i.test(p)), [], "session or provider imports");
+});
+
+await leg("D1 a run kept in the repository record, not in this checkout's .loki, can be marked and counts in agreement", async () => {
+  const rr = await import(src("util/repo_record.ts")), r = mkRepo("record-runs", "https://example.com/acme/record.git"), id = signedRun(r, { n: 90, tag: "rc00" });
+  const kept = join(rr.repoRecord(r).dir, "runs");
+  mkdirSync(kept, { recursive: true }); renameSync(join(runsOf(r), id), join(kept, id));
+  const o = data.markIn(r, ["latest", "blame", "right"], { now: () => NOW });
+  eq(o.code, 0, `mark (${o.stderr})`);
+  eq(data.agreementOf(r, { min: 1 }).blame.all.n, 1, "counted");
 });
 
 for (const l of out) console.log(l);

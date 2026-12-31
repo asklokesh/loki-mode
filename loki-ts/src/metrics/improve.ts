@@ -162,7 +162,7 @@ export function recordOf(input: RunInput): ImproveRecord {
 }
 
 /** Every run of a repository, wherever it worked, oldest first. */
-export const runsHere = (repoDir: string): { id: string; dir: string }[] => repoRuns(repoDir, dirname(runsRoot(process.env, repoDir))).filter((r) => r.id !== LEGACY_BRANCHES_DIR);
+export const runsHere = (repoDir: string, env: NodeJS.ProcessEnv = process.env): { id: string; dir: string }[] => repoRuns(repoDir, dirname(runsRoot(env, repoDir)), env).filter((r) => r.id !== LEGACY_BRANCHES_DIR);
 /** The records of the newest run folders of a repository, newest first. Never throws. `since` keeps runs whose `at` is at or after it (a run with no time is kept). */
 export function recordsFor(repoDir: string, o: { limit?: number; since?: string | null } = {}): ImproveRecord[] {
   const limit = o.limit ?? improveWindow(), out: ImproveRecord[] = [];

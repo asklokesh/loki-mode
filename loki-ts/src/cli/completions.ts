@@ -76,7 +76,7 @@ function posSpec(n: Node): string[] {
 }
 
 // Shared case-table emitters (bash and zsh use the same helper function bodies).
-function helperFunctions(nodes: Node[], shell: "bash" | "zsh"): string {
+function helperFunctions(nodes: Node[]): string {
   const out: string[] = [];
   // node lookup: "<parent>|<word>" -> canonical key (aliases resolve)
   out.push("_loki_node() {", '  case "$1|$2" in');
@@ -117,14 +117,13 @@ function helperFunctions(nodes: Node[], shell: "bash" | "zsh"): string {
     if (s) out.push(`    ${sq(n.key)}) printf '%s' ${sq(s)} ;;`);
   }
   out.push("  esac", "}");
-  void shell;
   return out.join("\n");
 }
 
 export function generateBash(): string {
   const nodes = flatten(completionTree());
   return `# loki bash completion (generated from loki-ts/src/cli/registry.ts; do not edit)
-${helperFunctions(nodes, "bash")}
+${helperFunctions(nodes)}
 _loki_dynvals() {
   local spec="$1" kind
   case "$spec" in
@@ -132,6 +131,12 @@ _loki_dynvals() {
     @path) ;;
     *) printf '%s\\n' $spec ;;
   esac
+}
+# one candidate a line, so a name with a space stays one word; filenames mode adds the "/" after a directory (bash 4+)
+_loki_files() {
+  local f found=""
+  while IFS= read -r f; do COMPREPLY+=("$f"); found=1; done < <(compgen -f -- "$1")
+  [ -z "$found" ] || compopt -o filenames 2>/dev/null || true
 }
 _loki_complete() {
   local cur="\${COMP_WORDS[COMP_CWORD]}" prev="" key="" i w n spec line
@@ -148,7 +153,7 @@ _loki_complete() {
   case "$prev" in
     -*)
       spec="$(_loki_flagval "$key" "$prev")"
-      if [ "$spec" = "@path" ]; then COMPREPLY=($(compgen -f -- "$cur")); return; fi
+      if [ "$spec" = "@path" ]; then _loki_files "$cur"; return; fi
       if [ -n "$spec" ]; then COMPREPLY=($(compgen -W "$(_loki_dynvals "$spec")" -- "$cur")); return; fi ;;
   esac
   if [[ "$cur" == -* ]]; then
@@ -165,7 +170,7 @@ _loki_complete() {
   while IFS=$'\\t' read -r n line; do words="$words $n"; done < <(_loki_subs "$key")
   spec="$(_loki_pos "$key")"
   if [ -n "$spec" ]; then
-    for line in $spec; do case "$line" in @path) COMPREPLY+=($(compgen -f -- "$cur")) ;; *) words="$words $(_loki_dynvals "$line" | tr '\\n' ' ')" ;; esac; done
+    for line in $spec; do case "$line" in @path) _loki_files "$cur" ;; *) words="$words $(_loki_dynvals "$line" | tr '\\n' ' ')" ;; esac; done
   fi
   COMPREPLY+=($(compgen -W "$words" -- "$cur"))
 }
@@ -177,7 +182,7 @@ export function generateZsh(): string {
   const nodes = flatten(completionTree());
   return `#compdef loki
 # loki zsh completion (generated from loki-ts/src/cli/registry.ts; do not edit)
-${helperFunctions(nodes, "zsh")}
+${helperFunctions(nodes)}
 _loki_dynvals() {
   case "$1" in
     @dyn:*) loki __complete "\${1#@dyn:}" 2>/dev/null ;;
