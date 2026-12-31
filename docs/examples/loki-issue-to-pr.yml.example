@@ -281,7 +281,7 @@ jobs:
           set -euo pipefail
           PATCH="$RUNNER_TEMP/loki-out/loki.patch"
           if [ ! -s "$PATCH" ]; then
-            echo "The agent produced no change; nothing to push."
+            echo "No patch was handed over, so nothing is pushed. The pr-fix job log says why."
             exit 1
           fi
           git config user.name  "github-actions[bot]"

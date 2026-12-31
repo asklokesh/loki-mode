@@ -2688,7 +2688,7 @@ These fields of a `production.targets[]` entry are optional. A value that cannot
 | `traces` | One of `url`, or `file` (a path inside the repository) | Failing request traces of an incident window go into the incident record and the repair brief. |
 
 After a deploy whose health check passed, Loki also opens the live pages in a browser on this machine and reports accessibility findings,
-compared with the build before. It reads the pages the build's app proof names. It is a report only and holds nothing. Without a browser or
+compared with the build before. It reads the pages the journeys and the build's app proof name. It is a report only and holds nothing. Without a browser or
 a live address it says that accessibility was not checked.
 
 #### Optional isolated preview writes
