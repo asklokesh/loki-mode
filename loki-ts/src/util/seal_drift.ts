@@ -191,8 +191,11 @@ function targetDrift(repo: string, r: Obj): Drift | null {
   const read = (a: string[]): string => { try { return safeGit(repo, a, { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
   const full = (r["pr_base"] as { target?: unknown } | undefined)?.target; // the ref as the run named it (origin/main), where the receipt has it
   const refs = typeof full === "string" && full.replace(/^origin\//, "").replace(/^refs\/heads\//, "") === name && /^(origin|refs\/heads)\//.test(full) ? [full] : [`refs/heads/${name}`, `refs/remotes/origin/${name}`];
-  const now = refs.map((ref) => read(["rev-parse", "--verify", "-q", `${ref}^{commit}`])).find(Boolean);
-  if (!now || now === was) return null;
+  const tips = refs.map((ref) => read(["rev-parse", "--verify", "-q", `${ref}^{commit}`])).filter(Boolean);
+  const within = (older: string, newer: string): boolean => { try { safeGit(repo, ["merge-base", "--is-ancestor", older, newer], { stdio: ["ignore", "ignore", "ignore"] }); return true; } catch { return false; } };
+  // a branch of this checkout that is only behind the checked commit is stale, not moved
+  const now = tips.find((t) => t !== was && within(was, t)) ?? (tips.some((t) => t === was || within(t, was)) ? undefined : tips[0]);
+  if (!now) return null;
   const checked = check.state === "clean" ? check.tree : r["tree"];
   if (typeof checked === "string" && read(["log", "--format=%T", `${was}..${now}`]).split("\n").includes(checked)) return null;
   return { verdict: "UNCHECKED", reason: `target drift: ${name} was at ${was} when the change was checked merged with it, and is now at ${now}, so that check no longer stands for what would land (LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 accepts)` };

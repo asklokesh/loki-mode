@@ -33,6 +33,8 @@ const nameOf = (ref: string): string => ref.replace(/^origin\//, "");
 const tipOf = (repoDir: string, ref: string): string | null => {
   try { return safeGit(repoDir, ["rev-parse", "--verify", "-q", `${ref}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null; } catch { return null; }
 };
+/** True when every commit of `ref` is in `other`. */
+const isBehind = (repoDir: string, ref: string, other: string): boolean => { try { safeGit(repoDir, ["merge-base", "--is-ancestor", ref, other], { stdio: ["ignore", "ignore", "ignore"] }); return true; } catch { return false; } };
 const hasOrigin = (repoDir: string): boolean => { try { safeGit(repoDir, ["remote", "get-url", "origin"], { stdio: ["ignore", "pipe", "ignore"] }); return true; } catch { return false; } };
 /** The branch the run's change goes into: the recorded pull request target, else the branch the run started from. Null on a detached start. */
 export function mergeTargetOf(intake: Record<string, unknown> | undefined): string | null {
@@ -41,13 +43,14 @@ export function mergeTargetOf(intake: Record<string, unknown> | undefined): stri
   const from = intake?.["start_branch"];
   return typeof from === "string" && from !== "" ? `refs/heads/${from}` : null;
 }
-/** The ref the merge is measured against. With no pull request base it is the start branch as origin holds it, when origin holds it: a run handed to
- *  another machine has no local one, and a local one can be behind what the change will land on. */
+/** The ref the merge is measured against. With no pull request base it is the start branch as origin holds it when there is no local one (a run handed
+ *  to another machine) or the local one is behind it; a local branch with commits of its own stays the target, or they would go unchecked. */
 function targetRefOf(repoDir: string, intake: Record<string, unknown> | undefined): string | null {
   const target = mergeTargetOf(intake);
   if (!target?.startsWith("refs/heads/")) return target;
   const remote = `origin/${target.slice("refs/heads/".length)}`;
-  return tipOf(repoDir, `refs/remotes/${remote}`) !== null ? remote : target;
+  if (tipOf(repoDir, `refs/remotes/${remote}`) === null) return target;
+  return tipOf(repoDir, target) === null || isBehind(repoDir, target, `refs/remotes/${remote}`) ? remote : target;
 }
 /** The pull request step's look: has the target moved off the commit the sealed, passed merge check names? null: it has not, or nothing was checked. A
  *  moved target gets the same check again on its new tip when `rerun`; `held` says why the label does not hold there, null when it does. */
@@ -61,8 +64,11 @@ export async function movedSinceSeal(ctx: RunContext, receipt: Record<string, un
   if (to === sealed.target_sha && !unread) return null;
   if (to === null || to === sealed.target_sha) return { ...at, to: null, check: null, held: null }; // not read again: said, and the label stays what it was for the named commit
   const passed = (Array.isArray(receipt!["checks"]) ? (receipt!["checks"] as { name?: unknown; result?: unknown }[]) : []).filter((c) => c.result === "pass").map((c) => ({ name: String(c.name) }));
+  // the pull request stage's context has no test detector of its own, and may lack the run's starting commit
+  const base = (ctx.outputs().intake as { base_sha?: unknown } | undefined)?.base_sha;
+  const full = { ...ctx, baseSha: ctx.baseSha || String(base ?? ""), tests: ctx.tests ?? { detect: async () => (await import("./testmap.ts")).buildTestMap(ctx.repoDir) } } as RunContext;
   let again: Awaited<ReturnType<typeof mergeResultCheck>> = null, failed = "Loki did not run the checks again on the new commit";
-  if (rerun) try { again = await mergeResultCheck(ctx, sealed.head, passed, true, signal); } catch (e) { failed = `the checks could not run again on the new commit (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; }
+  if (rerun) try { again = await mergeResultCheck(full, sealed.head, passed, true, signal); } catch (e) { failed = `the checks could not run again on the new commit (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`; }
   const holds = again !== null && again.check.result === "pass" && again.notes.length === 0;
   return { ...at, to, check: holds ? again!.check : null, held: holds ? null : again?.notes[0] ?? (again ? "the change does not merge there with checks that pass" : failed) };
 }
