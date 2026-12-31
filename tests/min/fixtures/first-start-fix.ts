@@ -6,7 +6,8 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertPreflight, checkPreflight, PreflightError, type FixDoor } from "../../../loki-ts/src/engine10/preflight.ts";
+import { assertPreflight, checkPreflight, ghReady, planWithSignIn, PreflightError, type FixDoor } from "../../../loki-ts/src/engine10/preflight.ts";
+import { publishPlan } from "../../../loki-ts/src/util/one_line_goal.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "first-start-fix-")));
 let bad = 0;
@@ -98,6 +99,19 @@ try {
   }
   const dry = await checkPreflight(opts(quiet));
   check("the checks alone list the fix and never ask", dry.fixes?.join() === "claude_login" && !readFileSync(join(import.meta.dirname, "../../../loki-ts/src/commands/start.ts"), "utf8").includes("assertPreflight"));
+
+  const asJson = door(quiet, ["y"]);
+  let refused = false;
+  try { await assertPreflight({ ...opts(quiet), noAsk: true }, asJson.d); } catch (e) { refused = e instanceof PreflightError; }
+  check("--json or --quiet: nothing is asked", refused && asJson.asked.length === 0);
+
+  // the path of `loki start "<goal>"`: the publish plan reads gh before any start check does
+  for (const [name, answer, noAsk, noPr, times] of [["yes", "y", false, false, 1], ["no", "n", false, true, 1], ["--json", "y", true, true, 0]] as const) {
+    const m = machine(`plan-${times}-${answer}`, { gh: true });
+    const s = door(m, [answer]);
+    const pp = await planWithSignIn(() => publishPlan("https://github.com/acme/first.git", () => ghReady(m.env), undefined, m.env), { repoDir: m.repo, env: m.env, noAsk }, s.d);
+    check(`gh signed out, ${name}: ${noPr ? "no pull request, as before" : "signs in and the pull request stays on"}`, pp.noPr === noPr && (pp.reason === "gh_unauthenticated") === noPr && s.asked.length === times);
+  }
 
   const bare = machine("no-gh", {});
   bare.git("remote", "add", "origin", "https://github.com/acme/first.git");

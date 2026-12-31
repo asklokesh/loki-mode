@@ -10,7 +10,7 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { writeExclusiveTmp } from "../util/atomic.ts";
 import { shellQuote } from "../util/shell.ts";
 import { PROVIDERS } from "../runner/types.ts";
-import { GITHUB, ghHost, loginCommand } from "../util/code_host.ts";
+import { ghHost, loginCommand } from "../util/code_host.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { BUN_FIX, claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor.ts";
 
@@ -36,7 +36,6 @@ export interface FixDeps {
   yes?: boolean;
   confirm?: (question: string) => boolean;
   loggedIn?: () => "yes" | "no" | "";
-  ghLoggedIn?: () => "yes" | "no" | "";
   json?: boolean;
 }
 
@@ -118,13 +117,6 @@ function defaultConfirm(question: string): boolean {
 function firstLine(text: string, fallback: string): string {
   const line = text.split("\n").map((l) => l.trim()).find((l) => l.length > 0);
   return (line ?? fallback).slice(0, 200);
-}
-
-/** The same bounded local question preflight's ghReady asks; no answer is unknown, never "no". */
-function ghAuthStatus(): "yes" | "no" | "" {
-  const host = ghHost() ?? GITHUB;
-  const r = spawnSync("gh", ["auth", "status", ...(host === GITHUB ? [] : ["--hostname", host])], { stdio: "ignore", timeout: 10000 });
-  return r.status === 0 ? "yes" : r.status === null ? "" : "no";
 }
 
 function defaultHas(cmd: string): boolean {
@@ -251,11 +243,6 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
     if (login.status === "fail" && offer(CLAUDE_LOGIN, `Run claude auth login now?`) === null) {
       manual.push("claude auth login   (or set ANTHROPIC_API_KEY)");
     }
-  }
-  if (has("gh") && (deps.ghLoggedIn ?? ghAuthStatus)() === "no") {
-    const gh = loginCommand(ghHost());
-    // A gh sign-in needs a person, so --yes without a terminal only names it.
-    if (!tty || offer(gh.split(" "), `Run ${gh} now?`) === null) manual.push(gh);
   }
   if (!providers.some((c) => has(c))) {
     manual.push("No provider CLI found: install claude (above), or opencode, then log in. `loki setup` is optional: loki start needs no setup once one provider is logged in.");

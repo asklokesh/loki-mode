@@ -8,7 +8,7 @@ import { probePublish, recordPublish } from "../util/engine_origin.ts"; import {
 import { run, type ShellOpts, type ShellResult } from "../util/shell.ts"; import { noteRefusal, type PreflightBlocker } from "../util/funnel.ts";
 import type { FixAsk, PreflightFix, StepRunner } from "../commands/doctor_fix.ts";
 export const CLI_ENV_VAR: Record<string, string> = { claude: "LOKI_CLAUDE_CLI", opencode: "LOKI_OPENCODE_CLI" }; // provider name doubles as its default CLI
-export interface PreflightOptions { repoDir: string; provider: string; pr: boolean; env?: Record<string, string | undefined>; runDir?: string; statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint } }
+export interface PreflightOptions { repoDir: string; provider: string; pr: boolean; env?: Record<string, string | undefined>; runDir?: string; noAsk?: boolean /* --json or --quiet: nobody is asked anything */; statfs?: (path: string) => { bavail: number | bigint; bsize: number | bigint } }
 export interface PreflightResult { fatal: string | null; warnings: string[]; blocker?: PreflightBlocker; blockers?: PreflightBlocker[]; fixes?: PreflightFix[] } // AN-08: blocker is the first refusing check's class; L035: blockers lists every one, in fatal's numbered order
 async function sh(argv: readonly string[], opts: ShellOpts): Promise<ShellResult> { try { return await run(argv, opts); } catch { return { stdout: "", stderr: "", exitCode: 127 }; } } // run() throws (Bun.spawn) when argv[0] does not resolve at all; treated as a failed check, never a crash
 /** TEN-STABILITY-36: free MB on the repo volume (same statfsSync math as doctor checkDisk), null when unreadable. */
@@ -67,21 +67,33 @@ export async function checkPreflight(o: PreflightOptions): Promise<PreflightResu
 export class PreflightError extends Error { constructor(message: string, readonly blocker: PreflightBlocker = "other") { super(message); } }
 /** What a test puts in place of the terminal, the question and the command. */
 export interface FixDoor { tty?: boolean; ask?: FixAsk; runner?: StepRunner }
+type OfferOptions = Pick<PreflightOptions, "repoDir" | "env" | "noAsk">;
+/** A person can read the question and answer it: the question is written to stderr, so that has to be a terminal too. */
+function personAt(o: OfferOptions, door: FixDoor): boolean {
+  const env = o.env ?? process.env;
+  return !o.noAsk && (door.tty ?? !!(process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY)) && !env["CI"] && !env["LOKI_NONINTERACTIVE"] && env["LOKI_E10_INTAKE_ASK"] !== "0" && env["LOKI_E10_ASSUME"] !== "1";
+}
+async function offerFix(fix: PreflightFix, o: OfferOptions, door: FixDoor): Promise<boolean> {
+  const { offerPreflightFix } = await import("../commands/doctor_fix.ts"), { holdConsoles } = await import("../e10ext/console.ts");
+  holdConsoles(true); // a live panel that is already up, held, neither reads the typed answer as its own keys nor draws over the question
+  try { return await offerPreflightFix(fix, { repoDir: o.repoDir, env: o.env ?? process.env, ask: door.ask, runner: door.runner }); } finally { holdConsoles(false); }
+}
+/** The publish plan of a start. A signed-out gh turns the pull request off before the start checks run, so the sign-in is offered here and the plan is read again. */
+export async function planWithSignIn<T extends { gh?: string }>(plan: () => Promise<T>, o: OfferOptions, door: FixDoor = {}): Promise<T> {
+  const first = await plan();
+  return first.gh === "signed_out" && personAt(o, door) && (await offerFix("gh_login", o, door)) ? plan() : first;
+}
 /** Library form: warnings to stderr, a fatal check throws PreflightError (never exits, so in-process callers and tests survive). With a person at the
  *  terminal, each fix Loki can run is offered once and the checks run again; a no, a failure or a fault still there after its fix refuses as before. */
 export async function assertPreflight(o: PreflightOptions, door: FixDoor = {}): Promise<void> {
-  const env = o.env ?? process.env, said = new Set<string>(), offered = new Set<PreflightFix>();
-  const person = (door.tty ?? !!(process.stdin.isTTY && process.stdout.isTTY)) && !env["CI"] && !env["LOKI_NONINTERACTIVE"] && env["LOKI_E10_INTAKE_ASK"] !== "0" && env["LOKI_E10_ASSUME"] !== "1";
+  const said = new Set<string>(), offered = new Set<PreflightFix>(), person = personAt(o, door);
   for (;;) {
     const r = await checkPreflight(o); for (const w of r.warnings) if (!said.has(w)) { said.add(w); process.stderr.write(`${w}\n`); }
     if (!r.fatal) return;
     const next = person && !r.fixes?.some((f) => offered.has(f)) ? r.fixes?.[0] : undefined;
     if (next) {
       offered.add(next);
-      const { offerPreflightFix } = await import("../commands/doctor_fix.ts"), { holdConsoles } = await import("../e10ext/console.ts");
-      let fixed = false; holdConsoles(true); // the live panel is already up: held, it neither reads the typed answer as its own keys nor draws over the question
-      try { fixed = await offerPreflightFix(next, { repoDir: o.repoDir, env, ask: door.ask, runner: door.runner }); } finally { holdConsoles(false); }
-      if (fixed) continue;
+      if (await offerFix(next, o, door)) continue;
     }
     throw new PreflightError(r.fatal, r.blocker);
   }
