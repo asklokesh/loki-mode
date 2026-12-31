@@ -391,6 +391,12 @@ function Sources({ repos }: { repos: string[] }) {
           {s.last_test ? <div>{plainTimes(s.last_test)}</div> : null}
           {data.can.change ? <div className="lk-door"><Button onClick={() => run(testSource(s.id))}>Test</Button> {data.can.add && s.secret_from === "kept here" ? <Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button> : null} <Button onClick={() => remove(s)}>Remove</Button></div> : null}
         </li>
+      ))}{data.sources.filter((s) => s.removed && s.secret_from === "kept here").map((s) => (
+        <li key={s.id} className="lk-block">
+          <strong>{s.name}</strong> <Tag>Removed</Tag>
+          <div>Its address refuses every post. Its secret is still kept on this Hub.</div>
+          {data.can.add ? <div className="lk-door"><Button onClick={() => run(forgetSourceSecret(s.id))}>Forget the secret</Button></div> : null}
+        </li>
       ))}</ul>
       {data.can.add ? <div className="lk-blocks">
         <Field label="Sender">{(f) => <Select id={f.id} label="Sender" value={kind || null} onChange={setKind} options={data.kinds.map((k) => ({ value: k, label: KIND_NAME[k] ?? k }))} />}</Field>

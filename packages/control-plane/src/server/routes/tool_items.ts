@@ -118,15 +118,23 @@ export function mount(ctx: RouteCtx): void {
     if (a && (a.kind === "service" || isAgentActor(a))) return no(c, "Only a person can do this.", "person_only", 403);
     if (a && a.kind !== "owner" && !a.scopes.includes("org:admin")) return no(c, "Only an administrator can do this.", "scope_missing", 403);
     const b = await body(c);
-    if (!b) return no(c, "send prefix, read and write", "bad_body", 400);
+    if (!b) return no(c, "send prefix, read and write; prefix null stops the use", "bad_body", 400);
     const org = orgNow();
     const s = sql().query("select * from tool_servers where org_id = ? and id = ? and removed_at is null").get(org, c.req.param("id")) as Server | null;
     if (!s) return no(c, "no such tool server", "not_found", 404);
+    if (b["prefix"] === null) {
+      sql().query("update tool_servers set uses = null where org_id = ? and id = ?").run(org, s.id);
+      audit(db, { kind: "tool.uses", target: s.name, result: "off", org, detail: JSON.stringify({ by: actorLabel() }) });
+      return c.json({ uses: null, say: `No link is read or noted through ${s.name} now.` });
+    }
     const uses = checkedUses(b, (json(s.last_test) as { tools?: ServerTool[] } | null)?.tools ?? []);
     if ("no" in uses) return no(c, uses.no, "bad_uses", 400);
     sql().query("update tool_servers set uses = ? where org_id = ? and id = ?").run(JSON.stringify(uses), org, s.id);
     audit(db, { kind: "tool.uses", target: s.name, result: "ok", org, detail: JSON.stringify({ ...uses, by: actorLabel() }) });
-    return c.json({ uses, say: `Links under ${uses.prefix} are read with ${uses.read.tool} on ${s.name}.` });
+    // saving a use allows no tool: what still has no rule is named, or every read and note would fail without a word here
+    const allowed = new Set((sql().query("select tool from tool_rules where server_id = ? and rule = 'allow'").all(s.id) as { tool: string }[]).map((x) => x.tool));
+    const need = [uses.read.tool, ...(uses.write ? [uses.write.tool] : [])].filter((t) => !allowed.has(t));
+    return c.json({ uses, say: `Links under ${uses.prefix} are read with ${uses.read.tool} on ${s.name}.${need.length ? ` Allow ${need.join(" and ")} before runs can use ${need.length === 1 ? "it" : "them"}.` : ""}` });
   });
 
   app.post("/v1/tools/read", async (c) => {

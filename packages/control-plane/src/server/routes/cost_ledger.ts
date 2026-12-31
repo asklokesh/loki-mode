@@ -467,9 +467,11 @@ export function acceptedCost(db: Db, view: View | undefined, q: Record<string, s
   };
   for (const group of changes.values()) for (const p of group) for (const t of p.tries) put(p, t.source_id, t.run_id);
   // A run with a conflicting record leaves its issue's piece (routes/work.ts issueScope). Its Change still paid for it.
+  const expanded = new Set<string>(); // several tries share one Change: its runs are read once
   for (const { p, ids } of [...attempts.values()]) {
     const row = lookup.get(ids);
-    if (row?.changeId) for (const other of runsOfChange(db, row, view)) if (!attempts.has(JSON.stringify([other.sourceId, other.runId]))) put(p, other.sourceId, other.runId);
+    const change = row?.changeId ? JSON.stringify([row.changeId, row.orgId, row.originRepo, row.originRepo === null ? row.sourceId : null]) : null;
+    if (row && change && !expanded.has(change) && expanded.add(change)) for (const other of runsOfChange(db, row, view)) if (!attempts.has(JSON.stringify([other.sourceId, other.runId]))) put(p, other.sourceId, other.runId);
   }
   const rows: Row[] = [];
   for (const { p, ids } of attempts.values()) {
