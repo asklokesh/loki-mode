@@ -2,9 +2,10 @@
 import { and, desc, eq, gte, like, lt, sql, ne } from "drizzle-orm";
 import type { Context } from "hono";
 import { actions } from "../../db/schema.ts";
-import { currentActor } from "../actor.ts";
+import { accessStatement } from "../access_statement.ts";
+import { actorLabel, currentActor } from "../actor.ts";
 import { audit } from "../audit.ts";
-import { TenancyError } from "../../db/tenancy.ts";
+import { listOrgs, ownerOrg, TenancyError } from "../../db/tenancy.ts";
 import { exportLines, goalTrailLines, isFormat, isGoalId, recordFacets, recordPage, type RecordFilter } from "../audit_export.ts";
 import { listSinks, putSink, removeSink, type SinkIn } from "../audit_stream.ts";
 import type { RouteCtx } from "./index.ts";
@@ -38,6 +39,15 @@ export function mount(ctx: RouteCtx): void {
     const lines = goal !== undefined ? goalTrailLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), goal }, format) : exportLines(ctx.sqlite!, { org: scoped ?? c.req.query("org"), since: since && utcText(since), ...filterOf(c) }, format);
     audit(ctx.db, { kind: "audit.export", target: scoped ?? c.req.query("org") ?? "every organisation", result: "ok", detail: `${format}${goal ? `, goal ${goal}` : ""}${since ? `, since ${since}` : ""}${Object.entries(filterOf(c)).map(([k, v]) => (v ? `, ${k} ${v}` : "")).join("")}` });
     return c.body(new ReadableStream({ pull(ctrl) { const n = lines.next(); if (n.done) ctrl.close(); else ctrl.enqueue(new TextEncoder().encode(n.value)); } }), 200, { "content-type": format === "csv" ? "text/csv; charset=utf-8" : "application/x-ndjson; charset=utf-8", "content-disposition": `attachment; filename="loki-audit${goal ? `-goal-${goal}` : ""}.${format}"`, "cache-control": "no-store" });
+  });
+  // who may do what in one organisation today, signed, for an auditor (server/access_statement.ts)
+  ctx.app.get("/v1/audit/statement", (c) => {
+    const who = currentActor(), org = (who && who.kind !== "owner" ? who.orgId : c.req.query("org")) || ownerOrg(ctx.db);
+    // a name that is no organisation here would make a signed statement that says nobody has access
+    if (!org || !listOrgs(ctx.db).some((o) => o.id === org)) return c.json({ error: org ? "no organisation of that name" : "name an organisation: ?org=ID" }, 400);
+    const body = JSON.stringify(accessStatement(ctx.db, ctx.sqlite!, org, actorLabel()), null, 2);
+    audit(ctx.db, { kind: "audit.statement", target: org, result: "ok" });
+    return c.body(`${body}\n`, 200, { "content-type": "application/json; charset=utf-8", "content-disposition": `attachment; filename="loki-access-${org}.json"`, "cache-control": "no-store" });
   });
   // #861: where the same records are sent as they come (server/audit_stream.ts)
   const scopedOrg = (): string | undefined => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : undefined; };

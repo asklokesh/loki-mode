@@ -33,9 +33,9 @@ function leaseRow(sqlite: Database, item: string): (LeaseRow & { lease_epoch: nu
 }
 
 /** The text of the lease token of an item's present lease with this expiry; an agent's claim is signed with its hash (agent_actor.ts). */
-export function leaseHubTokenText(ownerSha256: string, item: string, exp: string, sqlite: Database): string | null {
+export function leaseHubTokenText(ownerSha256: string, item: string, exp: string, sqlite: Database, at: Date = new Date()): string | null {
   const row = leaseRow(sqlite, item);
-  return row ? `lkr_${item}.${exp}.${hubMac(ownerSha256, item, row.lease_epoch, exp).toString("base64url")}` : null;
+  return row && leaseEnded({ epoch: row.lease_epoch }, row, at) === null ? `lkr_${item}.${exp}.${hubMac(ownerSha256, item, row.lease_epoch, exp).toString("base64url")}` : null;
 }
 
 /** The actor a lease's Hub token stands for: the run token's (scope runs:ingest, held to its item). Null for anything else, and once the lease is over. */

@@ -3,7 +3,7 @@
 // opens (lib/detail.ts pieceTab). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an
 // older server does not serve leaves its part out.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, downloadFile, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { authToken, base as hubBase, getRunPublication, reconcileRunPublication, type RunPublication, type WorkGoalAssignmentLink } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked, isGoneNext, notOpenedDo } from "../lib/model";
 import { href, parse, useRoute, withQuery } from "../lib/router";
@@ -1247,6 +1247,19 @@ function UndoThis({ source, run, hold, onClose }: { source: string; run: string;
 }
 
 /** The signed receipt and Loki's own proof, with the two buttons that check and keep it. */
+/** The public key that sealed a run's receipt, saved as a file, and the server's sentence on whose it is. A refusal shows the server's own text. */
+async function signerKey(source: string, run: string): Promise<{ t: string; bad: boolean }> {
+  const path = `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/receipt/key`;
+  try {
+    const key = await get<{ state: string; say: string }>(path, { fresh: true });
+    await downloadFile(path, `signer-key-${run}.jwk`);
+    return { t: key.say, bad: key.state !== "trusted" };
+  } catch (e) {
+    const said = e instanceof HttpError ? e.body?.["error"] : null;
+    return { t: typeof said === "string" ? said : (e as Error).message, bad: true };
+  }
+}
+
 function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
@@ -1273,6 +1286,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
             <div className="lk-line">
               <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id), r.pr_state?.state === "merged"))}>Verify the signature</Button>
               <Button disabled={busy} onClick={() => void run(async () => { await downloadReceipt(r.source_id, r.run_id); return null; })}>Download the receipt</Button>
+              <Button disabled={busy} onClick={() => void run(() => signerKey(r.source_id, r.run_id))}>Download the signer's key</Button>
             </div>
             <Say said={msg} />
           </>

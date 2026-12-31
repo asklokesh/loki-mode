@@ -170,7 +170,7 @@ export function createService(cfg: Config, log: Log, sleep: (ms: number) => Prom
         log(out.result === "opened" ? "opened" : "skipped", { installation: inst, repo: info.full_name, ...(out.result === "opened" ? { pr: out.pr } : { reason: out.reason }) });
       } catch (e) { log("error", { installation: inst, repo: info.full_name, error: errText(e) }); }
     };
-    if (item.name !== ALL) { await one(item.info ?? { full_name: item.name }); return; }
+    if (item.name !== ALL) { await one({ full_name: item.name }); return; }
     // An "all repositories" install: stream the pages and handle each repository as it arrives, so thousands never sit in memory.
     let n = 0;
     for await (const page of o.paginate.iterator("GET /installation/repositories", { per_page: 100 })) {
@@ -189,18 +189,25 @@ export function createService(cfg: Config, log: Log, sleep: (ms: number) => Prom
   app.webhooks.on("installation.created", ({ payload }) => {
     const sel = payload.installation.repository_selection, listed = sel === "selected" && Array.isArray(payload.repositories), names = listed ? (payload.repositories ?? []).map((r) => r.full_name) : [];
     log("webhook", { event: "installation.created", installation: payload.installation.id, selection: sel, repositories: names.length });
-    queue.push(payload.installation.id, listed ? names.map((name) => ({ name, info: null })) : [{ name: ALL, info: null }]);
+    queue.push(payload.installation.id, listed ? names.map((name) => ({ name })) : [{ name: ALL }]);
   });
   app.webhooks.on("installation_repositories.added", ({ payload }) => {
     const names = payload.repositories_added.map((r) => r.full_name);
     log("webhook", { event: "installation_repositories.added", installation: payload.installation.id, selection: payload.repository_selection, repositories: names.length });
-    queue.push(payload.installation.id, payload.repository_selection === "all" ? [{ name: ALL, info: null }] : names.map((name) => ({ name, info: null })));
+    queue.push(payload.installation.id, payload.repository_selection === "all" ? [{ name: ALL }] : names.map((name) => ({ name })));
   });
 
   // An uninstalled or suspended installation has nothing left to do: its token requests would only fail one repository at a time.
   for (const ev of ["installation.deleted", "installation.suspend"] as const) {
     app.webhooks.on(ev, ({ payload }) => { log("webhook", { event: ev, installation: payload.installation.id }); queue.drop(payload.installation.id); });
   }
+
+  // A suspension dropped whatever was queued, and the startup pass skips a suspended installation: look at all of it again. Repositories that already
+  // have the pull request or the branch are left alone (repos.ts).
+  app.webhooks.on("installation.unsuspend", ({ payload }) => {
+    log("webhook", { event: "installation.unsuspend", installation: payload.installation.id });
+    queue.push(payload.installation.id, [{ name: ALL }]);
+  });
 
   let linkP: Promise<string | undefined> | undefined;
   return {
@@ -209,7 +216,7 @@ export function createService(cfg: Config, log: Log, sleep: (ms: number) => Prom
       let n = 0;
       for await (const { installation } of app.eachInstallation.iterator()) {
         if (installation.suspended_at) { log("skipped", { installation: installation.id, reason: "installation suspended" }); continue; }
-        n++; queue.push(installation.id, [{ name: ALL, info: null }]);
+        n++; queue.push(installation.id, [{ name: ALL }]);
       }
       log("startup-pass", { installations: n });
     },

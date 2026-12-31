@@ -178,9 +178,14 @@ def apply_env(cfg, schema, env):
         node = cfg
         parts = dotted.split(".")
         for p in parts[:-1]:
-            node = node.setdefault(p, {})
-        node[parts[-1]] = val
-        applied[dotted] = var
+            if node.get(p) is None:
+                node[p] = {}  # absent, or a section left empty in the file
+            node = node[p]
+            if not isinstance(node, dict):
+                break  # validation reports the wrong type
+        else:
+            node[parts[-1]] = val
+            applied[dotted] = var
     return applied
 
 

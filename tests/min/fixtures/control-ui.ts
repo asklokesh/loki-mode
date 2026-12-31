@@ -1050,6 +1050,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   });
 }
 
+await leg("Needs you: a refresh reads again every page Show more brought in, and keeps what only the first page sends", async () => {
+  const data = await import(join(ui, "lib/data.ts")), asked: (string | null)[] = [];
+  const page = (c: string | null) => { asked.push(c); return Promise.resolve({ items: [], queue: [{ id: c ?? "first" }], changes: c ? [] : [{ id: "read" }], next_cursor: c ? null : "p2", total: 2, can: { answer: true }, others: 0 }); };
+  const a = await data.readNeedPages(page, 2);
+  eq([asked, a.queue.map((n: { id: string }) => n.id), a.changes.length, a.next_cursor], [[null, "p2"], ["first", "p2"], 1, null], "both pages");
+});
+
 // Lane E1/E2: the signed record of a piece of work and the Organisation area (components/Record.tsx, components/Org.tsx), drawn from
 // props with no fetch, and the tenancy probe read against a real createApp with the switch off and on.
 {
@@ -1593,6 +1600,18 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     let said = ""; try { await ci.markAllFair(items, post); } catch (e) { said = (e as Error).message; }
     ok0(said.includes("TESTED"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
   });
+  await leg("B1c Mark all fair reads the decisions again first and leaves alone an item that was decided since the page read it, or that the page never showed", async () => {
+    const shown = [item({ id: "a1" }), item({ id: "a2" })], now = [item({ id: "a1", decision: "not_fair" }), item({ id: "a2" }), item({ id: "a3" })];
+    const posted: string[] = [];
+    eq(await ci.markAllFair(shown, async (id: string) => { posted.push(id); }, async () => ({ items: now })), "Recorded: 1 item is fair.", "the message");
+    eq(posted, ["a2"], "only the item still undecided that this page showed");
+  });
+  await leg("B1d a check whose command was not read here is not said to be unrecorded, and the edit can be scrolled from the keyboard", () => {
+    const notrun = (cmd: Record<string, unknown>) => view(dec({ items: [item({ kind: "check not run" })] }), { checks: [item({ kind: "check not run", ...cmd })] });
+    ok0(!notrun({}).includes("did not record the command"), "an unread command is said to be unrecorded");
+    ok0(notrun({ cmd: null }).includes("did not record the command"), "a command the run did not record is not said");
+    ok0(html(createElement(ci.ItemReading, { it: item({ diff: { lines: ["+x"], added: 1, removed: 0, truncated: false } }), full: true })).includes('class="lk-code lk-tall" tabindex="0"'), "the edit box takes no focus");
+  });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
     await api.getDecisions("s 1", "r");
@@ -1832,7 +1851,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       iss(15, { title: "Dark mode", updated_at: null, last_run: "e10-old15" })] };
     const form = (o: Record<string, unknown> = {}) => ({ selected: [], cap: "", parallel: 3, where: "managed", checkout: null, ...o });
     const noop = () => {};
-    const props = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", st: { data, err: null, loading: false }, form: form(), busy: false, outcome: null, now: NOW, onToggle: noop, onAll: noop, onClear: noop, onForm: noop, onStart: noop, onRefresh: noop, ...o });
+    const props = (o: Record<string, unknown> = {}) => ({ repo: "acme/api", st: { data, err: null, loading: false }, form: form(), busy: false, outcome: null, now: NOW, onToggle: noop, onClear: noop, onForm: noop, onStart: noop, onRefresh: noop, ...o });
     const view = (o: Record<string, unknown> = {}) => html(createElement(ri.IssuesView, props(o)));
     const page = (issues: unknown) => html(createElement(rp.RepoView, { name: "acme/api", tab: "issues", d: { work: [], workErr: null, know: null, knowErr: null }, onShowWork: noop, issues }));
     const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
@@ -1915,6 +1934,11 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const checks = view({ tab: "about", part: "checks" }); ok(!many.includes("Loki verify on pull requests") && checks.split("Loki verify on pull requests").length > 1 && !checks.includes("Piece 1<"), "the setup is only under About, Safety checks");
       ok((checks.match(/data-testid="verify-setup"/g) ?? []).length === 1, "the setup is drawn twice");
       ok(view({ hasMove: true }).includes(">Move<"), "Move shows while a move exists");
+    });
+    await leg("R2 a repository spelled two ways has one row on the Repositories page, with its counts", async () => {
+      const { countRepos } = await import(join(ui, "components/Repos.tsx"));
+      const c = { repo: "Acme/Api", waiting: 0, ready: 0, running: 1, all: 2, proven: 0, last: null };
+      eq(countRepos([c], ["acme/api"]), [c], "one row");
     });
     // the side bar's list of ten went in 13.6.0: the Repositories page lists them all, and the search finds any by name
     await leg("R2 past ten repositories every one is listed on the Repositories page with a link, and the search has a row for each", async () => {
@@ -2008,7 +2032,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       const a = rp.issuesCard?.("acme/api"), b = rp.issuesCard?.("acme/web");
       eq([a?.key, b?.key, a?.props?.repo, rp.issuesCard?.("") ?? null], ["acme/api", "acme/web", "acme/api", null], "issuesCard keys");
     });
-    await leg("repo issues U2 (list state): starting now, a repository this machine cannot start, a cut list, Select the first 20, and no start bar under a failed list", () => {
+    await leg("repo issues U2 (list state): starting now, a repository this machine cannot start, a cut list, and no start bar under a failed list", () => {
       const st = view({ st: { data: { ...data, issues: [iss(21, { starting: true }), iss(22)] }, err: null, loading: false } });
       ok(st.includes("Starting now from this Hub") && !/<tr data-row="21"[^>]*>(?:(?!<\/tr>)[\s\S])*type="checkbox"/.test(st), "an issue starting from this Hub is disabled with its reason");
       const why = "Loki has not run on acme/api on this machine yet, so it has no copy to start from. Run loki start once in a clone of it, then come back.";
@@ -2016,11 +2040,22 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       ok(no.includes(why) && startBtnOff(no, "Start 1 issue") && !/aria-label="Select a row of/.test(no), "can_start false: reason shown, every box and Start off");
       const many = { ...data, truncated: true, issues: Array.from({ length: 30 }, (_, k) => iss(100 + k)) };
       const cut = view({ st: { data: many, err: null, loading: false } });
-      ok(cut.includes("Showing the 30 newest open issues."), "a cut list says so and Select all takes 20");
-      eq(li.selectFirst(many.issues).length, 20, "selectFirst takes 20");
+      ok(cut.includes("Showing the 30 newest open issues."), "a cut list says so");
       const failed = view({ st: { data: null, err: "GitHub took too long to answer. Try again in a moment.", loading: false }, form: form({ selected: [11, 12], cap: "5" }) });
       ok(!failed.includes("How to start them") && !failed.includes("Start 2 issues"), "a failed list still draws the start bar");
       eq(ri.listBlock({ data: null, err: "x", loading: false }), "The issue list did not load, so Loki cannot tell which issues are free. Refresh first.", "the list's own reason");
+    });
+    await leg("repo issues: picking past 20 keeps the rows already picked and fills only the room left", () => {
+      const hand = Array.from({ length: 20 }, (_, k) => 110 + k), ids = (ns: number[]) => new Set(ns.map(String)), all = Array.from({ length: 30 }, (_, k) => 100 + k);
+      eq(ri.pickIssues(hand, ids([100, ...hand])), hand, "a 21st pick");
+      eq(ri.pickIssues([125, 129], ids(all)), [125, 129, ...all.slice(0, 18)], "Select all with two picked by hand");
+      eq(ri.pickIssues([125, 129], ids([129])), [129], "a row unticked");
+    });
+    await leg("a Select says its chosen value to a screen reader, beside its name", async () => {
+      const { Select } = await import(join(ui, "components/Controls.tsx"));
+      const h = html(createElement(Select, { label: "Where", value: "w", options: [{ value: "w", label: "web" }], onChange: noop }));
+      const said = /<button[^>]*aria-describedby="([^"]+)"/.exec(h)?.[1];
+      ok(h.includes('aria-label="Where"') && said && h.includes(`<span id="${said}" class="lk-cut">web</span>`), `the value is not said: ${h}`);
     });
     await leg("repo issues U3 (folders and cost): folders by name from the server, a shared total for several runs, How many at once only for two or more, never above the count", () => {
       const co = { ...data, checkouts: [{ id: "0123456789abcdef", name: "api-main", last_seen: "2026-12-10T10:00:00Z" }] };
@@ -2364,7 +2399,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(/<a [^>]*href="https:\/\/github.com\/acme\/api\/pull\/7\/files"/.test(h) && t.includes("src/db.ts A query was added."), "a place links only when the server gave an address");
       ok(/<details><summary[^>]*>Details<\/summary>.*Loki read the risk wrong.*<\/details>/s.test(h) && !/Approve|Merge/i.test(t), "the way to say it is wrong is under Details, and nothing approves or merges");
       const b = plain(panel(needs(a, "b")));
-      ok(b.includes("Loki read this as a routine change.") && b.includes("The record names no check that was skipped.") && b.includes("A person says whether Loki read this change wrongly.") && !b.includes("Loki read the risk wrong"), `a routine change, or an agent who sees a button: ${b.slice(0, 400)}`);
+      ok(b.includes("Loki read this as a routine change.") && !b.includes("Not looked at") && b.includes("A person says whether Loki read this change wrongly.") && !b.includes("Loki read the risk wrong"), `a routine change, or an agent who sees a button: ${b.slice(0, 400)}`);
       ok(plain(panel(needs(answer([{ ...need("d", risk()), actions: [act("start_again", { label: "Start it again" })] }]), "d"))).includes("Start it again"), "a button of the need stays with it");
       ok(!plain(panel(needs(answer([need("n", null)]), "n"))).includes("How closely to read it"), "a need with no stored reading draws a reading");
     });
@@ -2882,6 +2917,41 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await reopened.getByText("The last accepted issue batch could not be reopened", { exact: false }).waitFor();
           eq([writes, await run.count()], [1, 0], "denied read after reload reveals no stale run or second start");
         } finally { await context.close(); }
+      });
+      await leg("a reopened repository import keeps the earlier Add anyway choice when another is made, and when a finished one is reviewed again", async () => {
+        const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+        const id = "km-333333333333", place = "https://github.com/fixture-org", at = "2026-12-10T12:00:00.000Z", sent: unknown[] = [];
+        let done = false;
+        const row = (name: string, state: string, why: string | null) => ({ name, address: null, state, folder: null, archived: false, fork: true, empty: false, size_kb: 10, why });
+        try {
+          await page.route("**/v1/knowledge/connect**", async route => {
+            if (route.request().method() === "POST") { sent.push(route.request().postDataJSON()?.add_anyway); return route.fulfill({ status: 400, json: {} }); }
+            if (new URL(route.request().url()).pathname.endsWith("/connect")) return route.fulfill({ json: { open: [{ id, place, listed: 2, counts: {}, done_at: null, running: false }], new: [], looked_at: at } });
+            return route.fulfill({ json: { schema: 1, id, place, kind: "owner", org: "fixture-org", by: "owner", at, listed: 2,
+              rows: [row("fixture-org/a", done ? "failed" : "to_add", null), row("fixture-org/b", "skipped", "a fork"), ...(done ? [row("fixture-org/c", "failed", "connected, but not read: no reason given")] : [])], need_kb: 20, free_kb: 100, said: null, done_at: done ? at : null, running: false } });
+          });
+          const imports = page.getByRole("dialog", { name: "Add many repositories" });
+          const open = async () => {
+            await page.goto(standIn.url + "#repos");
+            await page.reload();
+            await page.getByRole("button", { name: "Add a repository", exact: true }).click();
+            await page.getByRole("button", { name: "Add many at once", exact: true }).click();
+            await imports.getByLabel("Select an import to review").selectOption(id);
+            await imports.getByRole("button", { name: "Open selected import", exact: true }).click();
+          };
+          const next = () => page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/v1/knowledge/connect"));
+          await open();
+          const posted = next();
+          await imports.getByRole("button", { name: "Add fixture-org/b anyway", exact: true }).click();
+          await posted;
+          eq(sent, [["fixture-org/a", "fixture-org/b"]], "both choices are sent with the new listing");
+          done = true;
+          await open();
+          const again = next();
+          await imports.getByRole("button", { name: "Review repositories", exact: true }).click();
+          await again;
+          eq(sent[1], ["fixture-org/a"], "a finished list is listed again with the choice it holds, and not with a row that was already connected");
+        } finally { await page.close(); }
       });
       await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {
         const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
@@ -3845,10 +3915,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await b.newPage({ viewport: { width: 1280, height: 900 } }), at = new Date().toISOString();
         p.setDefaultTimeout(60_000); // the poll waits twice as long as a slow answer took, so a busy machine makes it slower, never wrong
         const plan = (text: string, waiting: boolean) => ({ program_id: newer.GOAL, revision: waiting ? (text.includes("table") ? "a" : "b").repeat(64) : null, text: "Plan", lines: [{ id: "L1", text, state: "open" }], shown: waiting ? { at, on: "record", waits: true, until: new Date(Date.now() + 600_000).toISOString() } : null, waiting, how: ["go"] });
-        let sent = 0, asked = 0;
+        let sent = 0, asked = 0, tried = 0;
         await p.route("**/v1/programs/*/plan*", async (r: any) => {
           if (r.request().method() === "POST") {
             eq(r.request().postDataJSON().revision, "a".repeat(64), "post pins the plan the operator edited");
+            if (++tried === 1) return r.fulfill({ status: 409, json: { error: "The plan changed." } });
             sent++;
             return r.fulfill({ json: { ok: true, applies: "Loki plans again." } });
           }
@@ -3862,6 +3933,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.click('button[aria-label^="Change line L1"]');
           await p.getByLabel("New words for L1").fill("The export is a file");
           await p.keyboard.press("Enter");
+          await p.waitForSelector("text=The plan changed.");
+          eq(await p.getByLabel("New words for L1").inputValue(), "The export is a file", "a refused change keeps the typed words");
+          await p.getByLabel("New words for L1").press("Enter");
           await p.waitForSelector("text=Loki is planning again with your change.");
           await p.waitForSelector("text=The export is a file");
           ok(await p.locator('button:text-is("Go")').isVisible(), "the new plan has its Go");
@@ -4088,6 +4162,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const decision = p.getByRole("button", { name: "Accept this build" });
           await decision.waitFor();
+          await decision.press("Enter");
+          await p.getByRole("textbox", { name: "Reason" }).fill("Typed before leaving the tab");
+          await p.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await p.waitForTimeout(500);
+          eq(await p.getByRole("textbox", { name: "Reason" }).inputValue(), "Typed before leaving the tab", "a re-read on return keeps the typed reason");
           response = "delay";
           await p.evaluate(() => window.dispatchEvent(new Event("focus")));
           await inFlight;
@@ -4795,6 +4874,50 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         }
         if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
+      await leg("a remark box keeps its typed words when the range widens, the layout changes and the remarks are read again", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        p.setDefaultTimeout(10_000);
+        let free = (): void => undefined;
+        try {
+          await p.goto(`${standIn.url}#run/s/rounds`);
+          await newer.changeSeen(p);
+          await p.click('[data-testid=change-view] button:has-text("src/money/round.ts")');
+          await p.click('.lk-dl:has-text("const a = 1;") button');
+          const box = p.getByRole("textbox", { name: /^Your remark on/ }), end = p.getByRole("textbox", { name: "Your words for the pull request" });
+          await box.fill("Keep these words");
+          await end.fill("And these words");
+          await p.click(".lk-dl.is-add button");
+          eq(await box.inputValue(), "Keep these words", "after a later line widened the range");
+          await p.getByRole("button", { name: "Side by side" }).click();
+          eq(await box.inputValue(), "Keep these words", "after the layout changed");
+          const held = new Promise<void>((r) => { free = r; });
+          await p.route("**/v1/work/rounds/read", (r: any) => r.fulfill({ status: 409, json: { code: "head_moved", error: "The change moved." } }));
+          await p.route("**/v1/work/rounds/remarks", async (r: any) => { await held; await r.fallback(); });
+          const asked = p.waitForRequest("**/v1/work/rounds/remarks");
+          await p.getByRole("checkbox", { name: "Read", exact: true }).click();
+          await asked;
+          eq([await box.inputValue(), await end.inputValue(), await box.isDisabled(), await end.isDisabled()], ["Keep these words", "And these words", true, true], "while the remarks are read again");
+          free();
+          await p.locator("textarea:enabled").nth(1).waitFor();
+          eq([await box.inputValue(), await end.inputValue()], ["Keep these words", "And these words"], "after the read");
+        } finally { free(); await p.close(); }
+      });
+      await leg("Metrics, Two dates: a year typed key by key is asked for on Enter, not at each key", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        p.setDefaultTimeout(10_000);
+        try {
+          await p.goto(`${standIn.url}#montrics?period=dates&from=2026-11-01&to=2026-12-19`);
+          const first = p.locator("input[type=date]").first();
+          await first.focus();
+          await p.keyboard.type("11022025");
+          eq([await first.inputValue(), await p.evaluate(() => location.hash)], ["2025-11-02", "#montrics?period=dates&from=2026-11-01&to=2026-12-19"], "while typing");
+          const before = await first.elementHandle();
+          await p.keyboard.press("Enter");
+          await p.waitForFunction(() => location.hash.includes("from=2025-11-02") && location.hash.includes("to=2026-12-19"));
+          await p.waitForFunction((old: Element) => !old.isConnected && !!document.querySelector("input[type=date]"), before); // the new numbers are drawn
+          eq(await first.evaluate((el: Element) => el === document.activeElement), true, "the start date keeps focus after Enter");
+        } finally { await p.close(); }
+      });
       // Plants: styles.css without `#root{display:flow-root}` (818 of 800 px, and a jump moves the frame by 18); Admin.tsx RemovePerson without its focus effect; Org.tsx without goneAt.
       await leg("frame D16: the Hub is as tall as its window, so no jump inside it moves the frame", async () => {
         for (const [w, h] of [[1280, 800], [375, 812]] as const) {
@@ -4866,6 +4989,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         } finally { phone.stop(); }
         const join = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
         try { const p = await open(`${join.url}#join/tok1`, 1280, "light", ".signin"); const text = await body(p); for (const w of ["Join Acme on Loki Hub", "You are invited as member.", "Your name", "Your email address", "Join"]) ok(text.includes(w), `join lacks "${w}"`); await p.close(); } finally { join.stop(); }
+        const back = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "open", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
+        try {
+          const p = await b.newPage(); p.setDefaultTimeout(10_000); let first = true;
+          await p.route("**/auth/invite/**", (r: any) => (first ? ((first = false), r.fulfill({ status: 503, json: {} })) : r.continue()));
+          await p.goto(`${back.url}#join/tok1`); await p.waitForSelector("text=Loki Hub is restarting"); await p.waitForSelector("text=Join Acme on Loki Hub"); await p.close();
+        } finally { back.stop(); }
         const used = newer.serveDoor(dist, newer.DOOR_OF({ here: false }), { state: "used", org: "acme", org_name: "Acme", role: "member", ends_at: "2027-01-01T00:00:00Z", by: "Ana" });
         try { const p = await open(`${used.url}#join/tok1`, 1280, "light", ".signin"); ok((await body(p)).includes("Ask Ana for a new one."), "a used invite names who to ask"); await p.close(); } finally { used.stop(); }
       });
@@ -5457,6 +5586,13 @@ await leg("review road: words from outside are text, a remark Loki wrote starts 
   const bare = renderToStaticMarkup(createElement(E.ReviewEnd, { workId: "w", road: {}, remarks: { rows: [], kept: 0 }, onDone: noop }));
   ok0(!bare.includes(">Approve<"), "an answer without the verdict part offers no approval");
   ok0(thread({ replies: undefined, quote: undefined }).includes("Have Loki answer this"), "a remark without its newer fields is still drawn");
+});
+
+await leg("log view: Follow and Wrap say whether they are on", async () => {
+  const R = await import(join(ui, "components/Run.tsx"));
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const html = renderToStaticMarkup(createElement(R.LogView, { groups: [], running: true }));
+  for (const name of ["Follow the newest line", "Wrap long lines"]) ok0(new RegExp(`<button(?=[^>]*aria-pressed="true")[^>]*aria-label="${name}"`).test(html), `${name}: no pressed state`);
 });
 
 // Plants to turn this leg red: kept ignores who; clearKept is removed from the 401 branch of lib/data.ts; "Opening" is put back in App.tsx alone.

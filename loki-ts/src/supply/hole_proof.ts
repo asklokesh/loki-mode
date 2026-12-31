@@ -134,7 +134,7 @@ export async function holeProof(a: HoleProofAsk): Promise<HoleProofBlock | null>
   const fixRun = asked.length > 0;
   // A run that was not asked to fix a hole keeps its label, except under the organisation's own floor (hold_new_at), which only a new hole at or above it can use.
   const floor = rule.hold_new_at;
-  const lowerOf = (kind: "NOT_PROVEN" | "FAILED", forFloor = false): HoleProofBlock["lowers"] => (fixRun || (forFloor && floor !== null) ? kind : "none");
+  const lowerOf = (kind: "NOT_PROVEN" | "FAILED"): HoleProofBlock["lowers"] => (fixRun ? kind : "none");
 
   const baseFiles = a.files ? a.files.base : depFilesAt(a.repoDir, a.base), headFiles = a.files ? a.files.head : depFilesAt(a.repoDir, null);
   if (baseFiles === null || headFiles === null) return block(a, { why: "the dependency files of the base commit or of the change could not be read, so no hole was judged", lowers: lowerOf("NOT_PROVEN") });
@@ -200,7 +200,7 @@ export async function holeProof(a: HoleProofAsk): Promise<HoleProofBlock | null>
 
   // Completeness: every dependency file of an asked hole's ecosystem was read in full on both sides.
   const ecos = sorted(askedBase.map((h) => h.ecosystem)) as Ecosystem[];
-  const unread = ecos.filter((e) => ECOS.includes(e) && !(fullRead(reads.base, e) && fullRead(reads.head, e)));
+  const unread = ecos.filter((e) => ECOS.includes(e) && ![reads.base, reads.head, ans.base!.reads, ans.head.reads].every((r) => fullRead(r, e)));
 
   // Asked packages as the change's lockfile names them, to compare with what is installed.
   const askedPk = headRead.packages.filter((p) => askedGone.some((h) => h.ecosystem === p.ecosystem && h.name === p.name && h.file === p.file));

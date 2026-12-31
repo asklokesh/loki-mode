@@ -27,6 +27,7 @@ import { actorLabel, actorStore, awayStore, currentActor, HUB_SERVICE } from "..
 import { LIVE_MS, liveWorker, placement, type WorkerRegion } from "./runners.ts";
 import { recordAction, recordGoalOwnerAction } from "../audit.ts";
 import { stoppedFor } from "../stopper.ts";
+import { clearStartRevision, recordStartRevision, startRevisionOf, startRevisionText, targetHead } from "../start_revision.ts";
 import { REPAIR_ASK_AGAIN, repairLeaseReview } from "../follow.ts";
 import { checkCaps, reachedRepos } from "../../db/caps.ts";
 import { heldByRegion, storeRefusal } from "../../db/tenancy.ts";
@@ -37,6 +38,7 @@ import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
 import { heldTo } from "../../db/company.ts";
 import { REPO_LEFT, GOAL_REVIEW, RETAINED_GOAL, consentWithdrawn, onlyBeforeRecords, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { browserEnded, isLoopbackHost, tenancyOn } from "../auth.ts";
+import { leaseCredentials, revokeEndedLeases } from "../lease_credential.ts";
 import { campaignTick, dropStopped } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
@@ -58,10 +60,8 @@ export const queueOn = (env: Record<string, string | undefined>): boolean => (en
 // HUB-QUEUE: "answer" is a BLOCKED answer saved on the Hub for a run that ran elsewhere; the worker of its repository runs `loki answer <run>`.
 // F5 (#828): "part" is one attempt of one part of a program whose driver runs on another machine (loki-ts/src/plan/driver.ts startProgram, remote).
 export const KINDS = ["start", "trigger.job", "task", "answer", "part", "scan", "look", "proof"] as const;
-/** What a lease takes when it names no kinds: never a B2 campaign task, which only `loki queue campaign work` runs. */
+/** What a lease takes when it names no kinds: never a stored task item of the removed instruction campaigns. */
 const DEFAULT_LEASE_KINDS = ["start", "trigger.job"] as const;
-/** B2: a campaign task item's ref, request and repository, as only the campaign pump writes them (enqueue with o.internal). */
-export const TASK_REF_RE = /^task:cmp-[0-9a-f-]{36}:[0-9]{1,5}$/;
 /** HUB-QUEUE: an answer item's ref: answer:<run id> (the run id shape control.ts accepts). */
 export const ANSWER_REF_RE = /^answer:([A-Za-z0-9][A-Za-z0-9._-]{0,127})$/;
 /** #955: a run handed from another machine to a runner: ref run:<run id>, request.resume says where its branch and record are on origin. The runner goes
@@ -1116,7 +1116,7 @@ function offboarded(sqlite: Database, org: string | null, by?: unknown): boolean
  *  same key is a 409). Refused with 429 when the open items reach maxOpen. Finished items older than the retention are removed here, 100 at a time. */
 export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?: QueueLimits; internal?: { changeId: string }; retryIdentity?: HubRetryIdentity; /** a person's words for the run, from the Hub's own send back only */ note?: { text: string; by: string }; /** #860: the organisation of the token that asked; its repositories only */ org?: string | null; localGoal?: LocalGoalIntake } = {}): QueueResult {
   const lim = o.limits ?? queueLimits();
-  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || ((b.kind === "task" || b.kind === "look" || b.kind === "proof") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}${b.kind === "task" ? " (a task item is queued only by its campaign)" : ""}`);
+  if (typeof b.kind !== "string" || !(KINDS as readonly string[]).includes(b.kind) || b.kind === "task" || ((b.kind === "look" || b.kind === "proof") && !o.internal)) return bad(`kind must be one of ${DEFAULT_LEASE_KINDS.join(", ")}`);
   if (typeof b.ref !== "string" || b.ref.trim() === "" || b.ref.length > 2000) return bad("ref must be a non-empty string of at most 2000 characters");
   const repo = b.repo === undefined || b.repo === null ? null : typeof b.repo === "string" && REPO_RE.test(b.repo) ? normRepo(b.repo) : undefined;
   if (o.org && (!repo || tenantOf(dbOf(sqlite), repo) !== o.org || !(heldRepos()?.includes(repo) ?? true))) return { status: 403, body: { error: `this token may start work only for organisation ${o.org}'s repositories`, code: "repo_not_in_org" } };
@@ -1139,6 +1139,9 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   // a note reaches the run as a direction of a person, so a request that brings its own is not believed: only the Hub's send back sets one
   delete request.note;
   delete request.note_by;
+  // The target head the adder saw. Kept beside the item (start_revision.ts), never in its request.
+  const addedHead = b.kind === "start" && !o.localGoal ? targetHead(request.start_revision) : null;
+  delete request.start_revision;
   if (o.note) {
     request.note = o.note.text;
     request.note_by = o.note.by;
@@ -1197,10 +1200,6 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
   if (kind === "start" && !briefItem && !handedOver) {
     const named = /^([^#]+)#/.exec(ref)?.[1] ?? null;
     if (named ? repo !== named : !(repo ?? "").startsWith("checkout.local/")) return bad(named ? `a start item for ${named} must have repo ${named}` : "a bare #N start item needs the repo of its checkout (checkout.local/<id>)", "bad_repo");
-  }
-  if (kind === "task") {
-    const path = (request as { path?: unknown }).path, camp = (request as { campaign?: unknown }).campaign;
-    if (!TASK_REF_RE.test(ref) || repo === null || typeof path !== "string" || !path.startsWith("/") || typeof camp !== "string" || !ref.startsWith(`task:${camp}:`)) return bad("a task item needs its campaign's ref, repository and checkout path", "bad_task");
   }
   if (kind === "answer") {
     const rq = request as { run?: unknown; answer?: unknown; decide?: unknown };
@@ -1281,9 +1280,11 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     // older than LOKI_QUEUE_RETENTION_DAYS, 100 per enqueue (indexed on state and finished_at). The audit rows of the queue are the admin's to keep or
     // prune like every other (#992, db/prune.ts applyRetention).
     const cutoff = new Date(Date.parse(now) - lim.retentionDays * 86_400_000).toISOString();
-    const expired = sqlite.query(`select id, dedupe_key from queue_items where state in ${TERMINAL} and finished_at < ? and (result is null or result not like '{"closed_without_replay":%')
-      ${reservations ? "" : "and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')"} limit 100`).all(cutoff) as Pick<Row, "id" | "dedupe_key">[];
+    const expired = sqlite.query(`select id, dedupe_key, state from queue_items where state in ${TERMINAL} and finished_at < ? and (result is null or result not like '{"closed_without_replay":%')
+      ${reservations ? "" : "and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')"} limit 100`).all(cutoff) as Pick<Row, "id" | "dedupe_key" | "state">[];
     for (const item of expired) {
+      // the row is what says a fix ended (holes.ts importedRows): store that on the finding before the row goes, or it reads fixing again
+      if (item.state !== "done") sqlite.query("update scan_findings set state = 'open', item_id = null where item_id = ? and state = 'fixing'").run(item.id);
       if (isOperation(item)) sqlite.query("insert into queue_operation_keys (digest) values (?) on conflict do nothing").run(sha(item.dedupe_key!));
       sqlite.query("delete from queue_items where id = ?").run(item.id);
     }
@@ -1354,6 +1355,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     sqlite.query(`insert into queue_items (id, kind, repo, ref, request, change_id, dedupe_key, state, priority, attempts, max_attempts, created_at, updated_at, org_id, trace_id)
       values (?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?, ?, ?)`).run(id, storedKind, repo, ref, requestText, changeId, key,
       kind === "part" ? goalPriority(sqlite, tenant, (request as { program: string }).program) ?? priority : priority, maxAttempts, now, now, tenant, randomBytes(16).toString("hex"));
+    if (addedHead) recordStartRevision(sqlite, { id, org_id: tenant }, addedHead, "enqueue");
     record(sqlite, now, "enqueue", id, "ok", { kind: storedKind, ref: clip(ref, 300), repo, dedupe_key: key });
     out = { status: 201, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), deduped: false } };
   }).immediate();
@@ -1370,7 +1372,7 @@ export function hasEndings(sqlite: Database): boolean {
   }
   return v;
 }
-const HOLD_CAUSES = ["access_refused", "login_expired", "lost_three_times", "not_now_24h", "unknown_act"] as const;
+const HOLD_CAUSES = ["access_refused", "login_expired", "lost_three_times", "not_now_24h", "unknown_act", "target_moved"] as const;
 const NOT_NOW_TOTAL_MS = 24 * 3600_000, LOSSES_TO_HOLD = 3;
 
 /** Whether queue_items has the lease_epoch column (migration 0031); checked once per handle, so a store without it still leases. */
@@ -3601,7 +3603,7 @@ export function retainOfflineGoalClaim(sqlite: Database, a: GoalAssignment, proo
 /** Extend a held lease. 409 lease_lost when the token does not hold the item (expired and taken, completed, cancelled). */
 /** F5 (#828): a heartbeat may carry the worker's stage (running, pushing); a change of stage is one queue.stage actions row, so the item's stage is read
  *  from its newest such row (itemView) and repeated beats of one stage write nothing. */
-export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_epoch?: unknown; lease_seconds?: unknown; stage?: unknown; checkpoint?: unknown; checkpoint_n?: unknown }, o: { now?: Date } = {}): QueueResult {
+export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unknown; lease_epoch?: unknown; lease_seconds?: unknown; stage?: unknown; checkpoint?: unknown; checkpoint_n?: unknown; start_revision?: unknown }, o: { now?: Date } = {}): QueueResult {
   if (b.checkpoint !== undefined && b.checkpoint !== null && (typeof b.checkpoint !== "string" || !/^[0-9a-f]{7,64}$/.test(b.checkpoint))) return bad("checkpoint must be a commit id");
   const n = b.checkpoint_n ?? null;
   if (n !== null && !(Number.isSafeInteger(n) && (n as number) >= 0)) return bad("checkpoint_n must be a whole number of 0 or more");
@@ -3648,7 +3650,8 @@ export function heartbeat(sqlite: Database, id: string, b: { lease_token?: unkno
         : stageOf(sqlite, id) !== b.stage || (b.stage === OFFLINE_CLAIM_STAGE && !hasClaimHeartbeat(sqlite, r, t, b.stage))))
       record(sqlite, t.toISOString(), "stage", id, b.stage, { owner: r.lease_owner, stage: b.stage,
         ...(b.stage === OFFLINE_CLAIM_STAGE || b.stage === LOCAL_CLAIM_STAGE ? { lease_epoch: r.lease_epoch } : {}) });
-    out = { status: 200, body: { id, lease_expires_at: expires, ...(intent_sha256 ? { intent_sha256 } : {}), ...feedbackProof(sqlite, r) } };
+    const start = b.start_revision !== undefined && r.kind === "start" ? { start_revision: recordStartRevision(sqlite, r, b.start_revision, "lease") } : {};
+    out = { status: 200, body: { id, lease_expires_at: expires, ...(intent_sha256 ? { intent_sha256 } : {}), ...feedbackProof(sqlite, r), ...start } };
   }).immediate();
   return out;
 }
@@ -4325,6 +4328,7 @@ export function unhold(sqlite: Database, id: string, o: { now?: Date; by?: strin
       return;
     }
     sqlite.query("update queue_items set held_reason = null, held_cause = null, held_at = null, not_now_since = null, losses = 0, lease_expires_at = null, updated_at = ? where id = ?").run(now, id);
+    if (r.held_cause === "target_moved") clearStartRevision(sqlite, id);
     record(sqlite, now, "unhold", id, "queued", { by: o.by ?? actorLabel(), was: r.held_cause, at: now });
     const dropped = dropStopped(sqlite, id, now);
     out = { status: 200, body: { say: dropped ? "Its campaign is stopped, so it was cancelled and will not run." : "It is back in the queue. Loki goes on with it when its turn comes.", item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
@@ -4774,6 +4778,24 @@ export function mount(ctx: RouteCtx): void {
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
   if (hasTable(sqlite, "queue_items")) standStill(sqlite, new Date());
+  // what was issued for a lease that is over is revoked after whichever queue call ended it (a sweep, a completion, a cancel)
+  app.use("/v1/queue/*", async (_c, next) => { await next(); void revokeEndedLeases(sqlite).catch(() => {}); });
+  app.post("/v1/queue/items/:id/credential", async (c) => send(c, await guard(c, async (b) => {
+    const id = c.req.param("id");
+    // with no lease epochs, or no key for a lease's Hub token and no code host App, there is nothing to give, and the route answers as if it were not there
+    if (!hasLeaseEpoch(sqlite) || (!ctx.token && !process.env.LOKI_LEASE_GITHUB_APP_ID?.trim() && !process.env.LOKI_LEASE_GITHUB_APP_KEY_FILE?.trim()))
+      return { status: 404, body: { error: "This Hub issues no lease credentials.", code: "no_lease_credential" } };
+    const r = held(sqlite, id, b.lease_token, new Date());
+    if (isResult(r)) return r;
+    // the exact lease is named: an epoch left out is not taken as this one
+    if (b.lease_epoch !== r.lease_epoch) return { status: 409, body: { error: "this lease was taken again since; the epoch is stale", code: "stale_epoch" } };
+    if (r.kind === "goal" || isOperation(r)) return { status: 409, body: { error: "Nothing is issued for this kind of work.", code: "no_lease_credential" } };
+    const home = tenantOf(dbOf(sqlite), r.repo);
+    const out = await leaseCredentials({ sqlite, kind: r.kind, ownerToken: ctx.token, foreignRepo: !!r.org_id && !!home && home !== r.org_id,
+      id: { org: r.org_id ?? null, item: r.id, epoch: r.lease_epoch ?? 0, worker: r.lease_owner ?? "", repo: r.repo, expires_at: r.lease_expires_at ?? "", start: null } });
+    if (out.record) record(sqlite, new Date().toISOString(), "credential", id, "ok", out.record);
+    return { status: out.status, body: out.body };
+  })));
   const scoped = askingOrg;
   app.get("/v1/queue/worker-identity", async (c) => {
     c.header("Cache-Control", "no-store");
@@ -4826,7 +4848,9 @@ export function mount(ctx: RouteCtx): void {
           ? await retainedPairedRead(sqlite, ctx.repoDir, r.id) : undefined
       : undefined;
     const handovers = goalHandovers(sqlite, r);
+    const start = r.kind === "start" ? startRevisionOf(sqlite, r.id) : null;
     return { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r), ...(issue_run ? { issue_run } : {}), ...(handovers.length ? { handovers } : {}),
+      ...(r.kind === "start" ? { start_revision: start, start_revision_text: startRevisionText(start) } : {}),
       ...(progress ? { goal_assignment_progress: progress } : {}), ...(offline_pair ? { offline_pair } : {}) } };
   })));
   // #828: a scoped token (queue:stats, an autoscaler) gets depth only: queued, leased and the halt; the owner gets the full body

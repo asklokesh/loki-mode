@@ -1177,6 +1177,19 @@ export const toolCalls = sqliteTable("tool_calls", {
   traceId: text("trace_id").notNull(),
   at: text("at").notNull(),
 }, (t) => [index("tool_calls_run").on(t.runId)]);
+export const toolResults = sqliteTable("tool_results", {
+  callId: text("call_id").primaryKey(),
+  orgId: text("org_id").notNull(),
+  text: text("text").notNull(),
+  at: text("at").notNull(),
+});
+export const toolStatusReads = sqliteTable("tool_status_reads", {
+  serverId: text("server_id").notNull(),
+  tool: text("tool").notNull(),
+  statusTool: text("status_tool").notNull(),
+  by: text("by").notNull(),
+  at: text("at").notNull(),
+}, (t) => [primaryKey({ columns: [t.serverId, t.tool] })]);
 export const signals = sqliteTable("signals", {
   id: text("id").primaryKey(),
   orgId: text("org_id").notNull(),

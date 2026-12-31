@@ -85,7 +85,7 @@ export function toPg(sql: string): string {
   return out;
 }
 /** One migration statement: types, automatic ids and the row order the queue reads, and no foreign keys (SQLite never enforced them here). */
-export function ddlToPg(sql: string): string {
+function ddlToPg(sql: string): string {
   // a full-text table keeps an index of another table's rows, fed by triggers: here it is a view over that table, always current, and the triggers have no part
   const fts = /^\s*create\s+virtual\s+table\s+`([a-z_]+)`\s+using\s+fts5\(([^']*)content='([a-z_]+)',\s*content_rowid='([a-z_]+)'/i.exec(sql);
   if (fts) {
@@ -135,7 +135,7 @@ const workerFile = (): string => {
 };
 
 type Row = Record<string, unknown>;
-export class PgStatement {
+class PgStatement {
   constructor(private readonly db: PgDatabase, private readonly sql: string) {}
   private row(a: { names: string[] }, r: unknown[]): Row {
     return Object.fromEntries(a.names.map((k, i) => [k, r[i]]));

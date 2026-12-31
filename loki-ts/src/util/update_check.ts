@@ -111,10 +111,11 @@ function readFailedAt(file: string): number | null {
 
 // Record a failed fetch, preserving any previous positive entry.
 function writeFailure(file: string, now: number): void {
-  const prev = readCache(file);
+  let prev: object = {}; // the raw record: readCache would drop shownAt, which the run notice wrote
+  try { const o: unknown = JSON.parse(readFileSync(file, "utf-8")); if (o && typeof o === "object" && !Array.isArray(o)) prev = o; } catch { /* none yet */ }
   try {
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify({ ...(prev ?? {}), failedAt: now }), "utf-8");
+    writeFileSync(file, JSON.stringify({ ...prev, failedAt: now }), "utf-8");
   } catch {
     // best-effort
   }
@@ -162,7 +163,7 @@ export async function resolveLatest(
   cacheFile: string = defaultCachePath(),
 ): Promise<string | null> {
   const cached = readCache(cacheFile);
-  if (cached && now - cached.checkedAt < CACHE_TTL_MS) {
+  if (cached && now - cached.checkedAt >= 0 && now - cached.checkedAt < CACHE_TTL_MS) {
     return cached.latest;
   }
   const failedAt = readFailedAt(cacheFile);
