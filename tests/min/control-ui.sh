@@ -1020,6 +1020,10 @@ echo "TEST: Hub misses fixture (hub-misses.ts)"
 res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-misses.ts" 2>&1)" || bad "hub-misses failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
 while IFS= read -r l; do case "$l" in ok\ *) ok "misses: ${l#ok }" ;; bad\ *) bad "misses: ${l#bad }" ;; esac; done <<< "$res"
 
+echo "TEST: Hub receipt key fixture (hub-receipt-key.ts)"
+res="$(bun --no-env-file "$ROOT/tests/min/fixtures/hub-receipt-key.ts" 2>&1)" || bad "hub-receipt-key failed: $(tail -3 <<< "$res" | tr '\n' ' ')"
+while IFS= read -r l; do case "$l" in ok\ *) ok "receipt key: ${l#ok }" ;; bad\ *) bad "receipt key: ${l#bad }" ;; esac; done <<< "$res"
+
 # Hub fix release, the cards of Needs you and the frame: a card draws the steps the server sent as a numbered list above its buttons, the seen action like any
 # other, the app's name and folder, a second chip for an edited or unsigned record beside the unchanged label; the frame draws no Start pill when the viewer may
 # not start; every act calls pulse() so the badge, the title and the list are read again at once; the phone badge sits at the icon's top right corner. Plants C1 to C6 are listed in the header.
