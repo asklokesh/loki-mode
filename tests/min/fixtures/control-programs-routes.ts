@@ -1100,7 +1100,7 @@ await leg("P10c machine owner reviews the exact workspace commits and cannot app
     await stale("a stored subset cannot authorize two repositories");
     edit(p, { workspace_approval: roster });
     eq((await read()).json.revision, revision, "restoring exactly the original workspace restores the reviewed revision");
-    const accepted = await go(), outcomeId = rg.outcomeId(outcome);
+    const accepted = await go(), outcomeId = rg.outcomeId(rg.outcomeInput(outcome, link.goal_sha256)!);
     eq([accepted.status, accepted.json.outcome_id, onDisk(p).answers.length], [200, outcomeId, 1], "one owner approval binds the exact agreement");
     git(peer, "update-ref", "refs/heads/" + branch, client.base_sha, client.start_sha);
     eq((await go()).status, 409, "a moved peer head prevents replay before the decision is consumed");

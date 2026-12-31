@@ -830,6 +830,10 @@ await leg("R6 review M1: on a non-loopback bind the queue is not mounted without
 
 // ---------- loki queue (CLI) ----------
 const git = (cwd: string, ...a: string[]) => { const p = Bun.spawnSync(["git", ...a], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }); if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); };
+// A leg that removes the newest audit rows to stage a fault writes one after them: a Postgres writer that finds the newest row gone takes the
+// store for one that went back (db/pg.ts), and stops all work.
+const pastRemoved = (db: { query: (sql: string) => { run: (...a: unknown[]) => unknown } }) =>
+  db.query("insert into actions(ts,actor,kind,target,result) values (?,'fixture','fixture.removed','fixture','ok')").run(new Date().toISOString());
 const checkout = (name: string, origin = "https://github.com/acme/api.git") => { const d = join(T, name); mkdirSync(d, { recursive: true }); git(d, "init", "-q"); git(d, "remote", "add", "origin", origin); return d; };
 async function withCheckoutReplacement(path: string, name: string, exercise: () => Promise<void>, metadataOnly = false, origin?: string) {
   const donor = checkout(name, origin), original = join(T, name + "-original"), target = metadataOnly ? join(path, ".git") : path;
@@ -3165,6 +3169,7 @@ fi
         const written = waits();
         eq(written.length, 2, "one wait for each round");
         db.query("delete from actions where id=?").run(written[1]!.id);
+        pastRemoved(db);
         const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md"), shownPlan = readFileSync(markdown);
         writeFileSync(markdown, "Replaced plan\n");
         try { eq([(await ask()).body.state, waits().length], ["reconcile", 1], "a changed held plan writes no wait"); }
@@ -3198,6 +3203,7 @@ fi
           { phase?: string; plan_revision?: string } | undefined;
         eq([progress?.phase, progress?.plan_revision], ["approved", revision], "the latest decision is the one in force");
         db.query("delete from actions where id=?").run(second);
+        pastRemoved(db);
         // Round one runs, the resumed drive records a wait for round two, and only a new Go moves it on. Read from rows alone, as after a restart.
         const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
@@ -3222,6 +3228,7 @@ fi
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
         eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
         db.query("delete from actions where id>?").run(before);
+        pastRemoved(db);
       }
       if (twoRounds && point === "output") {
         // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
