@@ -29,6 +29,16 @@ export interface Run {
     config?: Record<string, unknown>;
     started_at: string;
     ended_at?: string;
+    source_id?: string;
+    run_id?: string;
+    origin_repo?: string | null;
+    verdict?: string | null;
+    effective_verdict?: string | null;
+    provider?: string | null;
+    model?: string | null;
+    title?: string | null;
+    pr_url?: string | null;
+    cost_usd?: number | null;
 }
 export interface RunEvent {
     /** The event's sequence number within its run. */
