@@ -2,6 +2,7 @@
 // and stopped ones included, because those cost money too. Nothing else is quoted: with no finished run of a measured cost here the line says so. Once the run's one size is
 // known the band is that size's, when enough runs of it finished (SIZE_RUNS). With no finished run here, the row of that size in data/run-costs.json is quoted, as "from N runs
 // of this size in other projects"; with no such row, or when the last quotes here mostly missed the real cost, no number is quoted and the line says so. LOKI_COST_PREVIEW=0 turns every quote off.
+import { usdText } from "../../measures/compute.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { repoKey } from "../../engine10/cache.ts";
@@ -83,7 +84,7 @@ export function guessReason(b: Estimate): string | null {
   return b.from === "here" && b.runs < GUESS_RUNS ? `only ${b.runs} finished run${b.runs === 1 ? "" : "s"} behind it, and the next run can cost more than the highest` : null;
 }
 
-const fmtUsd = (v: number): string => (v < 0.005 ? "<$0.01" : `$${v.toFixed(2)}`), minutes = (s: number): number => Math.max(1, Math.round(s / 60));
+const fmtUsd = usdText, minutes = (s: number): number => Math.max(1, Math.round(s / 60));
 /** The band in force, null when no number is quoted. A result with runs here: the run's size's when SIZE_RUNS of it finished, else every run's. With none here: the row of other projects for the run's size. */
 export const bandFor = (r: EstimateResult): { band: Estimate; size: string | null } | null => {
   const s = r.size ? r.by_size?.[r.size] : undefined;

@@ -8,7 +8,7 @@ import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } f
 import { href, questionOf, setQuery, useRoute, withQuery } from "../lib/router";
 import { Bars, Tile, Tiles } from "./Chart";
 import { Icon } from "./Icon";
-import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../lib/model";
+import { amountText, goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../lib/model";
 import { Button, CopyButton, Dialog, MenuButton, Tabs, TextField, type MenuItem } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
@@ -19,7 +19,7 @@ import { StartBox } from "./StartBox";
 import { byName } from "../lib/wide";
 import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
-import { ageText, AsOf, Bar, Count, moneyText, proofSay, STATE_WORD, Note, Quiet, StillReading, Time } from "./Status";
+import { ageText, AsOf, Bar, Count, proofSay, STATE_WORD, Note, Quiet, StillReading, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
 
 /** The examples. One about a repository is offered only when there is one, and chooses it: with none chosen, words start a new app. */
@@ -68,7 +68,7 @@ type Picked = { repo?: string; person?: string };
 function rowFacts(w: WorkItem, done: boolean): string[] {
   return [
     w.asked_by ? `asked by ${byName(w.asked_by)}` : "",
-    w.cost_usd_total === null ? "cost unknown" : typeof w.cost_usd_total === "number" ? moneyText(w.cost_usd_total) : "",
+    w.cost_usd_total === null ? "cost unknown" : typeof w.cost_usd_total === "number" ? amountText(w.cost_usd_total) : "",
     done ? proofSay(w.proof) : w.updated_at && Date.parse(w.updated_at) > 0 ? `last heard ${ageText(w.updated_at)}` : "last heard unknown",
   ];
 }

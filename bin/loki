@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #===============================================================================
-# Loki Mode launcher: it finds a bun (on PATH, else the one npm installed under node_modules/@oven) and sends a command to the TypeScript CLI
+# Loki Mode launcher: it finds a bun (the one npm installed under node_modules/@oven, else one on PATH) and sends a command to the TypeScript CLI
 # (loki-ts) or to autonomy/loki (bash), whichever answers it. With no working bun a command goes to bash, which says when it needs bun.
 # LOKI_LEGACY_BASH=1 sends a command bash answers to bash; a name on the Bun list (_loki_bun_command) has no second answer and still goes to Bun.
 # `journeys`, `deliver` and `merge policy` go straight to Bun with their arguments rewritten (`internal ...`), and a piped or CI `--version` needs no Bun.
@@ -99,6 +99,29 @@ _loki_removed_suffix() {
         *) return 1 ;;
     esac
 }
+# A trailing "help" asks for a help page, unless the first word is no command (`loki fix the help`), or the command takes free words and
+# they are a sentence: two or more of them (`loki start add online help`; `loki start prd.md help` asks for help), or one after answer,
+# steer or a two-word command (`loki memory search cache help`). tests/min/cli-entrypoints.sh holds the free-word list to the registry.
+_loki_bun_command() {
+    case "$1" in
+        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|compare-fixes|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
+    esac
+    return 1
+}
+_loki_asks_help() { # the words before "help"
+    [ "${1:-}" != docker ] || [ "$#" -lt 2 ] || shift # `loki docker <command> ...` is judged as that command
+    # a command: one the Bun list names, engine10, or a label of the dispatch in autonomy/loki
+    _loki_bun_command "${1:-}" || [ "${1:-}" = engine10 ] || sed -n '/^main() {/,/^}/p' "$REPO_ROOT/autonomy/loki" | grep -E "^ {8}([a-z0-9_.\"-]+\|)*${1:-}(\|[^)]*)?\)" >/dev/null || return 1
+    [ "$#" -gt 1 ] || return 0
+    case "$*" in
+        "start "*\ *|"quick "*\ *|"plan "*\ *|"ask "*\ *|"chat "*\ *|"edit "*\ *|"grill "*\ *|"wide "*\ *) return 1 ;;
+        "steer "*|"answer "*|"wiki ask "*|"agent run "*) return 1 ;;
+    esac
+    case "$1 $2" in
+        "memory search"|"knowledge find"|"knowledge fact"|"config set") return 1 ;;
+    esac
+    return 0
+}
 # Asking for help never runs the command. `loki help <command>` and `loki <command> [<sub>] help` mean `... --help`;
 # the names left alone are help topics, or have a help page of their own in autonomy/loki. `loki help <command> <more>`
 # keeps its words and takes a registry page below: a --help after an argument is not read by every command.
@@ -111,15 +134,16 @@ case "${1:-}" in
         esac ;;
     ''|-*|*[!a-z0-9_-]*) ;;
     *)
-        # A word after a flag or "--" is that flag's value or literal text (`stop --reason help`, `steer -- help`), and answer
-        # and steer take free text: none of these asks for help.
+        # A word after a flag or "--" is that flag's value or literal text (`stop --reason help`, `steer -- help`): it asks for nothing.
         _loki_ask=1
         for _loki_word in "${@:1:$#-1}"; do case "$_loki_word" in -*) _loki_ask=0 ;; esac; done
-        case "$1" in answer|steer) [ "$#" -le 2 ] || _loki_ask=0 ;; esac
-        if [ "$_loki_ask" = 1 ] && [ "$#" -ge 2 ] && [ "$#" -le 4 ]; then
+        if [ "$_loki_ask" = 1 ] && [ "$#" -ge 2 ]; then
             case "${!#}" in
-                -h) set -- "${@:1:$#-1}" --help ;;
-                help) case "$1 ${2:-}" in "memory search"|"knowledge find"|"knowledge fact"|"config set") ;; *) set -- "${@:1:$#-1}" --help ;; esac ;;
+                -h) case "$1" in answer|steer) [ "$#" -gt 2 ] || set -- "$1" --help ;; *) [ "$#" -gt 4 ] || set -- "${@:1:$#-1}" --help ;; esac ;;
+                help) # after several words, the registry page: not every command reads a --help that follows an argument
+                    if _loki_asks_help "${@:1:$#-1}"; then
+                        if [ "$#" -eq 2 ]; then set -- "$1" --help; else set -- help "${@:1:$#-1}"; _loki_help_path=1; fi
+                    fi ;;
             esac
         fi ;;
 esac
@@ -280,8 +304,8 @@ fi
 # an empty config (/dev/null) instead of the repo's bunfig.toml. The cwd itself is unchanged,
 # so commands still operate on the user's repo.
 _LOKI_BUN_SAFE=(--no-env-file --config=/dev/null)
-# Loki 10 bun resolver: bun on PATH, then an npm-installed @oven/bun-* optional
-# dependency under REPO_ROOT (the per-platform packages ship the binary and have no
+# Loki 10 bun resolver: an npm-installed @oven/bun-* optional dependency, the version Loki is tested on, then bun on PATH.
+# A bun before 1.4.0 on PATH closes a descriptor twice on Linux (oven-sh/bun#47561): a later file or database loses its own. (the per-platform packages ship the binary and have no
 # install scripts; node_modules/bun/bin/bun.exe is a legacy fallback). A candidate counts only if `--version` exits 0
 # within 2s. Prints the path, or nothing.
 _loki_bun_probe() {
@@ -305,12 +329,12 @@ _loki_bun_bundled() {
 }
 _loki_bun() {
     local c
-    c=$(command -v bun 2>/dev/null || true)
-    if [ -n "$c" ] && _loki_bun_probe "$c"; then printf '%s\n' "$c"; return 0; fi
     _loki_bun_bundled
     for c in "${_LOKI_BUNDLED[@]}"; do
         [ -x "$c" ] && _loki_bun_probe "$c" && { printf '%s\n' "$c"; return 0; }
     done
+    c=$(command -v bun 2>/dev/null || true)
+    if [ -n "$c" ] && _loki_bun_probe "$c"; then printf '%s\n' "$c"; fi
     return 0
 }
 if _loki_local_review "$@"; then
@@ -617,12 +641,6 @@ case "${1:-}" in
 esac
 
 # The Bun list: names TypeScript answers. memory, rollback and crash have no bash twin.
-_loki_bun_command() {
-    case "$1" in
-        version|--version|-v|status|stats|metrics|doctor|provider|memory|lessons|knowledge|ask|rollback|internal|estimate|proof|receipt|wiki|crash|control|contract|slack|queue|runner|outbox|issues|claim|answer|address|app-proof|undo|runs|verify|verify-pr|compare-fixes|practice|improve|completion|completions|__complete|onboard|deploy|workspace|wide|mcp|acp) return 0 ;;
-    esac
-    return 1
-}
 if [ "${LOKI_LEGACY_BASH:-0}" = "1" ] || [ "${LOKI_LEGACY_BASH:-}" = "true" ]; then
     _loki_bun_command "${1:-}" || _loki_bash_or_refuse "$@"
 fi
@@ -1053,8 +1071,8 @@ case "v10" in
         ;;
 esac
 
-# The last routes: a bun on PATH as it is, else the bundled one, else bash. `runner start|listen` never takes the bundled one: its secrets are
-# handed over above with a bun on PATH only, and without that step they would stay readable in the process's environment.
+# The last routes: the bundled bun when there is one that starts, else a bun on PATH as it is, else bash. `runner start|listen` needs a bun on PATH: its
+# secrets are handed over above with that one only, and without that step they would stay readable in the process's environment.
 # doctor is what a person runs when bun is broken, so for it a bun on PATH counts only when it starts.
 _LOKI_BUN_BIN="$(command -v bun 2>/dev/null || true)"
 [ "${1:-}" != "doctor" ] || _LOKI_BUN_BIN=""
@@ -1065,8 +1083,12 @@ if [ -z "$_LOKI_BUN_BIN" ]; then
             exit 1
             ;;
     esac
-    _LOKI_BUN_BIN="$(_loki_bun)"
 fi
+_loki_bun_bundled
+for _lb in "${_LOKI_BUNDLED[@]}"; do
+    if [ -x "$_lb" ]; then _lb="$(_loki_bun)"; _LOKI_BUN_BIN="${_lb:-$_LOKI_BUN_BIN}"; break; fi
+done
+[ -n "$_LOKI_BUN_BIN" ] || _LOKI_BUN_BIN="$(_loki_bun)"
 if [ -z "$_LOKI_BUN_BIN" ]; then
     if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then
         echo "loki: 'loki start' runs the Loki 10 engine, which needs bun. Install bun from https://bun.sh. The legacy loop is not reachable from start." >&2

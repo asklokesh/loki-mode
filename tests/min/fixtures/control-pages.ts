@@ -675,6 +675,23 @@ await leg("1016 scorecard: Montrics, where the scorecard is since 13.8.0, shows 
 });
 
 // ---- #1024: an old system moved slice by slice ----
+await leg("Montrics money: a cost per accepted change and its charges are written to cents", async () => {
+  const { AcceptedSpend } = await view("Montrics.tsx");
+  const spend = text(draw(AcceptedSpend, { cost: { accepted: 47, tries: 81, per_accepted_usd: 3.121251, known_usd: 146.698797, missing: 0, stages: [{ stage: "build", known_usd: 0.001234, missing: 0 }] } }));
+  for (const w of ["$3.12 per accepted change.", "Known charges $146.70", "build under $0.01"]) ok(spend.includes(w), `${w} in ${spend}`);
+  ok(!/\$[\d,]+\.\d{3}/.test(spend), `no amount past cents: ${spend}`);
+});
+await leg("Home customer effect: what nobody stated is said once for the list, not under every row", async () => {
+  const { CustomerLines } = await view("CustomerEffect.tsx");
+  const line = (change_id: string, who: unknown, how: unknown) => ({ kind: "change", change_id, repo: "acme/shop", at: null, title: change_id, what: "Merged", who, how, run: null });
+  const stated = { text: "Billing staff", source: "request" }, said = (lines: unknown[]) => text(draw(CustomerLines, { lines }));
+  const none = said([line("a", null, null), line("b", null, null)]), mixed = said([line("a", null, null), line("b", stated, null)]);
+  eq(none.split("not stated").length - 1, 1, `said once for the list: ${none}`);
+  ok(mixed.includes("Who is affected: Billing staff (from the request). How: not stated."), `a row with one of the two keeps both: ${mixed}`);
+  eq(mixed.split("Who is affected:").length - 1, 1, `the row with neither carries no line: ${mixed}`);
+  ok(said([{ ...line("a", null, null), unread: true }]).includes("Who is affected: not known. How: not known."), "what was not read is shown as not known");
+});
+
 await leg("1024 route: each move of a folder on this machine is listed with its slices as its log says; a log that cannot be read is named; a scoped token gets none", async () => {
   const { TransformLog, transformDir } = await import(join(LK, "transform/record.ts"));
   const dir = join(T, "old-billing");

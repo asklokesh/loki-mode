@@ -10,7 +10,7 @@ import { usePhone } from "./Table";
 import { Icon } from "./Icon";
 import { Empty, Note } from "./Status";
 import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
-import { canDo, startQueueLine } from "../lib/model";
+import { amountText, canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, useAfterContent, type RepoChoice } from "../lib/data";
 import { keepDraft, noteStarted, requestedGoalHref, startedFrom, takeDraft, useDraft, type Started } from "../lib/started";
 import { StartedLine } from "./Started";
@@ -70,7 +70,7 @@ export function ContractCard({ c, busy, onStart, onChange, onAdd, startOff = nul
         <h2>Merge and cost</h2>
         <p>{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</p>
         <PriceQuote c={c} />
-        <p>Cost limit: {c.options?.budget ? `$${c.options.budget} for this start.` : "none set on this start. A limit in the repository's loki.yaml still applies."}</p>
+        <p>Cost limit: {c.options?.budget ? `${amountText(Number(c.options.budget))} for this start.` : "none set on this start. A limit in the repository's loki.yaml still applies."}</p>
       </div>
       {c.cannot.length ? <div className="lk-sect"><h2>What it cannot do</h2><ul>{c.cannot.map((x, i) => <li key={i}>{x}</li>)}</ul></div> : null}
       <div className="lk-sect">

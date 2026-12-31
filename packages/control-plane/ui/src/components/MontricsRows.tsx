@@ -5,7 +5,7 @@ import { downloadMontricsCsv, getMontricsRows, type MontricsRows as MontricsRows
 import { Button, Dialog, useMedia } from "./Controls";
 import { MEDIA } from "../lib/touch";
 import { withQuery } from "../lib/router";
-import { hostOf, safeHttpsHref } from "../lib/model";
+import { amountText, hostOf, safeHttpsHref } from "../lib/model";
 import { ErrorNote, Loading, Money } from "./Status";
 import { DataTable, type Column } from "./Table";
 import { TraceTimeline } from "./Run";
@@ -20,7 +20,7 @@ const deploymentHref = (r: RowView): string | undefined => {
 };
 
 /** The cost cell: not measured is words, never 0. */
-const costText = (r: RowView): string => (r.usd === null ? "not measured" : `$${r.usd.toFixed(2)}${r.priced ? "" : " known; one try has no price"}`);
+const costText = (r: RowView): string => (r.usd === null ? "not measured" : `${amountText(r.usd)}${r.priced ? "" : " known; one try has no price"}`);
 const whenText = (at: string | null): string => (at ? at.replace("T", " ").slice(0, 16) : "not known");
 /** The period and scope of the list. to is exclusive on the wire and printed as the last day inside it. */
 const shownText = (s: NonNullable<MontricsRowsAnswer["shown"]>): string =>

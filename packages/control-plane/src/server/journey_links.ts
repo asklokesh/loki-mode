@@ -45,10 +45,11 @@ export function journeyFacts(ctx: RouteCtx): Pick<Facts, "journey" | "journey_re
   const out: JourneyFact[] = [];
   const read: NonNullable<Facts["journey_repos"]> = [];
   try {
-    const slugs = new Set(repositories(ctx.repoDir, null).map((r) => r.key.slice(r.key.indexOf("/") + 1).toLowerCase()));
+    const all = repositories(ctx.repoDir, null); // once: reading them again for each one costs their number squared
+    const slugs = new Set(all.map((r) => r.key.slice(r.key.indexOf("/") + 1).toLowerCase()));
     for (const repo of slugs) {
       if (!REPO_NAME.test(repo) || !mayRead(ctx, repo)) continue;
-      const at = slugDir(ctx, repo);
+      const at = slugDir(ctx, repo, all);
       if (!at || !existsSync(join(at.dir, JOURNEYS_FILE))) continue;
       const v = journeyLinks(at.dir);
       if (!v.complete) return {};

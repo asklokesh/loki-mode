@@ -172,7 +172,7 @@ done | jq -s . > "$T/jq.json" || bad "jq over events.jsonl failed"
     && ok "loki stats --outcomes --json exits 0" || bad "loki stats --outcomes --json failed: $(tail -5 "$T/cli.err")"
 (cd "$REPO" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes) >"$T/cli.txt" 2>&1
 sed 's/^/    | /' "$T/cli.txt"
-has "text output names the cost per VERIFIED run" "$(cat "$T/cli.txt")" 'Cost per VERIFIED run   $0.81875 '
+has "text output names the cost per VERIFIED run" "$(cat "$T/cli.txt")" 'Cost per VERIFIED run   $0.82 '
 (cd "$REPO" && LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" bash "$ROOT/bin/loki" stats --outcomes --since 2030-01-01) >"$T/cli-empty.txt" 2>&1
 has "an empty window reads not measured" "$(cat "$T/cli-empty.txt")" 'First-pass rate         not measured'
 

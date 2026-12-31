@@ -2,6 +2,7 @@
 // what Needs you says about them. New file: no route owned a job that repeats. The keeper (server/lines_keeper.ts) starts with the routes; the one definition of a
 // job's run, cost, pace and lamp is made here, so the page and the command say the same. A run's cost is runs.cost_usd and nothing else. Every query is held to the
 // caller's organisation, and a job of another organisation answers 404. Turning a job on is a person's yes to the version of its file they were shown.
+import { usdText } from "../../../../../loki-ts/src/measures/compute.ts";
 import type { Context } from "hono";
 import { actorStore, currentActor, actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
@@ -39,7 +40,7 @@ const WEEK_MS = 7 * 24 * 3600_000;
 /** Said as what it is: the one action a job's work is held to today. Anything else in the file is written there and gives no leave. */
 const OPENS = "may open pull requests", DRAFTS = "nothing beyond a draft";
 /** Money is written one way everywhere: a dollar sign and two places, "$2.55". */
-const money = (n: number): string => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
+const money = usdText;
 const orgOfCaller = (): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : null; };
 /** Rule 1: only a person changes a job. An agent's credential and a service are refused in the same words as everywhere. */
 const mayAct = (): boolean => { const a = currentActor(); return !a || (!isAgentActor(a) && a.kind !== "service" && (a.kind === "owner" || a.scopes.includes("work:start"))); };

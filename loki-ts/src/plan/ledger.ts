@@ -1,6 +1,7 @@
 // The goal ledger (#966, #827): for every line of a goal, whether it is shown, still open, or dropped with a person's agreement; what each order did; what was
 // asked of a person; days and dollars. New file: commands/issues_epic.ts labelled a program, and nothing owned which line is finished or what a person agreed to.
 // Everything here is read from the goal record (record.ts), so a restarted runner reads the same ledger; the label (programOutcome) is read from the same record.
+import { usdText } from "../measures/compute.ts";
 import { applyEdgeAnswers } from "./edge_rules.ts";
 import { pickOf, recordPick } from "./alternatives.ts";
 import { amended } from "./agreement.ts";
@@ -291,7 +292,7 @@ export function goalLedger(repoDir: string, rec: ProgramRecord, judged: readonly
 export const judgedCosts = (recordPath: string): (number | null)[] => readJudgments(judgeDir(recordPath)).filter((j) => j.outcome !== "started").map((j) => j.usd);
 /** The ledger as a person reads it, in `loki status`, the goal's account and its pull request. `each`: with one row for every line. */
 export function ledgerText(l: GoalLedger, each = true): string[] {
-  const amount = l.usd === null ? "not measured" : l.usd > 0 && l.usd < 0.005 ? "less than $0.01" : `$${l.usd.toFixed(2)}`;
+  const amount = l.usd === null ? "not measured" : usdText(l.usd);
   const cost = l.usd === null || !l.usd_unmeasured ? amount
     : `${amount} known (${l.usd_unmeasured} of ${l.usd_tracked} tracked charges ${l.usd_partial === undefined ? "unpriced" : "incomplete"})`;
   return [

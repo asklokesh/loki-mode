@@ -1,5 +1,6 @@
 // Practice on past work, on a repository's About tab: what the last job said, one row per past change, a start in two presses with the price
 // in sight, and Stop. Nothing but the second press starts anything. Titles and reasons are outside text, drawn as text only.
+import { amountText } from "../lib/model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { get, HttpError, probeWhoami, sendJson, type WhoAmI } from "../api";
 import { useLive } from "../lib/touch";
@@ -13,14 +14,14 @@ interface Row { number: number; title: string; result: "built" | "not_built" | "
 interface Price { usd: [number, number] | null; minutes: [number, number] | null }
 export interface PracticeAnswer { summary: { asked: number; running: boolean; rows?: Row[] } | null; /** the press is being acted on; no job yet */ starting?: boolean; /** why the last press started nothing */ start_failed?: string | null; price?: Price; /** the price in one line, as the terminal prints it */ price_text?: string; can_start: boolean; why_not: string | null; lines?: string[] }
 
-const money = (usd: [number, number]): string => `about $${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}`;
+const money = (usd: [number, number]): string => `about ${amountText(usd[0])} to ${amountText(usd[1])}`;
 const took = (s: number): string => (!Number.isFinite(s) || s < 0 ? "Not measured" : s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`);
 const said = (e: unknown): string => (e instanceof HttpError && e.status === 403 && !e.code ? "You may not see practice here." : e instanceof Error ? e.message : String(e));
 
 const COLUMNS: Column<Row>[] = [
   { key: "change", label: "Change", cell: (r) => `#${r.number} ${r.title}` },
   { key: "result", label: "Result", cell: (r) => <span>{r.said ?? r.result}<br /><span className="lk-f2">{r.reason}{r.reviewed === false ? " Nobody but its author reviewed it." : ""}</span></span> },
-  { key: "cost", label: "Cost", w: 110, num: true, cell: (r) => (typeof r.usd === "number" && Number.isFinite(r.usd) && r.usd >= 0 ? `$${r.usd.toFixed(2)}` : "Not measured") },
+  { key: "cost", label: "Cost", w: 110, num: true, cell: (r) => (typeof r.usd === "number" && Number.isFinite(r.usd) && r.usd >= 0 ? amountText(r.usd) : "Not measured") },
   { key: "time", label: "Time", w: 90, num: true, cell: (r) => took(r.seconds) },
 ];
 
