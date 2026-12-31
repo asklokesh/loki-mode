@@ -72,9 +72,11 @@ networks:
       com.docker.network.bridge.enable_icc: "false"
 ```
 
-**Note:** Docker DNS-based iptables rules resolve at rule creation time. If provider IPs change, rules must be refreshed. For production use, consider a forward proxy (e.g., Squid, Envoy) with domain-based allowlisting instead of raw iptables.
+**Note:** these rules resolve names once, when created. For production, consider a forward proxy with a domain allowlist.
 
 ## Kubernetes NetworkPolicy
+
+The `autonomi` chart's webhook receiver has its own policy (DNS and the Hub only). `security.networkPolicy.receiverEgress` replaces it, so include both.
 
 ### Egress-Restricted NetworkPolicy
 
@@ -100,10 +102,7 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
-    # Allow HTTPS to AI API endpoints
-    # NOTE: NetworkPolicy does not support FQDN-based rules natively.
-    # Use a CNI plugin that supports FQDN egress rules (Cilium, Calico Enterprise)
-    # or route through an egress gateway / proxy.
+    # Allow HTTPS to AI API endpoints (IP rules only; see below)
     - to: []
       ports:
         - protocol: TCP
