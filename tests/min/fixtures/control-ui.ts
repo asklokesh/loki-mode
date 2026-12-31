@@ -4933,6 +4933,22 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         await p.keyboard.press("Enter"); await p.click('dialog[open] button:text-is("Remove")'); await p.waitForFunction(() => !document.querySelector("dialog[open]") && !document.querySelector(".lk-panel")); await p.waitForTimeout(300);
         eq([asked, kept, await p.evaluate(() => document.activeElement !== document.body)], [[true, true], "Remove Mia Lindqvist", true], "the focus"); await p.close();
       });
+      await leg("org people: removing a member lists what remains, in the lines the Hub's own removal answers", async () => {
+        const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts")), token = "t".repeat(40), real = createApp({ dbPath: ":memory:", repoDir: plain, loopbackOnly: true, tenancy: true, token, owner: "ana" });
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 } });
+        try {
+          ten.createOrg(real.db, { id: "acme" }); ten.createUser(real.db, { id: "mia" }); ten.setMembership(real.db, { orgId: "acme", userId: "mia", role: "operator" });
+          let said: string[] = [];
+          await p.route("**/v1/org/members/mia*", async (r: any) => {
+            if (r.request().method() !== "DELETE") return r.fallback();
+            const a = await real.app.fetch(new Request("http://127.0.0.1/v1/org/members/mia?org=acme", { method: "DELETE", headers: { host: "127.0.0.1", authorization: `Bearer ${token}` } }), { requestIP: () => ({ address: "127.0.0.1" }) });
+            const json = await a.json() as { remains?: string[] }; said = json.remains ?? []; await r.fulfill({ status: a.status, json });
+          });
+          await p.goto(`${standIn.url}#org/members`); p.setDefaultTimeout(8_000); await p.click('tr[data-row]:has-text("Mia Lindqvist")'); await p.click('.lk-panel button:text-is("Remove Mia Lindqvist")'); await p.click('dialog[open] button:text-is("Remove")');
+          const box = p.locator('section[aria-label="What remains after the removal"]'); await box.waitFor();
+          eq([await box.locator("li").allTextContents(), said.some((x) => x.startsWith("Their tokens, sessions, devices and chat link are gone."))], [said, true], "what remains, as answered");
+        } finally { await p.close(); real.close(); }
+      });
       // Plants (run 2026-12-20 in a copy of the tree; each turned its leg red): App.tsx draws the lists in a tab with no sign-in (J1); the page looks for the token under another name
       // than openRoute keeps it (J1); Seen swallows newer_attempt (J2); ackWork sends no run id (J2).
       await leg("join J1: a Hub with a token: a tab opened from a plain link says one sentence, takes a token, and holds the one command that signs in under a fold, at both widths; the link that command opens signs a tab in, and every part of the page then calls with the token", async () => {
