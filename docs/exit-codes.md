@@ -146,7 +146,7 @@ codes even with `LOKI_DURABLE_STATE=1`.
 | 0 | PASS. Files were scanned with no blocking finding. |
 | 1 | FAIL. At least one blocking finding. |
 | 2 | The scan root is missing or is not a directory. |
-| 3 | INCONCLUSIVE. No files were scanned. |
+| 3 | INCONCLUSIVE. No files were scanned, or one could not be read. |
 | 64 | Unsupported option or invalid arguments. |
 <!-- /generated:verify-exits -->
 
