@@ -24,6 +24,7 @@ out("no_changelog_no_unrelated", !labels.some((s: string) => /CHANGELOG|unrelate
 out("redacted", all.includes("rotated monthly") && !all.includes(KEY));
 out("deterministic", JSON.stringify(a) === JSON.stringify(b));
 out("no_match_is_empty", k.answerFrom(repo, "Rename the frobnicator quantum widget").passages.length === 0);
+out("read_counted", k.answerFrom(repo, "Rename the frobnicator quantum widget").read > 0);
 // multi-line secret: a key block longer than one chunk, and a token straddling the slice cut, never reach a passage; line citations stay exact
 const b64 = (i: number): string => ("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6a7B8c9D0e1F2" + String(i)).slice(0, 65);
 const pemLines = Array.from({ length: 26 }, (_, i) => b64(i));

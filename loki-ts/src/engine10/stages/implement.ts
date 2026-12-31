@@ -170,8 +170,8 @@ export const reviewExtraRounds = (env: NodeJS.ProcessEnv = process.env): number 
 /** True while the review findings may still be handed back: handBacks counts the hand-backs that carried review findings. An unmet acceptance line is handed back whatever this says. Pure. */
 export const mayHandBack = (s: { handBacks: number; max: number }): boolean => s.handBacks < s.max;
 /** SEAL-REUSE: the fields of a model read that seal needs to rebuild the review (notes already capped by xreview). */
-export interface ReviewRead { notes: string[]; reasons: string[]; provider: string; reviewed_by?: string; reviewer_model?: string }
-export const readOf = (xr: CrossReview): ReviewRead => ({ notes: xr.notes, reasons: xr.reasons ?? [], provider: xr.provider, ...(xr.reviewed_by ? { reviewed_by: xr.reviewed_by } : {}), ...(xr.reviewer_model ? { reviewer_model: xr.reviewer_model } : {}) });
+export interface ReviewRead { notes: string[]; reasons: string[]; provider: string; reviewed_by?: string; reviewer_model?: string; same_vendor_default?: boolean }
+export const readOf = (xr: CrossReview): ReviewRead => ({ notes: xr.notes, reasons: xr.reasons ?? [], provider: xr.provider, ...(xr.same_vendor_default && xr.provider !== "claude" ? { same_vendor_default: true } : {}),...(xr.reviewed_by ? { reviewed_by: xr.reviewed_by } : {}), ...(xr.reviewer_model ? { reviewer_model: xr.reviewer_model } : {}) });
 /** True when a model review ran in this stage and the tree now differs from the tree the last review read: one more read of reviewedTree..tree is due, and nothing is handed back from it. Pure. */
 export const needsClosingRead = (s: { reviewRan: boolean; tree: string; reviewedTree: string }): boolean => s.reviewRan && s.tree !== s.reviewedTree;
 const UNTRUSTED_INPUT_RULE = "Code that reads untrusted input uses the parser or escaping library this repository already depends on for that format. Hand-written matching of such input is a defect unless the repository has no such dependency; then say so in your reply.";

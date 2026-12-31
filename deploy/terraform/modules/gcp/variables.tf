@@ -22,7 +22,7 @@ variable "zone" {
 # -- Networking ---------------------------------------------------------------
 
 variable "network_name" {
-  description = "Name of an existing VPC network. Leave empty to create a new one."
+  description = "Name of an existing VPC network. Leave empty to create a new one. A new cluster names no subnetwork in it, so a custom-mode network needs create_cluster = false."
   type        = string
   default     = ""
 }

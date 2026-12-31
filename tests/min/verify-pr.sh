@@ -317,6 +317,15 @@ planted="$(awk '/^### Plant wrong versions of your own merged changes$/{on=1;nex
 for want in "not an accuracy rate" "can still be wrong" "not shown wrong" "loki verify-pr --history planted [N] [owner/repo]" "planted status [owner/repo] [--json]" "planted stop [owner/repo]"; do
   grep -qiF -- "$want" <<< "$(tr '\n' ' ' <<< "$planted")" && ok "the planted-versions section says: $want" || bad "the planted-versions section lacks: $want"
 done
+cmds="$(awk '/^## Commands$/{on=1;next} /^##/{on=0} on' "$doc")"
+for want in '| `loki verify-pr --history [N] [owner/repo]` |' '| `loki verify-pr --history status` |' '| `loki verify-pr --history planted [N] [owner/repo]` |'; do
+  grep -qF -- "$want" <<< "$cmds" && ok "the commands table has: $want" || bad "the commands table lacks: $want"
+done
+# A link into this page from the merge queue page lands on a heading that exists.
+slugs="$(sed -n 's/^##* //p' "$doc" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9 _\n-' | tr ' ' '-')"
+links="$(grep -o 'verify-pr\.md#[a-z0-9_-]*' "$ROOT/docs/merge-queue.md" | cut -d'#' -f2)"
+dead=""; for a in $links; do grep -qx -- "$a" <<< "$slugs" || dead="$dead $a"; done
+[ -n "$links" ] && [ -z "$dead" ] && ok "docs/merge-queue.md links only to headings docs/verify-pr.md has" || bad "docs/merge-queue.md links to no heading:${dead:- (no link)}"
 grep -F '"loki verify-pr --history planted N", codeOnly(' "$ROOT/loki-ts/src/cli/registry.ts" >/dev/null && ok "the registry calls planted versions code-only" || bad "the registry line for planted versions is missing or not code-only"
 # L3d/L3e: origin/HEAD is read from the clone, so init can say that the default branch lacks the workflow without a network call.
 mkdir -p "$T/up" && git -C "$T/up" init -q && git -C "$T/up" symbolic-ref HEAD refs/heads/trunk

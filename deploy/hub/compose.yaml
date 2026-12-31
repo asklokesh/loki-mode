@@ -24,6 +24,9 @@
 # the model and GitHub credentials, which the Hub never does. ANTHROPIC_API_KEY and GITHUB_TOKEN are read from
 # the environment or an .env file beside this one:
 #   LOKI_QUEUE=control docker compose -f deploy/hub/compose.yaml --profile runner up -d --build
+# The runner reaches the Hub at http://hub:47821. With a certificate on the Hub set LOKI_HUB_RUNNER_URL to the https address
+# the certificate names, one the runner can reach. LOKI_CONTROL_URL in your shell or .env is not read here, so a computer
+# already connected to another Hub does not send this runner there.
 # Docs: docs/control-plane-container.md, docs/runner.md.
 
 name: loki-hub
@@ -63,7 +66,7 @@ services:
     image: ${LOKI_RUNNER_IMAGE:-asklokesh/loki-mode:latest}
     command: ["runner", "start"]
     environment:
-      LOKI_CONTROL_URL: http://hub:47821
+      LOKI_CONTROL_URL: ${LOKI_HUB_RUNNER_URL:-http://hub:47821}
       LOKI_CONTROL_TOKEN: ${LOKI_CONTROL_TOKEN:?set LOKI_CONTROL_TOKEN to a long random value (openssl rand -hex 32)}
       LOKI_RUNNER_NAME: ${LOKI_RUNNER_NAME:-runner}
       LOKI_INSTALL_ID: ${LOKI_INSTALL_ID:-}

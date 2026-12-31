@@ -31,7 +31,8 @@ import { originSlug } from "./routes/workspace.ts";
 import { originOk } from "./routes/start.ts";
 import { CodeIndex } from "../../../../loki-ts/src/knowledge/code_index.ts";
 import { headOf } from "../../../../loki-ts/src/knowledge/facts.ts";
-import { Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
+import { disconnectedCheckout, Knowledge } from "../../../../loki-ts/src/knowledge/knowledge.ts";
+import { codeHostAccess, NARROW_HOW } from "../../../../loki-ts/src/runner/github_token.ts";
 import { knowledgeDir, KnowledgeStore } from "../../../../loki-ts/src/knowledge/store.ts";
 import { actorLabel } from "./actor.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
@@ -169,7 +170,7 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     const real = realDir(there);
     // a clone that ran past its time may have finished after the answer: remember it, once git has written its commit and its index
     if (real && !db.select().from(localRepos).where(eq(localRepos.realpath, real)).get()) {
-      if (headOf(real) === null || (existsSync(join(real, ".git", "HEAD")) && !existsSync(join(real, ".git", "index")))) return { ok: false, status: 409, error: `The copy of this repository in Loki's apps folder is not finished. Wait a minute, then press Add again. If this stays, remove the folder called ${name}.` };
+      if (headOf(real) === null || (existsSync(join(real, ".git", "HEAD")) && !existsSync(join(real, ".git", "index")))) return { ok: false, status: 409, error: `The copy of this repository in Loki's apps folder is not finished. Wait a minute, then press Add again. If this stays, remove the folder called ${name}. The folder is ${real}.` };
       rememberRepo(db, real);
       return { ok: true, repo: r, folder: real, searchable: (await read(real, false)) === true };
     }
@@ -177,7 +178,7 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     if (real && again !== null) { rememberRepo(db, real); return { ok: true, repo: r, folder: real, searchable: again }; }
     return { ok: false, status: 409, error: "This repository is already on this machine." };
   }
-  if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder. Rename or remove it, then press Add again.` };
+  if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder, at ${dest}. Rename or remove it, then press Add again.` };
   try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
   cloning.set(dest, r);
   let out: Awaited<ReturnType<GhRunner>>;
@@ -188,6 +189,18 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   rememberRepo(db, real);
   // the same folder is read for search, so the next wide change finds it
   return { ok: true, repo: r, folder: real, searchable: (await read(real, false)) === true };
+}
+/** How far the sign-in that copied a repository reaches, read from the host after the add; null when the host did not say. Nothing is refused here. */
+export async function accessOf(gh: GhRunner, repo: string): Promise<{ say: string; wider: string[]; narrow: string } | null> {
+  // codeHostAccess asks one question at a time and takes no promise: each is fetched when it is first asked, then it is read again
+  const seen = new Map<string, { ok: boolean; out: string; err: string }>();
+  for (;;) {
+    let ask: string[] | undefined;
+    const got = codeHostAccess(repo, (args) => seen.get(JSON.stringify(args)) ?? (ask = args, { ok: false, out: "", err: "" }));
+    if (!ask) return got ? { say: got.say, wider: got.wider, narrow: got.wider.length ? NARROW_HOW : "" } : null;
+    const out = await gh(ask);
+    seen.set(JSON.stringify(ask), { ok: out.code === 0, out: out.stdout, err: out.stderr });
+  }
 }
 /** The address a person opens for an origin, with any sign-in in the address removed. */
 export const webUrl = (origin: string): string => origin.replace(/^git@([^:/]+):/, "https://$1/").replace(/^ssh:\/\/git@/, "https://").replace(/\/\/[^/@]*@/, "//").replace(/\.git$/, "");
@@ -269,9 +282,17 @@ export async function makeRemote(db: Db, gh: GhRunner, folder: string, name: str
     return no(502, "host_refused", words(out.stderr) || "The code host's tool did not make the repository.");
   } finally { makingRemote.delete(folder); }
 }
-/** Display names only, sorted and de-duplicated. */
+/** Display names only, sorted and de-duplicated, without a checkout a person disconnected, unless runs name no other than its folder. Only the shown list
+ *  leaves it out: stop, withdraw and delivery still reach every folder of listedRepos. */
 export function repoNames(db: Db, env: NodeJS.ProcessEnv = process.env): string[] {
-  return [...new Set(listedRepos(db, env).map((r) => r.name))].sort();
+  const sqlite = (db as unknown as { $client?: import("bun:sqlite").Database }).$client;
+  // with the layer off, Add could not end a disconnect, so none is applied
+  const off = /^(0|off|false|no)$/i.test((env["LOKI_KNOWLEDGE"] ?? "").trim());
+  const store = sqlite && !off ? new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "") : null;
+  // what cannot be read is not taken as a disconnect: the folder stays listed
+  const gone = (dir: string): boolean => { try { return !!store && disconnectedCheckout(store, dir); } catch { return false; } };
+  const unnamed = new Set(db.selectDistinct({ s: runs.sourceId }).from(runs).where(isNull(runs.originRepo)).all().map((x) => x.s));
+  return [...new Set(listedRepos(db, env).filter((r) => unnamed.has(r.sourceId) || !gone(r.realpath)).map((r) => r.name))].sort();
 }
 
 /** GET /v1/repos. `act` is the loopback-only router; `peerIsLoopback` checks the real socket address. */
