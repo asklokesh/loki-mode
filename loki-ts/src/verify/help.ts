@@ -83,7 +83,9 @@ OPTIONS:
 GATES:
     build              npm, go or cargo, when the project has a build command
     tests              the project's npm test (vitest, jest, mocha), pytest or
-                       unittest, go test, cargo test, node --test
+                       unittest, go test, cargo test, node --test, and the Maven,
+                       Gradle, .NET or javac suite. A correct fix under Java, .NET,
+                       mocha, ava or a custom npm script reads CONCERNS today
     static_analysis    syntax of the changed files (node, tsc or bun, python, bash -n)
     nomock             a list or table whose rows are made up in the source
     secret_scan        gitleaks when it is installed, else Loki's own key patterns
