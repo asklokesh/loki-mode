@@ -219,8 +219,13 @@ export function mount(ctx: RouteCtx): void {
 
   const STOPPED = { error: "everything here is stopped, so nothing starts until a person lifts the stop", code: "stopped" };
   const halted = (): boolean => !!ctx.sqlite && queueSettings(ctx.sqlite).halted;
-  /** A press starts nothing on this machine while everything, everything of this organisation, or this run is stopped. */
-  const everythingStopped = (org: string | null, run: string): Record<string, unknown> | null => ctx.sqlite && stoppedFor(ctx.sqlite, { org, run }) ? STOPPED : null;
+  const RUN_STOPPED = { error: "this run is stopped, so it does not start again until a person lifts that stop", code: "stopped" };
+  /** A press starts nothing on this machine while everything, everything of this organisation, or this run is stopped; the sentence names which. */
+  const everythingStopped = (org: string | null, run: string): Record<string, unknown> | null => {
+    const stop = ctx.sqlite ? stoppedFor(ctx.sqlite, { org, run }) : null;
+    // the newest stop is answered: a wider one under a stop of this run still holds everything
+    return stop ? stop.kind === "run" && !stoppedFor(ctx.sqlite!, { org }) ? RUN_STOPPED : STOPPED : null;
+  };
 
   // loki has no `retry` command: retry is a fresh `loki start` of the same issue ref (or the recorded task text), never the original argv.
   const retryRun = async (a: At & { text: string; url: string | undefined }, done: Done): Promise<Response> => {
@@ -381,6 +386,8 @@ export function mount(ctx: RouteCtx): void {
     // a brief's retry joins the same change as the run it retries (engine10/events.ts changeIdFor honours LOKI_CHANGE_ID)
     const change = typeof started?.change_id === "string" && CHANGE_ID.test(started.change_id) ? started.change_id : a.run;
     const at = own ?? (base?.kind === "checkout" && !hubQueues(ctx, true) ? base.git : null); // a Hub that queues everything starts nothing in a folder of a person
+    const spec = specFileOfTask(brief); // a long task is recorded as the file that holds it: without the file only its start would be built, queued or here
+    if (!queuedBefore && spec && !existsSync(spec)) return done(400, "refused", { error: "retry is not possible for this run: the file holding its task text is gone; start the task again from New work", code: "retry_unplannable" });
     if (row.originRepo && (queuedBefore || (!at && hubQueues(ctx, false)))) {
       const queued = queueRetry(() => enqueueHubBrief(ctx.sqlite!, { brief, repo: row.originRepo!, opts: carry.opts, via: "retry", changeId: change, retry, ...(by ? { by } : {}) }));
       if (queued instanceof Response) return queued;
@@ -391,8 +398,6 @@ export function mount(ctx: RouteCtx): void {
     }
     if (!at && !a.repo) return done(404, "refused", { error: notLocalSentence("retry"), code: "repo_not_local" });
     if (!at) return done(409, "refused", { error: "this task ran in Loki's own copy of the repository, and this machine has no other folder of it; start the task again from New work", code: "retry_unplannable" });
-    const spec = specFileOfTask(brief); // a long task is recorded as the file that holds it: without the file only its start would be built
-    if (spec && !existsSync(spec)) return done(400, "refused", { error: "retry is not possible for this run: the file holding its task text is gone; start the task again from New work", code: "retry_unplannable" });
     const plan = planStart({ target: brief, repo: at, ...carry.opts }, [at], bin);
     if (!plan.ok) return done(400, "refused", { error: `retry is not possible for this run: ${plan.error}`, code: "retry_unplannable" });
     const r = requests.open({ kind: "run.retry", target: null, cwd: plan.cwd, opts: carry.opts, note });
@@ -426,8 +431,9 @@ export function mount(ctx: RouteCtx): void {
       if (p instanceof Response) return p;
       if (kind === "stop") return stopRun({ ...p.at, text }, p.done);
       const org = (sqlite.query("select org_id from runs where source_id = ? and run_id = ?").get(source, run) as { org_id: string | null } | null)?.org_id ?? null;
-      if (stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted) {
-        const error = kind === "resume" ? "everything here is stopped, so the run goes on only after a person lifts the stop and answers it again in the Hub" : "everything here is stopped, so nothing starts until a person lifts the stop";
+      const stop = everythingStopped(org, run) ?? (halted() ? STOPPED : null);
+      if (stop) {
+        const error = kind !== "resume" ? stop.error : `${stop === RUN_STOPPED ? "this run is" : "everything here is"} stopped, so the run goes on only after a person lifts the stop and answers it again in the Hub`;
         return p.done(409, "refused", { error, code: "stopped" });
       }
       return kind === "retry" ? retryRun({ ...p.at, text, url }, p.done) : goOn({ ...p.at, url }, p.done);

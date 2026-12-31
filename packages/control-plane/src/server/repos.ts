@@ -140,8 +140,8 @@ function layerOf(db: Db, env: NodeJS.ProcessEnv): { k: Knowledge; close: () => v
   const index = new CodeIndex(knowledgeDir(env), env);
   return { k: new Knowledge(new KnowledgeStore(sqlite, knowledgeDir(env), ownerOrg(db) ?? "", undefined, actorLabel), index, { env }), close: () => index.close() };
 }
-/** The folders a clone is writing now: a half-written one already names its origin, so it must not read as a repository. */
-const cloning = new Set<string>();
+/** The folders a clone is writing now, each with its owner/name: a half-written one already names its origin, so it must not read as a repository. */
+const cloning = new Map<string, string>();
 /** POST /v1/repos/add: gh repo clone owner/name into <apps folder>/<name>, then record the folder so GET /v1/repos lists it and a start can use it. */
 export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: true; repo: string; folder: string; searchable: boolean } | { ok: false; status: 400 | 409; error: string }> {
   const r = repo.trim(), parts = r.split("/"), name = parts[1] ?? "";
@@ -159,7 +159,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
       return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
     } catch { return false; } finally { layer.close(); }
   };
-  if (cloning.has(dest)) return { ok: false, status: 409, error: "Loki is still cloning this repository. Wait a minute, then press Add again." };
+  const busy = cloning.get(dest);
+  if (busy !== undefined) return { ok: false, status: 409, error: busy.toLowerCase() === r.toLowerCase() ? "Loki is still cloning this repository. Wait a minute, then press Add again." : `Another repository called ${name} is being cloned into Loki's apps folder.` };
   // GitHub ignores case in a name and a folder may be called anything, so a known folder whose origin is exactly this GitHub repository counts too
   const exact = (dir: string): boolean => { try { return repoId(dir).key.toLowerCase() === `${env["GH_HOST"]?.trim() || "github.com"}/${r}`.toLowerCase(); } catch { return false; } };
   const there = [dest, ...repoPathsByName(db, name)].find((d) => existsSync(d) && here(d))
@@ -178,7 +179,7 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
   }
   if (existsSync(dest)) return { ok: false, status: 409, error: `Another folder called ${name} is already in Loki's apps folder. Rename or remove it, then press Add again.` };
   try { mkdirSync(appsDir(env), { recursive: true }); } catch { return { ok: false, status: 409, error: "Loki could not make its apps folder. Check that it can be written, then press Add again." }; }
-  cloning.add(dest);
+  cloning.set(dest, r);
   let out: Awaited<ReturnType<GhRunner>>;
   try { out = await gh(["repo", "clone", r, dest]); } finally { cloning.delete(dest); }
   if (out.code !== 0) return { ok: false, status: 409, error: ghTrouble(out.stderr, out.code, "this repository") };

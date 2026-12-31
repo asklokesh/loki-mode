@@ -498,7 +498,7 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   a.close();
 }
 // ---- Start it again while something holds it ----
-// Plants: control.ts launch without the halted line; everythingStopped asking the organisation only; retry without the spec file check.
+// Plants: control.ts launch without the halted line; everythingStopped asking the organisation only; retry without the spec file check, or with it below the queue branch.
 {
   const { localRepos } = await import(`${cp}/db/schema.ts`), { stopNow } = await import(`${cp}/server/stopper.ts`);
   const went: { argv: string[]; exit: (code: number) => void }[] = [];
@@ -522,6 +522,12 @@ const blocked = (a: App, run: string, repo: string): Promise<Answer> => shipRun(
   await call(a, "POST", "/v1/ingest", "owner-token", { source: "src-red-api", run_id: "e10-long", events: [ev("e10-long", 0, "run.started", { origin_repo: "red/api", provider: "claude" }), ev("e10-long", 1, "stage.completed", { task: long }, "intake"), ev("e10-long", 2, "run.completed", { verdict: "FAILED", not_proven: [] })] });
   const gone = await again("e10-long");
   say("H3 a long task whose file is gone is not started from its first part", gone.status === 400 && /file holding its task text is gone/.test(gone.body.error ?? "") && went.length === 0, gone);
+  const q = hub({ loopbackOnly: false, queue: true }).a;
+  await call(q, "POST", "/v1/ingest", "owner-token", { source: "src-red-api", run_id: "e10-long", events: [ev("e10-long", 0, "run.started", { origin_repo: "red/api", provider: "claude" }), ev("e10-long", 1, "stage.completed", { task: long }, "intake"), ev("e10-long", 2, "run.completed", { verdict: "FAILED", not_proven: [] })] });
+  const held = await call(q, "POST", "/v1/runs/src-red-api/e10-long/retry", "owner-token", {});
+  const items = (q.db.$client.query("select count(*) n from queue_items").get() as { n: number }).n;
+  say("H3b a Hub with a queue does not queue a long task whose file is gone", held.status === 400 && /file holding its task text is gone/.test(held.body.error ?? "") && items === 0, [held, items]);
+  q.close();
   delete process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES;
   a.close();
 }
