@@ -325,7 +325,7 @@ const ROAD = { ...PIECE(),
   "/v1/work/rounds/diff?*": { file: CHANGED, patch: { added: 1, removed: 0, lines: ["@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"], from: 0, more: 0 }, since: null, say: null, code: null },
   "/v1/work/rounds/remarks": { rows: [], kept: 0, host: { read: true, say: null }, can_remark: true, can_send: true, verdict: { can: true, as: "ana", on: "github.com", head: "b".repeat(40), last: null, url: null } },
 };
-const changeSeen = then(amend("/v1/runs/s/rounds", { diff_stat: { base: "a", head: "b", files: [{ path: CHANGED, added: 1, removed: 0 }], added: 1, removed: 0 } }), (p) => serve(p, ROAD), (p) => p.click('text="See what changed"'));
+export const changeSeen = then(amend("/v1/runs/s/rounds", { diff_stat: { base: "a", head: "b", files: [{ path: CHANGED, added: 1, removed: 0 }], added: 1, removed: 0 } }), (p) => serve(p, ROAD), (p) => p.click('text="See what changed"'));
 const PREVIEW = { ...PIECE(), "/v1/preview?*": { previews: [], points: [], say: "", can: { decide: true, open: false, stop: false, remark: true }, of: { source: "s", run: "rounds" }, running: null }, "/v1/runs/s/rounds/seen": { say: "One answer.", pictures: [], answers: [{ request: "GET /total", before: { status: 200, body: "1" }, after: { status: 200, body: "2" }, changed: true }], left: [] } };
 const NEW_APP = { ...PIECE({ origin_repo: null, app: { name: "todo-app", folder: "/apps/todo-app" } }), "/v1/repos/remote?*": { has: false, can: true } };
 const EXPLAINED = { "/v1/runs/s/rounds/events*": { events: [...rounds, event(20, "judge", "prove", { key: "explain", parts: [{ says: "The total is rounded once.", at: "src/money/round.ts:12" }], ran: [] })], next_after: null } };

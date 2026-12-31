@@ -61,6 +61,11 @@ const pd = await probeModel(`http://127.0.0.1:${d.port}`, { ...process.env, LOKI
 const route = await probeModel("custom/x", { ...process.env, LOKI_MODEL_BASE_URL: "http://127.0.0.1:1" });
 const cli = (...argv: string[]): { out: string; err: string; rc: number } => { const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "doctor", ...argv], { env: { ...process.env, LOKI_CONTROL: "0", LOKI_MODEL_API_KEY: "stand-in-key" } as Record<string, string> }); return { out: p.stdout.toString(), err: p.stderr.toString(), rc: p.exitCode }; };
 const at = `127.0.0.1:${b.port}`, list = cli("--parts"), typo = cli("--parts", "deploy/alpha", "--tset"), ask = await (async () => { const p = Bun.spawn(["bun", join(ROOT, "loki-ts/src/cli.ts"), "doctor", "--model", `http://127.0.0.1:${b.port}`], { env: { ...process.env, LOKI_CONTROL: "0", LOKI_MODEL_API_KEY: "stand-in-key" } as Record<string, string>, stdout: "pipe", stderr: "pipe" }); return { out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() }; })();
+const says = async (name: string, chat: () => Response, other: () => Response = () => new Response("no", { status: 404 })) => probeModel(name, { ...process.env, OPENROUTER_API_KEY: "", LOKI_MODEL_API_KEY: "" }, (async (u: string | URL | Request) => String(u).endsWith("/v1/models") ? Response.json({ data: [{ id: "m" }] }) : String(u).endsWith("/v1/messages") ? other() : chat()) as typeof fetch);
+const keyless = await says("openrouter/a/b", () => new Response("{}", { status: 401 }), () => new Response("{}", { status: 401 }));
+const limited = await says("http://127.0.0.1:9", () => new Response("{}", { status: 429 }));
+const cutOa = await says("http://127.0.0.1:9", () => Response.json({ choices: [{ finish_reason: "length", message: { content: "" } }] }));
+const cutAn = await says("http://127.0.0.1:9", () => new Response("no", { status: 404 }), () => Response.json({ stop_reason: "max_tokens", content: [{ type: "thinking", thinking: "x" }] }));
 d.stop(true); e.stop(true);
 a.stop(true); b.stop(true); c.stop(true);
 check(pa.verdict === "cannot call tools, so not for building", "an endpoint with no tool calls is called unable to build");
@@ -75,6 +80,9 @@ check(ask.err.includes(at) && ask.err.includes("LOKI_MODEL_API_KEY") && !`${ask.
 check(list.rc === 0 && list.out.includes("loki doctor --parts <id> --test") && !/loki (start|setup|init)/.test(list.out), "the list says how to test and remove a part, and no other next step");
 check(typo.rc === 1 && typo.err.includes("--tset"), "an option it does not know is refused");
 check(!JSON.stringify(pb).includes("Bearer"), "no key in any field");
+check(/Set OPENROUTER_API_KEY to one it takes/.test(keyless.note), `a route with no key names the setting that route reads: ${keyless.note}`);
+check(/it answered 429/.test(limited.note), `a limit is not hidden by the 404 of the other API: ${limited.note}`);
+check([cutOa, cutAn].every((p) => p.verdict === "did not answer" && /not known/.test(p.note)), "a reply cut at the length limit is not called unable to call tools");
 delete process.env["LOKI_PARTS_ROOT"]; // the parts Loki comes with
 const looked = cli("--parts", "deploy/rehearsal", "--test"), said = JSON.parse(cli("--parts", "deploy/rehearsal", "--test", "--json").out || "{}");
 check(looked.rc === 0 && /^deploy\/rehearsal: nothing is missing\. .*It was not called, so this does not say that it works/m.test(looked.out) && !/passed/.test(looked.out), `a part that was only looked at is not said to have passed: ${looked.out}${looked.err}`);

@@ -268,12 +268,15 @@ export async function buildAuditBundle(runs: AuditRun[], commits: Map<string, st
     }
     writeFileSync(join(stage, "index.csv"), `${rows.join("\n")}\n`);
     writeFileSync(join(stage, "verify.sh"), auditVerifyScript(runs.length, [...commits.keys()], new Set(runs.map((r) => r.commit)).size, shas, opts.attest === true), { mode: 0o755 }); // 7c: an --attest archive requires every listed run's attestation
-    const t = spawnSync("tar", ["-czf", outFile, "-C", stage, "."], { encoding: "utf8", env: tokenFreeEnv(process.env) });
+    const part = `${stage}.tgz`; // renamed when whole: a failed tar leaves nothing under the final name
+    const t = spawnSync("tar", ["-czf", part, "-C", stage, "."], { encoding: "utf8", env: tokenFreeEnv(process.env) });
     if (t.status !== 0) throw new Error(`tar failed: ${(t.stderr || "").trim()}`);
+    renameSync(part, outFile);
     rmSync(stage, { recursive: true, force: true });
     return { ok: true, outDir: outFile, kid };
   } catch (e) {
     rmSync(stage, { recursive: true, force: true });
+    rmSync(`${stage}.tgz`, { force: true });
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }

@@ -8,7 +8,7 @@ export interface JsResolve { base: string | null; paths: [string, string[]][] }
 export const inRepo = (p: string): boolean => p !== ".." && !p.startsWith("../") && !isAbsolute(p);
 // JSONC to JSON: drop // and /* */ comments outside strings, then trailing commas.
 export function stripJsonc(t: string): string {
-  let o = "", i = 0;
+  let o = "", i = t.charCodeAt(0) === 0xfeff ? 1 : 0; // a UTF-8 BOM is not JSON
   while (i < t.length) {
     const c = t[i]!, n = t[i + 1];
     if (c === '"') { let j = i + 1; while (j < t.length && t[j] !== '"') j += t[j] === "\\" ? 2 : 1; o += t.slice(i, j + 1); i = j + 1; }

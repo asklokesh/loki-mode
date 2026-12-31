@@ -45,9 +45,15 @@ export function writeToken(sqlite: Database, org: string, serverId: string, doc:
     .run(org, serverId, sealed, expiresAt, now);
   return true;
 }
-/** The value goes; the row and its version stay, so a refresh that read the dropped token cannot match the next one. */
+/** The value goes; the row and its version stay (a row is made when there was none), so a refresh that read the dropped token cannot match the next one. */
 export function dropToken(sqlite: Database, org: string, serverId: string): void {
-  sqlite.query("update tool_tokens set sealed = '', expires_at = null, version = version + 1, updated_at = ? where org_id = ? and server_id = ?").run(new Date().toISOString(), org, serverId);
+  sqlite.query("insert into tool_tokens (org_id, server_id, sealed, expires_at, version, updated_at) values (?, ?, '', null, 0, ?) on conflict (org_id, server_id) do update set sealed = '', expires_at = null, version = tool_tokens.version + 1, updated_at = excluded.updated_at")
+    .run(org, serverId, new Date().toISOString());
+}
+/** Moves with every write and every drop; -1 when nothing was ever kept or dropped. A sign-in that waited for its vendor compares it. */
+export function tokenVersion(sqlite: Database, org: string, serverId: string): number {
+  const row = sqlite.query("select version from tool_tokens where org_id = ? and server_id = ?").get(org, serverId) as { version: number } | null;
+  return row ? Number(row.version) : -1;
 }
 
 const stateHash = (state: string): string => createHash("sha256").update(state).digest("hex");

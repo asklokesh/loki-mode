@@ -1,11 +1,11 @@
 import "./home-guard.ts";
-// The shipper's 300 ms loop against a stand-in Hub (a fetch function), no server and no network.
+// The shipper's 300 ms loop against a stand-in Hub (a fetch function), and one pass each against a redirect (a loopback server) and an unreadable log.
 // New file: no fixture drives startShipLoop. Run: bun --no-env-file tests/min/fixtures/control-ship.ts <empty dir>
 import { appendFileSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 const CP = resolve(import.meta.dir, "../../../packages/control-plane/src");
-const { startShipLoop } = await import(join(CP, "shipper/ship.ts"));
+const { shipRun, startShipLoop } = await import(join(CP, "shipper/ship.ts"));
 const T = process.argv[2]!, sleep = (ms: number): Promise<unknown> => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (good: boolean, name: string): void => { console.log(`${good ? "ok" : "FAIL"} ${name}`); if (!good) failed++; };
@@ -43,5 +43,19 @@ check(posts === before, "nothing new: the log is not read again");
 during = line(4);
 appendFileSync(log, line(3));
 check(await until(() => got.includes(4), 3000), "an append made after the read is sent by the next tick");
+// Plant: ship.ts without the redirected check: the sign-in page's 200 counts the events as sent and they never reach the Hub.
+const moved = join(T, "moved");
+mkdirSync(moved, { recursive: true });
+appendFileSync(join(moved, "events.jsonl"), line(1));
+const login = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => new URL(r.url).pathname === "/login" ? new Response("<html>sign in</html>") : new Response(null, { status: 302, headers: { location: "/login" } }) });
+const bounced = await shipRun({ runDir: moved, url: `http://127.0.0.1:${login.port}`, source: "0123456789abcdef" });
+check(!bounced.ok && bounced.acked_seq === -1, "a redirect to a sign-in page is not counted as sent");
+login.stop(true);
+
+// Plant: ship.ts reading the log outside its try: one log that cannot be read throws and ends a backfill of every later run.
+const odd = join(T, "odd");
+mkdirSync(join(odd, "events.jsonl"), { recursive: true });
+const unread = await shipRun({ runDir: odd, url: "http://hub.invalid", source: "0123456789abcdef", fetchImpl }).catch(() => null);
+check(unread?.ok === false, "a log that cannot be read is a failed pass, not a throw");
 clearInterval(keep);
 process.exit(failed ? 1 : 0);

@@ -12,7 +12,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { catalog, issuerOf } from "../../../../../loki-ts/src/integrations/tool_catalog.ts";
 import { authHeader, beginSignIn, finishSignIn, refreshToken, type TokenDoc } from "../../../../../loki-ts/src/integrations/tool_sign_in.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { keepSignIn, readToken, takeSignIn, writeToken } from "../../db/tool_tokens.ts";
+import { keepSignIn, readToken, takeSignIn, tokenVersion, writeToken } from "../../db/tool_tokens.ts";
 import { audit, recordAction } from "../audit.ts";
 import { actorLabel, currentActor, viewOf } from "../auth.ts";
 import { cameTo, hubAddress, onlyNear, readShare } from "./door.ts";
@@ -184,8 +184,12 @@ export function mount(ctx: RouteCtx): void {
     if (iss === undefined ? metadata?.authorization_response_iss_parameter_supported === true : iss !== metadata?.issuer) return stop("The answer did not come from the sign-in server that was asked. Start it again.");
     if (!code) return stop("The vendor did not allow the sign-in.");
     try {
+      const before = tokenVersion(sqlite(), kept.org, s.id);
       const done = await finishSignIn(keep, code, state);
       if ("no" in done) return stop(plain(done.no).split(code).join("[hidden]"));
+      // Forget, Remove or a changed setting while the vendor answered wins: nothing is put back
+      const now = serverOf(sqlite(), kept.org, s.id);
+      if (!now || now.removed_at || now.address !== s.address || tokenVersion(sqlite(), kept.org, s.id) !== before) return stop("The connection was changed or forgotten during the sign-in. Start it again.");
       if (!writeToken(sqlite(), kept.org, s.id, { ...done.doc }, done.expiresAt)) return stop("The sign-in could not be kept. Start it again.");
       sqlite().query("update tool_servers set state = ? where id = ? and org_id = ?").run("working", s.id, kept.org);
     } catch {

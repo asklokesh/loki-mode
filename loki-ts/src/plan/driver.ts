@@ -19,6 +19,7 @@ import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import * as co from "../knowledge/change_order.ts";
+import { deliveryNotes } from "./delivery_notes.ts";
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
 import { callHolds, programCompositeLines, programHolds, programVerdict, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
@@ -37,11 +38,16 @@ import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
 import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, recordedPartSpend, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
-import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
+import { inScope, scopesOverlap, untracedOrders, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
+import { applyEdgeAnswers, edgeText } from "./edge_rules.ts";
+import { pastRecord } from "./past_lessons.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
+import { keepSources, sourceReport, sourcesText } from "./source_files.ts";
 import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { alternativesText } from "./alternatives.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
+import * as ag from "./agreement.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
 
@@ -288,7 +294,7 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; sources?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
   const rawRequest = (o.env ?? process.env).LOKI_HUB_GOAL_REQUEST;
   const rawResume = (o.env ?? process.env).LOKI_HUB_GOAL_RESUME;
   if (rawRequest !== undefined || rawResume !== undefined) {
@@ -875,6 +881,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false, completing = false; // landedSince: an order landed since the last closing check or base merge round
     // #964: the goal is read, its lines get their ids and are frozen, and only then is anything planned.
     const jdir = rg.judgeDir(p.path), say = (t: string): void => d.out(`loki: program ${progId}: ${t}\n`);
+    // Named source files are told to the person before anything is spent. A delegated receiver is shown only its own checkout's record.
+    const src = receiver ? null : keepSources(p.path, o.repoDir, o.sources ?? []);
+    for (const line of src ? sourceReport(src) : []) say(line);
     const askPerson = d.askPerson !== undefined ? d.askPerson : terminal(env);
     const saveLedger = (): void => { // #966: the ledger is part of the work record, so it is read back after any restart; the goal record stays the truth it is built from
       const ref = workRefOf({ goal });
@@ -884,6 +893,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (receiver) say("only this repository may change. The separate checkout is for final verification only");
     else if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
     if (capLeft() <= 0) return hold(capReason());
+    if (!p.rec.frozen && !p.rec.waves.length) { // the agreement, before the first paid call; a goal already under way keeps what it has
+      const route = ag.startRoute(env, !!linked), signed = rg.planOutcomeState(p);
+      const made = ag.makeAgreement({ goal, terms: signed.state === "confirmed" ? signed.outcome.terms : undefined, requester: ag.requesterOf(env, o.repoDir, route, linked?.assignment?.owner) });
+      const under = await ag.approveStart(made, { env, route, ask: askPerson, out: d.out, prior: p.rec.agreement });
+      if (!under) { wantedNow("stopped", "stopped by the person at the agreement"); say("stopped before anything was spent"); return EXIT_WAIT; }
+      p.rec.agreement = under; rg.writeProgram(p.path, p.rec);
+    }
     /** Reading the goal and judging the plan's depth are model calls outside any run: under an admin's cap they are set aside like planning (e10ext
      *  planHold) and settled to what they cost. A Hub that refuses holds the goal before the call. */
     const heldJudging = async <T>(call: () => Promise<T>): Promise<{ stop: string } | { got: T }> => {
@@ -957,6 +973,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (agreementHold) { wantedNow("held", agreementHold); return false; }
       for (const t of got.said) say(t);
       if (got.changed) planAgain();
+      else if (got.edges) try { writeFileSync(p!.path.replace(/\.json$/, ".plan.md"), `${planText(p!.rec)}\n`); } catch { say("the plan file could not be rewritten with the edge case answer"); }
       return got.changed;
     };
     /** #964: the person sees the plan once, before the build. At a terminal they can change lines there. With nobody at a terminal the plan is in the output and
@@ -966,6 +983,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     let rewait = false; // a changed line made the plan again, and the time starts once more
     const planEvent = (type: string, data: Record<string, unknown>): void => { // an event with ids is the span; the log is the goal's own, kept beside its record
       try { new EventLog(join(jdir, "events.jsonl"), progId).append(type, null, { ...data, ids: actIds(env, { goal: key, work: `program-${key}`, run: progId }) }); } catch { /* the record holds it all */ }
+    };
+    /** Signed terms attached after the agreement was made reach it, so the plan a person reads holds them. */
+    const takeSigned = (): void => {
+      const was = p!.rec.agreement, signed = rg.planOutcomeState(p!);
+      if (was && signed.state === "confirmed") p!.rec.agreement = ag.amended(was, null, signed.outcome.terms);
     };
     const showPlan = async (seen: R.GoalPlan["shown"], refreshWorkspaceBase = false): Promise<number | null | "again"> => {
       const rec = p!.rec, plan = rec.plan;
@@ -992,6 +1014,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           rec.workspace_advances = [];
         }
       }
+      rec.edge_rulings ??= [];
+      takeSigned();
       const text = planText(rec), md = p!.path.replace(/\.json$/, ".plan.md");
       try { writeFileSync(md, `${text}\n`); } catch { if (linked) return hold("the reviewed plan could not be written for the local Hub"); }
       d.out(`\n${text}\n\n`);
@@ -1002,7 +1026,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (plan) plan.shown = { at: rg.nowIso(), on: reviewer ? "terminal" : "record", waits, ...(waits ? { until } : {}) };
       rg.writeProgram(p!.path, rec);
       planEvent("plan.shown", { on: reviewer ? "terminal" : "record", waits, until });
-      const how = 'change L1: <new words> | drop L1: <why> | add line: <words>';
+      const how = `change L1: <new words> | drop L1: <why> | add line: <words>${rec.alternatives?.length && !linked ? ` | pick ${rec.alternatives.at(-1)!.id}` : ""}`;
       if (!reviewer) {
         if (!linked && wait === "now") { say(`the build starts now. To change a line of the goal: loki answer --text "<one of: ${how}>"; the next round reads it`); return null; }
         const q = ask(p!, { kind: "plan", text: "Look at the plan before the build starts" });
@@ -1025,21 +1049,29 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
       }
       const changes: ReturnType<typeof lineChanges> = [];
+      let ruled = false;
       for (;;) {
         let reply: string;
         try { reply = (await reviewer(`${changes.length ? "Another change, or Enter" : "Enter"} to build this plan. To change a line: ${how}. Type stop to stop.\n> `)).trim(); }
         catch (e) { if (plan) plan.shown = null; throw e; } // they left without an answer: the next start shows it again
         if (!reply) break;
         if (/^(stop|no)$/i.test(reply)) { wantedNow("stopped", "stopped by the person at the plan"); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
+        const edge = applyEdgeAnswers(p!.rec, reply, "the person at the terminal");
+        if (edge.matched) {
+          for (const t of edge.said) say(t);
+          ruled ||= edge.rules;
+          if (edge.changed) { rg.writeProgram(p!.path, p!.rec); try { writeFileSync(md, `${planText(p!.rec)}\n`); } catch { say("the plan file could not be rewritten with the edge case answer"); } }
+          continue;
+        }
         const got = lineChanges(reply);
         if (!got.length) { d.out(`Loki did not read a change in that. Write one of: ${how}\n`); continue; }
         if (got.every((c) => c.kind === "go")) break;
         changes.push(...got);
       }
-      if (!changes.length) return null;
+      if (!changes.length) return ruled ? "again" : null;
       const r = applyChanges(p!, changes, "the person at the terminal");
       for (const t of r.said) say(t);
-      return r.changed ? "again" : null;
+      return r.changed || ruled ? "again" : null;
     };
     /** A closing check or a base-merge round that follows no landed part is a round without progress: a planner that keeps answering complete on lines
      *  nothing proves, or a base that never merges, ends with the no-progress stop instead of paying for planner sessions without end. */
@@ -1469,6 +1501,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const before0 = frozenProblem(p.rec); // read before their changes are carried out, which freezes the lines again
       if (before0) throw new Error(before0);
       hear(); // #966: what a person said about the lines since the last round
+      takeSigned();
+      if (linked && p.rec.agreement && rg.hubPlanApproved(p.rec)) p.rec.agreement = ag.hubApproved(p.rec.agreement);
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
       if (draft && !reviewMatches(p.rec)) {
         const base = g(o.repoDir, ["rev-parse", "--verify", `refs/heads/${p.rec.base_branch}^{commit}`]);
@@ -1523,7 +1557,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const replacements = new Map(specs.map((s) => [s.u.id, s.id]));
         const replacedId = (id: string) => replacements.get(id) ?? id;
         wave = rg.addProgramWave(p, specs.map((s) => ({ id: s.id, title: `Rebuild ${s.u.title}`, slice: s.slice, depends_on: s.u.depends_on.map(replacedId) })));
-        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).map((i) => ({ ...i, from: replacedId(i.from) })), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}) }); s.u.superseded_by = s.id; }
+        for (const s of specs) { Object.assign(wave.parts[s.id]!, { lines: [...(s.u.lines ?? [])], write_scope: (s.u.write_scope ?? []).length ? [...new Set([...s.u.write_scope!, ...s.files])] : [], fix_of: s.u.id, inputs: (s.u.inputs ?? []).map((i) => ({ ...i, from: replacedId(i.from) })), hands_over: s.u.hands_over ?? [], ...(s.u.repo ? { repo: s.u.repo } : {}), ...(s.u.phase ? { phase: s.u.phase } : {}), ...(s.u.step ? { step: s.u.step, flag: s.u.flag } : {}) }); s.u.superseded_by = s.id; }
         rg.writeProgram(p.path, p.rec);
         d.out(`loki: program ${progId}: round ${n}: fix parts ${specs.map((s) => s.id).join(", ")} (parts that did not land)\n`);
       } else {
@@ -1547,15 +1581,17 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const planned = calls.filter((e) => e.kind !== "workflow_break");
         if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], planned) : planned;
         if (!assignmentCurrent()) return hold(assignmentHold);
+        const past = pastRecord([{ name: ".", path: o.repoDir }, ...writable], goal, userEnv);
+        if (past.block) say(`the planner is given ${past.lessons} lesson(s) and ${past.incidents} recorded incident(s)${past.unavailable.length ? `. ${past.unavailable.join(" ")}` : ""}`);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
+          program: { wave: n, ...(past.block ? { past: past.block } : {}), ...(src ? { sources: sourcesText(src) } : {}), ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
               lines: goalLines(p.rec).map(({ id, text, state, drop }) => ({ id, text, state, proposed_drop: drop?.reason })),
               product: p.rec.plan?.product, technical: p.rec.plan?.technical,
               orders: p.rec.waves.flatMap(w => Object.values(w.parts).filter(x => !x.closing && !x.withdrawn)
                 .map(({ id, title, state, lines, superseded_by }) => ({ id, title, state, lines, superseded_by }))),
-            }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
+            }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), ...((): { chosen?: R.PlanAlternative } => { const a = p!.rec.alternatives?.find((x) => x.id === p!.rec.alternative?.id); return a ? { chosen: a } : {}; })(), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? ".", landed: x.state === "done" && !x.superseded_by })), technical: p.rec.plan?.technical ?? null,
-            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
+            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}), ...(receiver ? {} : { steps: co.stepBrief(goal) }) },
           onWait: say,
           remaining: cap > 0 ? capLeft : undefined,
           onCost: (usd) => {
@@ -1594,6 +1630,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (orders.some(order => !aliases.has(order.repo ?? ".") ||
               order.needs?.some(repo => !aliases.has(repo)) || order.phase === "contract")) return hold(writerHold);
         }
+        if (plan.kind === "wave") for (const f of untracedOrders(plan.orders, goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id))) say(f.say);
         if (n === 1 && plan.inventory?.length && !p.rec.inventory) {
           try { const inv = rg.measureInventory(o.repoDir, p, plan.inventory); rg.addAcceptance(p, 0, p.rec.acceptance.map((l) => ({ text: l.text, covers: coversOf(inv.files, l.text) }))); }
           catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the inventory could not be measured (${(e as Error).message})\n`); }
@@ -1602,6 +1639,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const seen = p.rec.plan?.shown ?? shownBefore;
         if (first && plan.product && plan.technical && depth) p.rec.plan = { at: rg.nowIso(), depth, product: plan.product, technical: plan.technical, sha256: sha256(JSON.stringify([plan.product, plan.technical])), shown: null };
         else if (plan.technical && p.rec.plan) p.rec.plan = { ...p.rec.plan, technical: plan.technical, sha256: sha256(JSON.stringify([p.rec.plan.product, plan.technical])) }; // an interface changed in a later round
+        if (first && plan.kind === "wave" && !p.rec.alternative) { // offered again with each new first plan until a person picks
+          if (plan.alternatives?.length) p.rec.alternatives = plan.alternatives;
+          else delete p.rec.alternatives;
+        }
         for (const x of plan.exclude ?? []) { try { rg.excludeFromInventory(p, x.file, x.reason); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: exclude ${x.file} not applied (${(e as Error).message})\n`); } }
         for (const x of plan.dropped) { const l = p.rec.acceptance.find((a) => a.id === x.line); if (l && l.state === "open") { rg.proposeDrop(p, x.line, x.reason, n); say(`Loki proposes to drop ${l.id} (${oneLineText(l.text)}): ${x.reason}. It stays open until you agree`); ask(p, { kind: "drop", lines: [l.id], text: `drop ${l.id} (${oneLineText(l.text)})? ${x.reason}. To agree: loki answer --text "accept drop ${l.id}". To keep it: loki answer --text "keep ${l.id}"` }); } else if (!l) d.out(`loki: program ${progId}: the planner dropped ${x.line}, which is not a goal line\n`); }
         before = structuredClone(p.rec); // the progress snapshot: goal lines are in it; lines a part adds below count from the next round
@@ -1751,8 +1792,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           // The workspace's rule first, then the change order: a rule that a caller comes after what it calls must not make it wait for the step that removes the old interface.
           const orders: WorkOrder[] = (ws ? workspaceOrders(ws, plan.orders) : plan.orders).map((s) => ({ ...s, depends_on: [...s.depends_on] }));
-          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), receiver ? [] : p.rec.calls ?? [],
-            p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, landed: x.state === "done" })));
+          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, step: s.step ?? null, flag: s.flag ?? null, depends_on: s.depends_on })), receiver ? [] : p.rec.calls ?? [],
+            p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, step: x.step ?? null, flag: x.flag ?? null, landed: x.state === "done" })), co.stepAsks(goal));
           for (const s of orders) s.depends_on = ordered.parts.find((x) => x.id === s.id)!.depends_on;
           for (const s of orders) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
           wave = rg.addProgramWave(p, orders.map((s) => ({ id: ids.get(s.id)!, title: s.title, depends_on: s.depends_on.map((x) => ids.get(x) ?? x),
@@ -1771,6 +1812,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             if (s.seals?.length) x.seals = s.seals;
             if (s.repo && s.repo !== ".") x.repo = s.repo; // fleet lane 10: the repository this part changes
             if (s.phase) x.phase = s.phase;
+            if (s.step) Object.assign(x, { step: s.step, ...(s.flag ? { flag: s.flag } : {}) });
             if (s.phase === "contract") { x.repo = co.contractStep(s.repo ?? co.HOME_REPO); s.needs = s.needs?.filter((r) => r !== (s.repo ?? co.HOME_REPO)); }
             const waits = ordered.waits.find((w) => w.id === s.id);
             if (waits) { Object.assign(x, { state: "held", note: `the change order holds it: ${waits.why}` }); d.out(`loki: program ${progId}: part ${id} does not run yet: ${waits.why}\n`); }
@@ -1886,13 +1928,16 @@ export function planText(rec: R.ProgramRecord): string {
   return [
     `# Plan for: ${oneLineText(rec.goal)}`, "",
     "## The goal's lines", ...goalLines(rec).map((l) => `- ${l.id} ${l.text}${l.drop ? ` (Loki proposes to drop it: ${l.drop.reason})` : ""}`), "",
+    ...(rec.agreement ? ["## Agreement", ...rg.agreementLines(rec.agreement).map((l) => `- ${l}`), ""] : []),
     ...(rec.examples ? ["## Customer examples", JSON.stringify(rec.examples, null, 2), ""] : []),
     ...(rec.reading?.assumptions.length ? ["## Taken as true, because the goal does not say", ...rec.reading.assumptions.map((a) => `- ${a}`), ""] : []),
+    ...(rec.edge_rulings ? [...edgeText(rec), ""] : []),
     ...(plan ? [
       "## Product plan", `For: ${plan.product.for_whom}`, ...plan.product.parts.map((x) => `- ${x.name} (${x.lines.join(", ") || "no line"}): ${x.must_do.join("; ")}`), ...(plan.product.not_included.length ? [`Left out on purpose: ${plan.product.not_included.join("; ")}`] : []), "",
       "## Technical plan", `Structure: ${plan.technical.structure}`, ...plan.technical.interfaces.map((i) => `- Interface ${i.name}, between ${i.between.join(" and ")}: ${i.contract}`), `Data: ${plan.technical.data}`, ...plan.technical.risks.map((r) => `- Risk: ${r.risk}. ${r.answer}`), `Depth: ${plan.depth.level} (${plan.depth.reason})`, "",
     ] : []),
-    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || "no goal line"}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
+    ...alternativesText(rec),
+    "## Work orders", ...orders.map((x) => `- ${x.id}${x.repo ? ` in ${co.stepWords(x.repo, "the home repository")}` : ""}: ${x.title}${x.step ? ` [${co.stepLabel(x.step, x.flag)}]` : ""} (shows ${(x.lines ?? []).filter((id) => goalLines(rec).some((l) => l.id === id)).join(", ") || (rec.edge_rulings ? "no goal line, flagged" : "no goal line")}${x.depends_on.length ? `; after ${x.depends_on.join(", ")}` : ""})${x.hands_over?.length ? `. Hands over: ${x.hands_over.join("; ")}` : ""}`),
   ].join("\n");
 }
 /** True when `git <args>` exits 0 in `dir` (an ancestry test); false otherwise. */
@@ -2232,6 +2277,7 @@ function programPrBody(repoDir: string, progId: string, goal: string, rec: R.Pro
     ...state.parts.map((x) => `- ${x.id} (round ${x.wave}): ${labelWords(oneLineText(x.outcome))}${x.landed ? ", landed" : ""}${x.superseded_by ? `, superseded by ${x.superseded_by}` : ""}; ${receiptRef(repoDir, x.receipt)}`), "",
     "### Goal lines",
     ...rec.acceptance.map((l) => `- ${l.id} ${lineProven(l) && l.proven_by ? `proven by part ${l.proven_by.part}, ${receiptRef(repoDir, l.proven_by.receipt)}${l.proven_on ? `, on tree ${l.proven_on.tree.slice(0, 12)}` : ""}${l.proven_across ? `, with ${Object.keys(l.proven_across).join(" and ")} side by side` : ""}` : l.state === "dropped" ? `dropped: ${oneLineText(l.reason ?? "no reason")}` : l.state === "proven" ? `open (it needs ${(l.needs ?? []).join(", ")} side by side and was not proven so)` : "open"}: ${oneLineText(l.text)}`), "",
+    ...deliveryNotes(rec, (repo, path) => { const r = repo === co.HOME_REPO ? { path: repoDir, branch: rec.branch } : rec.repos?.[repo]; try { return r?.branch ? safeGit(r.path, ["show", `${r.branch}:${path}`]) : null; } catch { return null; } }),
     ...(res.outcome === "VERIFIED" ? [] : ["### Not proven", ...open.map((l) => `- ${l.id} ${l.state}: ${oneLineText(l.text)}`), ...res.caps.slice(0, 20).map((c) => `- ${oneLineText(c)}`), ""]),
     `Merge into ${w.target}. Written by Loki from the program record; every line above is read from it.`, "",
   ].join("\n");

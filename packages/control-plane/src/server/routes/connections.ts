@@ -4,6 +4,7 @@
 // 502, never an invented row. A key is never given back: key_where names a place, and nothing a part says is shown as more than text. S13: a person may
 // hand over the key of one connection (PUT .../key); it goes to the key store the Hub already has (ship/secret_stores.ts), is never in an answer, a log, an event
 // or an audit row, and is passed to the part's own test as the setting the part reads. Test all runs every test one after another.
+import { factsOf, type PartFacts } from "../../../../../loki-ts/src/util/part_words.ts";
 import { spawn } from "node:child_process";
 import type { Context } from "hono";
 import { actorLabel, currentActor } from "../actor.ts";
@@ -51,7 +52,7 @@ const loopbackAddress = (a: string): boolean => { try { return ["localhost", "12
 const LIST_TTL_MS = 3_000;
 const BAD = "loki did not return the parts in a form the Hub can read, so none are shown";
 
-export interface ConnectionRow {
+export interface ConnectionRow extends PartFacts {
   id: string; kind: Kind; name: string; title: string; is_default: boolean; stand_in: boolean;
   can: string[]; cannot: { call: string; why: string }[]; key_where: string | null;
   /** whether a key was handed over here for this part: never the key, and never the name of the setting it goes to */
@@ -100,7 +101,7 @@ export function rowsOf(raw: string, stored: ReturnType<typeof readConnections>, 
     const off = o.off === true, def = o.default === true, removable = o.removable === true;
     const answer = s?.lastAnswer === "answered" || s?.lastAnswer === "did not answer" || s?.lastAnswer === "not called" ? s.lastAnswer : null;
     rows.push({
-      id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can),
+      id, kind: kind as Kind, name, title, is_default: def, stand_in: o.stand_in === true, can: strs(o.can), ...factsOf(o),
       cannot: (Array.isArray(o.cannot) ? o.cannot : []).flatMap((c) => { const x = obj(c); const call = str(x?.call), why = str(x?.why); return call !== null && why !== null ? [{ call, why }] : []; }),
       key_where: str(o.key_where), key_kept: kept(id), mark: mark as ConnectionRow["mark"], mark_words: MARK_WORDS[mark]!, against: str(o.against), checked_at: str(o.checked_at),
       last_answered_at: s?.lastAnsweredAt ?? null, last_answer: answer, last_note: s?.lastNote ?? null, off,

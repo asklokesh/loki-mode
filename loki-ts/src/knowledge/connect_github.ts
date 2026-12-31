@@ -6,13 +6,16 @@ import { PUBLIC, type ItemIn } from "./store.ts";
 
 export const GITHUB_REPO = /^[A-Za-z0-9][\w.-]{0,99}\/[\w.-]{1,100}$/;
 
+/** One read through gh api (a GET). A refusal keeps its HTTP status; status 0 means no HTTP answer was seen. */
+export const ghGet = (gh: GhExec) => async (path: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> => {
+  const r = await gh(["api", path]);
+  if (r.code === 0) return { ok: true, body: JSON.parse(r.stdout) };
+  return { ok: false, status: Number(/HTTP (\d{3})/.exec(r.stderr)?.[1] ?? 0) };
+};
+
 export async function readGithub(repo: string, gh: GhExec, since: string | null): Promise<Reading> {
   if (!GITHUB_REPO.test(repo)) throw new Error(`${repo} is not owner/repository`);
-  const get = async (path: string): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> => {
-    const r = await gh(["api", path]);
-    if (r.code === 0) return { ok: true, body: JSON.parse(r.stdout) };
-    return { ok: false, status: Number(/HTTP (\d{3})/.exec(r.stderr)?.[1] ?? 0) };
-  };
+  const get = ghGet(gh);
   const need = async (path: string): Promise<unknown> => {
     const r = await get(path);
     if (r.ok) return r.body;

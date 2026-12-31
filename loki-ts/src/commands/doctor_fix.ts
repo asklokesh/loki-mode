@@ -10,6 +10,7 @@ import { tokenFreeEnv } from "../util/safe_git.ts";
 import { writeExclusiveTmp } from "../util/atomic.ts";
 import { shellQuote } from "../util/shell.ts";
 import { PROVIDERS } from "../runner/types.ts";
+import { ghHost, loginCommand } from "../util/code_host.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { BUN_FIX, claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor.ts";
 
@@ -44,10 +45,62 @@ const CLAUDE_LOGIN = ["claude", "auth", "login"] as const;
 
 const defaultRunner = (argv: readonly string[], json = false): StepOutcome => {
   const [cmd, ...args] = argv;
-  const r = spawnSync(cmd!, args, { stdio: json ? ["ignore", "pipe", "pipe"] : ["inherit", "inherit", "pipe"], encoding: "utf8", env: tokenFreeEnv() });
+  const login = args[0] === "auth" && args[1] === "login"; // a sign-in writes its code and its questions to stderr, so the person has to see it
+  const r = spawnSync(cmd!, args, { stdio: json ? ["ignore", "pipe", "pipe"] : ["inherit", "inherit", login ? "inherit" : "pipe"], encoding: "utf8", env: tokenFreeEnv() });
   if (r.error) return { status: null, stderr: String(r.error.message) };
   return { status: r.status, stderr: r.stderr ?? "" };
 };
+
+/** Runs one consented command and records it: true when it worked, false when it failed. */
+function runStep(argv: readonly string[], runner: StepRunner, out: Pick<FixResult, "applied" | "failed">): boolean {
+  const r = runner(argv);
+  const cmd = argv.join(" ");
+  if (r.status === 0) {
+    out.applied.push(cmd);
+    return true;
+  }
+  out.failed.push(`${cmd}: ${firstLine(r.stderr, `exit ${r.status}`)}`);
+  return false;
+}
+
+/** A start check Loki can repair itself when a person says yes (engine10/preflight.ts assertPreflight). */
+export type PreflightFix = "git_identity" | "claude_install" | "claude_login" | "gh_login";
+/** One question, one line back; null when the person ended it (Ctrl-C or Ctrl-D). */
+export type FixAsk = (question: string) => Promise<string | null>;
+
+const defaultAsk: FixAsk = async (question) => {
+  const { createInterface } = await import("node:readline");
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  return new Promise((done) => {
+    rl.once("close", () => done(null));
+    rl.question(question, (answer) => { done(answer); rl.close(); });
+  });
+};
+
+/** Offers one fix, default no. True only when the person agreed and every command of it worked. */
+export async function offerPreflightFix(fix: PreflightFix, o: { repoDir: string; env: Record<string, string | undefined>; ask?: FixAsk; runner?: StepRunner }): Promise<boolean> {
+  const ask = o.ask ?? defaultAsk;
+  const runner = o.runner ?? ((argv) => defaultRunner(argv));
+  const out: Pick<FixResult, "applied" | "failed"> = { applied: [], failed: [] };
+  const agreed = async (question: string): Promise<boolean> => /^\s*y(es)?\s*$/i.test((await ask(`${question} [y/N] `)) ?? "");
+  const step = (argv: readonly string[]): boolean => {
+    const ok = runStep(argv, runner, out);
+    if (!ok) process.stderr.write(`loki: that did not work: ${out.failed.at(-1)}\n`);
+    return ok;
+  };
+  if (fix === "git_identity") {
+    if (!(await agreed("git has no name or email for commits. Set them for this repository only?"))) return false;
+    const name = (await ask("Your name for commits: "))?.trim();
+    if (!name) return false;
+    const email = (await ask("Your email for commits: "))?.trim();
+    if (!email) return false;
+    const git = ["git", "-C", o.repoDir, "config", "--local"];
+    return step([...git, "user.name", name]) && step([...git, "user.email", email]);
+  }
+  const argv = fix === "claude_install" ? CLAUDE_INSTALL : fix === "claude_login" ? CLAUDE_LOGIN : loginCommand(ghHost(o.env)).split(" ");
+  const what = fix === "claude_install" ? "claude is not installed" : fix === "claude_login" ? "claude is not signed in" : "gh is not signed in";
+  return (await agreed(`${what}. Run ${argv.join(" ")} now?`)) && step(argv);
+}
 
 function defaultConfirm(question: string): boolean {
   process.stdout.write(`${question} [y/N] `);
@@ -89,17 +142,8 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
   const confirm = deps.confirm ?? defaultConfirm;
 
   // Consent gate: --yes runs unasked, a TTY asks y/N, anything else prints the command only.
-  const runStep = (argv: readonly string[], question: string): boolean | null => {
-    if (!yes && !(tty && confirm(question))) return null;
-    const r = runner(argv);
-    const cmd = argv.join(" ");
-    if (r.status === 0) {
-      applied.push(cmd);
-      return true;
-    }
-    failed.push(`${cmd}: ${firstLine(r.stderr, `exit ${r.status}`)}`);
-    return false;
-  };
+  const offer = (argv: readonly string[], question: string): boolean | null =>
+    !yes && !(tty && confirm(question)) ? null : runStep(argv, runner, { applied, failed });
 
   // HOME holds the legacy global config file. It is never a project
   // settings directory, including when the shell reached HOME via an alias.
@@ -189,19 +233,19 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
   }
   const providers = PROVIDER_CLIS;
   if (!has("claude")) {
-    const installed = has("npm") ? runStep(CLAUDE_INSTALL, `Install claude (${CLAUDE_INSTALL.join(" ")})?`) : null;
+    const installed = has("npm") ? offer(CLAUDE_INSTALL, `Install claude (${CLAUDE_INSTALL.join(" ")})?`) : null;
     if (installed === null) {
       manual.push("claude (default provider): npm install -g @anthropic-ai/claude-code   (then: claude auth login)");
     }
   }
   if (has("claude")) {
     const login = evaluateClaudeLogin((deps.loggedIn ?? (() => claudeAuthStatusLoggedIn()))());
-    if (login.status === "fail" && runStep(CLAUDE_LOGIN, `Run claude auth login now?`) === null) {
+    if (login.status === "fail" && offer(CLAUDE_LOGIN, `Run claude auth login now?`) === null) {
       manual.push("claude auth login   (or set ANTHROPIC_API_KEY)");
     }
   }
   if (!providers.some((c) => has(c))) {
-    manual.push("No provider CLI found: install claude (above), or opencode, then log in. `loki setup` is optional: loki start needs no setup once one provider is logged in.");
+    manual.push("No provider CLI found: install claude (above), or opencode, then log in. No setup step is needed once one provider is logged in.");
   }
   if (!has("bun") && !process.versions.bun) {
     manual.push(`bun (required): ${BUN_FIX}`);

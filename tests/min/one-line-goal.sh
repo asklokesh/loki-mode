@@ -362,6 +362,13 @@ grep -qF 'startPlace(slug, remotes) === "clone"' "$SUP" && grep -qF '[...SAFE_BU
     && ok "anywhere wiring: the start path asks startPlace, and both respawns into a checkout carry the Bun safety flags" \
     || bad "anywhere wiring is missing in supervisor.ts, issues_run.ts or issues_watch.ts"
 
+# --once over a checkout that cannot be prepared (not made by the watch, so no gh and no git is called) says so and exits 1, not 0.
+WO="$T/watch-once"; mkdir -p "$WO/d/acme__calc/.git" "$WO/home"
+WOOUT="$(cd "$ROOT/loki-ts" && HOME="$WO/home" WOD="$WO/d" bun --no-env-file --config=/dev/null -e 'const { runIssuesWatch } = await import("./src/commands/issues_watch.ts");
+console.log("rc=" + await runIssuesWatch(["acme/calc", "--once", "--no-follow-up", "--dir", process.env.WOD]));' 2>&1)"
+grep -q '^rc=1$' <<< "$WOOUT" && grep -q 'pass 1 skipped: .*was not created by loki issues watch' <<< "$WOOUT" \
+    && ok "issues watch --once: a pass that was skipped exits 1" || bad "issues watch --once with an unusable checkout gave: $WOOUT"
+
 # --- FOLLOW-UP: the watch loop answers open Loki pull requests, steps aside for PR Steward, and looks again only when something changed ------------
 # Planted defects: followUpTargets keeps a fork's pull request (3rd field 2); drops the STEWARD_LABEL test (4th field empty); leaves the check states
 # out of the print (6th field true); parseWatchArgs ignores --no-follow-up (2nd field true); addressArgv drops --post (7th field differs); the loop records the

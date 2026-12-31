@@ -4,6 +4,7 @@
 //
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
+import { goalConflictNeeds } from "./backlog.ts";
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { canStart } from "./start.ts";
 import { maySayYes, yesIsSaid } from "./providers.ts";
@@ -51,6 +52,7 @@ import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
+import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../ui/src/lib/agreement.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
@@ -138,7 +140,7 @@ export const GROUP_WORDS: Readonly<Record<NeedGroup, string>> = { harm: "Could c
 export interface NeedJob { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }
 /** One thing a person can do about a need. The page draws a button only for an action listed here, asks for each field of ask and adds it to body, and shows instead in place of a button this viewer cannot press. */
 export interface NeedAction {
-  id: "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "fix_holes" | "decide_hole" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "put_staging" | "put_live" | "take_back" | "put_batch_live" | "open_app" | "off" | "on" | "run_once" | "leave_out" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "ack_incident" | "escalate_incident" | "repair" | "yes_host" | "no_host" | "back_host";
   label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string; body: Record<string, unknown> | null;
   ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
@@ -613,6 +615,25 @@ function incidentNeeds(ctx: RouteCtx, actor: ReturnType<typeof currentActor>, he
   return out;
 }
 
+/** What a goal read gives this: the agreement is there only when the server could read it. */
+interface AgreementGoal { program_id: string; goal: string; repo: string; origin: string | null; start_agreement?: Agreement | null; bucket?: string; wanted?: string }
+
+/** The Needs you card for a goal whose agreed deadline has passed or is at risk, or null. The shape is one Need (server routes/needs.ts). */
+function agreementNeed(g: AgreementGoal, now: number, readings: Readings = {}): Need | null {
+  // a finished or stopped goal asks nothing of anyone
+  if (!g.start_agreement || g.bucket === "delivered" || g.bucket === "history" || g.wanted === "stopped") return null;
+  const s = standingOf(g.start_agreement, now, readings);
+  if (s.state !== "passed" && s.state !== "at_risk") return null;
+  const link = `#goal/${encodeURIComponent(g.program_id)}`;
+  return {
+    id: `goal:${g.program_id}:deadline`, kind: "hold" as const, title: g.goal, repo: g.origin ?? g.repo, at: null, link, why: s.reason,
+    run: null, question: null, items: [], pr_url: null, lines: null, odd: null, steps: [], app: null, risk: null,
+    goal: { program_id: g.program_id, repo: g.repo, run_id: null, lines: [] },
+    owner: agreementOwner(g.start_agreement),
+    actions: [{ id: "open" as const, label: "Open the goal", primary: true, method: "LINK" as const, path: link, body: null, ask: [], confirm: null, instead: null }],
+  };
+}
+
 export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback"]>[0], f: NeedsFilter = {}, now = Date.now()): NeedsQueue {
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
@@ -660,9 +681,12 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
     const goals = goalsSeenBy(ctx, c).filter((g) => g.bucket === "needs" && (!f.repo || goalInRepo(g, f.repo)));
     const cards: { n: Need; due: string | null }[] = [
       ...goals.flatMap((g) => needsOfGoal(g, card).map((n) => ({ n, due: n.id.endsWith(":plan") ? text((g as { plan_until?: unknown }).plan_until) : null }))),
+      // every goal, whatever list it is on: a running goal can miss its deadline
+      ...goalsSeenBy(ctx, c).filter((g) => !f.repo || goalInRepo(g, f.repo)).flatMap((g) => { const n = agreementNeed(g as unknown as AgreementGoal, now); return n ? [{ n, due: null }] : []; }),
       ...deploys.map((n) => ({ n, due: null })), ...deliveryNeeds(ctx).map((n) => ({ n, due: null })), ...jobs.map((n) => ({ n, due: null })), ...wideNeeds(ctx, actor).map((n) => ({ n, due: null })), ...needsOfWatch(ctx, actor, canAct || actsFromAway(ctx)).map((n) => ({ n, due: null })),
       ...(ctx.sqlite ? holeCards(ctx.sqlite, view, now) : []).map((n) => ({ n, due: null })),
       ...proposalNeeds(ctx, actor).map((n) => ({ n, due: null })),
+      ...goalConflictNeeds(ctx, c).filter((n) => !f.repo || sameRepo(n.repo, f.repo)).map((n) => ({ n, due: null })),
       ...incidentNeeds(ctx, actor, ctx.peerIsLoopback(c), now).map((n) => ({ n, due: null })),
     ];
     for (const { n, due } of cards) {

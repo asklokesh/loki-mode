@@ -1,13 +1,14 @@
 // A local preview and what a person points at in it: the previews, the points said, and the yes that starts one as work. New file: no route owned input from a preview.
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { pointBrief, readPoint } from "../../../../../loki-ts/src/ship/point.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel, redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { ownerOrg } from "../../db/tenancy.ts";
-import { rowTie } from "../../db/pg.ts";
+import { PgDatabase, rowTie } from "../../db/pg.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
@@ -28,7 +29,7 @@ import { switchOn } from "./switches.ts";
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ADDRESS = /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/;
 type Preview = { id: string; org_id: string; work: string | null; repo: string; address: string; state: string; by: string; at: string; why: string | null; data: string | null; commit_sha: string | null; pid: number | null };
-type Work = { repo: string | null; change: string | null; bucket: string; source: string; run: string; pr: string | null; pr_state: string | null; head: string | null };
+type Work = { repo: string | null; change: string | null; source: string; run: string; pr: string | null; pr_state: string | null; head: string | null };
 type PointRow = { id: string; org_id: string; preview_id: string; route: string; element: string; text: string; area: string | null; by: string; state: string; item_id: string | null; trace_id: string; at: string; repo: string; work: string | null; commit_sha: string | null };
 
 /** Waiting for a person: said, or claimed by a yes that a stopped Hub never queued. A second yes to that one meets the same open queue item. */
@@ -49,6 +50,13 @@ const alive = (pid: number): boolean => {
     return true;
   } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 };
+/** Whether the command that holds a live row has ended. A process number says something only on the machine that gave it: on a store that several Hubs
+ *  share, `why` names that machine while the row is live, and another machine's row is left to it. */
+export const commandGone = (shared: boolean, host: string | null, pid: number | null): boolean => !!pid && (!shared || !host || host === hostname()) && !alive(pid);
+/** What is said of a live row that this Hub leaves to another machine. That machine may be gone for good (a replaced container), and then only a
+ *  person's stop ends the row. */
+const heldElsewhere = (shared: boolean, p: Preview): string | null => shared && p.pid && p.why && p.why !== hostname()
+  ? `The computer ${p.why} holds this preview. If it is gone, press Stop it, then open the preview again.` : null;
 /** The commands this process started and that still run. Each leads its own process group, and no other number is ever signalled. */
 const own = new Set<number>();
 /** The command of a preview gets what is passed here and no other name of the Hub's environment. */
@@ -112,7 +120,7 @@ export function mount(ctx: RouteCtx): void {
   const workOf = (sqlite: Database, org: string, id: string): Work | null => {
     if (!id) return null;
     const mine = org === (ownerOrg(db) ?? "") ? "(w.org_id = ? or w.org_id is null)" : "w.org_id = ?";
-    return sqlite.query(`select w.origin_repo repo, w.change_id change, w.bucket bucket, w.latest_source source, w.latest_run run, r.pr_url pr, o.state pr_state, o.head_sha head from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run left join pr_outcomes o on o.pr_url = r.pr_url where w.id = ? and ${mine}`).get(id, org) as Work | null;
+    return sqlite.query(`select w.origin_repo repo, w.change_id change, w.latest_source source, w.latest_run run, r.pr_url pr, o.state pr_state, o.head_sha head from work_index w left join runs r on r.source_id = w.latest_source and r.run_id = w.latest_run left join pr_outcomes o on o.pr_url = r.pr_url where w.id = ? and ${mine}`).get(id, org) as Work | null;
   };
   /** The head of the pull request, else the commit the newest run made. */
   const commitOf = (w: Work): string | null => {
@@ -136,7 +144,7 @@ export function mount(ctx: RouteCtx): void {
       const w = p.work ? workOf(sqlite, org, p.work) : null;
       const why = stoppedFor(sqlite, { org }) ? "Everything was stopped."
         : w?.change && workEndSay(sqlite, org, w.change)?.over ? "It ended with the work."
-          : p.pid && !alive(p.pid) ? "The preview ended by itself." : null;
+          : commandGone(sqlite instanceof PgDatabase, p.why, p.pid) ? "The preview ended by itself." : null;
       if (why) end(sqlite, p, "down", why);
     }
   };
@@ -175,8 +183,10 @@ export function mount(ctx: RouteCtx): void {
     const starting = !!(work && w) && shownRows.some((p) => p.state === "starting");
     const last = work && w ? shownRows[0] : undefined;
     const no = work && w ? openNo(sqlite, org, w, work) : null;
+    const live = work && w ? all.find((p) => p.work === work && sees(p.repo) && (p.state === "starting" || p.state === "up")) : undefined;
     return {
       previews, points, say,
+      held_say: live ? heldElsewhere(sqlite instanceof PgDatabase, live) : null,
       of: w ? { source: w.source, run: w.run, pr: w.pr } : null,
       running: up ? {
         id: up.id, address: up.address, by: up.by, at: up.at, data: up.data, commit: up.commit_sha,
@@ -221,16 +231,17 @@ export function mount(ctx: RouteCtx): void {
       syncWork(db);
       const w = workOf(sqlite, org, work);
       if (!w || (w.repo && !sees(normRepo(w.repo)))) return bad(c, "No such work.", "no_work", 404);
-      const there = sqlite.query(`select id from previews where org_id = ? and work = ? and ${LIVE} order by at desc limit 1`).get(org, work) as { id: string } | null;
-      if (there) return c.json({ id: there.id, say: "The change is starting on the Hub's computer." });
+      const there = sqlite.query(`select * from previews where org_id = ? and work = ? and ${LIVE} order by at desc limit 1`).get(org, work) as Preview | null;
+      if (there) return c.json({ id: there.id, say: heldElsewhere(sqlite instanceof PgDatabase, there) ?? "The change is starting on the Hub's computer." });
       const stop = openNo(sqlite, org, w, work);
       if (stop) return bad(c, stop, "not_started", 409);
       const repo = normRepo(w.repo!), dir = checkoutOf(db, repo)!, commit = commitOf(w)!;
       const id = `prv-${randomBytes(8).toString("hex")}`, trace = traceOfAct(null, `preview.start:${id}`);
       // The row is written before the start, so a second press meets it, also one on another Hub of this store. Until the command runs it holds this
-      // Hub's own process, so a Hub that stopped halfway leaves no preview that starts for ever.
-      const row = sqlite.query(`insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha, pid) select ?, ?, ?, ?, '', 'starting', ?, ?, ?, ? where not exists (select 1 from previews where org_id = ? and work = ? and ${LIVE})`)
-        .run(id, org, work, repo, actorLabel(), new Date().toISOString(), commit, process.pid, org, work);
+      // Hub's own process, so a Hub that stopped halfway leaves no preview that starts for ever. On a shared store that holds only for a Hub that comes
+      // back under the same host name: under another one the row stays until a person stops it (heldElsewhere says so).
+      const row = sqlite.query(`insert into previews (id, org_id, work, repo, address, state, by, at, commit_sha, pid, why) select ?, ?, ?, ?, '', 'starting', ?, ?, ?, ?, ? where not exists (select 1 from previews where org_id = ? and work = ? and ${LIVE})`)
+        .run(id, org, work, repo, actorLabel(), new Date().toISOString(), commit, process.pid, hostname(), org, work);
       if (row.changes !== 1) return bad(c, "This change is already starting.", "starting", 409);
       note("preview.start", repo, org, work, trace, "intent");
       const argv = [ctx.startBin ?? "loki", "control", "preview", "up", "--work", work, "--commit", commit, "--id", id];

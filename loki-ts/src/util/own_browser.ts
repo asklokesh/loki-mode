@@ -25,7 +25,12 @@ export interface WidthReading { width: number; wide: { name: string; to: number 
  *  absent: paths of the page's own files (script, style, picture, font) the app does not have; refused: other hosts, which this browser never opens, and sockets
  *  nobody answered. waiting: a request was still open when the page was read. phone is null when the page did not open. at: the path the browser ended on, after any redirect. */
 export interface PageReading { at?: string; absent?: string[]; waiting?: boolean; opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
-export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">>; words(): Promise<string> }
+/** One thing an automatic accessibility check found. element: where on the page, as a selector; no text of the page. */
+export interface AccessFinding { rule: string; element: string; detail: string }
+/** unjudged: texts whose contrast cannot be computed (pictures, gradients, see-through or positioned layers). unstyled: a style sheet was not loaded, so contrast was
+ *  not judged at all. writes: requests that would change something, which were refused. */
+export interface AccessPage { at: string; status: number | null; type: string; findings: AccessFinding[]; unjudged: number; unstyled: boolean; refused: number; writes: number }
+export interface Page { access(): Promise<AccessPage>; look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">>; words(): Promise<string> }
 
 const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
 export const browserHome = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "browser");
@@ -134,6 +139,71 @@ const measure = () => {
   return { width, wide, cut, empty: !body || (!body.innerText.trim() && !drawn), rows };
 };
 
+// A short selector for one element: its id, or its place under the nearest element that has one.
+const where = (e) => {
+  const parts = [];
+  for (let p = e; p && p.nodeType === 1; p = p.parentElement) {
+    const tag = p.tagName.toLowerCase();
+    if (p.id) { parts.unshift(tag + "#" + p.id); break; }
+    let n = 1;
+    for (let b = p.previousElementSibling; b; b = b.previousElementSibling) if (b.tagName === p.tagName) n++;
+    parts.unshift(tag === "html" || tag === "body" ? tag : tag + ":nth-of-type(" + n + ")");
+    if (tag === "body") break;
+  }
+  return parts.join(" > ");
+};
+
+// Read in the page: what a program can decide without judgment. Contrast is computed only for a plain colour on plain colours; every other text is counted as unjudged.
+const audit = (where) => {
+  const findings = [];
+  const add = (rule, element, detail) => findings.push({ rule, element, detail });
+  const root = document.documentElement;
+  if (!root.getAttribute("lang")) add("page-language", "html", "the page does not say what language it is in");
+  if (!document.title.trim()) add("page-title", "head > title", "the page has no title");
+  const view = document.querySelector("meta[name=viewport]");
+  if (view && /user-scalable\s*=\s*(no|0)|maximum-scale\s*=\s*(0|1(\.\d+)?)(?![\d.])/i.test(view.content)) add("zoom", "meta[name=viewport]", "the page stops a reader from zooming to 200%");
+  const colour = (v) => {
+    const m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(v);
+    return m ? { c: [+m[1], +m[2], +m[3]], a: m[4] === undefined ? 1 : +m[4] } : null;
+  };
+  const light = (c) => {
+    const [r, g, b] = c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const behind = (e) => {
+    let found = null;
+    for (let p = e; p; p = p.parentElement) {
+      const s = getComputedStyle(p);
+      if (+s.opacity < 1 || s.filter !== "none") return null;
+      if (found) continue;
+      if (s.backgroundImage !== "none") return null;
+      const b = colour(s.backgroundColor);
+      if (!b || (b.a > 0 && b.a < 1)) return null;
+      if (b.a === 1) found = b.c;
+      else if (/absolute|fixed|sticky/.test(s.position)) return null;
+    }
+    return found || (/dark/.test(getComputedStyle(root).colorScheme) ? null : [255, 255, 255]);
+  };
+  let unjudged = 0;
+  for (const e of document.body ? [document.body, ...document.body.querySelectorAll("*")] : []) {
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|OPTION)$/.test(e.tagName) || ![...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim())) continue;
+    const s = getComputedStyle(e);
+    const r = e.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1 || s.visibility !== "visible" || e.closest(":disabled, [aria-disabled=true]")) continue;
+    const fg = colour(s.color);
+    const bg = behind(e);
+    if (!fg || !bg || fg.a < 1 || s.textShadow !== "none") { unjudged++; continue; }
+    const [hi, lo] = [light(fg.c), light(bg)].sort((a, b) => b - a);
+    const ratio = (hi + 0.05) / (lo + 0.05);
+    const need = parseFloat(s.fontSize) >= 24 || (parseFloat(s.fontSize) >= 18.66 && +s.fontWeight >= 700) ? 3 : 4.5;
+    if (ratio < need) add("contrast", where(e), "text contrast is " + (Math.floor(ratio * 100) / 100) + " to 1, below " + need + " to 1");
+  }
+  return { at: location.pathname, type: document.contentType, findings, unjudged };
+};
+
+// Roles that a screen reader announces by name: with none, a person cannot tell what the thing is.
+const NAMED = new Set(["button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "slider", "spinbutton", "menuitem", "tab", "img", "image", "heading"]);
+
 // The browser gets what a program needs to start, never Loki's keys and tokens.
 export const browserEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => /^(PATH|HOME|USER|LOGNAME|SHELL|TMPDIR|TMP|TEMP|LANG|LANGUAGE|LC_\w+|XDG_\w+|FONTCONFIG_\w+|LD_LIBRARY_PATH|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMDATA|PROGRAMFILES|PROGRAMFILES\(X86\))$/i.test(k)));
 
@@ -193,6 +263,10 @@ export async function open(browserPath, appUrl, o = {}) {
     if (method.startsWith("Network.")) moved = Date.now();
     if (method === "Fetch.requestPaused") {
       const url = p.request.url;
+      if (o.reads && !/^(GET|HEAD|OPTIONS)$/.test(p.request.method)) {
+        trouble.refused.push({ host: clean(new URL(url).host), type: "write" });
+        return void quiet("Fetch.failRequest", { requestId: p.requestId, errorReason: "BlockedByClient" });
+      }
       if (/^(data|blob|about):/.test(url) || sameOrigin(url, appUrl)) return void quiet("Fetch.continueRequest", { requestId: p.requestId });
       refused.push(clean(new URL(url).host));
       trouble.refused.push({ host: clean(new URL(url).host), type: p.resourceType });
@@ -367,6 +441,24 @@ export async function open(browserPath, appUrl, o = {}) {
     for (const host of sockets.values()) trouble.refused.push({ host, type: "WebSocket" });
     return { ...trouble, at: clean(await read("location.pathname")), desktop, phone };
   };
+  const access = async () => {
+    await settle();
+    const page = await read("(" + audit + ")(" + where + ")");
+    for (const n of (await tree()).nodes) {
+      if (!NAMED.has(n.role) || n.name || n.backend === undefined) continue;
+      const at = await send("DOM.resolveNode", { backendNodeId: n.backend }).catch(() => null);
+      if (!at || !at.object.objectId) continue;
+      const element = (await send("Runtime.callFunctionOn", { objectId: at.object.objectId, functionDeclaration: "function () { return (" + where + ")(this.nodeType === 1 ? this : this.parentElement); }", returnByValue: true })).result.value;
+      const picture = n.role === "img" || n.role === "image";
+      page.findings.push({ rule: picture ? "image-text" : "name", element: clean(element), detail: picture ? "a picture with no text in its place" : "a " + n.role + " with no name a screen reader can say" });
+    }
+    const stopped = trouble.refused.filter((r) => r.type !== "write");
+    const unstyled = stopped.some((r) => r.type === "Stylesheet") || trouble.absent.some((p) => /\.css$/i.test(p));
+    return {
+      ...page, at: clean(page.at), type: clean(page.type), status: trouble.status, unstyled, refused: stopped.length, writes: trouble.refused.length - stopped.length,
+      findings: page.findings.map((f) => ({ ...f, element: clean(f.element).slice(0, 300) })).filter((f) => !(unstyled && f.rule === "contrast")),
+    };
+  };
   const perform = async (step) => {
     if (step.do === "goto") {
       const to = new URL(step.path, appUrl).href;
@@ -429,13 +521,18 @@ export async function open(browserPath, appUrl, o = {}) {
     for (const domain of ["Page", "Network", "Accessibility", "DOM"]) await send(domain + ".enable");
     if (o.watch) await send("Runtime.enable");
     await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    if (o.reads) {
+      // A socket and a service worker's own requests are not paused above, so a page that may only be read gets neither.
+      await send("Network.setBypassServiceWorker", { bypass: true });
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: "for (const k of ['WebSocket', 'WebTransport', 'SharedWorker', 'Worker', 'RTCPeerConnection']) Object.defineProperty(window, k, { value: undefined });" });
+    }
     // The page starts on the app itself, so a session and a kept script begin at the same place.
     if (!o.blank) await act({ do: "goto", path: appUrl });
   } catch (e) {
     await close();
     throw e;
   }
-  return { look, act, close, report, words, alive: () => !dead };
+  return { access, look, act, close, report, words, alive: () => !dead };
 }
 
 export const look = (page, pictureFile) => page.look(pictureFile);
@@ -485,7 +582,7 @@ export function driverFile(env: NodeJS.ProcessEnv = process.env): string {
   return file;
 }
 
-interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean; watch?: boolean; home?: string }): Promise<Page> }
+interface Driver { open(path: string, appUrl: string, o?: { signal?: AbortSignal; blank?: boolean; watch?: boolean; home?: string; reads?: boolean }): Promise<Page> }
 const driver = async (): Promise<Driver> => (await import(pathToFileURL(driverFile()).href)) as Driver;
 
 export async function openPage(browser: OwnBrowser, appUrl: string, o: { signal?: AbortSignal } = {}): Promise<Page> {
@@ -520,4 +617,23 @@ export async function visit(browser: OwnBrowser, url: string, file: string | nul
   }
   tell?.(signal?.aborted ? "the look was stopped" : ended() ? `the page was not read within ${Math.round(ms / 1000)} seconds` : `Loki's browser failed twice: ${why}`);
   return null;
+}
+
+/** One page opened for reading only and checked for what a program can find. Requests that change something are refused. Null when the page could not be read
+ *  within `ms`, and `tell` gets the reason. */
+export async function visitForAccess(browser: OwnBrowser, url: string, ms: number, tell?: (why: string) => void): Promise<AccessPage | null> {
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), Math.max(0, ms));
+  let page: Page | null = null;
+  try {
+    page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true, reads: true });
+    const went = await page.act({ do: "goto", path: url });
+    if (!went.ok) { tell?.(went.said); return null; }
+    return await page.access();
+  } catch (e) {
+    tell?.(stop.signal.aborted ? `not read within ${Math.round(ms / 1000)} seconds` : String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 120));
+    return null;
+  } finally {
+    clearTimeout(timer);
+    await page?.close();
+  }
 }
