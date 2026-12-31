@@ -8583,7 +8583,7 @@ await leg("J29f an interrupted journal cannot swallow off or revive permission, 
 });
 
 await leg("J30 outcome windows require exact scope and independent evidence and keep the earlier miss", async () => {
-  const { outcomeBoundary, outcomeMessage, admitOutcome, outcomeHistory, reportOutcomeRepair, measurementView, historicalRehearsalWindow } = await import(src("ship/business_outcome.ts"));
+  const { outcomeBoundary, outcomeMessage, admitOutcome, outcomeHistory, reportOutcomeRepair, measurementView, outcomePromotion, historicalRehearsalWindow } = await import(src("ship/business_outcome.ts"));
   const { outcomeId } = await import(src("plan/record.ts"));
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   const observer = generateKeyPairSync("ed25519"), machine = loadSigningKey();
@@ -8684,6 +8684,14 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
 
   const miss = admitOutcome(root, boundary, first, current);
   eq(miss.state, "missed", "the recorded wrong amount misses the outcome");
+  const atExpiry = (sample: typeof miss) => {
+    const clock = Date.now;
+    try {
+      Date.now = () => Date.parse(sample.report.ended_at) + boundary.max_age_s * 1000;
+      return [measurementView(root, boundary).observation, outcomePromotion(root, boundary)];
+    } finally { Date.now = clock; }
+  };
+  eq(atExpiry(miss), ["missed", { state: "held", reason: "missed" }], "a miss past its maximum age still reads missed and holds as missed");
   const recorded = readFileSync(file, "utf8");
   eq(admitOutcome(root, boundary, first, current), miss, "replaying the same latest report returns its existing record");
   eq(readFileSync(file, "utf8"), recorded, "replay does not append");
@@ -8737,6 +8745,7 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
     renewed.timing.first_restored_at, renewed.incident?.restored_by, renewed.incident?.restored?.sha256],
     [later.record, time(-12_000), met.admitted_at, met.admitted_at, met.record, met.sha256],
     "renewing proof does not rewrite time to first result or the recovery receipt");
+  eq(atExpiry(later), ["stale", { state: "held", reason: "stale" }], "a met window past its maximum age reads stale and holds as stale");
   const again = admitOutcome(root, boundary, await liveWindow(4, 1), current);
   const ongoing = admitOutcome(root, boundary, await liveWindow(5, 1), current);
   const reopened = measurementView(root, boundary).measurement!;

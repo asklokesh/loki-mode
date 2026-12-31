@@ -5297,6 +5297,9 @@ await leg("local writer learning uses the exact retained receipt and distinguish
     } } } } };
   const draw = (evidence: ReturnType<typeof read>) => evidence ? renderToStaticMarkup(createElement(L.LocalLearningSummary, { evidence, stage, target })) : "";
   const miss = draw(repaired), met = draw(read(restored)), stale = draw(read(restored, Date.parse(ts("45"))));
+  const oldMiss = draw(read(plan, Date.parse(ts("45"))));
+  ok0(oldMiss.includes("missed the target") && oldMiss.includes("promotion check is held") && !oldMiss.includes("observation expired"),
+    "a miss past its expiry is still summarized as missed");
   const pending = draw(read({ ...plan, observation: { ...plan.observation,
     observation: "pending", next_generation: 1, promotion_hold: "missing", measurement: undefined } }));
   const heldStale = draw(read({ ...restored, observation: { ...restored.observation,
