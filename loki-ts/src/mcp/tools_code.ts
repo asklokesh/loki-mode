@@ -30,7 +30,9 @@ const graphQuery: ToolDef = {
     if (p.timedOut)
       return { ok: false, error: "graphify query timed out after 120s" };
     const out = p.stdout.trim();
-    if (p.exitCode !== 0 || !out)
+    if (p.exitCode !== 0) // a crash is an error to the caller, as the timeout is
+      return { ok: false, error: (p.stderr.trim() || "graphify query failed").slice(0, 400) };
+    if (!out)
       return { ok: false, hint: (p.stderr.trim() || "graphify query returned nothing").slice(0, 400) };
     // An ESTIMATE, labelled as one: bytes over 4, not a tokenizer count.
     return { ok: true, answer: out, tokens_estimate: Math.floor(Buffer.byteLength(out, "utf8") / 4), budget: a["budget"], source: "graphify knowledge graph (deterministic AST, no LLM)" };

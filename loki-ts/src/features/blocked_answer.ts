@@ -38,7 +38,7 @@ export function answerEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 export interface BlockedRun { runId: string; task: string; question: string; card: QuestionCard | null }
 /** Reads a run's task and question; returns the reason it cannot be resumed otherwise. */
-const MAX_ANSWER = 4000; // matches the control-plane write cap
+export const MAX_ANSWER = 4000; // matches the control-plane write cap
 const validId = (id: string): boolean => /^[A-Za-z0-9._-]+$/.test(id) && !id.includes("..");
 
 export function readBlocked(repoDir: string, runId: string): BlockedRun | string {
