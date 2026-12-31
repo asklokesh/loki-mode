@@ -443,8 +443,14 @@ await leg("P6e a miss is never read as past: an expired rehearsal, an unread his
     P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, { ...breach, unread: true })];
   eq([made, (db.query("select count(*) n from proposals").get() as { n: number }).n, (db.query("select text from signals").get() as { text: string }).text.includes(breach.miss)],
     [[true, true, false], 1, true], "one repair per miss, none from a history that cannot be read");
+  const later = { ...breach, miss: "ship-20261230T010001Z-cccccc" }, count = () => (db.query("select count(*) n from proposals").get() as { n: number }).n;
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 1], "a later missed window of the same open miss adds no proposal");
   db.run("update proposals set state = 'rejected'");
-  eq(P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, breach), false, "a decided proposal is not offered again");
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count(), P.repairWaiting(db, "org", "o/r", gone.program_id)], [false, 1, false], "a decided proposal is not offered again, and nothing waits");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, undefined);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [false, 1], "a history that is not known closes nothing");
+  P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, null);
+  eq([P.proposeOutcomeRepair(db, "org", "o/r", gone.program_id, later), count()], [true, 2], "after a window passed, a new miss is proposed");
 });
 
 await leg("P6d an overdue reading waits for a new one without reading as missed, and a rehearsal reading says so", () => {
