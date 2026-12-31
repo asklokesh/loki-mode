@@ -1039,10 +1039,11 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
   if (typeof goals === "string") { d.err(`loki queue list: the Control Plane goal queue answered ${goals}\n`); return 1; }
   const items = goals.length ? [...starts, ...goals].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) : starts;
   // what stopped for good is no longer open work: its reason is still told, the newest five that nothing open replaces
-  const gone = await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", state: "failed", limit: "5", ...(repo ? { repo } : {}) })}`).catch(() => null);
+  const gone = await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", state: "failed", limit: "200", ...(repo ? { repo } : {}) })}`).catch(() => null);
   const ended = gone?.status === 200 && (gone.body.items as unknown[] | undefined)?.length ? await cp.call("GET", `/v1/queue/items?${new URLSearchParams({ kind: "start", state: "done,cancelled", limit: "200", ...(repo ? { repo } : {}) })}`).catch(() => null) : null;
   const later = ended?.status === 200 ? (ended.body.items as CpItem[] | undefined) ?? [] : [];
   const failedLines = (gone?.status === 200 ? (gone.body.items as CpItem[] | undefined) ?? [] : []).filter((f) => !items.some((i) => i.ref === f.ref && i.repo === f.repo) && !later.some((l) => l.ref === f.ref && l.repo === f.repo && l.created_at > f.created_at))
+    .slice(0, 5)
     .map((f) => `${f.ref}: failed: ${f.last_error ?? "no reason was recorded"}\n`).join("");
   if (items.length === 0) { d.out(`${failedLines}queue is empty (Control Plane ${cp.url})\nnext: loki queue add <issue...>  (owner/repo#N, #N or an issue URL)\n`); return 0; }
   const now = d.now();

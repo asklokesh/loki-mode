@@ -3,6 +3,7 @@
 import { createHash, createPublicKey, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
+import { parseCapUsd } from "../../../../../loki-ts/src/e10ext/budget_cap.ts";
 import { captureWorkspaceApproval, delegatedWorkspaceMatches, delegatedWritersMatch, frozenLinesHash, goalResumePin, readGoalResume, type GoalResumePin, hubGoalMatches, hubGoalRequest, hubPlanConsent, matchesHubApproval, outcomeAgreementProblem, outcomeId, outcomeInput, planOutcomeState, programKey, programRecordPath, prospectiveWorkspaceWriters, readProgram, receiverCurrent, singleWriterDigest, workspaceWriterDigest, type HubGoalRequest, type OutcomeExpectation, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { safeGit, safeGitSpawn } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
@@ -1381,7 +1382,7 @@ export function mount(ctx: RouteCtx): void {
     const plan = planStart(body, known, ctx.startBin);
     if (!plan.ok) { audit(db, { kind, target, result: "refused", detail: plan.error }); return { status: plan.status ?? 400, body: { error: plan.error } }; }
     // "Go on with no limit": the goal's record keeps the limit a person set, so lifting it is said out loud. A limit this Hub itself was started under stays.
-    if (resumeGoal && b?.no_limit === true && b.budget === undefined && !(Number(process.env.LOKI_BUDGET_LIMIT) > 0)) plan.env = { ...plan.env, LOKI_BUDGET_LIMIT: "0" };
+    if (resumeGoal && b?.no_limit === true && b.budget === undefined && parseCapUsd(process.env.LOKI_BUDGET_LIMIT) === null && !(Number(process.env.LOKI_BUDGET_LIMIT) > 0)) plan.env = { ...plan.env, LOKI_BUDGET_LIMIT: "0" };
     return { plan, target, body, resumeGoal };
   };
   type Refusal = { status: 403 | 409; code: "agent_refused" | "not_local" | "stopped"; error: string };

@@ -43,6 +43,7 @@ class Purse {
   private spent = 0;
   private steps = 0;
   private unknown = 0;
+  private answered = 0;
   private note: ((usd: number | null) => void) | null = null;
   constructor(readonly limit: number | null) {}
   add(usd: number | null): void {
@@ -50,6 +51,11 @@ class Purse {
     if (usd === null) this.unknown++;
     else this.spent += usd;
     this.note?.(usd);
+  }
+  /** An unmeasured step a person has answered by giving the limit again: it blocks nothing, and it is still said to be unmeasured. */
+  unmeasuredBefore(): void {
+    this.steps++;
+    this.answered++;
   }
   record(note: (usd: number | null) => void): void {
     this.note = note;
@@ -59,7 +65,7 @@ class Purse {
   }
   text(): string | null {
     if (this.steps === 0) return null;
-    return `Cost: $${this.spent.toFixed(2)} for ${this.steps} model step(s)${this.unknown > 0 ? `, ${this.unknown} of them not measured` : ""}`;
+    return `Cost: $${this.spent.toFixed(2)} for ${this.steps} model step(s)${this.unknown + this.answered > 0 ? `, ${this.unknown + this.answered} of them not measured` : ""}`;
   }
   stop(): string | null {
     if (this.limit === null || this.left()! > 0) return null;
@@ -70,10 +76,11 @@ class Purse {
 /** The purse of one command: the limit is --budget, else the one recorded for this transformation, and what earlier commands spent counts. A limit given
  *  again starts from the measured dollars alone; a carried one does not guess what an unmeasured step cost. */
 function purseFor(repoDir: string, id: string, given: number | null, log: TransformLog): Purse {
-  const events = transformEvents(repoDir, id), set = events.findLast((e) => e.type === "budget.set")?.data["usd"];
+  const events = transformEvents(repoDir, id), at = events.findLastIndex((e) => e.type === "budget.set"), set = events[at]?.data["usd"];
   const purse = new Purse(given ?? (typeof set === "number" && set > 0 ? set : null));
-  for (const e of events) if (e.type === "step.cost") { const usd = e.data["usd"]; if (typeof usd === "number") purse.add(usd); else if (given === null) purse.add(null); }
-  if (given !== null && given !== set) log.append("budget.set", { usd: given });
+  // an unmeasured step from before a person last gave the limit is one they have answered
+  events.forEach((e, i) => { if (e.type === "step.cost") { const usd = e.data["usd"]; if (typeof usd === "number") purse.add(usd); else if (given === null && i > at) purse.add(null); else purse.unmeasuredBefore(); } });
+  if (given !== null) log.append("budget.set", { usd: given });
   purse.record((usd) => void log.append("step.cost", { usd }));
   return purse;
 }

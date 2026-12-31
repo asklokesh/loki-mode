@@ -77,6 +77,7 @@ export interface AttemptDeps {
   applyWinner(worktree: string, baseSha: string): void;
   /** The set is under way in `container`, and it is over: what tells a killed set from one still working (stoppedAttempts). */
   began?(container: string): void;
+  applied?(): void;
   ended?(): void;
   makeContainer(): string;
   removeContainer(path: string): void;
@@ -218,6 +219,7 @@ export async function runAttempts(n: number, deps: AttemptDeps): Promise<number>
       const winWt = join(container, `attempt-${selection.winner.attempt_id}`);
       deps.applyWinner(winWt, baseSha);
       applied = true;
+      deps.applied?.(); // a set killed from here on has changed the working tree
       if (!deps.openPr) pr = { mode: "skipped_no_pr" };
       else {
         try {
@@ -337,11 +339,11 @@ export function stoppedAttempts(lokiDir: string): string[] {
   let ids: string[] = []; try { ids = readdirSync(root).sort(); } catch { return out; }
   for (const id of ids) {
     try {
-      const r = JSON.parse(readFileSync(join(root, id, RUNNING_FILE), "utf8")) as { pid: number; start: string | null; container: string };
+      const r = JSON.parse(readFileSync(join(root, id, RUNNING_FILE), "utf8")) as { pid: number; start: string | null; container: string; applied?: boolean };
       const now = pidGone(r.pid) ? null : processStartTime(r.pid);
       if (!pidGone(r.pid) && (now === null || r.start === null || now === r.start)) continue; // alive, or it cannot be told
       const left = readdirSync(r.container).filter((n) => n.startsWith("attempt-"));
-      if (left.length) out.push(`Attempts started ${id.slice(0, 10)} ${id.slice(11, 16).replace("-", ":")} UTC stopped before a winner was picked. Nothing was applied, and they do not go on by themselves. Their work is in ${r.container} (${left.length} git worktree${left.length === 1 ? "" : "s"}); remove each with git worktree remove --force when you have what you need.`);
+      if (left.length) out.push(`Attempts started ${id.slice(0, 10)} ${id.slice(11, 16).replace("-", ":")} UTC ${r.applied ? "stopped after the winner's change was applied to your working tree; whether a pull request was opened for it is not recorded" : "stopped before a winner was picked. Nothing was applied"}, and they do not go on by themselves. Their work is in ${r.container} (${left.length} git worktree${left.length === 1 ? "" : "s"}); remove each with git worktree remove --force when you have what you need.`);
     } catch { /* no record, or its worktrees are gone */ }
   }
   return out;
@@ -475,6 +477,9 @@ export function productionDeps(repoDir: string, runDirect: () => Promise<number>
     began: (container) => {
       mkdirSync(receiptDir, { recursive: true });
       writeFileSync(join(receiptDir, RUNNING_FILE), `${JSON.stringify({ pid: process.pid, start: processStartTime(process.pid), container })}\n`, { mode: 0o600 });
+    },
+    applied: () => {
+      try { const at = join(receiptDir, RUNNING_FILE); writeFileSync(at, `${JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")), applied: true })}\n`, { mode: 0o600 }); } catch { /* the set goes on */ }
     },
     ended: () => { rmSync(join(receiptDir, RUNNING_FILE), { force: true }); },
     removeContainer: (p) => rmdirSync(p),

@@ -416,7 +416,7 @@ export async function runExtraAttempts(ctx: RunContext, signal: AbortSignal, dep
       const kept = { ...record, base: ctx.baseSha, tries: record.tries.map((t) => (saved.has(t.index) ? { ...t, patch: saved.get(t.index)! } : t)) };
       try { writeFileSync(join(ctx.runDir, TRIES_FILE), JSON.stringify(kept), { mode: 0o600 }); } catch { /* the record is for reading only; the run goes on */ }
     }
-    const useLine = saved.size ? [`not kept, saved on the machine that ran this: ${[...saved.values()].join(", ")} in .loki/runs/${basename(ctx.runDir)}/; to use one instead, git apply it on a clean checkout of ${ctx.baseSha.slice(0, 12)}`] : [];
+    const useLine = saved.size ? [`not kept, saved on the machine that ran this: ${[...saved.values()].join(", ")} in the folder of run ${basename(ctx.runDir)} (kept with Loki's record of the repository when the run had its own worktree); to use one instead, git apply it on a clean checkout of ${ctx.baseSha.slice(0, 12)}`] : [];
     return { winner: r.winner, launched: r.launched, ids: ids.slice(0, r.launched), tookExtra: r.winner > 0, summary: { total, launched: r.launched, winner: r.winner === 0 ? "incumbent" : `x${r.winner}`, reason: r.reason, early_accept: r.early, scored: r.scored, receipt: [...attemptsReceiptLines(r, total, models), ...useLine], ...(models.length ? { models, winner_model: models[r.winner] } : {}), ...(r.winner > 0 ? { winner_site_lines: (r.sessions[r.winner]?.summary ?? "").match(/^\W*SITE\s.*$/gim) ?? [] } : {}) } }; // R2: seal reads the winner's own SITE lines (util/conflict_resume.ts namedUnchangedOf; not imported here, it would close an import cycle)
   } finally { ops.dispose(); }
 }
