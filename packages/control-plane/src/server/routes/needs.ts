@@ -9,7 +9,7 @@ import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { canStart } from "./start.ts";
 import { maySayYes, yesIsSaid } from "./providers.ts";
 import { awayStore } from "../actor.ts";
-import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOn } from "../reconcile.ts";
+import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOnAll } from "../reconcile.ts";
 import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
 import { DISPLAY_READY, isSignInStep, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
@@ -813,10 +813,12 @@ function byItself(ctx: RouteCtx, slots: readonly NeedSlot[]): Map<string, string
 /** What became of going on with a run that a restart cut. It says a start goes on only while one this Hub claimed is under way: a switch turned on later starts nothing for an earlier cut. */
 function afterRestart(ctx: RouteCtx, slots: NeedSlot[]): void {
   const up = Date.now() - process.uptime() * 1000;
-  for (const s of slots) {
-    if (!s.row || s.repeats > 1 || s.row.waitingOn !== "start_again") continue;
-    const last = wentOn(ctx.db, s.row.latestSource, s.row.latestRun);
-    if (last && Date.parse(last.ts) < Date.parse(s.row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
+  const cut = slots.filter((s) => s.row && s.repeats === 1 && s.row.waitingOn === "start_again");
+  if (!cut.length) return;
+  const rows = wentOnAll(ctx.db);
+  for (const s of cut) {
+    const row = s.row!, last = rows.get(`${row.latestSource}/${row.latestRun}`);
+    if (last && Date.parse(last.ts) < Date.parse(row.updatedAt)) continue; // the run did something after it, so it says nothing about where the run stands now
     if (last?.result === "intent" && Date.parse(last.ts) >= up) s.self = CUT_GOES_ON;
     else if (last?.result === "waiting") s.cut = CUT_AGAIN;
     else if (last?.result === "failed") s.cut = cutFailed((last.detail ?? "").replace(/^settled \d+: /, ""));

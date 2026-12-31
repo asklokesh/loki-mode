@@ -1155,7 +1155,7 @@ mi() {
         mig add -A; mig commit -qm "the change"; mig push -q origin pr; mig checkout -q main
         printf 'export const twice = (n: number): number => n * 2;\n' > twice.ts
         printf 'import { expect, test } from "bun:test";\nimport { twice } from "./twice";\ntest("twice", () => { expect(twice(2)).toBe(4); });\n' > twice.test.ts
-        mkdir -p .github/workflows; printf 'on: push\n' > .github/workflows/ci.yml; printf '\n[test]\ncoverage = false\n' >> bunfig.toml
+        mkdir -p .github/workflows; printf 'on: push\n' > .github/workflows/ci.yml; printf 'coverage = false\n' >> bunfig.toml
         sed -i.bak '/add(0, 0)/d' calc.test.ts; rm -f calc.test.ts.bak
         if [ "$2" = 1 ]; then printf 'export function divide(a: number, b: number): number {\n  return a / b;\n}\n' >> calc.ts
             printf 'import { expect, test } from "bun:test";\nimport { divide } from "./calc";\ntest("divide", () => { expect(divide(8, 2)).toBe(4); });\n' > divide.test.ts; fi
