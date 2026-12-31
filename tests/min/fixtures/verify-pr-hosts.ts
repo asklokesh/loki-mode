@@ -30,7 +30,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 }) as typeof fetch;
 
 const HEAD = "a".repeat(40), TIP = "b".repeat(40), MOVED = "c".repeat(40);
-const RECEIPT = "<!-- loki-receipt run=20260101-000000-abcd -->";
+const RECEIPT = "<!-- loki-receipt-run: 20260101-000000-abcd -->";
 
 interface World { state?: string; head?: string; tip?: string; fork?: string; page2?: number; comment?: string; fail?: number }
 const bb = (w: World) => (u: URL): Answer => {

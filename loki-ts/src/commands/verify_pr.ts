@@ -711,11 +711,11 @@ export function defaultCheckout(ref: PrRef, meta: PrMeta, workDir: string, env: 
   };
   const changed = safeGit(repo, ["diff", "--name-only", "--no-renames", "-z", meta.baseSha, meta.headSha]).split("\0").filter(Boolean);
   const merge = mergeOf();
-  // Another code host lists no files of a pull request, so they are read from the merge base (mergeOf fetched the history). None when git finds no common
-  // commit: a file the target branch moved is never counted as the pull request's own.
+  // Another code host lists no files of a pull request, so they are read from the merge base (mergeOf fetched the history). When git cannot list them they
+  // are unknown, as an unreadable GitHub list is: never an empty list, which would say the pull request changes nothing.
   if (other) {
     const own = safeGitSpawn(repo, ["diff", "--name-only", "--no-renames", "-z", `${meta.targetSha ?? meta.baseSha}...${meta.headSha}`], { encoding: "utf8", timeout: 60_000 });
-    meta.files = own.status === 0 ? String(own.stdout ?? "").split("\0").filter(Boolean) : [];
+    meta.files = own.status === 0 ? String(own.stdout ?? "").split("\0").filter(Boolean) : undefined;
   }
   return { ...dirs, changed, renames: renamesBetween(repo, meta.baseSha, meta.headSha), merge };
 }
