@@ -1,7 +1,7 @@
 // SPEC-FIRST-INTENT: the intent card's acceptance criteria as an editable file, .loki/specs/<slug>.md.
 // L0: the model emits schema-checked JSON; this module only renders it and reads the edited file back.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { taskBlock } from "../engine10/types.ts";
 import { stripTemplate } from "./intent_card.ts";
@@ -209,7 +209,7 @@ export function weakAssertionNote(files: Iterable<{ rel: string; body: string }>
 
 export function renderSpec(task: string, c: SpecCriteria, set?: ClauseSet | null): string {
   const quoted = task.split("\n").map((l) => `> ${l}`.trimEnd());
-  const cl = set ? [...set.clauses.map((x) => `- ${clauseLine(x)}`), ...(set.dropped ? [`- ${clauseDroppedNote(set.dropped)}`] : [])] : [];
+  const cl = set ? [...set.clauses.map((x) => { const over = clauseLine(x).length - MAX_FIELD; return `- ${clauseLine(over > 0 ? { ...x, text: x.text.slice(0, -over) } : x)}`; }), ...(set.dropped ? [`- ${clauseDroppedNote(set.dropped)}`] : [])] : []; // parseSpec refuses a longer line, so a clause is clipped to fit
   return [SPEC_MARKER, "", H_TASK, "", ...quoted, "", H_INTENT, "", c.intent.trim(), "", H_CRIT, "", ...c.criteria.map((x) => `- ${x.trim()}`), ...cl, ""].join("\n");
 }
 
@@ -375,6 +375,7 @@ export async function generateSpec(o: GenerateOpts): Promise<GeneratedSpec> {
   const runDir = join(o.repoDir, ".loki", "runs", `spec-${slug}`);
   mkdirSync(runDir, { recursive: true });
   const jsonPath = join(runDir, "spec-criteria.json");
+  rmSync(jsonPath, { force: true }); // --force reruns in the same directory: never read the last answer as this one
   const res = await o.sessions.run({
     stage: "plan", brief: specJsonBrief(o.task, jsonPath), tier: "fast", iterationId: `spec-${slug}`,
     limitS: o.limitS ?? 90, signal: o.signal ?? new AbortController().signal, cwd: o.repoDir, outputs: [jsonPath], // HARNESS-OUTPUTS

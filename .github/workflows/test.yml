@@ -1,0 +1,80 @@
+name: Full test round
+
+# Started by hand only. One scripts/local-ci.sh round split over N machines; the last job joins the result
+# files and fails when a shard or a suite is missing, red or not run. It changes no check that runs elsewhere.
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: 'Machines to split the round over'
+        type: choice
+        default: '8'
+        options: ['2', '4', '8', '12', '16']
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      parts: ${{ steps.parts.outputs.parts }}
+    steps:
+      - id: parts
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: echo "parts=[$(seq -s, 1 "$SHARDS")]" >> "$GITHUB_OUTPUT"
+
+  shard:
+    needs: plan
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # setup-ubuntu.sh gives its checkout to a user of its own, which cannot read the runner's home.
+      - name: Set up the machine
+        run: |
+          sudo git clone --no-hardlinks "$GITHUB_WORKSPACE" /srv/loki
+          sudo git -c safe.directory=/srv/loki -C /srv/loki checkout --detach "$GITHUB_SHA"
+          sudo bash /srv/loki/tests/min/fixtures/setup-ubuntu.sh
+          sudo install -d -o ci /srv/shards
+      - name: Run part ${{ matrix.part }} of ${{ inputs.shards }}
+        env:
+          PART: ${{ matrix.part }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          sudo su ci -c ". /etc/loki-ci.env && cd /srv/loki && LOCAL_CI_RUN_ID=$GITHUB_RUN_ID bash scripts/local-ci.sh --shard $PART/$SHARDS /srv/shards"
+      - name: Keep the results and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shard-${{ matrix.part }}
+          path: /srv/shards
+          if-no-files-found: ignore
+          overwrite: true
+
+  join:
+    needs: [plan, shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: shard-*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+      - name: Every suite ran and passed
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shards"
+          LOCAL_CI_RUN_ID="$GITHUB_RUN_ID" bash scripts/local-ci.sh --shard-check "$SHARDS" "$RUNNER_TEMP/shards"

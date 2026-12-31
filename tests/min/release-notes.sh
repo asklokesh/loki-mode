@@ -619,6 +619,20 @@ if (
 ); then ok "release evidence EV5g: only owned fixture jobs can be stopped and waits are bounded"
 else bad "release evidence EV5g: unsafe fixture ownership or wait"; fi
 
+# The scheduler's rounds (--failed, shards, --jobs), driven on a throwaway repository with stub suites.
+bun "$ROOT/tests/min/fixtures/local-ci-runner.ts" "$ROOT" "$T/ci-runner" >"$T/ci-runner.out" 2>&1
+ci_rc=$?
+ci_rows=0
+while IFS= read -r line; do
+    case "$line" in
+        'PASS '*) ok "local-ci runner: ${line#PASS }"; ci_rows=$((ci_rows + 1)) ;;
+        'FAIL '*) bad "local-ci runner: ${line#FAIL }"; ci_rows=$((ci_rows + 1)) ;;
+    esac
+done <"$T/ci-runner.out"
+if [ "$ci_rows" -eq 0 ] || { [ "$ci_rc" != 0 ] && ! grep -q '^FAIL ' "$T/ci-runner.out"; }; then
+    bad "local-ci runner: exit $ci_rc after $ci_rows rows: $(tail -3 "$T/ci-runner.out" | tr '\n' ' ')"
+fi
+
 # Interrupt only this new scheduler after it has recorded its own test worker.
 mkdir -p "$T/ci-stop"
 printf '%s\n' 'ps() { return 1; }' > "$T/ci-stop/no-ps"

@@ -44,7 +44,7 @@ export function heldTo(db: Db, report: DriftReport): DriftReport {
     const at = /^([0-9a-f]{16})\/([^:\s]+):/.exec(d.what);
     return at !== null && runInOrg(db, at[1]!, at[2]!, who);
   });
-  return { ...report, differences: kept, say: kept.length === 0 ? (report.differences.length === 0 ? "Everything agrees" : "Nothing differs in the runs you may read") : kept.length === 1 ? "1 difference" : `${kept.length} differences` };
+  return { ...report, differences: kept, say: kept.length === 0 ? (report.differences.length === 0 ? report.say : "Nothing differs in the runs you may read") : kept.length === 1 ? "1 difference" : `${kept.length} differences` };
 }
 
 export function mount(ctx: RouteCtx): void {

@@ -77,9 +77,6 @@ The combination means: specs drive generation, debate drives quality, and the re
 | `loki magic list` | Browse the component registry (filterable by tag, target, freshness) |
 | `loki magic debate <name>` | Run a multi-persona debate on an existing component |
 | `loki magic registry stats` | Registry overview (count by target, stale count, recent edits) |
-| `loki magic tokens extract` | Observe the codebase and extract design tokens into `.loki/magic/tokens.json` |
-| `loki magic snapshot <name>` | Capture a visual regression snapshot for a component |
-| `loki magic diff <name>` | Show the diff between the current implementation and what would be regenerated |
 
 ---
 
@@ -109,7 +106,6 @@ The combination means: specs drive generation, debate drives quality, and the re
     webcomponent/     # Generated *.js (LokiElement base class, Shadow DOM)
     tests/            # Generated *.test.* (Vitest for React, Playwright for WC)
   registry.json       # Component registry (versions, tags, hashes, targets)
-  snapshots/          # Visual regression snapshots (PNG per component variant)
   tokens.json         # Project design token overrides
   debates/            # Persisted debate transcripts per component revision
 ```
@@ -122,7 +118,6 @@ All files under `.loki/magic/generated/` carry a `LOKI-MAGIC-HASH: <sha>` header
 
 All generated components use design tokens (colors, spacing, typography, motion) so they match Loki Mode's design language. Defaults come from observing existing components in `src/`. Override with:
 
-- `loki magic tokens extract` -- scan the codebase, update `.loki/magic/tokens.json`
 - Manual edit of `.loki/magic/tokens.json` -- takes precedence over extraction
 
 Tokens resolve in the following order:
@@ -186,9 +181,6 @@ loki magic debate Button
 
 # Show registry health
 loki magic registry stats
-
-# Preview the diff between current implementation and regenerated output
-loki magic diff Button
 ```
 
 ---

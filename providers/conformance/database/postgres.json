@@ -20,5 +20,26 @@
   "loki_version": "13.11.0",
   "failed": [],
   "removable": true,
-  "remove_instead": null
+  "remove_instead": null,
+  "permissions": [
+    "An admin address that may create and drop databases and logins on that server."
+  ],
+  "on_failure": [
+    {
+      "when": "A migration is not proven forward and back on a copy: the environment's own database is not changed.",
+      "then": "held"
+    },
+    {
+      "when": "A restore stops part way: the statement that finishes it is named for a person to run.",
+      "then": "held"
+    }
+  ],
+  "resumes": [
+    "A restore that stopped after the old database was dropped is finished by renaming the ready copy; nothing is copied or dropped twice."
+  ],
+  "stops": [
+    "When a change to the live database has an unconfirmed outcome, no automatic reversal runs.",
+    "It does not touch a database it finds already there when asked to create one.",
+    "A second restore of a database is refused while one is running."
+  ]
 }

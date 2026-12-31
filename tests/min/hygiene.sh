@@ -690,4 +690,8 @@ r0="$(sed -n '/^ *R0:ALL)/,/;;/s/^ *bash \([^ ]*\).*/\1/p' "$ROOT/scripts/select
 rows="$(grep -c '^[a-z]' "$ROOT/scripts/global-guards.tsv")"
 [ "$rows" -gt 0 ] && [ -z "$gone" ] && [ -n "$r0" ] && [ -f "$ROOT/$r0" ] && ok "select-tests: every global guard target and the R0 script exist" || bad "select-tests: rows=$rows missing='$gone' R0='$r0'"
 
+# The replaced opening line stays gone, case ignored; CHANGELOG.md is history. The bracket keeps this file out of its own match.
+opening="$(git -C "$ROOT" grep -n -i 'verifiable software [f]actory' -- . ':!CHANGELOG.md' 2>&1)"
+[ -z "$opening" ] && ok "the replaced opening line is in no tracked file but CHANGELOG.md" || bad "replaced opening line: $opening"
+
 finish

@@ -69,9 +69,8 @@ export function startBody(repo: string, f: StartForm, prsChecked = true, blocked
   return f.where === "checkout" ? { ...base, checkout: f.checkout! } : base;
 }
 
-/** Select all: every row that can be picked, in list order, at most ISSUES_AT_ONCE (the most one start takes). */
+/** The numbers of the rows that can be picked, in list order. */
 export const selectable = (issues: readonly IssueRow[]): number[] => issues.filter((i) => issueBlock(i) === null).map((i) => i.number);
-export const selectFirst = (issues: readonly IssueRow[]): number[] => selectable(issues).slice(0, ISSUES_AT_ONCE);
 /** The selection kept after a refresh: only numbers still listed and still free. */
 export const keepSelected = (selected: readonly number[], issues: readonly IssueRow[]): number[] => {
   const free = new Set(selectable(issues));
