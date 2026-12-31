@@ -270,7 +270,7 @@ def writes_namespace(text):
     for doc in re.split(r"(?m)^---.*$", text):
         kind = re.search(r"""(?m)^kind:[ \t]*["']?(\w+)""", doc)
         meta = re.search(r"(?m)^metadata:[ \t]*\n((?:(?:[ \t#].*)?(?:\n|\Z))*)", doc)
-        if kind and meta and re.search(r"(?m)^  namespace:", meta.group(1)):
+        if kind and meta and re.search(r"""(?m)^  namespace:[ \t]*["']?[^"'\s#]""", meta.group(1)):  # an empty one names nothing
             name = re.search(r"""(?m)^  name:[ \t]*["']?([^"'\s]+)""", meta.group(1))
             if name:
                 found.add((kind.group(1), name.group(1)))
