@@ -10,7 +10,7 @@ export interface ConditionReading { id: string; text: string; source: string | n
 // A reading belongs to the condition as worded: another text or source under the same id is another condition.
 const keyOf = (id: string, text: string, source: string | null): string => JSON.stringify([id, text, source]);
 
-/** A kept met or missed reading of this window is never read again; an unknown one is. A missed line counts from any writer, a met one only from a signature this machine can check.
+/** A kept missed reading of this window is never read again. A kept met one stands unless the number now says missed; an unknown one is read again. A missed line counts from any writer, a met one only from a signature this machine can check.
  *  `last` is the newest line of each, so an unknown that says the same again is not written again. */
 function keptReadings(root: string, boundary_sha256: string, record: string): { kept: Map<string, ConditionReading>; last: Map<string, ConditionReading> } {
   const journal = readShipJournal(root);
@@ -29,11 +29,12 @@ function keptReadings(root: string, boundary_sha256: string, record: string): { 
 
 const tooShort = (c: AgreementCondition, w: { started_at: string; ended_at: string }): boolean => c.observe_s !== undefined && !((Date.parse(w.ended_at) - Date.parse(w.started_at)) / 1000 >= c.observe_s);
 
-function readNow(c: AgreementCondition, window: { started_at: string; ended_at: string }, guards: GuardWindow | null): ConditionReading {
+function readNow(c: AgreementCondition, window: { started_at: string; ended_at: string }, guards: GuardWindow | null, scope: OutcomeBoundary["scope"]): ConditionReading {
   const answer = (state: ConditionState, note: string, value: number | null = null): ConditionReading =>
     ({ id: c.id, text: c.text, source: c.source ?? null, state, value, read_at: new Date().toISOString(), note });
   if (!c.source) return answer("unknown", "no data source named");
   if (tooShort(c, window)) return answer("unknown", "window shorter than the observation period");
+  if (scope !== "deployment") return answer("unknown", "guard numbers are read only for a deployment window");
   const g = guards?.guards.find((x) => x.name === c.source);
   if (!g) return answer("unknown", guards?.problem ?? `no declared number is named ${c.source}`);
   return answer(g.state === "within" ? "met" : g.state === "breached" ? "missed" : "unknown", g.note, g.value);
@@ -45,8 +46,9 @@ export function conditionWindow(root: string, boundary: OutcomeBoundary, window:
     const { kept, last } = keptReadings(root, boundary.boundary_sha256, window.record), due: ConditionReading[] = [];
     const readings = conditions.map((c) => {
       const key = keyOf(c.id, c.text, c.source ?? null), had = tooShort(c, window) ? undefined : kept.get(key);
-      if (had) return had;
-      const now = readNow(c, window, guards), before = last.get(key);
+      if (had?.state === "missed") return had;
+      const now = readNow(c, window, guards, boundary.scope), before = last.get(key);
+      if (had && now.state !== "missed") return had; // a later breach of the same window is not hidden by an earlier met
       if (now.state !== "unknown" || before?.state !== "unknown" || before.note !== now.note) due.push(now);
       return now;
     });

@@ -17,12 +17,13 @@ const notRead = (e: unknown, clear: boolean): ConditionsSaid => ({ text: `\ncond
 export function goalConditions(repoDir: string, program: string, root: string, boundary: OutcomeBoundary,
     window: { record: string; started_at: string; ended_at: string } | null | undefined, guards: GuardWindow | null): ConditionsSaid {
   let conditions: AgreementCondition[] | undefined;
+  let damaged = false;
   try {
     const rec = JSON.parse(readFileSync(join(repoDir, ".loki", "milestones", `${program}.json`), "utf8")) as unknown;
     if (!isProgram(rec)) throw new Error("the goal record is not a program record");
     conditions = rec.agreement?.conditions;
-    if (conditions !== undefined && !Array.isArray(conditions)) throw new Error("the agreed conditions are not a list");
-  } catch (e) { return notRead(e, true); }
+    if (conditions !== undefined && !Array.isArray(conditions)) { damaged = true; throw new Error("the agreed conditions are not a list"); }
+  } catch (e) { return notRead(e, !damaged); } // conditions were written and cannot be read: a miss could be among them
   if (!conditions?.length) return { text: "", view: {}, clear: true };
   try {
     const readings = window ? conditionWindow(root, boundary, window, conditions, guards)

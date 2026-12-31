@@ -33,6 +33,9 @@ try {
   put("torn", "{");
   const torn = goalConditions(repo, "torn", root, boundary, window, guards());
   check("an unreadable record says why", torn.text.startsWith("\nconditions not read: ") && torn.clear, torn);
+  put("shape", JSON.stringify({ goal: "g", waves: [], acceptance: [], agreement: { conditions: {} } }));
+  const shape = goalConditions(repo, "shape", root, boundary, window, guards());
+  check("agreed conditions that are not a list are not clear", shape.text.startsWith("\nconditions not read: ") && !shape.clear, shape);
 
   const all = [c("C1"), c("C2", "errors"), c("C3", "latency"), c("C4", "refunds"), c("C5", "nothing"), c("C6", "errors", 7200)];
   const first = conditionWindow(root, boundary, window, all, guards());
@@ -42,6 +45,9 @@ try {
   const gone = conditionWindow(root, boundary, window, all, null);
   check("a kept met or missed reading stays, an unknown one is read again", gone[1]!.state === "met" && gone[2]!.state === "missed" && gone[3]!.state === "unknown" && gone[3]!.note === "no declared number is named refunds", gone);
   check("an unknown one becomes met when its number is readable", conditionWindow(root, boundary, window, all, guards("within"))[3]!.state === "met");
+  const breached = { ...guards("within"), guards: [guard("errors", "breached", 3)] };
+  check("a kept met is replaced by a later breach of the same window", conditionWindow(root, boundary, window, [all[1]!], breached)[0]!.state === "missed"
+    && conditionWindow(root, boundary, window, [all[1]!], guards("within"))[0]!.state === "missed");
   const rows = readShip(root).length;
   conditionWindow(root, boundary, window, all, guards("within"));
   check("an unknown that says the same again adds no line", readShip(root).length === rows, readShip(root).length - rows);
