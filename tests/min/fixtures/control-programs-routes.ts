@@ -1093,12 +1093,14 @@ await leg("P16b a paired receiver is Read only on the goal page, and its unmoved
   const t = mk(), r = await call(t, "GET", `/v1/programs/${p.id}`); t.close();
   eq([r.status, r.json.read_only_repos, r.json.workspace_repos?.map((m: any) => [m.repo, m.access])],
     [200, ["acme/orders"], [["acme/payments", "change"], ["acme/orders", "read_only"]]], r.text.slice(0, 300));
-  const UI = join(ROOT, "packages/control-plane/ui"), { GoalRecord } = await import(join(UI, "src/components/Goals.tsx"));
+  const UI = join(ROOT, "packages/control-plane/ui"), { GoalsView } = await import(join(UI, "src/components/Goals.tsx"));
   const { renderToStaticMarkup } = await import(join(UI, "node_modules/react-dom/server.js")), { createElement } = await import(join(UI, "node_modules/react/index.js"));
   // the members of a signed workspace record as workspaceChecks passes them on: the receiver's head is its base
   const workspace_checks = { checked: true, name: "orders", held: null, observations: [],
     members: [{ id: "acme/payments", base: "b".repeat(40), head: "d".repeat(40) }, { id: "acme/orders", base: "c".repeat(40), head: "c".repeat(40) }] };
-  const page = renderToStaticMarkup(createElement(GoalRecord, { g: { ...r.json, workspace_checks }, codeOnly: false }));
+  const g = { ...r.json, workspace_checks }, read = (data: unknown) => ({ data, error: null, status: 200, loading: false, at: Date.now() });
+  const page = renderToStaticMarkup(createElement(GoalsView, { now: Date.now(), codeOnly: false, back: { href: "#needs", label: "Needs you" },
+    list: read({ read_at: new Date().toISOString(), programs: [g], skipped: [] }), id: g.program_id, one: read(g) }));
   ok(page.includes("acme/orders: Read only") && !page.includes("acme/payments: Read only") && page.includes("Unchanged: acme/orders<"), page.slice(0, 600));
 });
 
