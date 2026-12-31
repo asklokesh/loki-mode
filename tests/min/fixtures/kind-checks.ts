@@ -22,7 +22,7 @@ const write = (root: string, files: Record<string, string>): void => {
 const git = (cwd: string, ...a: string[]): string => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...a], { cwd, encoding: "utf8" }).trim();
 
 /** `base` is committed; `change` is written on top and is the changed list. `tools` are the stand-ins on PATH. */
-async function verify(base: Record<string, string>, change: Record<string, string>, tools: string[] = []) {
+async function verify(base: Record<string, string>, change: Record<string, string>, tools: string[] = [], all?: string[]) {
   const dir = join(T, `case${++n}`), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "log");
   mkdirSync(repo, { recursive: true }); mkdirSync(bin);
   for (const t of ["bash", "python3", "git"]) symlinkSync(Bun.which(t)!, join(bin, t));
@@ -33,7 +33,7 @@ async function verify(base: Record<string, string>, change: Record<string, strin
   write(repo, change);
   const ctx = { repoDir: repo, runDir: "", baseSha, emit: () => {}, outputs: () => ({}) } as unknown as RunContext;
   const checks: VerifyCheck[] = [];
-  const { na } = await runKindChecks(ctx, Object.keys(change), new AbortController().signal, checks, { path: bin });
+  const { na } = await runKindChecks(ctx, Object.keys(change), new AbortController().signal, checks, { path: bin, ...(all ? { all } : {}) });
   const ran = readFileSync(log, "utf8").split("\n").filter(Boolean);
   return { na, checks, ran, names: checks.map((c) => `${c.name} ${c.result}`) };
 }
@@ -76,6 +76,12 @@ try {
   is("notebook: cells were not run", r.na, ["cells were not run"]);
   r = await verify({}, { "a.ipynb": nb("%matplotlib inline\nimport os\nraise SystemExit(3)", "%%bash\necho (") });
   is("notebook with magic lines: compiles and runs nothing", r.names, ["lint:notebook pass"]);
+
+  r = await verify({}, { "b.ipynb": nb("%%bash\necho (") });
+  is("notebook with nothing to compile: no pass, and it says so", [r.names, r.na], [[], ["not checked: no Python code cell to compile in: b.ipynb"]]);
+
+  r = await verify({}, { "app.py": "x = 1\n" }, [], ["Dockerfile", "app.py"]);
+  is("a round that lints only what changed since still names the unchecked file", r.na, ["not checked: Loki runs no check for a Dockerfile: Dockerfile"]);
 
   r = await verify({ "migrations/0001_init.sql": "create table a (id int);\n" }, { "migrations/0001_init.sql": "create table a (id bigint);\n" });
   is("edited base migration: fails", r.names, ["lint:migrations fail"]);

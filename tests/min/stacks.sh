@@ -631,4 +631,6 @@ write(d, 40, [run("pytest -q", 190, false), run("go test ./...", 300, true)]); w
 console.log([m.tookS(d, "aaa", "pytest -q"), m.tookS(d, "bbb", "pytest -q"), m.tookS(d, "aaa", "go test ./..."), m.profileBrief(d).includes("npm test (validated on the untouched tree) (took about 40 s in"), m.profileBrief(d + "/none") === "Repo commands (from the repo\x27s manifests, do not rediscover):\ntest: npm test"].map(String).join(" "));' 2>&1 | tail -1)"
 [ "$TKO" = "190 null null true true" ] && ok "commands timed: a suite measured on the revision is timed, another revision and a cut run are not, the brief says the time and is unchanged without one" || bad "commands timed: got '$TKO' want '190 null null true true'"
 
+kc="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/kind-checks.ts" 2>&1)" && ok "kind checks: each kind of changed file gets its check or a line saying it was not checked" || bad "kind checks: $(printf '%s' "$kc" | grep -v '^PASS' | head -5)"
+
 finish

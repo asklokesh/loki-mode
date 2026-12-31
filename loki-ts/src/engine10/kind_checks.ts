@@ -147,11 +147,24 @@ function language(path: string): string {
     return String(m?.language_info?.name ?? m?.kernelspec?.language ?? "").toLowerCase();
   } catch { return ""; }
 }
+/** A readable notebook with no cell NOTEBOOK_PY would compile. False when it cannot be read: python3 then reports that. */
+function nothingToCompile(path: string): boolean {
+  type Cell = { cell_type?: unknown; source?: unknown; input?: unknown };
+  try {
+    const nb = JSON.parse(read(path)) as { cells?: Cell[]; worksheets?: { cells: Cell[] }[] };
+    return !(nb.cells ?? nb.worksheets!.flatMap((w) => w.cells)).some((c) => {
+      const raw = c.source ?? c.input ?? "", src = (Array.isArray(raw) ? raw.join("") : String(raw)).trimStart();
+      return c.cell_type === "code" && src !== "" && (!src.startsWith("%%") || /^%%(?:time|timeit|capture|prun)(?:\s|$)/.test(src));
+    });
+  } catch { return false; }
+}
 async function notebook(e: Env, files: string[]): Promise<void> {
   const all = files.filter((f) => present(e, f));
   const other = all.filter((f) => !/^(?:|i?python[\d.]*)$/.test(language(join(e.ctx.repoDir, f))));
   if (other.length) e.na.push(`not checked: Loki runs no check for a notebook that is not Python: ${other.join(", ")}`);
-  const py = all.filter((f) => !other.includes(f));
+  const empty = all.filter((f) => !other.includes(f) && nothingToCompile(join(e.ctx.repoDir, f)));
+  if (empty.length) e.na.push(`not checked: no Python code cell to compile in: ${empty.join(", ")}`); // a pass would say something was compiled
+  const py = all.filter((f) => !other.includes(f) && !empty.includes(f));
   if (!py.length) return;
   await run(e, "lint:notebook", "python3", ["-I", "-c", NOTEBOOK_PY, ...py.map(arg)], { notStarted: notStartedCheck(e.ctx, e.changed, e.signal, e.opts)("python3", "python3", [], e.ctx.repoDir) });
   e.na.push("cells were not run");
@@ -183,7 +196,7 @@ function uncheckedKind(e: Env, f: string): string | null {
 }
 function unchecked(e: Env): void {
   const kinds = new Map<string, string[]>();
-  for (const f of e.changed) { const k = uncheckedKind(e, f); if (k) kinds.set(k, [...(kinds.get(k) ?? []), f]); }
+  for (const f of e.all) { const k = uncheckedKind(e, f); if (k) kinds.set(k, [...(kinds.get(k) ?? []), f]); }
   for (const [kind, files] of kinds) e.na.push(`not checked: Loki runs no check for ${kind}: ${files.join(", ")}`);
 }
 
