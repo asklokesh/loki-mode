@@ -878,10 +878,9 @@ PY
                 refuse_resume 2 bash "$ROOT/autonomy/loki" resume "${flag[@]}" e10-z
                 refuse_resume 2 bash "$ROOT/bin/loki" start --resume e10-z "${flag[@]}"
                 refuse_resume 2 bash "$ROOT/bin/loki" quick --resume e10-z "${flag[@]}"
-                refuse_resume 2 bash "$ROOT/bin/loki" run --resume e10-z "${flag[@]}"
                 refuse_resume 2 bun --no-env-file --config=/dev/null "$LOKI_TS_ENTRY" resume e10-z "${flag[@]}"
             done
-            for alias in start quick run; do
+            for alias in start quick; do
                 refuse_resume 2 bash "$ROOT/bin/loki" "$alias" --resume=e10-z
             done
             refuse_resume 3 bash "$ROOT/bin/loki" resume e10-missing

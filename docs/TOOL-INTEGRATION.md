@@ -7,7 +7,7 @@ This document shows how all Loki Mode tools work together to create a unified au
 | Tool | Entry Point | Purpose | Communication |
 |------|-------------|---------|---------------|
 | **CLI** | `loki` | User interface for all operations | File-based state |
-| **Hub API** | `loki control serve` (`loki api start`) | Runs, start, stop, events, metrics (the Control Plane) | HTTP `/v1/*` |
+| **Hub API** | `loki control serve` | Runs, start, stop, events, metrics (the Control Plane) | HTTP `/v1/*` |
 | **MCP** | Claude tools | Claude Code integration | STDIO/MCP protocol |
 | **SKILL** | SKILL.md | Autonomy rules and behavior | File reads |
 | **Memory** | `loki memory`, `.loki-knowledge/` | Cross-session learning | File storage |
@@ -71,7 +71,7 @@ loki memory list
 loki memory search "authentication"
 
 # Start or reuse the Control Plane, the one dashboard and API server (port 47821 by default)
-loki api start
+loki dashboard start --no-open
 
 # View the Control Plane UI
 loki dashboard open
@@ -79,8 +79,7 @@ loki dashboard open
 
 ### 2. Hub API -> runs
 
-The Control Plane (`loki control serve`, also started by `loki dashboard` and
-`loki api start`) serves the HTTP API under `/v1/*`: runs and their events,
+The Control Plane (`loki control serve`, also started by `loki dashboard`) serves the HTTP API under `/v1/*`: runs and their events,
 `POST /v1/start` to start a run, stop and steer, `/v1/audit` and `/v1/metrics`.
 See docs/control-plane-migration.md. The older Deno API server (`api/`,
 `serve.sh`) was removed: nothing started it, and the Hub covers what
