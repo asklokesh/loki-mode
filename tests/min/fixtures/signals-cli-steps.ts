@@ -32,9 +32,9 @@ check("seven steps print in the server's order", seven.rc === 0 && seven.text ==
 
 const long = `https://example.com/${"a".repeat(150)}`;
 const parts = await list(of(row({ incident: { steps: [
-  step("fix", { say: "a\u001b[2Jb\nforged", at: "2026-12-30 10:00", by: "Sam", link: long }),
+  step("fix", { say: "a\u001b[2Jb\nforged", at: "2026-12-30T10:00:00Z", by: "Sam", link: long }),
   step("cause", { state: "unknown", by: "Sam", link: "javascript:x" }),
-  step("rollback", { state: "failed", at: "2026-12-30 11:00" }),
+  step("rollback", { state: "failed", at: "2026-12-30T11:00:00Z" }),
 ] } })));
 check("an escape sequence and a newline print as ?, and at, by and a long https link are whole",
   parts.text.includes(`done  a?[2Jb?forged (2026-12-30 10:00 UTC, by Sam)\n      ${long}\n`) && !parts.text.includes("\u001b"), parts.text);

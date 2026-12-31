@@ -33,7 +33,7 @@ const safe = (s: string): string => (String(s).match(/[\s\S]{1,100}/g) ?? []).ma
 function stepLines(steps: Step[] | undefined): string[] {
   if (!steps?.length) return ["    Steps: this Hub does not send them. Update it."];
   return steps.flatMap((s) => {
-    const who = [s.at ? `${safe(s.at)} UTC` : "", s.by ? `by ${safe(s.by)}` : ""].filter(Boolean).join(", ");
+    const who = [s.at ? `${safe(s.at.slice(0, 16).replace("T", " "))} UTC` : "", s.by ? `by ${safe(s.by)}` : ""].filter(Boolean).join(", ");
     const line = `    ${(Object.hasOwn(LABELS, s.id) ? LABELS[s.id]! : safe(s.id)).padEnd(WIDTH)}  ${safe(s.state)}  ${safe(s.say)}${who ? ` (${who})` : ""}`;
     return s.link?.startsWith("https://") ? [line, `      ${safe(s.link)}`] : [line];
   });
