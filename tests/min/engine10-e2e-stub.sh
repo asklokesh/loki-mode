@@ -849,6 +849,12 @@ PY
           writeFileSync(dir+"/spec.snapshot.md",text+"\n");
           assert.equal(await run(),4);
           assert.equal(seen,1);
+          // Plants: run_outputs.ts resumeFlag sending a changed provider to cannotResume (exit 4, and a start then begins again from the base).
+          let said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(id,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}}),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("--provider "+st.provider) && said.includes("--fresh"), said);
           assert.equal(await main(["--resume",id,"--spec","foo.md"]),2);
           assert.equal(await resumeMain([id,"--spec=foo.md"]),2);
         ') || exit 1
