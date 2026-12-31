@@ -3,7 +3,7 @@
 // opens (lib/detail.ts pieceTab). Everything drawn comes from the run detail, its events and stream, its checks, its result lines and the piece of work; a route an
 // older server does not serve leaves its part out.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, downloadFile, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
+import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, get, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, saveExport, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
 import { authToken, base as hubBase, getRunPublication, reconcileRunPublication, type RunPublication, type WorkGoalAssignmentLink } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked, isGoneNext, notOpenedDo } from "../lib/model";
 import { href, parse, useRoute, withQuery } from "../lib/router";
@@ -894,7 +894,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         : <Empty title={running ? "Nothing is checked yet" : "No promise list was recorded"}>{promiseNone ? `No promise list was written: ${promiseNone}.` : running ? "Checking happens in the Check step, near the end." : "This run recorded no lines to prove."}</Empty>}
       {d?.split_note ? <p className="lk-f2 lk-sm">{d.split_note}</p> : null}
       <TaskReading source={r.source_id} run={r.run_id} reading={d?.reading} running={running} />
-      <Explained events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
+      <Explained of={JSON.stringify([r.source_id, r.run_id])} events={events ?? []} instead={noRemark} send={(note) => sw.run(() => remarkRun(r.source_id, r.run_id, note))} />
     </div>
   );
   const hostAsked = result?.stand_in?.actions.some((a) => a.id === "no_host") ?? false; // the question below says why it waits, and its No is the press that marks it seen
@@ -1261,11 +1261,15 @@ function UndoThis({ source, run, hold, onClose }: { source: string; run: string;
 
 /** The signed receipt and Loki's own proof, with the two buttons that check and keep it. */
 /** The public key that sealed a run's receipt, saved as a file, and the server's sentence on whose it is. A refusal shows the server's own text. */
-async function signerKey(source: string, run: string): Promise<{ t: string; bad: boolean }> {
+export async function signerKey(source: string, run: string): Promise<{ t: string; bad: boolean }> {
   const path = `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/receipt/key`;
   try {
-    const key = await get<{ state: string; say: string }>(path, { fresh: true });
-    await downloadFile(path, `signer-key-${run}.jwk`);
+    // read once: each read of the route is its own audit row, so the reply that is shown is the one that is saved
+    let key!: { state: string; say: string };
+    await saveExport(`signer-key-${run}.jwk`, async () => {
+      key = await get<{ state: string; say: string }>(path, { fresh: true });
+      return new Blob([JSON.stringify(key)], { type: "application/jwk+json" });
+    });
     return { t: key.say, bad: key.state !== "trusted" };
   } catch (e) {
     const said = e instanceof HttpError ? e.body?.["error"] : null;
@@ -1296,6 +1300,7 @@ function ReceiptSection({ r, d }: { r: RunRow; d: RunDetail | null }) {
             <p>{signedV ? <>The receipt says <b>{signedV.replace(/_/g, " ")}</b>, and that is what is {rc.signed ? "signed" : "recorded"}. </> : null}
               {signedV && shownLabel && shownLabel.toUpperCase() !== signedV.toUpperCase() ? <>{shownLabel} is how the Hub reads it for you. </> : null}
               The label is a reading of the receipt; every gate reads the signed verdict, never the label.</p>
+            <p>{rc.verified_by ? `Checks run: ${rc.verified_by.ran.join(", ") || "none"}. ${rc.verified_by.proved_by === null ? "No proof is claimed for this result." : rc.verified_by.proved_by === "none" ? "Nothing proved the change." : `Verified by: ${rc.verified_by.proved_by}.`}` : "What was run to check it is not recorded on this Hub."}</p>
             <div className="lk-line">
               <Button disabled={busy} onClick={() => void run(async () => verifySentence(await verifyReceipt(r.source_id, r.run_id), r.pr_state?.state === "merged"))}>Verify the signature</Button>
               <Button disabled={busy} onClick={() => void run(async () => { await downloadReceipt(r.source_id, r.run_id); return null; })}>Download the receipt</Button>

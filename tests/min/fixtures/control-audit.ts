@@ -528,6 +528,17 @@ await leg("an access statement for an unknown organisation is refused", async ()
     eq(statementRows(t), [], "no statement was recorded");
   } finally { t.close(); }
 });
+await leg("the export and a request's timeline say a run's result as the run page does, not the stored word", async () => {
+  const t = mk(), at = "2026-12-01T00:00:00.000Z", tl = await import(join(CP, "server/timeline.ts"));
+  try {
+    orgs(t); // an unsigned VERIFIED: the store holds the word, every reader says it was not verified
+    eq((await call(t, "POST", "/v1/ingest", { body: { source: "s", run_id: "u1", events: [ev("u1", 0, "run.started", at, { origin_repo: "acme/api", change_id: "c-unsigned" }), ev("u1", 1, "receipt.sealed", at, { verdict: "VERIFIED", signed: false, receipt_sha256: "a".repeat(64) }), ev("u1", 2, "run.completed", at, { verdict: "VERIFIED" })] } })).status, 200, "run");
+    const rows = lines((await call(t, "GET", "/v1/audit/export")).text).filter((r) => r.action === "run.end");
+    eq(rows.map((r) => r.result), ["UNVERIFIED"], "export");
+    const line = tl.timelineOf({ db: t.db, sqlite: t.db.$client, org: "acme", reader: undefined, records: () => [] }, "c-unsigned")?.rows.find((r: { kind: string }) => r.kind === "run");
+    eq(line?.say, "A run ended: UNVERIFIED.", "timeline");
+  } finally { t.close(); }
+});
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
 process.exit(0);

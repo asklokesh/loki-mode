@@ -4,6 +4,7 @@
 // The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { downloadMontricsCsv, get, getRunners, sendJson, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type Runner, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
@@ -66,9 +67,29 @@ export function withScope(address: string, q: Record<string, string>): string {
 }
 /** What the page was asked for, in words, for the line a printed copy carries. */
 export function printLine(p: Pick<MontricsPage, "period" | "scope" | "read_at" | "names">): string {
-  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo].filter(Boolean).join(", ");
+  const scope = [p.scope.org ? p.names?.orgs[p.scope.org] ?? p.scope.org : "", p.scope.team ? `team ${p.names?.teams[p.scope.team] ?? p.scope.team}` : "", p.scope.repo, p.scope.goal ? `goal ${p.scope.goal}` : ""].filter(Boolean).join(", ");
   return `Metrics for ${p.period.from.slice(0, 10)} to ${day(Date.parse(p.period.to) - 1)}${scope ? `, ${scope}` : ""}. Read ${(p.read_at.now ?? p.read_at.runs).slice(0, 16).replace("T", " ")} UTC.`;
 }
+
+/** A printed copy carries what is folded away: every closed block opens, and what comes back closes those again. */
+export function openForPrint(root: ParentNode): () => void {
+  const shut = [...root.querySelectorAll<HTMLDetailsElement>("details:not([open])")];
+  for (const d of shut) d.open = true;
+  return () => { for (const d of shut) d.open = false; };
+}
+function useOnPrint(open: () => () => void): void {
+  useEffect(() => {
+    let shut: (() => void) | null = null;
+    const before = (): void => { shut ??= open(); }, after = (): void => { shut?.(); shut = null; };
+    window.addEventListener("beforeprint", before); window.addEventListener("afterprint", after);
+    return () => { window.removeEventListener("beforeprint", before); window.removeEventListener("afterprint", after); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** A share of fewer than 10 runs is said as its counts alone, never as a percent. */
+export const labelShare = (v: { verified: number; label_n: number; label_rate: number }): string => `${v.verified} of ${v.label_n} VERIFIED${v.label_n < 10 ? "" : ` (${Math.round(v.label_rate * 100)}%)`}`;
+/** The Hub refused the reader: what was shown before is not theirs to see any more. An organisation that left the company answers 404 org_not_found. */
+export const refused = (e: { status: number; code?: string }): boolean => e.status === 401 || e.status === 403 || (e.status === 404 && e.code === "org_not_found");
 
 /** How many pieces of work a figure is made of. */
 const ofPieces = (n: number): string => `from ${n} ${plural(n, "piece", "pieces")} of work`;
@@ -194,6 +215,8 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   const [got, setGot] = useState<StagesAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  useOnPrint(() => { flushSync(() => setPrinting(true)); return () => setPrinting(false); });
   const key = JSON.stringify(q);
   useEffect(() => { setGot(null); }, [key]);
   useEffect(() => {
@@ -223,8 +246,8 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
         {got.looks ? <p>{looksSay(got.looks)}</p> : null}
         {parts?.map((p) => (p.note ? <p key={p.key}>{p.note}</p> : null))}
         {parts?.length ? <>
-          <Fold label="Parts of building" open={open} onToggle={() => setOpen(!open)} count={parts.length} />
-          {open ? <>
+          <Fold label="Parts of building" open={open || printing} onToggle={() => setOpen(!open)} count={parts.length} />
+          {open || printing ? <>
             <DataTable label="Parts of building" columns={PART_COLUMNS} rows={parts} rowId={(p) => p.key} flush wrap summary={partRow} />
             <ul className="lk-sm lk-f2">
               {parts.map((p) => {
@@ -353,7 +376,7 @@ interface CompanyNumbers { rows: CompanyNumber[]; can: { remove: boolean } }
 const numberKey = (n: CompanyNumber): string => JSON.stringify([n.org, n.goal, n.metric, n.source]);
 
 /** The company's own numbers by goal, each with where it came from and how old it is, beside what Loki counted for that goal in the period. */
-function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen: (rows: string) => void; changed: () => void }) {
+function ByGoal({ company, who, onOpen, changed }: { company: CompanyNumbers; who?: WhoAmI | null; onOpen: (rows: string) => void; changed: () => void }) {
   const [asked, setAsked] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -362,6 +385,8 @@ function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen:
     sendJson("DELETE", "/v1/montrics/business", { ...(n.org ? { org: n.org } : {}), goal: n.goal, metric: n.metric, source: n.source })
       .then(() => { setAsked(null); changed(); }, (e: unknown) => { setErr(actionFailure(e)); if (outcomeUnknown(e)) changed(); }).finally(() => setBusy(false));
   };
+  // the Hub removes a number only for its owner or the organisation it is kept for
+  const removable = (n: CompanyNumber): boolean => !who || who.kind === "owner" || n.org === who.org;
   const counted = (f: Figure | undefined): React.ReactNode => !f ? "Goal not on this Hub" : <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.text}</button>;
   const cols: Column<CompanyNumber>[] = [
     { key: "goal", label: "Goal", cell: (n) => <a className="lk-tap" href={n.goal.startsWith("wc-") ? `#wide/${encodeURIComponent(n.goal)}` : href.goal(n.goal)} title={n.goal}>{n.goal_name ?? n.goal}</a> },
@@ -370,7 +395,7 @@ function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen:
     { key: "age", label: "Measured", cell: (n) => <span title={n.measured_at}>{n.measured_at.slice(0, 10)}, {ago(n.measured_at) || "just now"}</span> },
     { key: "delivered", label: "Delivered", num: true, cell: (n) => counted(n.loki?.delivered) },
     { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent) },
-    ...(company.can.remove ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => asked === numberKey(n)
+    ...(company.can.remove && company.rows.some(removable) ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => !removable(n) ? null : asked === numberKey(n)
       ? <><Button small busy={busy} onClick={() => remove(n)}>Confirm removal</Button> <Button small onClick={() => setAsked(null)}>Keep</Button></>
       : <Button small onClick={() => setAsked(numberKey(n))}>Remove</Button> }] : []),
   ];
@@ -489,12 +514,13 @@ function DatePair({ from, to, onFilter }: { from: string; to: string; onFilter: 
   return <>{field("from", "Start date (UTC)")}{field("to", "End date (UTC, inclusive)")}</>;
 }
 
-export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged, numbersChanged }: {
+export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged, numbersChanged, who }: {
+  /** who is reading: Remove is offered only where the Hub allows it */ who?: WhoAmI | null;
   page: MontricsPage; cost?: AcceptedCost | null; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
   said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | "reading" | "failed" | null; targetChanged?: () => void; numbersChanged?: () => void;
 }) {
   const company = (page as MontricsPage & { company?: CompanyNumbers }).company;
-  const byGoal = company ? <ByGoal company={company} onOpen={onOpen} changed={numbersChanged ?? (() => undefined)} /> : null;
+  const byGoal = company ? <ByGoal company={company} who={who} onOpen={onOpen} changed={numbersChanged ?? (() => undefined)} /> : null;
   // the target and its baseline are of the whole organisation: a filtered figure, and one of several organisations, is not compared with them
   const known = typeof target === "object" ? target : null;
   const baseline = (id: Speed): string | undefined => (known?.set && known.speed === id && known.base.ms !== null && page.filters.orgs.length < 2 && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${known.base.text} before the target` : undefined);
@@ -537,7 +563,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
       </div>
       <div>
         {said ? <p className="lk-sm" role={said.bad ? "alert" : "status"}>{said.t}</p> : null}
-
+        {page.read_at.now && page.read_at.runs !== page.read_at.now ? <p className="lk-f2 lk-sm">Newest run data {page.read_at.runs.slice(0, 16).replace("T", " ")} UTC.</p> : null}
         <FilterBar filters={filters} />
         {asked.goal ? <Note tone="ok">Only the work of {asked.goal.startsWith("wc-") ? <a href={`#wide/${encodeURIComponent(asked.goal)}`}>one change in every repository</a> : "one long goal"} ({asked.goal}). <Button onClick={() => onFilter("goal", "")}>Show all work</Button></Note> : null}
         {asked.period === "dates" ? (
@@ -593,6 +619,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
             <h2>Why was work not delivered?</h2>
             <p className="lk-f2 lk-sm">{!notDelivered ? "What was not delivered is not read." : notDelivered.n === 0 ? "Nothing failed in the period." : page.causes.length ? `${notDelivered.n} in the period, by cause.` : `${notDelivered.n} in the period. No cause was sent for them.`}</p>
             {page.causes.length ? <Bars aria="Causes" onOpen={onOpen} items={page.causes.slice(0, 5).map((c) => ({ key: c.cause, label: c.cause, note: c.whose === "not known" ? undefined : `to fix: ${c.whose}`, n: c.n, text: String(c.n), rows: c.rows }))} /> : null}
+            {page.causes.length > 5 ? <p className="lk-f3 lk-sm">Top 5 of {page.causes.length} causes.</p> : null}
           </section>
           <section className="lk-sect">
             <h2>Is cost under control?</h2>
@@ -602,7 +629,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
           </section>
           <details className="lk-sect">
             <summary className="lk-tap">Releases, versions, time and activity</summary>
-            {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${v.verified} of ${v.label_n} VERIFIED (${Math.round(v.label_rate * 100)}%)${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
+            {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${labelShare({ ...v, label_rate: v.label_rate })}${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
             <Outside page={page} onFilter={onFilter} />
             <p className="lk-f2 lk-sm">{d.coverage?.state === "unavailable" ? "Deployment counts are unconfirmed for this selection."
               : d.coverage ? `${d.coverage.signed} from signed deployment records${d.coverage.attributed_legacy ? `, ${d.coverage.attributed_legacy} attributed from legacy change records` : ""}${d.taken_back.n ? `, ${d.taken_back.n} taken back` : ""}${d.held.n ? `, ${d.held.n} held` : ""}.`
@@ -681,8 +708,9 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const asked = askedOf(route.query), q = questionOf(asked), key = JSON.stringify(q);
   const invalidDates = asked.period === "dates" && !validDates(asked);
   useFrame({ title: "Metrics" }); // the page draws its own heading
+  useOnPrint(() => openForPrint(document));
   const [answer, setAnswer] = useState<{ key: string; who: WhoAmI | null; page: MontricsPage } | null>(null);
-  const [failure, setErr] = useState<{ key: string; who: WhoAmI | null; status: number; message: string } | null>(null);
+  const [failure, setErr] = useState<{ key: string; who: WhoAmI | null; status: number; code?: string; message: string } | null>(null);
   const page = answer?.key === key && answer.who === who ? answer.page : null;
   const err = failure?.key === key && failure.who === who ? failure : null;
   const [said, setSaid] = useState<{ t: string; bad: boolean } | null>(null);
@@ -709,7 +737,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     const n = ++seq.current;
     if (invalidDates) return;
     await Promise.all([
-      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) setErr({ key, who, status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); throw e; }),
+      getMontrics(q).then((p) => { if (n === seq.current) { setAnswer({ key, who, page: p }); setErr(null); } }, (e: unknown) => { if (n === seq.current) { const failed = { key, who, status: e instanceof HttpError ? e.status : 0, code: e instanceof HttpError ? e.code : undefined, message: (e as Error).message }; if (refused(failed)) setAnswer(null); /* numbers the reader may no longer see never come back under a later failure */ setErr(failed); } throw e; }),
       get<AcceptedCost>(`/v1/montrics/accepted-cost?${new URLSearchParams(q)}`, { fresh: true }).then(
         (x) => { if (n === seq.current) setCostRead({ key, viewer: who, value: x }); },
         () => { if (n === seq.current) setCostRead({ key, viewer: who, value: null }); },
@@ -749,8 +777,8 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     <DatePair from={asked.from} to={asked.to} onFilter={onFilter} />
     <Button onClick={() => onFilter("period", "30")}>Use last 30 days</Button>
   </section>;
-  if (err && (!page || err.status === 401 || err.status === 403)) {
-    return err.status === 401 || err.status === 403
+  if (err && (!page || refused(err))) {
+    return refused(err)
       ? <section className="lk-pad"><NotAllowed>You are not allowed to read these numbers. Ask an admin of this Hub for read access to runs.</NotAllowed></section>
       : <section className="lk-pad"><ErrorNote what={err.message} action={<Button onClick={reread}>Try again</Button>} /></section>;
   }
@@ -760,7 +788,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     <>
       <div className="lk-scroll" tabIndex={0} role="group" aria-label="Metrics">
         {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
-        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} />
+        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} who={who} />
         <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs} names={page.names?.orgs} readAt={page.read_at.runs} />
         {who && (who.kind === "owner" || who.kind === "user") && (who.kind === "owner" || who.held_to === null) ?
           <InstallationHistory key={key} who={who} period={page.period} /> : null}
