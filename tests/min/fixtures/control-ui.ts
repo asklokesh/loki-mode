@@ -1600,6 +1600,18 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
     let said = ""; try { await ci.markAllFair(items, post); } catch (e) { said = (e as Error).message; }
     ok0(said.includes("TESTED"), `the refusal is not said: ${said}`); eq(sent.length, 2, "it stops at the refused item");
   });
+  await leg("B1c Mark all fair reads the decisions again first and leaves alone an item that was decided since the page read it, or that the page never showed", async () => {
+    const shown = [item({ id: "a1" }), item({ id: "a2" })], now = [item({ id: "a1", decision: "not_fair" }), item({ id: "a2" }), item({ id: "a3" })];
+    const posted: string[] = [];
+    eq(await ci.markAllFair(shown, async (id: string) => { posted.push(id); }, async () => ({ items: now })), "Recorded: 1 item is fair.", "the message");
+    eq(posted, ["a2"], "only the item still undecided that this page showed");
+  });
+  await leg("B1d a check whose command was not read here is not said to be unrecorded, and the edit can be scrolled from the keyboard", () => {
+    const notrun = (cmd: Record<string, unknown>) => view(dec({ items: [item({ kind: "check not run" })] }), { checks: [item({ kind: "check not run", ...cmd })] });
+    ok0(!notrun({}).includes("did not record the command"), "an unread command is said to be unrecorded");
+    ok0(notrun({ cmd: null }).includes("did not record the command"), "a command the run did not record is not said");
+    ok0(html(createElement(ci.ItemReading, { it: item({ diff: { lines: ["+x"], added: 1, removed: 0, truncated: false } }), full: true })).includes('class="lk-code lk-tall" tabindex="0"'), "the edit box takes no focus");
+  });
   await leg("hub wiring: To check calls GET and POST decisions, ready and the returned retry request with the server's paths and bodies", async () => {
     sent = []; answer = (s) => json(s.path.endsWith("/decisions") && s.method === "POST" ? { ok: true, existing: false, decision: {}, all_fair: false, retry: { method: "POST", path: "/v1/runs/s%201/r/retry", headers: {}, body: {}, note: "n", note_carried: false } } : s.method === "GET" ? dec() : { ok: true });
     await api.getDecisions("s 1", "r");
@@ -2894,6 +2906,41 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await reopened.getByText("The last accepted issue batch could not be reopened", { exact: false }).waitFor();
           eq([writes, await run.count()], [1, 0], "denied read after reload reveals no stale run or second start");
         } finally { await context.close(); }
+      });
+      await leg("a reopened repository import keeps the earlier Add anyway choice when another is made, and when a finished one is reviewed again", async () => {
+        const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
+        const id = "km-333333333333", place = "https://github.com/fixture-org", at = "2026-12-10T12:00:00.000Z", sent: unknown[] = [];
+        let done = false;
+        const row = (name: string, state: string, why: string | null) => ({ name, address: null, state, folder: null, archived: false, fork: true, empty: false, size_kb: 10, why });
+        try {
+          await page.route("**/v1/knowledge/connect**", async route => {
+            if (route.request().method() === "POST") { sent.push(route.request().postDataJSON()?.add_anyway); return route.fulfill({ status: 400, json: {} }); }
+            if (new URL(route.request().url()).pathname.endsWith("/connect")) return route.fulfill({ json: { open: [{ id, place, listed: 2, counts: {}, done_at: null, running: false }], new: [], looked_at: at } });
+            return route.fulfill({ json: { schema: 1, id, place, kind: "owner", org: "fixture-org", by: "owner", at, listed: 2,
+              rows: [row("fixture-org/a", done ? "failed" : "to_add", null), row("fixture-org/b", "skipped", "a fork"), ...(done ? [row("fixture-org/c", "failed", "connected, but not read: no reason given")] : [])], need_kb: 20, free_kb: 100, said: null, done_at: done ? at : null, running: false } });
+          });
+          const imports = page.getByRole("dialog", { name: "Add many repositories" });
+          const open = async () => {
+            await page.goto(standIn.url + "#repos");
+            await page.reload();
+            await page.getByRole("button", { name: "Add a repository", exact: true }).click();
+            await page.getByRole("button", { name: "Add many at once", exact: true }).click();
+            await imports.getByLabel("Select an import to review").selectOption(id);
+            await imports.getByRole("button", { name: "Open selected import", exact: true }).click();
+          };
+          const next = () => page.waitForResponse((r) => r.request().method() === "POST" && r.url().includes("/v1/knowledge/connect"));
+          await open();
+          const posted = next();
+          await imports.getByRole("button", { name: "Add fixture-org/b anyway", exact: true }).click();
+          await posted;
+          eq(sent, [["fixture-org/a", "fixture-org/b"]], "both choices are sent with the new listing");
+          done = true;
+          await open();
+          const again = next();
+          await imports.getByRole("button", { name: "Review repositories", exact: true }).click();
+          await again;
+          eq(sent[1], ["fixture-org/a"], "a finished list is listed again with the choice it holds, and not with a row that was already connected");
+        } finally { await page.close(); }
       });
       await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {
         const page = await b.newPage({ viewport: { width: 1280, height: 900 } });
