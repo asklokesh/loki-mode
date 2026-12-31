@@ -594,6 +594,11 @@ const safe = [await stops("noev", { judge: answer({ missing: "nothing", evidence
 leg("A3 fails safe: no evidence, little without naming it, much and no usable answer all build the whole request", safe.every((x) => x === false) && ad.alreadyThere({ already: { missing: "nothing", evidence: ["x"], left: ["y"] } }).missing === "little", safe);
 const a6 = await run("reader-missing", { reader: "src/f.ts:1 exports frobnicate. MISSING: the README section MISSING: a test of the empty input" }), r6 = await a6.plan(), u6 = pl.readUnderstand(a6.runDir).answer;
 leg("A6 what the reader itself found missing is asked about and never answered away: the run goes on and builds those things", r6.data["already_satisfied"] === undefined && JSON.stringify(u6.already) === JSON.stringify({ missing: "little", evidence: ["src/f.ts:1 exports frobnicate"], left: ["the README section", "a test of the empty input"] }) && asked.includes("Missing, by that reader:"), { u6, r6 });
+const a6d = await run("reader-and-judge", { reader: "src/f.ts:1 exports frobnicate. MISSING: the README section", judge: answer({ missing: "little", evidence: ["src/f.ts:1 exports frobnicate"], left: ["a test of the empty input"] }) }); await a6d.plan();
+const u6d = pl.readUnderstand(a6d.runDir).answer.already.left;
+leg("A6c a missing part only the reader named stays when the answer names another", JSON.stringify(u6d) === JSON.stringify(["a test of the empty input", "the README section"]), u6d);
+let named: string[] = []; await ad.alreadyChecks({ tests: { impacted: (_m: unknown, f: string[]) => { named = f; return []; } } } as never, ["app/[id]/page.tsx:3 renders it (src/a.ts)"], { tests: [] } as never, new AbortController().signal);
+leg("A6d a cited path with brackets is asked about whole, and prose in parentheses still reads", named.includes("app/[id]/page.tsx") && named.includes("src/a.ts"), named);
 const cite = "LOKI_ALREADY_DONE: src/f.ts:1 exports frobnicate", two = ["the README section", "a test of the empty input"], read = (s: string) => ad.readerAnswer(s, "src/f.ts:1 exports frobnicate");
 const a6b = await run("reader-lines", { summary: `I opened the files.\n${cite}\nMISSING: the README section\n- **MISSING:** a test of the empty input` }), r6b = await a6b.plan(), u6b = pl.readUnderstand(a6b.runDir).answer, unread = await run("reader-unread", { summary: `${cite}\nMISSING:\n- the README section` }), r6c = await unread.plan();
 leg("A6b missing things on lines of their own are read like those on the marker line, and a reply that speaks of something missing in a form that cannot be read ends nothing", r6b.data["already_satisfied"] === undefined && JSON.stringify(u6b.already.left) === JSON.stringify(two) && r6c.data["already_satisfied"] === undefined && JSON.stringify(read(`${cite}. MISSING: the README section MISSING: a test of the empty input`)) === JSON.stringify({ cited: "src/f.ts:1 exports frobnicate", missing: two })
@@ -645,7 +650,7 @@ process.stderr.write = w0 as never; process.exit(0);
 TS
 res="$(mkdir -p "$T/there" && cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/there.ts" "$ROOT" "$T/there" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "already there ${l#PASS }" ;; *) bad "already there ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 13 ] || bad "already there driver: expected 13 legs, got $(grep -c '^PASS ' <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 15 ] || bad "already there driver: expected 15 legs, got $(grep -c '^PASS ' <<< "$res")"
 
 # RM7 begin
 # #668: no claude session Loki starts inside a repository loads the repository's own Claude Code settings (permissions, hooks, tools); each loads the user

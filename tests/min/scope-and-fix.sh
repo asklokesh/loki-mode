@@ -897,6 +897,26 @@ const fx = await import("./src/engine10/stages/fix.ts"), t = new Set(["packages/
 const rows = [fx.structuralAttribution("packages/a", t, reach), fx.structuralAttribution("packages/b", t, reach), fx.structuralAttribution("packages/z", t, reach), fx.structuralAttribution("packages/z", t, null), fx.structuralAttribution(null, t, reach), fx.structuralAttribution(".", t, reach)];
 const v = fx.attributionVerdictsOf({ verdicts: [{ n: 1, attribution: "cannot_tell", reason: "r" }, { n: 2, attribution: "maybe", reason: "r" }, { n: 9, attribution: "attributable", reason: "r" }] }, 2);
 console.log([rows.map(String).join(","), v?.length].join("|"));' 2>&1)"
+# A package check is read by its own file (not attributed here: the change touches another package), and a check's record is found by the group's name, not its
+# place in the list. Plants: fix.ts pkgOf drops fileOfCheck (row 1 reads completed); attributeGroups pairs names[i] with groups[i] (row 2 reads BBBFAIL).
+D1P="$T/d1-pkg"; mkdir -p "$D1P/packages/a" "$D1P/packages/b" "$D1P/run"
+(cd "$D1P" && printf '{"name":"root","private":true,"workspaces":["packages/*"]}\n' > package.json && : > bun.lock \
+    && printf '{"name":"a","scripts":{"test":"bun test"}}\n' > packages/a/package.json && printf '{"name":"b","scripts":{"test":"bun test"}}\n' > packages/b/package.json \
+    && : > packages/b/x.test.ts && mkdir .loki && python3 -I -c 'import json
+pkg = lambda n: {"name": n, "root": "packages/" + n, "runner": None, "commands": {"test": {"cmd": "bun test", "cwd": "packages/" + n, "cite": ["packages/%s/package.json" % n]}, "lint": None, "build": None, "start": None}, "ui": {"present": False, "boot": None, "cite": []}, "cite": ["packages/%s/package.json" % n], "install": None, "dependsOn": []}
+json.dump({"schema": "loki.v10.project/1", "key": "k", "status": "ok", "workspaceKind": "multi-root", "workspaceCite": ["package.json"], "fingerprintFiles": ["package.json"], "packages": [pkg("a"), pkg("b")]}, open(".loki/project.json", "w"))' && git init -q && git add package.json bun.lock packages && git -c user.name=t -c user.email=t@example.invalid commit -q -m base && echo 'export const n = 1;' > packages/a/n.ts)
+D1G="$(cd "$ROOT/loki-ts" && D1P="$D1P" bun --no-env-file --config=/dev/null -e '
+for (const k of Object.keys(process.env)) if (k.startsWith("LOKI_")) delete process.env[k];
+process.env.LOKI_JUDGE = "off";
+const fx = await import("./src/engine10/stages/fix.ts"), repo = process.env.D1P;
+const sha = (await import("node:child_process")).execFileSync("git", ["-C", repo, "rev-parse", "HEAD"]).toString().trim();
+const off = { state: "not started", fresh: 0, names_changed: false, evidence: "" }, on = { state: "compared", fresh: 1, names_changed: false, evidence: "" };
+let brief = "";
+const run = (outputs) => fx.fixStage.run({ provider: "claude", model: "sonnet", runId: "r", repoDir: repo, runDir: repo + "/run", baseSha: sha, emit: () => {}, cost: { read: () => ({ cacheReadTokens: 0 }) }, outputs: () => outputs, sessions: { run: async (o) => { brief = o.brief; throw new Error("seen"); } } }, new AbortController().signal);
+const one = await run({ intake: { task: "t" }, verify: { blocking_checks: ["bun:packages/b/x.test.ts"], failures_grouped: [{ signature: "bun:packages/b/x.test.ts boom", count: 1, sample: "boom" }], exogenous_attribution: { "bun:packages/b/x.test.ts": off }, checks: [{ name: "bun:packages/b/x.test.ts", cmd: "bun test x.test.ts" }] } });
+await run({ intake: { task: "t" }, fix: { cannot_tell_handed: ["bun:b.test.ts"] }, verify: { blocking_checks: ["bun:b.test.ts", "bun:a.test.ts"], failures_grouped: [{ signature: "bun:a.test.ts AAAFAIL", count: 1, sample: "AAAFAIL" }, { signature: "bun:b.test.ts BBBFAIL", count: 1, sample: "BBBFAIL" }], exogenous_attribution: { "bun:a.test.ts": on, "bun:b.test.ts": off } } }).catch(() => {});
+console.log([one.status, brief.includes("AAAFAIL"), brief.includes("BBBFAIL")].join(" "));' 2>&1 | tail -1)"
+[ "$D1G" = "skipped true false" ] && ok "D1 attribution: a package check is read by its own file, and each group gets its own check's record in any order" || bad "D1 attribution by name gave: $D1G"
 [ "$D1F" = "attributable,attributable,not_attributable,null,null,attributable|1" ] && ok "D1 attribution: touched and dependent packages are attributable, an untouched one with known edges is held, unknown structure goes to the judge, the judge answer is schema-checked" || bad "D1 attribution gave: $D1F"
 
 run_engine "$TASK" E2E_STUB_MODE=wallphantom E2E_STUB_FIX=wallconflict E2E_STUB_WALL_SLEEP=3 LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/argv.log"
