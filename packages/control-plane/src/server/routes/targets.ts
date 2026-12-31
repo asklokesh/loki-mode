@@ -121,7 +121,7 @@ export function mount(ctx: RouteCtx): void {
     const limit = row?.usd ?? null;
     const windows = windowsOf(Date.now()).map((p) => costWindow(p, acceptedCost(db, view, { ...(scope.org === undefined ? {} : { org: scope.org }), from: p.from, to: p.to }).summary, limit));
     const say = !available ? "A limit is not available on this Hub yet." : limit === null ? "No limit is set." : "The limit is shown beside the cost. It stops nothing.";
-    return { available, limit_usd: limit, by: row?.by ?? null, at: row?.at ?? null, say, window_days: WINDOW_DAYS, only_your_repositories: part, windows, can: { set: available && maySet() } };
+    return { available, limit_usd: limit, by: row?.by ?? null, at: row?.at ?? null, say, window_days: WINDOW_DAYS, only_your_repositories: part, windows, /* the two writes are declared "machine" (auth.ts): the owner alone */ can: { set: available && maySet() && (!currentActor() || currentActor()!.kind === "owner") } };
   };
   const unavailable = (c: Context): Response => c.json({ error: "A cost limit is not available on this Hub yet.", code: "not_available" }, 503);
   const costRefused = (c: Context): Response => c.json({ error: "Only a person who administers the organisation sets its cost limit.", code: "not_allowed" }, 403);
