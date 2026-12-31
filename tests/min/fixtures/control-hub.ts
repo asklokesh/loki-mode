@@ -290,6 +290,17 @@ await leg("a title cut mid-word by an older intake reads whole: list and work pa
 // CLEAN-TITLE (written 2026-12-10, not run): a free-text run's title is the one its intake judge wrote (intake title_source "model"); an older text run
 // gets its first clause cut at a word (util/term_width.ts taskTitle); the work page heading is that title and the whole request comes back as `asked`.
 // Defect: runs.ts titleOf drops the text-run branch (the old run's title reads the 140-character first line, and title_full returns).
+await leg("a finished run whose recorded total is unknown shows no cost, not the sum of its stage sessions", async () => {
+  const t = mk(), run = "w-unpriced", events = [ev(run, 0, "run.started", { task_source: "text", origin_repo: "acme/api" }), ev(run, 1, "cost", { usd: 1.5, input_tokens: 10, output_tokens: 10 }, "implement"), ev(run, 2, "run.completed", { verdict: "FAILED", not_proven: [], cost_usd: null })];
+  const r = await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", { method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ source: "s1", run_id: run, events }) }), LOOP);
+  eq(r.status, 200, "ingest");
+  const d = (await call(t, "/v1/runs/s1/w-unpriced")).json;
+  eq([d.cost_usd, d.partial_usd], [null, 1.5], "stored run");
+  const dir = join(T, "unpriced", ".loki", "runs", run); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "events.jsonl"), events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  eq((await import(join(CP, "server/routes/cost_ledger.ts"))).readRun(dir).usd, null, "run log read from the folder");
+  t.close();
+});
 await leg("a free-text run is titled by its intake judge, an older one by its first clause; the whole request is under the title", async () => {
   const t = mk(), task = `Please completely redesign the user interface of this application so it looks modern and consistent across every page, and add an AI chat assistant. ${"More words. ".repeat(10)}`;
   const intake = (o: Record<string, unknown>) => ev("w-t", 1, "stage.completed", { source: "text", task, ...o }, "intake");
