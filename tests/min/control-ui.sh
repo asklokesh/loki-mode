@@ -851,6 +851,15 @@ while IFS= read -r l; do
 done <<< "$res"
 [ "$first_rc" = 0 ] || bad "hub-first-task exited $first_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
 
+# Plan review: who the change reaches, and the buttons for approaches and edge cases: driver tests/min/fixtures/hub-plan-reach.ts.
+mkdir -p "$T/home-plan-reach"
+reach_rc=0
+res="$(HOME="$T/home-plan-reach" bun --no-env-file "$ROOT/tests/min/fixtures/hub-plan-reach.ts" "$ROOT" 2>&1)" || reach_rc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "plan reach: ${l#PASS }" ;; FAIL\ *) bad "plan reach: ${l#FAIL }" ;; esac
+done <<< "$res"
+[ "$reach_rc" = 0 ] || bad "hub-plan-reach exited $reach_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
+
 # A run that is over with a stage that never ended: that step is not done and its time does not grow. A step the run went past stays done.
 CUT="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
 const d = await import(process.env.ROOT + "/packages/control-plane/ui/src/lib/detail.ts");
