@@ -849,6 +849,25 @@ PY
           writeFileSync(dir+"/spec.snapshot.md",text+"\n");
           assert.equal(await run(),4);
           assert.equal(seen,1);
+          // Plants: run_outputs.ts resumeFlag sending a changed provider to cannotResume (exit 4, and a start then begins again from the base).
+          let said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(id,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}}),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("--provider "+st.provider) && said.includes("--fresh"), said);
+          // Plants: the same words for `loki answer`, which has no --provider and whose blocked run --resume does not take.
+          const bid="e10-spec-blocked", bdir=REPO+"/.loki/runs/"+bid;
+          mkdirSync(bdir);
+          const blocked=new SupervisorLog(bdir+"/events.jsonl",bid);
+          blocked.append("run.started",null,st);
+          blocked.append("stage.completed","intake",intake);
+          blocked.append("run.completed",null,{verdict:"SPEC_CONFLICT"});
+          blocked.sealLog(true);
+          said="";
+          process.env.LOKI_PROVIDER="opencode";
+          assert.equal(await resumeFlag(bid,true,{out:(s)=>{said+=s;},prepareAgent:async()=>91,supervise:()=>{throw Error("no worker expected")}},"keep the old names"),2);
+          delete process.env.LOKI_PROVIDER;
+          assert.ok(said.includes("LOKI_PROVIDER="+st.provider+" loki answer "+bid) && !said.includes("--resume"), said);
           assert.equal(await main(["--resume",id,"--spec","foo.md"]),2);
           assert.equal(await resumeMain([id,"--spec=foo.md"]),2);
         ') || exit 1

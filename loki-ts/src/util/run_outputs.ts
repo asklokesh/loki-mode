@@ -21,7 +21,7 @@ import { cacheSavings } from "../runner/budget.ts";
 import { answerMark, answeredTask, blockedCompletion, effectiveEvents, pendingDecide } from "./conflict_resume.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl } from "./engine_origin.ts"; import { askGrant } from "./grants.ts";
 import { stopOrderOf, type StopOrder } from "./run_control.ts";
-import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
+import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
@@ -427,13 +427,13 @@ export function resumeModelInputs(provider: string, env: NodeJS.ProcessEnv = pro
 }
 
 /** A resumed worker must send the original choice to the adapter. Never take a variable name or command from the log. */
-export async function resumeModelEnv(st: Record<string, unknown>, current: NodeJS.ProcessEnv): Promise<{ provider: string; model: string; env: NodeJS.ProcessEnv } | { error: string }> {
+export async function resumeModelEnv(st: Record<string, unknown>, current: NodeJS.ProcessEnv): Promise<{ provider: string; model: string; env: NodeJS.ProcessEnv } | { error: string; recorded?: string }> {
   const invalid = { error: "the run's provider or model record is incomplete or invalid" } as const;
   const changed = { error: "the model or its routing changed. Resume with the original settings or start a new run" } as const;
   if (!st || typeof st !== "object") return invalid;
   const provider = st.provider, model = st.model, policy = st.model_policy as ModelPolicy | undefined;
   if (typeof provider !== "string" || !VALID_PROVIDERS.has(provider)) return invalid;
-  if (current.LOKI_PROVIDER && current.LOKI_PROVIDER !== provider) return { error: "the provider changed. Resume with the original provider or start a new run" };
+  if (current.LOKI_PROVIDER && current.LOKI_PROVIDER !== provider) return { error: `the provider changed: the run was started with ${provider} and this start asks for ${current.LOKI_PROVIDER}`, recorded: provider };
   const id = (m: unknown): m is string => typeof m === "string" && (m === PROVIDER_DEFAULT_MODEL && provider === "claude" || /^[a-z0-9][\w.@/:[\]+-]{0,511}$/i.test(m));
   // A malformed policy would silently make the worker choose another one from the current shell.
   if (policy !== undefined && (!policy || policy.adapter !== provider || !Array.isArray(policy.build) || !policy.build.length || !policy.build.every(id) ||
@@ -482,7 +482,7 @@ export function restoreSpecEnv(runDir: string, road: unknown, intake: Record<str
 /** `loki start --resume [run-id]`. The publish phase resumes through resumePublish; an earlier phase re-enters the machine at the resume
  *  point under a fresh supervisor (run.resumed, restored stages not rerun). Exit 2 on a refusal: unreadable state is never a success. Exit 4 when a measured property says the run cannot resume (branch or base commit gone, torn log, nothing settled, provider or model changed). */
 /** Exit 4: a measured property of the run says it cannot be resumed. Never a timer. The work stays on its branch; the user starts a new run. */
-const cannotResume = (out: (s: string) => void, id: string, reason: string): number => { out(`resume: run ${plainLine(id, 80)} cannot be resumed (${plainLine(reason, 400)}); its work is on branch loki/${plainLine(id, 80)}. Start a new run: loki start <task>\n`); return 4; };
+const cannotResume = (out: (s: string) => void, id: string, reason: string, kept = ""): number => { out(`resume: run ${plainLine(id, 80)} cannot be resumed (${plainLine(reason, 400)})${kept ? `; ${kept}` : ""}. Start a new run: loki start <task>\n`); return 4; };
 
 export async function resumeFlag(runId: string | undefined, noPr = false, deps: ResumeDeps = {}, answer?: string, ao: { decide?: boolean; card?: import("../engine10/events.ts").QuestionCard | null } = {}): Promise<number> { // #746 ao: Let Loki decide and the card the person saw
   const out = deps.out ?? ((s: string) => { process.stderr.write(s); });
@@ -497,26 +497,34 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   if (!it && id && answer === undefined && !noPr) { const p = await publishFinished(repoDir, id, deps); if (p !== null) return p; } // DELIVER-ENG B: a finished run whose pull request was not opened is published, never rebuilt
   if (!it) { out(answer === undefined ? `loki: --resume: no stopped run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n` : "loki: answer: no such run\n"); return 3; }
   let raw = "";
-  try { raw = readFileSync(join(repoDir, eventsRelPath(it.runId)), "utf8"); } catch { return cannotResume(out, it.runId, "its event log is unreadable"); }
+  try { raw = readFileSync(join(repoDir, eventsRelPath(it.runId)), "utf8"); } catch { return cannotResume(out, it.runId, "its event log is unreadable", keptWork(repoDir, it.runId, it.events)); }
   const tailBad = it.phase === "publish" ? null : cancelTailProblem(it.events);
   if (tailBad) { out(`loki: --resume refused: run ${it.runId} holds ${tailBad}\n`); return 2; }
   const tl = trustedLog(it.events, raw), rp = resumePoint(tl.events, tl.raw, answer !== undefined);
-  if (!rp.ok && /^event log (is torn|ends in a torn)/.test(rp.reason)) return cannotResume(out, it.runId, `its ${rp.reason}`);
+  if (!rp.ok && /^event log (is torn|ends in a torn)/.test(rp.reason)) return cannotResume(out, it.runId, `its ${rp.reason}`, keptWork(repoDir, it.runId, it.events));
   if (!rp.ok) { out(`loki: --resume refused: ${plainLine(rp.reason, 400)}\n`); return 2; }
   if (it.phase === "publish" && noPr) { out("loki: --resume refused: --no-pr was given and this run is in its publish phase\n"); return 2; }
   if (it.phase === "publish") return resumePublish(repoDir, it, deps);
   const starts = tl.events.filter((e) => e.type === "run.started");
-  if (starts.length !== 1) return cannotResume(out, it.runId, "the run has no unique start");
+  if (starts.length !== 1) return cannotResume(out, it.runId, "the run has no unique start", keptWork(repoDir, it.runId, it.events));
+  if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from", keptWork(repoDir, it.runId, it.events));
   const st = starts[0]!.data as Record<string, unknown>, route = await resumeModelEnv(st, process.env);
-  if ("error" in route) return cannotResume(out, it.runId, route.error);
-  if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from");
+  if ("error" in route) {
+    // exit 2, not 4: nothing is wrong with the run, so a start with the same words stops here instead of beginning again from the base
+    // `loki answer` has no --provider, and a blocked run is not one --resume can take
+    // a run in a linked worktree (Loki's own, by default) is found only from there, so the folder is named
+    if (route.recorded) { const by = plainLine(route.recorded, 40), at = existsSync(join(repoDir, ".git")) && statSync(join(repoDir, ".git")).isFile() ? `, in ${plainLine(repoDir, 400)}` : ""; out(`resume: run ${it.runId} was not resumed (${plainLine(route.error, 400)}). Nothing was started. Go on with it${at}: ${answer === undefined ? `loki start --resume ${it.runId} --provider ${by}` : `LOKI_PROVIDER=${by} loki answer ${it.runId}`} with the model settings it started with. Start over instead: loki start <task> --fresh\n`); return 2; }
+    return cannotResume(out, it.runId, route.error, keptWork(repoDir, it.runId, it.events));
+  }
   const runDir = join(repoDir, ".loki", "runs", it.runId);
   const intake = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
   if (!restoreSpecEnv(runDir, st.road, intake, route.env))
-    return cannotResume(out, it.runId, "the frozen specification is missing, changed or does not match the original request");
+    return cannotResume(out, it.runId, "the frozen specification is missing, changed or does not match the original request", keptWork(repoDir, it.runId, it.events));
   const baseSha = intake?.["base_sha"];
-  if (typeof baseSha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseSha)) { try { safeGit(repoDir, ["cat-file", "-e", `${baseSha}^{commit}`]); } catch { return cannotResume(out, it.runId, `its base commit ${baseSha.slice(0, 12)} is gone from this repo`); } }
+  if (typeof baseSha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseSha)) { try { safeGit(repoDir, ["cat-file", "-e", `${baseSha}^{commit}`]); } catch { return cannotResume(out, it.runId, `its base commit ${baseSha.slice(0, 12)} is gone from this repo`, keptWork(repoDir, it.runId, it.events)); } }
   out(`loki: resume from stage ${rp.stage} (settled: ${rp.skip.join(", ") || "none"})\n`);
+  const fc = claimFolder(repoDir, it.runId); // ONE RUN PER FOLDER: before the branch is switched and before any spend, as a start does
+  if (!fc.ok) { out(`loki: ${folderBusyLine(repoDir, fc.owner, (await import("./base_guard.ts")).worktreeCommand(repoDir))}\n`); return 2; }
   const br = `loki/${it.runId}`, curBranch = currentBranch(repoDir), origBranch = resumeOrigBranch(repoDir, br, tl.events), pc = partialCost(it.events, false, join(repoDir, ".loki")), st0 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>;
   const capHit = it.events.findLast((e) => e.type === "cap.hit");
   if (capHit) {
@@ -530,6 +538,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   // The adapter preflight needs the restored model to check its allowed endpoint. Do this only after log and budget checks, before checkout.
   const refusal = await deps.prepareAgent?.(route.provider, route.env);
   if (typeof refusal === "number") return refusal;
+  if (fc.mode === "taken") process.env[RUN_OWNER_ENV] = route.env[RUN_OWNER_ENV] = it.runId; // only now: preparing the agent reads an owner as a run inside a run
   if (rp.skip.includes("intake") && curBranch !== br) {
     const dirty = safeGit(repoDir, ["status", "--porcelain", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
     if (dirty.length) { out(`loki: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
@@ -558,7 +567,12 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   };
   const supervise = deps.supervise ?? (async (o) => (await import("../engine10/supervisor.ts")).runSupervisor(o));
   const { exitCodeOf } = await import("../engine10/output.ts");
-  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr });
+  const { PreflightError } = await import("../engine10/preflight.ts");
+  const res = await supervise({ runId: it.runId, repoDir, env, resume: true, capS: capS === undefined ? undefined : Math.floor(capS), capCeilingS: ceilS === undefined ? undefined : Math.floor(ceilS), restoreBranch: origBranch, workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1] ?? ""), "engine10", "worker", it.runId, provider, model, deep ? "deep" : "fast"], started: { ...st, resumed_from: rp.stage, ...(outside ? { stopped_edits: outside } : {}), ...await movedHere(repoDir, it.runId, it.events), ...(answer !== undefined ? { answered: true, answer: redactSecrets(answer), answer_sha256: createHash("sha256").update(redactSecrets(answer)).digest("hex"), question: clipWords(String(conflictReasonOf(it.events) ?? "the run is blocked on a spec conflict").replace(/[\x00-\x1f\x7f]+/g, " ").trim(), 500), ...(ao.card ? { question_summary: ao.card.summary, question_choices: ao.card.choices } : {}), ...(ao.decide ? { decide: true } : {}), ...answeredBy(env) } : {}) }, pr }).catch((e) => { if (!(e instanceof PreflightError)) throw e; out(`${e.message}\n`); return null; });
+  if (!res) { // the agent is not usable here: the folder goes back to where the person had it
+    if (curBranch !== br && currentBranch(repoDir) === br) { try { if (!curBranch) throw new Error("no branch to go back to"); safeGit(repoDir, ["checkout", "-q", curBranch]); } catch { out(`loki: the folder is left on ${br}\n`); } } // a detached HEAD has no name to return to
+    return 2;
+  }
   return exitCodeOf(res.outcome);
 }
 
