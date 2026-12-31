@@ -266,7 +266,7 @@ export function RunnersView({ d, origin, owner = true, busy = false, onForget = 
       {d.fleet ? (
         <section className="lk-sect" aria-label="Projects on this machine">
           <h2>Projects on the machine that serves this page</h2>
-          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", d.runningNow === null ? "Not known" : String(d.runningNow ?? d.fleet.running_runs)], ["Measured spend, all time, this machine only", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
+          <FactList items={[["Projects", `${d.fleet.total_runs}${d.fleet.every_run ? `, ${d.fleet.every_run} run${d.fleet.every_run === 1 ? "" : "s"} in all` : ""}`], ["Running now", d.runningNow == null ? "Not known" : String(d.runningNow)], ["Measured spend, all time, this machine only", d.fleet.total_cost_usd !== null ? <><Money usd={d.fleet.total_cost_usd} />{d.fleet.total_cost_partial ? " (some runs have no measured cost)" : ""}</> : "Not measured"]]} />
           <p className="lk-f2 lk-sm">From that machine's own Loki project registry, counting only folders that still exist and are not temporary.{d.fleet.skipped_folders ? ` ${d.fleet.skipped_folders} registered folder${d.fleet.skipped_folders === 1 ? " is" : "s are"} gone or temporary and not counted.` : ""}</p>
         </section>
       ) : null}
