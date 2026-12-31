@@ -5630,6 +5630,18 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "held promotion does not change staging");
     };
     eq((await programMeasurement(home, request, process.env)).observation, "pending", "preview has no observer report yet");
+    const outcomeText = async (...more: string[]) => {
+      const cli = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", src("cli.ts"), "deploy", "outcome", request.program,
+        "--move", request.move, "--target", request.target, "--environment", request.environment, "--sha256", request.composite_sha256, ...more],
+        { cwd: home, env: process.env, stdout: "pipe", stderr: "pipe" });
+      const [code, out] = await Promise.all([cli.exited, new Response(cli.stdout).text()]);
+      eq(code, 0, "the outcome is read " + out);
+      return out;
+    };
+    const spoken = await outcomeText(), machine = JSON.parse(await outcomeText("--json"));
+    yes(spoken.includes("Hub running on this machine at a loopback address") && spoken.includes("submit each window with --report"),
+      "the text answer says when a window is collected and how to send it otherwise");
+    yes(machine.say.startsWith("No observation has been admitted") && !/loopback|--report|Next generation/.test(machine.say), "--json carries none of the text-only lines");
     await held("missing preview report holds staging");
     const standalone = await envs.moveTo(place(services[0]!.dir), { ...staging, commit: services[0]!.commit });
     yes(!standalone.ok && standalone.refused.some((r: string) => /signed program expectation/i.test(r)), "standalone child cannot bypass the program gate");
@@ -8798,6 +8810,47 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   refused(() => outcomeHistory(root, boundary), /deployment record could not be confirmed/, "truncated journal cannot expose a trusted prefix");
   refused(() => admitOutcome(root, boundary, window(boundary, 3, -2_000, 0), current),
     /deployment record could not be confirmed/, "new observations cannot append after a torn journal");
+});
+
+await leg("K1 one person at a time cuts or restores traffic: a second is told who is running it, a dead start blocks nothing, a running move is named", async () => {
+  const { containProgram } = await import(src("ship/program_deploy.ts"));
+  const wait = "echo run >> ran; i=0; while [ ! -f go ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done";
+  const dir = mkRepo({ targets: [target({ provider: "command", command: { deploy: ["true"], rollback: ["true"], isolate: ["sh", "-c", wait], restore: ["sh", "-c", wait] } })] });
+  const root = place(dir).recordDir, program = "0123456789abcdef", composite_sha256 = "a".repeat(64);
+  const add = (kind: string, data: Record<string, unknown>, id?: string): string => {
+    const now = at(), line = id ?? ledger.newShipId(now);
+    ledger.appendShip(root, { id: line, at: now.toISOString(), kind, target: "web", environment: "preview", commit: kind === "program" ? null : head(dir), by: "Dana", data });
+    return line;
+  };
+  const move = add("program", { program, composite_sha256, ok: true });
+  add("deploy", { end: "accepted", program_move: move });
+  const ask = { program, move, target: "web", environment: "preview", composite_sha256 };
+  const act = (step: "isolate" | "restore", by: string) => containProgram(dir, { ...ask, act: step, by }, process.env);
+  const ran = () => readFileSync(join(dir, "ran"), "utf8").trim().split("\n").length;
+  const before = ledger.standings(place(dir).lines);
+  const first = act("isolate", "Dana"); // its start is recorded before it first waits
+  for (const step of ["isolate", "restore"] as const) {
+    const second = await act(step, "Sam");
+    yes(!second.ok && second.say.includes("Dana is running the isolate command"), "a second " + step + " names who is running: " + second.say);
+  }
+  writeFileSync(join(dir, "go"), "");
+  const done = await first;
+  yes(done.ok, done.say);
+  eq(ran(), 1, "the platform command ran once");
+  add("journey", { act: "traffic_contain", step: "isolate", state: "started", move, program, pid: spawnSync("true").pid });
+  const after = await act("restore", "Sam");
+  yes(after.ok, "a start left by a process that is gone does not block: " + after.say);
+  eq(ran(), 2, "the next command ran");
+  // the Hub reads this same file, whatever its database: the contain lines verify and move no environment
+  eq([ledger.readShipJournal(root).complete, ledger.standings(place(dir).lines)], [true, before], "contain lines leave the record readable and the standings alone");
+  const deploying = add("deploy", { end: "started", pid: process.pid });
+  const during = await act("isolate", "Dana");
+  yes(!during.ok && during.say.includes(deploying), "a running deploy is named: " + during.say);
+  add("deploy", { end: "accepted" }, deploying);
+  const moving = add("program", { program, composite_sha256, end: "started", pid: process.pid });
+  const held = await act("isolate", "Dana");
+  yes(!held.ok && held.say.includes(moving), "a running program move is named: " + held.say);
+  eq(ran(), 2, "nothing ran during a move");
 });
 
 server.stop(true);

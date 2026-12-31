@@ -2456,6 +2456,9 @@ export async function containProgram(home: string, ask: MeasurementAsk & { act: 
   if (!ask.by || personOf(ask.by, env) !== ask.by) return no("Name the person who is doing this.");
   const p = placeOf(home, env), journal = readShipJournal(p.recordDir);
   if (!journal.complete) return no("The signed deployment history is incomplete.");
+  // A running move is named first: a program move writes its own start line, so the move the person holds is no longer the latest one.
+  const going = running(journal.lines, ask.target, ask.environment);
+  if (going) return no(`${busyReason(going)}. If this cannot wait, use your platform's own controls.`);
   const move = journal.lines.findLast(l => l.kind === "program" && l.target === ask.target && l.environment === ask.environment);
   if (!move?.trusted || move.id !== ask.move || move.data["program"] !== ask.program || move.data["composite_sha256"] !== ask.composite_sha256)
     return no("This is not the latest move of this program on that target. Review the deployment history.");
