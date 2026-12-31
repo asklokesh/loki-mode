@@ -328,6 +328,41 @@ else
 fi
 grep -rq 'loki setup-skill' "$ROOT/docs/INSTALLATION.md" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" && bad "a first-hour page names the folded setup-skill" || ok "no first-hour page names setup-skill"
 
+# Doctor passes nothing it did not see run, and --json fails what the text fails. Planted defects: checkTool ignores the exit code of --version; buildDoctorJson drops its
+# sign-in, selected-provider or loki-installs row; an unreadable error log reads as no errors; --round-trip prints no result.
+DW="$T/doctor-honest"; mkdir -p "$DW/home" "$DW/proj" "$DW/ok" "$DW/broken" "$DW/out"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.336 (stub)"; exit 0; }\nif [ "$1 $2" = "auth status" ]; then echo "{\\"loggedIn\\":${DW_LOGIN:-true}}"; exit 0; fi\necho "OK sk-ant-api03-%s"\n' "$(printf 'A%.0s' $(seq 1 40))" > "$DW/ok/claude"
+printf '#!/bin/sh\necho "cannot find module" >&2\nexit 1\n' > "$DW/broken/claude"; chmod +x "$DW/ok/claude" "$DW/broken/claude"
+dw() { # dw <PATH prefix> <env...> -- <doctor args>
+    local pre="$1" vars=(); shift
+    while [ "$1" != -- ]; do vars+=("$1"); shift; done; shift
+    (cd "$DW/proj" && env -i HOME="$DW/home" PATH="$pre:$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 LOKI_SDK_NODE_MODULES="$DW/none" ${vars[@]+"${vars[@]}"} bun "$ROOT/loki-ts/src/cli.ts" doctor "$@" </dev/null 2>/dev/null)
+}
+dw_row() { python3 -I -c 'import json,sys; d=json.load(sys.stdin); r=[c for c in d["checks"] if c["name"]==sys.argv[1]]; print(r[0]["status"] if r else "none", "ok" if d["summary"]["ok"] else "notok")' "$1"; }
+out="$(dw "$DW/ok" --)"; rc=$?; r="$(dw "$DW/ok" -- --json | dw_row "Claude sign-in")"
+[ "$rc:$r" = "0:none ok" ] && ok "doctor control: a signed-in claude passes in text and in JSON" || bad "doctor control gave $rc:$r: $(tail -5 <<< "$out")"
+out="$(dw "$DW/broken" --)"; rc=$?; r="$(dw "$DW/broken" -- --json | dw_row "Claude CLI")"
+[ "$rc:$r" = "1:warn notok" ] && ok "a claude that does not answer --version is no usable provider, in text and in JSON" || bad "broken claude gave $rc:$r"
+has "the broken claude row says it is a broken install" "$out" "did not answer --version"
+has "the blocker says to reinstall it" "$out" "No AI provider CLI that runs. Fix: reinstall claude"
+out="$(dw "$DW/ok" DW_LOGIN=false --)"; rc=$?; r="$(dw "$DW/ok" DW_LOGIN=false -- --json | dw_row "Claude sign-in")"
+[ "$rc:$r" = "1:fail notok" ] && ok "a signed-out claude fails --json as it fails the text" || bad "signed-out claude gave $rc:$r"
+out="$(dw "$DW/ok" LOKI_PROVIDER=opencode --)"; rc=$?; r="$(dw "$DW/ok" LOKI_PROVIDER=opencode -- --json | dw_row "Selected provider")"
+[ "$rc:$r" = "1:fail notok" ] && ok "a missing LOKI_PROVIDER CLI fails --json as it fails the text" || bad "missing selected provider gave $rc:$r"
+for n in a b; do mkdir -p "$DW/$n/bin"; printf '#!/bin/sh\n' > "$DW/$n/bin/loki"; chmod +x "$DW/$n/bin/loki"; printf '{"version":"1.0.0"}\n' > "$DW/$n/package.json"; done
+out="$(dw "$DW/ok:$DW/a/bin:$DW/b/bin" --)"; rc=$?; r="$(dw "$DW/ok:$DW/a/bin:$DW/b/bin" -- --json | dw_row "loki installs")"
+[ "$rc:$r" = "1:fail notok" ] && ok "two loki installs on PATH fail --json as they fail the text" || bad "two installs gave $rc:$r"
+mkdir -p "$DW/out/memory/.errors.log"
+r="$(dw "$DW/ok" LOKI_DIR="$DW/out" -- --json | python3 -I -c 'import json,sys; m=json.load(sys.stdin)["memory"]; print(m["status"], bool(m["errors_log_path"]))')"
+[ "$r" = "warn True" ] && ok "a memory error log that cannot be read is a warning, not a pass" || bad "unreadable memory log gave $r"
+git -C "$DW/proj" init -q
+out="$(dw "$DW/ok" LOKI_REPO_BASELINE=0 -- --repo --round-trip)"
+has "doctor --repo --round-trip prints the result" "$out" "Round-trip: succeeded"
+! grep -qF "sk-ant-api03-AAAA" "$DW/proj/.loki/state/readiness.jsonl" && ok "the round-trip record holds no key the provider echoed" || bad "the round-trip record holds a key"
+printf '#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.336 (stub)"; exit 0; }\necho "credit balance is too low" >&2\nexit 1\n' > "$DW/out/claude"; chmod +x "$DW/out/claude"
+out="$(dw "$DW/out" LOKI_REPO_BASELINE=0 -- --repo --round-trip)"
+has "a failed round-trip prints its reason" "$out" "Round-trip: failed: credit balance is too low"
+
 # L034 e2e + L050: `loki "<goal>"` on the bundled SDK path, no claude, python3 or jq; and a control run with them.
 run_goal() { # run_goal <repo> <PATH> -> RC, OUT
     OUT="$(cd "$1" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY -u LOKI_E10_INVOKER ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
