@@ -5649,11 +5649,49 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
         observed_at: new Date().toISOString(), samples: readings.length, value: readings.filter(Boolean).length, complete: true as const };
       return { ...fields, signature: sign(null, Buffer.from(outcomeMessage(fields)), observer.privateKey).toString("hex") };
     };
+    // The Hub's own minute pass takes the observer's file; the card of an overdue reading says why it was refused.
+    const collectedCard = async (good: OutcomeReport) => {
+      const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+      const { goalWaits } = await import(join(ROOT, "packages/control-plane/src/server/routes/work.ts"));
+      const { goalCheckouts } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
+      const { outcomeInbox } = await import(src("ship/program_deploy.ts"));
+      const every = globalThis.setInterval, passes: (() => void)[] = [];
+      globalThis.setInterval = ((f: () => void, ms: number) => ms === 60_000 ? (passes.push(f), every(() => {}, ms)) : every(f, ms)) as typeof setInterval;
+      let hub: ReturnType<typeof createApp>;
+      try { hub = createApp({ dbPath: join(T, "outcome-card.db"), loopbackOnly: true, repoDir: home }); } finally { globalThis.setInterval = every; }
+      try {
+        const name = goalCheckouts(hub.db, home).find((c: { dir: string }) => c.dir === realpathSync(home))!.name;
+        const ended = new Date(Date.now() - 7_200_000).toISOString();
+        const card = (repo: string): string => goalWaits({ repo, program_id: ask.program, state: "finished", outcome_required: true, ledger: { outcome: { observation: "stale",
+          metric: "wrong_cart_totals", target: 0, direction: "decrease", window_seconds: 1, measurement: { scope: "deployment", environment: "preview", sha256: "a".repeat(64), value: 0,
+            ended_at: ended, observed_at: ended, expires_at: ended } } } } as any)[0]!.why;
+        const inbox = outcomeInbox(home, ask.program, process.env);
+        mkdirSync(join(inbox.path, ".."), { recursive: true, mode: 0o700 });
+        const left = async (report: unknown, mode: number, done: (why: string) => boolean, what: string) => {
+          writeFileSync(inbox.path, JSON.stringify(report));
+          chmodSync(inbox.path, mode);
+          for (const end = Date.now() + 30_000; ;) {
+            for (const pass of passes) pass();
+            await Bun.sleep(200);
+            if (done(card(name))) return;
+            yes(Date.now() < end, what + ": " + card(name));
+          }
+        };
+        const due = "A new outcome reading is due. The last one no longer counts.", refused = " The observer's last file was refused: ";
+        await left(good, 0o644, why => why === due + refused + "Unsafe observation file.", "a file others can read");
+        eq(card(name + "-namesake"), due, "another repository's goal of the same id has no refusal");
+        const { signature: _signature, ...fields } = good, skipped = { ...fields, generation: fields.generation + 1 };
+        await left({ ...skipped, signature: sign(null, Buffer.from(outcomeMessage(skipped)), observer.privateKey).toString("hex") }, 0o600,
+          why => why === due + refused + "Outcome windows must be consecutive generations without overlap.", "a skipped generation");
+        await left(good, 0o600, why => why === due, "a recorded report removes the reason");
+      } finally { rmSync(outcomeInbox(home, ask.program, process.env).path, { force: true }); hub.close(); }
+    };
     const route = new URL(services[0]!.urls.preview).pathname + "/hello", original = rehearsalRoutes.get(route)!;
     rehearsalRoutes.set(route, url => url?.searchParams.get("factor") === "4" ? new Response("wrong cart total") : original(url));
     let missRecord = "";
     try {
       const miss = await sample();
+      await collectedCard(miss);
       const read = await programMeasurement(home, request, process.env, miss);
       eq([read.observation, read.measurement?.value], ["missed", 1], "valid signed observation records a real fixture cart error");
       missRecord = read.measurement!.record;
