@@ -44,7 +44,7 @@ export function ConnectDetails({ startOpen = false }: { startOpen?: boolean }) {
           <h2>Ways to run the Hub</h2>
           <p className="lk-f2">One machine, listening on this machine only:</p>
           <pre className="lk-code" tabIndex={0}>loki control serve</pre>
-          <p className="lk-f2">A container, with one volume for the record (built from this repository, no image is published). It listens on every address, so it refuses to start without LOKI_CONTROL_TOKEN:</p>
+          <p className="lk-f2">A container, with one volume for the record (built from this repository, no image is published). It listens on every address, so it refuses to start without an access token:</p>
           <pre className="lk-code" tabIndex={0}>{"docker build -f docker/Dockerfile.control-plane -t loki-control-plane .\ndocker run -p 47821:47821 -e LOKI_CONTROL_TOKEN -v loki-control:/data loki-control-plane"}</pre>
           <p className="lk-f2">A cluster, with the chart in this repository (not yet tried on a real cluster):</p>
           <pre className="lk-code" tabIndex={0}>{"kubectl create secret generic loki-control-token --from-literal=LOKI_CONTROL_TOKEN=...\nhelm install loki-control deploy/helm/control-plane --set controlToken.existingSecret=loki-control-token"}</pre>

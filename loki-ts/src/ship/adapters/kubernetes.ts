@@ -132,7 +132,15 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
     } catch { return beforePatch; }
   }
   const set = await d.run(["patch", resource, "--type=json", "-o", "json", "-p", JSON.stringify(patch)], 60_000);
-  if (set.code !== 0) return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
+  if (set.code !== 0) {
+    // Only the API server's own rejection shows this patch wrote nothing: after a lost reply it may have committed and been undone since. The read back
+    // must also find the same object with the previous image and markers. The result stays unsure, so nothing retries or reverses data on it.
+    const refused = /the server rejected our request|the request is invalid/i.test(set.stderr);
+    const after = refused ? (await readDeployment(d)).current : null;
+    if (after && after.uid === was.uid && after.image === was.image && after.tags?.[ID] === was.tags?.[ID] && after.tags?.[UID] === was.tags?.[UID])
+      return no("The API server refused the guarded update, so nothing was written. The previous installation is still there.", { exit: set.code, unsure: true, rejected: true });
+    return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
+  }
   // Compare the API server's admitted template, including its defaults. A later
   // scale change is fine, a competing rollout that inherited our labels is not.
   const { current: admitted } = deploymentFrom(d, set);

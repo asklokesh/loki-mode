@@ -312,7 +312,7 @@ try {
     server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, fetch: (req) => {
       const u = new URL(req.url), json = (b: unknown, status = 200): Response => Response.json(b, { status });
       if (u.pathname === "/v1/verify-pr/checks") { asked.push(u.search); const r = u.searchParams.get("repo")!; return says[r] ? says[r]!() : r === "acme/web" ? json(live(answer(r, WEB))) : r === "acme/api" ? json(live(answer(r, API))) : json(live(answer(r, []))); }
-      if (u.pathname === "/v1/work") return json({ ...{ work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, facets: { actors: none, models: none, runners: none, repos: { values: work.map((value) => ({ value, n: 1 })), more: false } } });
+      if (u.pathname === "/v1/work") return json({ ...{ work: [], counts: { needs: 0, running: 0, delivered: 0, history: 0, all: 0 }, total: 0, next_cursor: null, hidden: { count: 0, examples: [] } }, facets: { repos: work.map((value) => ({ value, n: 1 })), people: [] } });
       if (u.pathname === "/v1/stream") return new Response(new ReadableStream({ start() { /* held open: no run changes */ } }), { headers: { "content-type": "text/event-stream" } });
       if (u.pathname === "/v1/runs") return json({ runs: [], next_cursor: null });
       if (u.pathname === "/health") return json({ version: "0.0.0", installed_version: "0.0.0" });

@@ -394,6 +394,7 @@ function openLines(e: Evidence): string[] {
     ...found.slice(0, 20).map((f) => `  ${f.blocking ? "blocks: " : ""}${f.severity} ${plain(f.file ?? f.category)}: ${plain(said(f))}`),
     ...(found.length > 20 ? [`  and ${found.length - 20} more findings, all in report.md`] : []),
     ...e.deterministic_gates.filter((g) => g.status === "inconclusive" && g.gate !== "checkout").map((g) => `  not checked: ${g.gate}: ${plain(g.summary ?? "")}`),
+    ...e.deterministic_gates.filter((g) => g.gate === "tests" && g.status === "skipped").map((g) => `  not checked: tests: ${cleanQuoted(g.summary ?? "", 400)}`),
   ];
 }
 
@@ -535,7 +536,11 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   }
   if (gates.verdict === "VERIFIED") log("every gate holds; running the tests on the code before the change");
   let search: ChangeSearch | undefined;
-  const proof = gates.verdict === "VERIFIED" ? await checksOf(d, (s) => { search = s; }, f.rows.find((g) => g.gate === "tests" && g.status === "pass")?.runner) : null;
+  const ran = f.rows.find((g) => g.gate === "tests" && g.status === "pass")?.runner;
+  let proof = gates.verdict === "VERIFIED" ? await checksOf(d, (s) => { search = s; }, ran) : null;
+  // Say so where passing tests cannot show the change: no reading of a failed assertion (Java, .NET), or no single test run from before the change.
+  if (ran && proof && !proof.stands && (["maven", "gradle", "javac", "dotnet"].includes(ran) || (proof.candidates.length === 0 && ["mocha", "ava", "npm-test"].includes(ran))))
+    proof = { ...proof, why: `the ${ran} tests passed, and Loki has no before-and-after proof for tests that were there before the change under ${ran}, so it cannot read VERIFIED` };
   const direct = search?.direct;
   if (search?.prior_unconfirmed?.length) {
     f.gate("existing_cases", "inconclusive", "existing tests", "A test was removed or its original assertions could not be confirmed on the change.");

@@ -3822,7 +3822,7 @@ res("enterprise: no Ingress", ["ingress"] if doc("Ingress") else [])
 npol = doc("NetworkPolicy", "rel-autonomi-controlplane")
 npol = npol[0] if npol else ""
 res("enterprise: NetworkPolicy admits only this namespace and limits egress to DNS and this namespace",
-    [m for m, ok in (("policy", npol), ("from", re.search(r"(?m)^      from:\n        - podSelector: \{\}$", npol)), ("no allow-all egress", not re.search(r"(?m)^    - \{\}$", npol))) if not ok])
+    [m for m, ok in (("policy", npol), ("from", re.search(r"(?m)^      from:\n        - podSelector: \{\}$", npol)), ("no allow-all egress", not re.search(r"(?m)^    - \{\}$", npol)), ("cluster DNS pods only", "k8s-app: kube-dns" in npol)) if not ok])
 res("enterprise: Control Plane runs non-root with a read-only root filesystem and writable /tmp and /home/loki",
     [m for m, ok in (("readOnlyRoot", "readOnlyRootFilesystem: true" in dep), ("runAsNonRoot", "runAsNonRoot: true" in dep), ("drop ALL", "- ALL" in dep),
                      ("/tmp", "mountPath: /tmp" in dep), ("/home/loki", "mountPath: /home/loki\n" in dep)) if not ok])
@@ -4005,6 +4005,36 @@ AIR
     if [ "$rc" -ne 0 ] && case "$t" in *"is not under airgap.registry"*asklokesh*|*asklokesh*"is not under airgap.registry"*) true ;; *) false ;; esac; then ok "air-gapped with the public image.repository refuses to render"; else bad "air-gapped rendered the public image.repository (rc=$rc)"; fi
     t="$(helm template rel "$H" "${E[@]}" --set ingress.enabled=true 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"ingress.enabled must be false"*) true ;; *) false ;; esac; then ok "enterprise with ingress.enabled=true refuses to render"; else bad "enterprise rendered an Ingress (rc=$rc)"; fi
+    # Cluster DNS: with every values file that ships, a rule that opens port 53 names the cluster's DNS pods and nothing wider.
+    # Plants: networkpolicy.yaml, boxes-networkpolicy.yaml or values-airgap.yaml write a port 53 rule of their own in place of the DNS rule.
+    dns_rules() { # one line for each rendered egress rule that opens port 53 or 5353: its to, as written
+        awk '/^  egress:/{e=1} /^(---|  ingress:|  podSelector:|  policyTypes:)/{if(r!="")print r; r=""; e=0} e && /^    - /{if(r!="")print r; r=""} e && /^  /{gsub(/^ +/,""); r=r $0 ";"} END{if(r!="")print r}' | grep -E 'port: (53|5353)([,};]|$)'
+    }
+    DNS_TO='to:;- namespaceSelector:;matchLabels:;kubernetes.io/metadata.name: kube-system;podSelector:;matchLabels:;k8s-app: kube-dns;ports:;'
+    everything=(--set secrets.controlToken=E3PINNED --set security.networkPolicy.enabled=true --set controlplane.tenancy=true --set receiver.enabled=true
+        --set receiver.tokenSecret.name=rt --set receiver.webhookSecret.name=wh --set boxes.enabled=true --set boxes.allowContainerLevel=true)
+    worker_only=(-f "$H/values-worker-only.yaml" --set worker.hubQueue.externalUrl=https://hub.example.internal --set worker.hubQueue.tokenSecret.name=t
+        --set worker.hubQueue.tokenSecret.key=K --set-json 'security.networkPolicy.workerEgress=[{"clusterDNS":true},{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"port":443}]}]')
+    for profile in enterprise airgap ha worker-only values-ha values-production everything; do
+        case "$profile" in
+            enterprise) args=("${E[@]}") ;;
+            airgap) args=("${A[@]}") ;;
+            ha) args=("${E[@]}" -f "$H/values-enterprise-ha.yaml" --set controlplane.database.existingSecret=hub-db --set persistence.hubFiles.existingClaim=hub-files) ;;
+            worker-only) args=("${worker_only[@]}") ;;
+            values-ha) args=(-f "$H/values-ha.yaml" --set secrets.controlToken=E3PINNED) ;;
+            values-production) args=(-f "$H/values-production.yaml" --set secrets.controlToken=E3PINNED) ;;
+            everything) args=("${everything[@]}") ;;
+        esac
+        t="$(helm template rel "$H" "${args[@]}" 2>"$T/dns.err" | dns_rules)"
+        if [ -n "$t" ] && ! grep -qvF -e "$DNS_TO" <<< "$t"; then ok "cluster DNS: $profile opens port 53 to the cluster's DNS pods only"; else bad "cluster DNS: $profile :: ${t:-no port 53 rule} $(tail -1 "$T/dns.err")"; fi
+    done
+    t="$(helm template rel "$H" "${everything[@]}" 2>&1 | dns_rules | grep -c .)"
+    [ "$t" = 3 ] && ok "cluster DNS: the gate, the worker and the receiver each ask the cluster's DNS" || bad "cluster DNS: expected 3 rules, got $t"
+    t="$(helm template rel "$H" "${everything[@]}" --set-json 'security.networkPolicy.dns={"to":[{"ipBlock":{"cidr":"169.254.20.10/32"}}],"port":5353}' 2>&1 | dns_rules)"
+    { [ "$(grep -c 'cidr: 169.254.20.10/32;ports:;- {port: 5353, protocol: UDP};- {port: 5353, protocol: TCP};' <<< "$t")" = 3 ] && ! grep -q kube-dns <<< "$t"; } &&
+        ok "cluster DNS: security.networkPolicy.dns names another place and port in every rule" || bad "cluster DNS: the named place did not replace the default: $t"
+    t="$(helm template rel "$H" "${E[@]}" --set-json 'security.networkPolicy.egress=[{"clusterDNS":false}]' 2>&1)"; rc=$?
+    if [ "$rc" -ne 0 ] && grep -q 'clusterDNS: true and nothing else' <<< "$t"; then ok "cluster DNS: clusterDNS: false in an egress list refuses to render"; else bad "cluster DNS: clusterDNS: false rendered (rc=$rc)"; fi
 else
     echo "  SKIP: helm-install-profiles: helm is not installed (the static legs above still ran)"
 fi
@@ -4049,8 +4079,10 @@ PY
     t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set persistence.retainOnUninstall=null 2>&1)"
     has "Hub chart: an unset retainOnUninstall keeps the claim" "$t" 'helm.sh/resource-policy: keep'
     # helm install asks a cluster even with --dry-run=client, and helm template prints no notes: a copy of the chart includes them in a template of its own.
-    cp -R "$HC" "$T/hub-notes" && printf 'notes: {{ include (print $.Template.BasePath "/NOTES.txt") . | quote }}\n' > "$T/hub-notes/templates/zz-notes.yaml"
-    t="$(helm template rel "$T/hub-notes" --show-only templates/zz-notes.yaml --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
+    # The copy carries the notes as a block of comment lines, so they render line by line with Helm 3 and Helm 4 and no cluster.
+    cp -R "$HC" "$T/hub-notes" && printf '{{ include (print $.Template.BasePath "/NOTES.txt") . | trim | replace "\\n" "\\n# " | printf "# %%s" }}\n' > "$T/hub-notes/templates/zz-notes.yaml"
+    hub_notes() { helm template rel "$T/hub-notes" --show-only templates/zz-notes.yaml "$@" 2>&1; }
+    t="$(hub_notes --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert)"
     has "Hub chart: with TLS the printed address is https" "$t" 'LOKI_CONTROL_URL=https://127.0.0.1:'
     for nm in ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
         t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set "secretKeys={$nm}" 2>&1)"; rc=$?
@@ -4100,11 +4132,11 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     ns="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set createNamespace=true -n own 2>&1)"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc <(printf '%s' "$ns") Namespace own)" && ok "createNamespace: an uninstall leaves the namespace, so the kept claim survives" || bad "createNamespace: an uninstall deletes the namespace and the Hub's record with it"
     helm template rel "$ROOT/deploy/helm/control-plane" --set controlToken.existingSecret=t > "$T/hub.yaml" 2>&1
-    hn="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set replicas=2 --set database.existingSecret=d 2>&1)"; h1="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t 2>&1)"
+    hn="$(hub_notes --set controlToken.existingSecret=t --set replicas=2 --set database.existingSecret=d)"; h1="$(hub_notes --set controlToken.existingSecret=t)"
     grep -q 'Each pod makes its own secrets key' <<< "$hn" && ! grep -q 'own secrets key' <<< "$h1" && grep -q 'Before an upgrade, copy what the Hub keeps' <<< "$h1" && grep -q 'helm uninstall keeps the claim rel-loki-control-plane' <<< "$h1" \
         && ok "Hub chart: the install notes say to copy before an upgrade, what an uninstall keeps, and warn of one secrets key per pod" || bad "Hub chart: install notes: $(tail -8 <<< "$hn")"
-    hp="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set persistence.enabled=false 2>&1)"; hr="$(helm install rel "$ROOT/deploy/helm/control-plane" --dry-run=client --set controlToken.existingSecret=t --set-string persistence.retainOnUninstall=false 2>&1)"
-    grep -q 'do not scale it to 0' <<< "$hp" && ! grep -q 'Scale the Deployment to 0' <<< "$hp" && ! grep -q 'do not scale it to 0' <<< "$h1" && ! grep -q 'keeps the claim' <<< "$hr" \
+    hp="$(hub_notes --set controlToken.existingSecret=t --set persistence.enabled=false)"; hr="$(hub_notes --set controlToken.existingSecret=t --set-string persistence.retainOnUninstall=false)"
+    grep -q 'do not scale it to 0' <<< "$hp" && ! grep -q 'Scale the Deployment to 0' <<< "$hp" && ! grep -q 'do not scale it to 0' <<< "$h1" && ! grep -q 'keeps the claim' <<< "$hr" && grep -q 'Before an upgrade' <<< "$hr" \
         && ok "Hub chart: the notes never say to scale a Hub with no claim to 0, nor that a claim the uninstall deletes is kept" || bad "Hub chart: install notes without a claim: $(tail -8 <<< "$hp")"
     grep -q 'helm.sh/resource-policy: keep' <<< "$(doc "$T/hub.yaml" PersistentVolumeClaim rel-loki-control-plane)" && ok "Hub chart: an uninstall keeps the Hub's record" || bad "Hub chart: an uninstall deletes the Hub's record"
     t="$(helm template rel "$H" --set worker.spec=acme/shop#1 2>&1)"; rc=$?
@@ -4250,6 +4282,73 @@ with tempfile.TemporaryDirectory() as tmp:
 PY
 )"
 [ "$r" = $'refused-read True\nhub-removed True\ncopy-good True\ncopy-altered True\ncopy-unsummed True' ] && ok "cluster check: a refused namespace read still tries the objects, removing a Hub whose record is in its pod is a STOP, and a --copy that is altered or has no .sha256 is a STOP" || bad "cluster check: $r"
+
+# cluster.py check on the cluster's DNS: the policies are the chart's shape, the cluster is answered in process.
+# Plants: cluster.py reaches() returns True; dns_places() drops the node-local-dns or the node configz read; a refused read counted as reached.
+r="$(python3 - "$ROOT/deploy/helm" 2>&1 <<'PY'
+import contextlib, io, json, subprocess, sys, types
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import cluster
+
+def rule(to, port=53):
+    return {"to": to, "ports": [{"port": port, "protocol": p} for p in ("UDP", "TCP")]}
+def peer(namespace, labels):
+    return {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}}, "podSelector": {"matchLabels": labels}}
+KUBE = rule([peer("kube-system", {"k8s-app": "kube-dns"})])
+OPENSHIFT = rule([peer("openshift-dns", {"dns.operator.openshift.io/daemonset-dns": "default"})], 5353)
+
+def cluster_with(cache=False, openshift=False, refused=False, given="10.96.0.10", closed=False):
+    where, name = ("openshift-dns", "dns-default") if openshift else ("kube-system", "kube-dns")
+    label = {"dns.operator.openshift.io/daemonset-dns": "default"} if openshift else {"k8s-app": "kube-dns"}
+    def answer(args, **kw):
+        kind = args[args.index("get") + 1]
+        def said(o):
+            return subprocess.CompletedProcess(args, 0, json.dumps(o), "")
+        if refused:
+            return subprocess.CompletedProcess(args, 1, "", "Error from server (Forbidden)")
+        if kind == "nodes":
+            return said({"items": [{"metadata": {"name": "node-1"}}]})
+        if kind == "--raw":
+            return subprocess.CompletedProcess(args, 1, "", "Error from server (Forbidden)") if closed else said({"kubeletconfig": {"clusterDNS": [given]}})
+        if kind == "service" and args[args.index("get") + 2] == name:
+            return said({"spec": {"clusterIP": "10.96.0.10", "selector": label, "ports": [{"port": 53, "targetPort": "dns" if openshift else 53}]}})
+        if kind == "pods":
+            return said({"items": [{"metadata": {"name": "d", "labels": label}, "status": {"podIP": "10.244.0.2"},
+                                    "spec": {"containers": [{"ports": [{"name": "dns", "containerPort": 5353}]}]}}]})
+        if kind == "namespace":
+            return said({"metadata": {}})
+        if kind == "daemonset" and cache:
+            return said({"spec": {"template": {"spec": {"containers": [{"args": ["-localip", "169.254.20.10,10.96.0.10", "-conf", "x"]}]}}}})
+        return subprocess.CompletedProcess(args, 1, "", "Error from server (NotFound)")
+    return answer
+
+def case(label, rules, want, values=None, **kind):
+    cluster.run = cluster_with(**kind)
+    report, out = cluster.Report(), io.StringIO()
+    policy = {"kind": "NetworkPolicy", "metadata": {"name": "rel-worker"}, "spec": {"egress": rules}}
+    with contextlib.redirect_stdout(out):
+        cluster.check_dns(report, types.SimpleNamespace(namespace="n"), [], [policy], values or {})
+    said = out.getvalue()
+    print(label, said.startswith(want) and bool(report.blocked) == (want == "STOP") and (want != "STOP" or "security.networkPolicy.dns" in said) and (want != "NOT CHECKED" or "\nOK" not in said))
+
+case("kube-dns", [KUBE], "OK")
+case("openshift-default", [KUBE], "STOP", openshift=True)
+case("openshift-port-left", [dict(OPENSHIFT, ports=KUBE["ports"])], "STOP", openshift=True)
+case("openshift-named", [OPENSHIFT], "OK", {"security": {"networkPolicy": {"dns": {"port": 5353}}}}, openshift=True)
+case("cache-missed", [KUBE], "STOP", cache=True)
+CACHE = [{"ipBlock": {"cidr": "169.254.20.10/32"}}, {"ipBlock": {"cidr": "10.96.0.10/32"}}]
+case("cache-half-named", [rule(KUBE["to"] + CACHE[:1])], "STOP", cache=True)
+case("cache-named", [rule(KUBE["to"] + CACHE)], "OK", cache=True)
+case("node-address", [KUBE], "STOP", given="169.254.169.254")
+case("node-address-named", [rule(KUBE["to"] + [{"ipBlock": {"cidr": "169.254.169.254/32"}}])], "OK", given="169.254.169.254")
+case("nodes-unread", [KUBE], "NOT CHECKED", closed=True)
+case("any-destination", [{"ports": KUBE["ports"]}], "OK")
+case("refused", [KUBE], "NOT CHECKED", refused=True)
+PY
+)"
+[ "$r" = "$(printf '%s True\n' kube-dns openshift-default openshift-port-left openshift-named cache-missed cache-half-named cache-named node-address node-address-named nodes-unread any-destination refused)" ] &&
+    ok "cluster check: STOP names security.networkPolicy.dns when the cluster's DNS is where no rule reaches, and a refused read is NOT CHECKED" || bad "cluster check on the cluster's DNS: $r"
 
 # cluster.py bundle and load, with docker and helm answered in process: what is refused, and what load writes.
 # Plants: compare the platform by prefix again; drop the empty-folder, checksum or --values-out check; write digest for the Hub chart.
@@ -4617,9 +4716,12 @@ def merged(live, patch, by_name):
             out[k] = merged(out.get(k), v, by_name)
     return out
 
-def trial(new, old, live, refuse=lambda was, now: ""):
+def trial(new, old, live, refuse=lambda was, now: "", method=None, helm_version="v4.0.0"):
     sent, created = [], []
     def server(args, **kw):
+        if args[0] == "helm":
+            said = json.dumps({"applyMethod": method} if method else {}) if "metadata" in args else helm_version
+            return subprocess.CompletedProcess(args, 0, said, "")
         if "patch" in args:
             name = args[args.index("patch") + 2]
             if name not in live:
@@ -4634,7 +4736,7 @@ def trial(new, old, live, refuse=lambda was, now: ""):
         return subprocess.CompletedProcess(args, 0, "", "")
     cluster.run, report, out = server, cluster.Report(), io.StringIO()
     with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
-        cluster.try_objects(report, types.SimpleNamespace(namespace="n"), ["kubectl"], new, old, tmp)
+        cluster.try_objects(report, types.SimpleNamespace(namespace="n", release="r"), ["kubectl"], new, old, tmp, ["helm"])
     return report.blocked, out.getvalue(), sent, created
 
 def obj(kind, name, api, **more):
@@ -4659,6 +4761,9 @@ new = [hub(n, [], strategy={"type": "Recreate"}) for n in ("unset", "set")]
 left = lambda was, now: "spec.strategy.rollingUpdate: Forbidden" if "rollingUpdate" in now["spec"]["strategy"] else ""
 blocked, out, sent, _ = trial(new, old, live, left)
 print("to-recreate", blocked == 0 and len(sent) == 2 and "unset moves to Recreate" in out and "Deployment set moves" not in out)
+blocked, out, _, _ = trial(new, old, live, left, method="ssa")
+print("to-recreate-server-side", blocked == 1 and "STOP        Deployment unset moves to Recreate, which helm refuses" in out and "Deployment set moves" not in out)
+print("to-recreate-helm3", trial(new, old, live, left, method="ssa", helm_version="v3.16.4+gabc")[0] == 0)
 
 pvc = lambda size: obj("PersistentVolumeClaim", "db", "v1", spec={"resources": {"requests": {"storage": size}}})
 size = lambda o: int(o["spec"]["resources"]["requests"]["storage"][:-2])
@@ -4685,7 +4790,25 @@ print("custom-resource", args[args.index("patch") + 1:args.index("patch") + 5] =
       and "--type=merge" in args and "--dry-run=server" in args and blocked == 1 and "STOP        the cluster would refuse: denied by the webhook" in out)
 PY
 )"
-[ "$r" = $'file-to-database True\nto-recreate True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+[ "$r" = $'file-to-database True\nto-recreate True\nto-recreate-server-side True\nto-recreate-helm3 True\nclaim-grown-by-hand True\nimmutable-and-deleted True\ndata-to-null True\ncustom-resource True' ] && ok "cluster check: the upgrade trial covers a move to a database, Recreate, a claim grown by hand, immutable and deleted objects, an emptied Secret and a ScaledJob" || bad "cluster check trial: $r"
+
+# A helm that applies on the server side can later drop only the fields it set, so a rolling Deployment states them at one replica too.
+if command -v helm >/dev/null 2>&1; then
+    r="$(for set in "control-plane --set controlToken.existingSecret=t --set database.existingSecret=d --set persistence.enabled=false" \
+        "autonomi --set controlplane.database.existingSecret=d --set worker.enabled=false --set persistence.hubFiles.existingClaim=h --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false"; do
+        read -r chart args <<<"$set"
+        # shellcheck disable=SC2086
+        helm template r "$ROOT/deploy/helm/$chart" $args 2>&1 | grep -A4 '^  strategy:' | tr -d ' ' | tr '\n' ' '; echo
+    done)"
+    want='strategy: type:RollingUpdate rollingUpdate: maxUnavailable:25% maxSurge:25% '
+    [ "$r" = "$want"$'\n'"$want" ] && ok "charts: a rolling control plane states its rolling settings at one replica" || bad "charts rolling settings: $r"
+    # kubectl checks a List against its own schema, where a condition's status is required: without it `check` stops a Job the cluster takes.
+    n="$(for m in job serverless; do helm template r "$ROOT/deploy/helm/autonomi" --set worker.mode="$m" --set worker.spec= --set keda.redis.address=r:6379 --set controlplane.queue.redisUrl=redis://r:6379 2>&1 \
+        | grep -A1 -- '- type: DisruptionTarget' | grep -c 'status: "True"'; done | tr '\n' ' ')"
+    [ "$n" = "1 1 " ] && ok "charts: the Job's disruption rule states its status" || bad "charts disruption rule status: $n"
+else
+    echo "  SKIP: helm-rolling-settings: helm is not installed"
+fi
 
 # The throwaway HOME hides a plugin installed under ~/.docker/cli-plugins; a standalone docker-compose still works.
 DC=()

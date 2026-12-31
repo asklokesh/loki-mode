@@ -4,7 +4,9 @@
 // The catalog and the answer to a lost commit reply are read back from the database too; neon.ts reads with the same functions.
 import { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
-import { DatabaseRunFailure, databaseRunFailure, digest, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type Readback } from "../providers.ts";
+import { DatabaseRunFailure, databaseRunFailure, digest, drainCompatible, retirementFence, retirementMatches, reversibleInDrain, sealedInventory,
+  type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence, type Readback } from "../providers.ts";
+import type { DrainSpec } from "../targets.ts";
 
 export const POSTGRES_ADMIN_KEY = "POSTGRES_ADMIN_URL";
 
@@ -52,12 +54,17 @@ const CATALOG: Record<string, string> = {
 
 /** One digest of the schema as the database holds it now: what the table facts leave out (views, functions, triggers, policies, types, grants). */
 export async function postgresCatalog(sql: SQL): Promise<string> {
+  let out = "";
+  await sql.begin(async (tx) => { out = await catalogIn(tx); });
+  return out;
+}
+/** The same read inside a transaction that is already open. */
+async function catalogIn(tx: Pick<SQL, "unsafe">): Promise<string> {
   const out: Record<string, string[]> = {};
-  await sql.begin(async (tx) => {
-    // a setting of one database is not copied with it: read every name in full
-    await tx.unsafe("SET LOCAL search_path = pg_catalog");
-    for (const [kind, q] of Object.entries(CATALOG)) out[kind] = ((await tx.unsafe(`select to_jsonb(q)::text as s from (${q}) q`)) as { s: string }[]).map((r) => r.s).sort();
-  });
+  // a setting of one database is not copied with it: read every name in full
+  await tx.unsafe("SET LOCAL search_path = pg_catalog");
+  for (const [kind, q] of Object.entries(CATALOG)) out[kind] = ((await tx.unsafe(`select to_jsonb(q)::text as s from (${q}) q`)) as { s: string }[]).map((r) => r.s).sort();
+  await tx.unsafe("SET LOCAL search_path TO DEFAULT");
   return digest(out);
 }
 
@@ -146,7 +153,8 @@ async function using<T>(connect: Connect, address: string, f: (sql: SQL) => Prom
   }
 }
 
-export function postgresDatabase(connect: Connect = connectPostgres): ReadbackProvider {
+/** `named` gives the databases a name of their own; a login of that name is then refused rather than taken over, since it was not made here. */
+export function postgresDatabase(connect: Connect = connectPostgres, named?: (p: DatabasePlace) => string): ReadbackProvider {
   const admin = <T>(p: DatabasePlace, f: (sql: SQL) => Promise<T>): Promise<T> => using(connect, adminOf(p), f);
   const inside = <T>(p: DatabasePlace, id: string, f: (sql: SQL) => Promise<T>): Promise<T> => using(connect, addressOf(adminOf(p), id), f);
   /** The login a database belongs to, or null when there is no such database. */
@@ -190,11 +198,12 @@ export function postgresDatabase(connect: Connect = connectPostgres): ReadbackPr
     rehearsal: false,
     // The app gets a login of its own that owns this one database: never the admin address, which reaches every environment and passes row level security.
     async create(p) {
-      const id = nameOf(p);
+      const id = named?.(p) ?? nameOf(p);
       const password = randomBytes(24).toString("hex");
       await admin(p, async (sql) => {
         if (await ownerOf(sql, id)) throw new Error(`the server already has a database ${id}, and Loki did not touch it`);
         const known = ((await sql.unsafe(`select 1 as n from pg_roles where rolname = ${literal(id)}`)) as unknown[]).length > 0;
+        if (known && named) throw new Error(`the server already has a login ${id}, and Loki did not touch it`);
         await sql.unsafe(`${known ? "ALTER" : "CREATE"} ROLE ${ident(id)} LOGIN PASSWORD ${literal(password)}`);
         await sql.unsafe(`GRANT ${ident(id)} TO CURRENT_USER`); // an admin that is not a superuser may then hand it the database and act as it
         await sql.unsafe(`CREATE DATABASE ${ident(id)} OWNER ${ident(id)}`);
@@ -265,6 +274,174 @@ export function postgresDatabase(connect: Connect = connectPostgres): ReadbackPr
       if (now.id !== "ready") return { effect: "unknown", next: now.owner ? `${dropped}CREATE DATABASE ${ident(id)} OWNER ${ident(now.owner)} TEMPLATE ${ident(snapshot)}; ${revoke(id)};` : `neither a usable ${id} nor ${snapshot} is on the server: restore from the server's own backup` };
       return await holdsSnapshot(this, p, id, snapshot) ? { effect: "confirmed" }
         : { effect: "unknown", next: `compare ${id} with ${snapshot}: it does not hold the snapshot, or was written since the restore. Do not restore again without that review` };
+    },
+  };
+}
+
+// ---- column retirement rehearsed on a Postgres of this machine (a rehearsal target whose database says engine "postgres") ----
+// The same queue contract as the SQLite rehearsal in providers.ts. The writer lock is an ACCESS EXCLUSIVE lock on every table, taken with NOWAIT: a
+// producer or worker that is in a transaction holds the retirement, and nothing waits or is ended.
+
+const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
+/** Throws unless the stored admin address is a server of this machine. Contacts nothing. */
+export function loopbackOnly(p: DatabasePlace): void {
+  const u = new URL(adminOf(p));
+  if (!LOOPBACK.has(u.hostname) || [...u.searchParams.keys()].some((k) => k !== "sslmode"))
+    throw new DatabaseRunFailure("aborted", `a Postgres rehearsal runs only on a server of this machine: ${POSTGRES_ADMIN_KEY} must name 127.0.0.1, ::1 or localhost, with no other connection setting`);
+}
+
+/** A value as Postgres SQL that no quoting in it can leave. */
+const postgresText = (v: string): string => `convert_from(decode('${Buffer.from(v).toString("hex")}','hex'),'UTF8')`;
+
+/** The same fence for a Postgres rehearsal: the same two refusals, TRUNCATE of the inventory included, and triggers that stay on under replication roles. */
+function postgresFence(d: DrainSpec) {
+  const list = (values: string[]) => values.map(postgresText).join(",");
+  const compatible = d.compatible_schemas ?? [];
+  const allowed = compatible.length ? `NEW.schema_version IS NOT NULL AND NEW.partition IS NOT NULL
+      AND NEW.schema_version COLLATE "C" IN (${list(compatible)}) AND NEW.partition COLLATE "C" IN (${list(d.partitions)})
+      AND EXISTS (SELECT 1 FROM public.loki_queue_partitions q WHERE q.partition COLLATE "C" = NEW.partition)` : "false";
+  const fn = (name: string, body: string) => `CREATE FUNCTION public.${name}() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $loki$
+    BEGIN ${body} END $loki$;`;
+  const on = (name: string, when: string, table: string, each: string, f: string) =>
+    `CREATE TRIGGER ${name} BEFORE ${when} ON public.${table} FOR EACH ${each} EXECUTE FUNCTION public.${f}();
+    ALTER TABLE public.${table} ENABLE ALWAYS TRIGGER ${name};`;
+  const install = [
+    fn("loki_queue_retired_job", `IF ${allowed} THEN RETURN NEW; END IF; RAISE EXCEPTION 'Retired or unapproved queue schema or partition';`),
+    fn("loki_queue_retired_inventory", "RAISE EXCEPTION 'Retired queue partition inventory is sealed';"),
+    on("loki_queue_retired_write", "INSERT OR UPDATE", "loki_queue_jobs", "ROW", "loki_queue_retired_job"),
+    on("loki_queue_inventory_retired_write", "INSERT OR UPDATE OR DELETE", "loki_queue_partitions", "ROW", "loki_queue_retired_inventory"),
+    on("loki_queue_inventory_retired_truncate", "TRUNCATE", "loki_queue_partitions", "STATEMENT", "loki_queue_retired_inventory"),
+  ];
+  return { install: install.join("\n"), remove: ["DROP TRIGGER loki_queue_retired_write ON public.loki_queue_jobs;",
+    "DROP TRIGGER loki_queue_inventory_retired_write ON public.loki_queue_partitions;",
+    "DROP TRIGGER loki_queue_inventory_retired_truncate ON public.loki_queue_partitions;",
+    "DROP FUNCTION public.loki_queue_retired_job();", "DROP FUNCTION public.loki_queue_retired_inventory();"].join("\n") };
+}
+
+/** Only where the SQLite fence would exist too (a preview or staging rehearsal). There is no older form of this one. */
+const fenceOf = (p: DatabasePlace, legacy = false) => !legacy && retirementFence(p) ? postgresFence(p.target.database!.drain!) : null;
+
+type Tx = Pick<SQL, "unsafe">;
+const rows = async <T>(tx: Tx, q: string): Promise<T[]> => (await tx.unsafe(q)) as T[];
+const TEXT = ["text", "character varying"], WHOLE = ["smallint", "integer", "bigint"];
+
+/** Null for anything that is not proven drained, what cannot be read included. */
+async function drainedIn(tx: Tx, p: DatabasePlace): Promise<Omit<DrainEvidence, "file"> | null> {
+  const d = p.target.database?.drain;
+  const compatible = d && drainCompatible(d);
+  // Unquoted names fold to lower case, so a name with a capital would read one table and drop another's column.
+  if (!d || !compatible || d.table !== d.table.toLowerCase() || d.column !== d.column.toLowerCase()) return null;
+  // A table of the same name in another schema, such as the login's own, is where its queries would go instead: unknown which queue is the live one.
+  if ((await rows(tx, `select 1 as n from pg_class c join pg_namespace n on n.oid = c.relnamespace where ${USER_SCHEMA} and n.nspname <> 'public'
+    and c.relname in ('loki_queue_partitions', 'loki_queue_jobs', '${d.table}') limit 1`)).length) return null;
+  // Ordinary tables of public, found under their bare names, with no row security that could hide a job and no inheritance.
+  for (const [table, columns] of [["loki_queue_partitions", { partition: TEXT, generation: WHOLE, schema_version: TEXT, sealed: WHOLE }],
+    ["loki_queue_jobs", { partition: TEXT, schema_version: TEXT }], [d.table, {}]] as [string, Record<string, string[]>][]) {
+    const [found] = await rows<{ ok: boolean }>(tx, `select (c.relkind = 'r' and not c.relrowsecurity and c.oid = to_regclass('"${table}"')
+      and not exists (select 1 from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid)) as ok from pg_class c where c.oid = to_regclass('public."${table}"')`);
+    if (found?.ok !== true) return null;
+    const types = new Map((await rows<{ n: string; t: string }>(tx, `select attname as n, format_type(atttypid, null) as t from pg_attribute
+      where attrelid = to_regclass('public."${table}"') and attnum > 0 and not attisdropped`)).map((r) => [r.n, r.t]));
+    if (Object.entries(columns).some(([name, allowed]) => !allowed.includes(types.get(name) ?? ""))) return null;
+    if (table === d.table && !types.has(d.column)) return null;
+  }
+  const inventory = (await rows<{ partition: string; generation: string; schema_version: string; sealed: string }>(tx,
+    `select partition, generation::text as generation, schema_version, sealed::text as sealed from public.loki_queue_partitions order by partition collate "C"`))
+    .map((r) => ({ partition: r.partition, generation: r.generation === null ? Number.NaN : Number(r.generation), schema_version: r.schema_version, sealed: Number(r.sealed) }));
+  if (!sealedInventory(d, inventory)) return null;
+  const allowed = compatible.length ? `j.schema_version collate "C" in (${compatible.map(postgresText).join(",")})` : "false";
+  if ((await rows(tx, `select 1 as n from public.loki_queue_jobs j where j.schema_version is null or j.partition is null or not (${allowed})
+    or not exists (select 1 from public.loki_queue_partitions q where q.partition collate "C" = j.partition) limit 1`)).length) return null;
+  // JSON text of each value: exact large integers and types, with no conversion in this process.
+  const values = await rows<{ v: string | null }>(tx, `select to_jsonb(prior."${d.column}")::text as v from public."${d.table}" as prior`);
+  if (!values.length) return null;
+  return { generation: digest([p.target, p.environment, inventory]), reader: digest(values.map((r) => digest({ [d.column]: r.v })).sort()),
+    data: digest(await postgresFacts(tx as SQL)), catalog: await catalogIn(tx) };
+}
+
+/** Which database this is: a dropped, renamed or replaced one has another number, and another server another system identifier. */
+async function identityIn(tx: Tx): Promise<string> {
+  const [row] = await rows<{ d: string; s: string }>(tx, "select (select oid::text from pg_database where datname = current_database()) as d, (select system_identifier::text from pg_control_system()) as s");
+  return digest([row!.d, row!.s]);
+}
+
+export function postgresRehearsalDatabase(connect: Connect = connectPostgres): DatabaseProvider {
+  const base = postgresDatabase(connect, (p) => {
+    const id = `${p.target.name}-${p.environment}`;
+    if (id.length > 48) throw new Error(`the target name ${p.target.name} is too long for a rehearsal database`);
+    return id;
+  });
+  const local = <A extends unknown[], R>(f: (p: DatabasePlace, ...a: A) => Promise<R>) => async (p: DatabasePlace, ...a: A): Promise<R> => {
+    loopbackOnly(p);
+    return f(p, ...a);
+  };
+  const inside = <T>(p: DatabasePlace, id: string, f: (sql: SQL) => Promise<T>): Promise<T> => using(connect, addressOf(adminOf(p), id), f);
+  /** One transaction under the writer lock. False means nothing was committed; a commit with no answer throws as unknown. */
+  const locked = async (p: DatabasePlace, id: string, write: (tx: Tx, identity: string) => Promise<boolean>): Promise<boolean> => {
+    let ready = false;
+    try {
+      // inside: a missing or changed address is a write that never began (false), not one that was lost
+      loopbackOnly(p);
+      // Read committed whatever the database's default is: an older snapshot would miss a job committed just before the lock.
+      await inside(p, id, (sql) => sql.begin("isolation level read committed", async (tx) => {
+        const tables = await rows<{ t: string }>(tx, `select format('%I.%I', n.nspname, c.relname) as t from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where c.relkind in ('r', 'p') and ${USER_SCHEMA}`);
+        if (tables.length) await tx.unsafe(`lock table ${tables.map((r) => r.t).join(", ")} in access exclusive mode nowait`);
+        if (!await write(tx, await identityIn(tx))) throw new Error("the rehearsal database or its migration evidence changed");
+        ready = true;
+      }));
+      return true;
+    } catch (error) {
+      if (ready) throw databaseRunFailure(error, "unknown");
+      return false;
+    }
+  };
+  /** The schema change itself runs as the owner of the database, like every other migration here. */
+  const asOwner = async (tx: Tx, id: string, scripts: string[]): Promise<void> => {
+    const [row] = await rows<{ o: string }>(tx, `select pg_get_userbyid(datdba) as o from pg_database where datname = ${literal(id)}`);
+    await tx.unsafe(`SET LOCAL ROLE ${ident(row!.o)}`);
+    for (const script of scripts) await tx.unsafe(script);
+    await tx.unsafe("RESET ROLE");
+  };
+  const holds = async (tx: Tx, after: { data: string; catalog: string }): Promise<boolean> =>
+    digest(await postgresFacts(tx as SQL)) === after.data && await catalogIn(tx) === after.catalog;
+  const liveId = (p: DatabasePlace): string => `${p.target.name}-${p.environment}`;
+  return {
+    name: "rehearsal",
+    rehearsal: true,
+    create: local(base.create),
+    snapshot: local(base.snapshot),
+    copyOf: local(base.copyOf),
+    drop: local(base.drop),
+    run: local(base.run),
+    facts: local(base.facts),
+    catalog: local(base.catalog!),
+    restore: local(base.restore),
+    drain: {
+      fence: fenceOf,
+      reversible: (sql) => !ENDS_A_TRANSACTION.test(sql),
+      read: local(async (p: DatabasePlace, id: string) => inside(p, id, (sql) => sql.begin("isolation level repeatable read", async (tx) => {
+        const evidence = await drainedIn(tx, p);
+        return !evidence ? null : id === liveId(p) ? { ...evidence, file: await identityIn(tx) } : evidence;
+      }))),
+      retire: (p, id, sql, accept, after) => locked(p, id, async (tx, identity) => {
+        const fence = fenceOf(p);
+        if (!fence || !retirementMatches(p, sql)) return false;
+        const fresh = await drainedIn(tx, p);
+        if (!fresh || !accept({ ...fresh, file: identity }) || !after || !p.targetCurrent?.()) return false;
+        p.beforeForwardWrite?.();
+        if (!p.targetCurrent()) return false;
+        await asOwner(tx, id, [sql, fence.install]);
+        return await holds(tx, after) && p.targetCurrent() === true;
+      }),
+      reverse: (p, id, sql, before, after) => locked(p, id, async (tx, identity) => {
+        const fence = fenceOf(p, after.legacyFence === true);
+        if (!fence || identity !== before.file || !p.targetCurrent?.() || !reversibleInDrain(sql) || ENDS_A_TRANSACTION.test(sql) || !await holds(tx, after)) return false;
+        p.beforeForwardWrite?.();
+        await asOwner(tx, id, [sql, fence.remove]);
+        const restored = await drainedIn(tx, p);
+        return !!restored && digest({ ...restored, file: identity }) === digest(before) && p.targetCurrent?.() === true;
+      }),
     },
   };
 }

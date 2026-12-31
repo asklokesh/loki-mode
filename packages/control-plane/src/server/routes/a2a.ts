@@ -6,11 +6,9 @@
 // Behind the switch "a2a" and, except the card, the Hub's own sign-in. The caller's text is data. Nothing starts before a plain yes on the same task from
 // a person's token, or from a service an administrator named, inside its limit.
 import { createHash, randomBytes } from "node:crypto";
-import { request } from "node:https";
-import { isIP } from "node:net";
 import { join } from "node:path";
 import type { Context } from "hono";
-import { CARD_PATH, cardOf, RPC, safePushAddress, type Message, type StreamResponse, type Task, type TaskState } from "../../../../../loki-ts/src/integrations/a2a.ts";
+import { CARD_PATH, cardOf, postPublic, RPC, safePushAddress, type Message, type StreamResponse, type Task, type TaskState } from "../../../../../loki-ts/src/integrations/a2a.ts";
 import { MEASURES } from "../../../../../loki-ts/src/measures/defs.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
@@ -47,18 +45,11 @@ const usd = (n: number): string => `$${n.toFixed(2)}`;
 /** The one secret a caller's push may carry: an administrator stores it on the Hub under this name. A caller can name no other secret. */
 const pushSecretName = (org: string, caller: string): string => `A2A_PUSH_${createHash("sha256").update(`${org}|${caller}`).digest("hex").slice(0, 12).toUpperCase()}_TOKEN`;
 
-/** One POST to the address safePushAddress resolved; the TLS name and the Host header stay the registered host. No redirect is followed. */
 async function post(url: string, auth: string | null, body: StreamResponse): Promise<string> {
-  const safe = await safePushAddress(url);
-  if (!safe.ok) return `refused: ${safe.why}`;
-  const u = new URL(url), host = u.hostname.replace(/^\[|\]$/g, ""), data = JSON.stringify(body);
-  return new Promise((done) => {
-    const req = request({ host: safe.ip, port: u.port || 443, path: `${u.pathname}${u.search}`, method: "POST", ...(isIP(host) ? {} : { servername: host }),
-      headers: { host: u.host, "content-type": "application/a2a+json", "content-length": String(Buffer.byteLength(data)), ...(auth ? { authorization: auth } : {}) } },
-      (res) => { res.resume(); done(`HTTP ${res.statusCode}`); });
-    req.on("error", (e) => done(`failed: ${e.message.slice(0, 200)}`));
-    req.end(data);
-  });
+  try {
+    const r = await postPublic(url, { "content-type": "application/a2a+json", ...(auth ? { authorization: auth } : {}) }, JSON.stringify(body));
+    return "refused" in r ? `refused: ${r.refused}` : `HTTP ${r.status}`;
+  } catch (e) { return `failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`; }
 }
 
 export function mount(ctx: RouteCtx): void {

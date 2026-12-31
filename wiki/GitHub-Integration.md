@@ -45,79 +45,16 @@ The pull request that comes out of the run links the issue.
 
 ---
 
-## Automatic PR Creation
+## Pull requests
 
-When a session completes, Loki Mode can create a PR:
-
-```bash
-# Create a PR on completion
-export LOKI_GITHUB_PR=true
-
-# Start session
-loki start ./prd.md
-```
-
-### PR Format
-
-Generated PRs include:
-
-- Summary of changes
-- Link to original issue
-- Test results
-- Closes issue reference
-
-```markdown
-## Summary
-Implements feature requested in #123.
-
-## Changes
-- Added authentication module
-- Updated API endpoints
-- Added tests
-
-## Test Results
-- Unit tests: 45 passing
-- Integration tests: 12 passing
-
-Closes #123
-```
-
----
-
-## Notifications
-
-Sync status back to the source issue as comments:
+A run opens a pull request by default. `--no-pr` keeps the result local.
 
 ```bash
-export LOKI_GITHUB_SYNC=true
-
-# Webhook for status updates
-export LOKI_WEBHOOK_URL="https://your-webhook.com/github"
+loki start owner/repo#123            # opens a pull request
+loki start ./prd.md --no-pr          # keeps the branch local
 ```
 
----
-
-## Configuration
-
-### Environment Variables
-
-| Variable | Description |
-|----------|-------------|
-| `LOKI_GITHUB_IMPORT` | Import open issues as tasks on start |
-| `LOKI_GITHUB_SYNC` | Post status updates as issue comments |
-| `LOKI_GITHUB_PR` | Create a PR on completion |
-| `GITHUB_TOKEN` | GitHub API token (uses gh auth if not set) |
-
-### Config File
-
-```yaml
-# .loki/config.yaml
-github:
-  import: true
-  sync: true
-  pr: true
-  pr_label: loki-mode
-```
+The `LOKI_GITHUB_*` import, sync and pull request settings belonged to the removed legacy engine: nothing reads them.
 
 ---
 

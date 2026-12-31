@@ -41,7 +41,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 |---------|-------------|
 | [[Getting Started]] | Install and run your first session |
 | [[CLI Reference]] | Complete command documentation |
-| [[API Reference]] | REST API and WebSocket endpoints |
+| [[API Reference]] | HTTP API of the Loki Hub |
 | [Loki Hub](https://github.com/asklokesh/loki-mode/blob/main/docs/INSTALLATION.md#control-plane) | Review decisions, inspect work and check deployments in light or dark mode |
 | [[Configuration]] | Config files and options |
 | [[Environment Variables]] | All environment variables |
@@ -118,7 +118,7 @@ Loki Mode is a free, source-available autonomous coding agent that:
 
 ## Version History
 
-Current Version: **13.129.0** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
+Current Version: **13.133.0** ([CHANGELOG](https://github.com/asklokesh/loki-mode/blob/main/CHANGELOG.md))
 
 See [[Changelog]] for detailed release notes.
 

@@ -24,6 +24,7 @@ export const events = sqliteTable("events", {
 }, (t) => [
   primaryKey({ columns: [t.sourceId, t.runId, t.seq] }),
   index("events_run_seq").on(t.runId, t.seq),
+  index("events_run_type").on(t.runId, t.type, t.seq), // SQLite holds no statistics here and walked every event of a type for each chunk of runs
   index("events_type_ts").on(t.type, t.ts),
   index("events_received").on(t.receivedAt),
 ]);

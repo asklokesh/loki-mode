@@ -58,16 +58,12 @@ workspace:
 # gateway, or provider opencode with a local ollama/ model via worker.extraEnv)
 # and allow exactly that in security.networkPolicy.workerEgress, for example:
 #   workerEgress:
-#     - ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+#     - clusterDNS: true
 #     - to: [{ipBlock: {cidr: 10.0.0.0/8}}]
 security:
   networkPolicy:
     enabled: true
     workerEgress:
-      - ports:
-          - port: 53
-            protocol: UDP
-          - port: 53
-            protocol: TCP
+      - clusterDNS: true
       - to:
           - podSelector: {}

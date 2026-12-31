@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.129.0
+**Version:** v13.133.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 
@@ -233,7 +233,7 @@ Loki runs with zero configuration. To set options in one place, use a config fil
 
 ```bash
 loki config example > loki.yaml   # annotated starter; edit it (it names example repositories)
-loki config validate loki.yaml    # rejects raw secrets and bad keys
+loki config validate loki.yaml    # rejects raw secrets and bad keys; needs PyYAML (pip install pyyaml) or yq
 loki start ./prd.md               # reads loki.yaml from the repository; --config was removed
 ```
 

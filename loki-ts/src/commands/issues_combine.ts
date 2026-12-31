@@ -441,16 +441,17 @@ async function onTarget(o: CombineInput, root: string, wt: string, head: string,
     const held = ids.filter((id) => (walls[id]?.files.length ?? 0) > 0);
     if (check.state === "clean" && check.tree && check.target_sha && held.length > 0) {
       const commit = looseCommit(o.repoDir, check.tree, [check.target_sha, head], "loki: the combined branch merged with its target, for its Walls"), at = join(root, "merge");
-      let ok = false;
+      let ok = false, red = false;
       if (commit && git(o.repoDir, ["worktree", "add", "-q", "--detach", at, commit]).status === 0) {
         linkDeps(o.repoDir, at, held.flatMap((id) => walls[id]!.files.map((f) => f.rel)));
-        const again = await rerunWalls({ runEach: (d, refs) => o.io.runTests(d, refs) }, at, held, walls);
+        const again = await rerunWalls({ runEach: async (d, refs) => { const rs = await o.io.runTests(d, refs); red ||= rs.some((r) => r.fail > 0); return rs; } }, at, held, walls);
+        if (red) check.result = "fail"; // a Wall that ran red on the merge is a failed merge check, also when the tree had no other check to run
         ok = held.every((id) => again[id]?.status === "pass");
         for (const id of held) if (again[id]?.status !== "pass") notes.push(`merge result: slice ${id} sealed Wall failed on the merge with ${check.target} (${again[id]?.reason ?? "unknown"})`);
         git(o.repoDir, ["worktree", "remove", "--force", at]);
       } else notes.push(`merge result: the sealed Walls could not be run on the merge with ${check.target}`);
       // Walls are not files of the tree, so a merge whose only checks are Walls has run them here and nowhere else.
-      if (ok && check.checks.length === 0) { notes = notes.filter((n) => !n.startsWith("merge result: no check ran on ")); if (notes.length === 0) check.result = "pass"; }
+      if ((ok || red) && check.checks.length === 0) { notes = notes.filter((n) => !n.startsWith("merge result: no check ran on ")); if (ok && notes.length === 0) check.result = "pass"; }
       if (target.startsWith("origin/") && (!fetchTarget(o.repoDir, target) || out(o.repoDir, ["rev-parse", target]) !== check.target_sha)) { check.result = "void"; notes.push(`merge result: ${check.target} moved or could not be refreshed while the Walls ran, so this label is void`); }
     }
     if (notes.length > 0 && check.result === "pass") check.result = "fail";
