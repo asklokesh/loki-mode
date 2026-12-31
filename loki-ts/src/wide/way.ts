@@ -112,7 +112,9 @@ export function briefFor(rec: WideRecord, item: WideItem): string {
     parts.push(`A person gave the version of the repositories this one depends on that it is to use:\n${quoted("version", rec.use_version)}`);
   }
   if (answering && open) {
-    parts.push(`This repository already has an open pull request for this change, and something was asked on it. Answer it on the same branch and the same pull request; open no other.\n${asData("asked_on_the_pull_request", whatOfAnswer(open))}`);
+    // Loki's own ask, said outside the data: what is inside is not followed. It names no branch, so nothing read from the host becomes an instruction.
+    const takeIn = /(^|\n\n)\[base [^\n]+ at [0-9a-f]{40}\]\n/.test(whatOfAnswer(open)) ? " It says this branch must take in its base: merge that base branch into this one, resolve any conflicts so that the change still does what it did, and do not rebase or force-push." : "";
+    parts.push(`This repository already has an open pull request for this change, and something was asked on it. Answer it on the same branch and the same pull request; open no other.${takeIn}\n${asData("asked_on_the_pull_request", whatOfAnswer(open))}`);
   } else if (note && note.trim()) parts.push(`A note for this try, from a person:\n${quoted("note", note)}`);
   if (item.hits.length) {
     const lines = item.hits.map((h) => `${h.path}:${h.line}  ${h.text}`).join("\n");

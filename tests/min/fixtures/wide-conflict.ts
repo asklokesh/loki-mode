@@ -96,6 +96,7 @@ await leg("a conflicting pull request gets one answer try for a head, read twice
   await s.settle();
   await s.settle();
   eq([s.briefs.length, s.briefs[0]?.includes(CONFLICT)], [1, true], "one try for one head");
+  eq(s.briefs[0]!.split("<asked_on_the_pull_request>")[0]!.includes("merge that base branch into this one"), true, "Loki's own ask stands outside the data");
   s.host.head = "1".repeat(40);
   await s.settle();
   await s.settle();
