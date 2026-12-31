@@ -229,7 +229,8 @@ type Passed = { from: string; to: string; at: string };
 /** One goal handed to this person: its words, so the new start is linked to the same goal, and who had it before. */
 export function HandedGoalRow({ goal, passed }: { goal: Handed; passed: Passed[] | "unread" | null }) {
   const words = (goal.request as { brief?: unknown } | null)?.brief, brief = typeof words === "string" ? words : "", h = goal.handover;
-  const before = Array.isArray(passed) ? passed.slice(0, -1) : [];
+  // the history also holds handovers of other requests with the same words, so "before" is decided by time, not by place
+  const before = Array.isArray(passed) && h ? passed.filter((b) => b.at < h.at) : [];
   return (
     <div className="lk-long">
       <p>{(goal.repo ?? goal.id).replace(/^github\.com\//, "")}{h ? <>, from {h.from}, handed over by {h.by} <Time at={h.at} />{h.reason ? `: ${h.reason}` : ""}</> : null}</p>

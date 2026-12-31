@@ -1634,8 +1634,8 @@ await leg("hands check card: no button when nothing can be started, and no word 
 await leg("a handed goal shows its words and who had it before, and a team's spend links to its runs", async () => {
   const { HandedGoalRow } = await view("Home.tsx"), { teamRuns } = await view("TeamPools.tsx");
   const goal = { id: "g", repo: "github.com/acme/api", request: { brief: "Ship the export" }, handover: { from: "bo", by: "ada", at: "2026-12-02T00:00:00Z" } };
-  const shown = text(draw(HandedGoalRow, { goal, passed: [{ from: "al", to: "bo", at: "2026-12-01T00:00:00Z" }, { from: "bo", to: "cy", at: "2026-12-02T00:00:00Z" }] }));
-  ok(shown.includes("Ship the export") && shown.includes("Before that: from al to bo") && !shown.includes("from bo to cy"), shown);
+  const shown = text(draw(HandedGoalRow, { goal, passed: [{ from: "al", to: "bo", at: "2026-12-01T00:00:00Z" }, { from: "bo", to: "cy", at: "2026-12-02T00:00:00Z" }, { from: "dee", to: "eve", at: "2026-12-03T00:00:00Z" }] }));
+  ok(shown.includes("Ship the export") && shown.includes("Before that: from al to bo") && !shown.includes("from bo to cy") && !shown.includes("from dee to eve"), shown);
   ok(text(draw(HandedGoalRow, { goal, passed: "unread" })).includes("Earlier handovers could not be read."), "an unread history says so");
   eq((teamRuns as (...a: string[]) => string)("core", "2026-12", "2026-12-30", "acme"), "#montrics?period=dates&from=2026-12-01&to=2026-12-30&team=core&org=acme", "the rows of the team's month");
 });
