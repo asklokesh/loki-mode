@@ -12,6 +12,7 @@ import { goalTitle, outcomeReading, STAGES, stageIndex, type GoalRow } from "../
 import { Button, CopyButton, Dialog, MenuButton, Tabs, TextField, type MenuItem } from "./Controls";
 import { NeedsView, type NeedsViewProps } from "./NeedsYou";
 import { Proposals } from "./Proposals";
+import { CustomerEffect } from "./CustomerEffect";
 import { firstSentence } from "./QuestionCard";
 import { NEW_WORK } from "./Shell";
 import { StartBox } from "./StartBox";
@@ -267,6 +268,7 @@ function HandedGoals({ tick }: { tick: string }) {
 }
 
 export interface HomeViewProps {
+  /** the statements of who a delivered change affects */ customers?: ReactNode;
   stuck?: ReactNode;
   goals?: { rows: GoalRow[]; error: string | null; /** this person or machine is not given the goals */ elsewhere?: boolean };
   index?: WorkIndexResponse | null;
@@ -287,7 +289,7 @@ function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
     /^[1-9]\d{0,15}$/.test(issue ?? "");
 }
 
-export function HomeView({ stuck, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
+export function HomeView({ stuck, customers, goals, index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first, started = null }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null);
   const token = authToken(), hub = base();
   const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
@@ -465,6 +467,7 @@ export function HomeView({ stuck, goals, index, needs, running, done, total, can
               {!metrics || !counts?.all ? <Focus needs={needs} running={running} done={done} query={query} said={recent || flow === "needs"} quiet={composing || !!missing || guideLeads || taskLeads} onNew={canStart ? onMore : undefined} /> : null}
               {stuck}
               {goals ? <Measured goals={goals} /> : null}
+              {customers}
               <section className="lk-block" aria-label="Workstream">
                 <div>
                   <h2>Workstream</h2>
@@ -516,6 +519,7 @@ export function Home({ tick, repos, folders, canStart, me, user = null, onStarte
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
     stuck={user ? <><HandedGoals key={`handed ${user}`} tick={tick} /><StuckRequests key={user} user={user} tick={tick} /></> : null}
+    customers={<CustomerEffect tick={tick} />}
     goals={{ rows: goals.data?.programs ?? [], error: goals.error, elsewhere: !goals.here }}
     needs={{ readAt: needs.asOf ?? n.readAt, a: needs.shown, denied: n.denied, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, readAt: run.readAt, error: run.error, onRetry: run.retry }}

@@ -256,7 +256,7 @@ function Repositories({ id, v, tick, done }: { id: string; v: WideView; tick: nu
           {filtered ? "Try fewer filters." : v.stage === "scoping" ? "The list appears here when it has." : "Connect some, then ask again."}
         </Empty>
       ) : (
-        <div className="lk-scroll" tabIndex={0} aria-label="Repositories of this change">
+        <div className="lk-scroll" tabIndex={0} role="region" aria-label="Repositories of this change">
           <DataTable<WideItem> label="Repositories" columns={columns} rows={shown} rowId={(i) => i.repo} onPeek={(i) => setOpen(open === i.repo ? null : i.repo)} openId={open} panel={!!open}
             summary={(i) => ({ title: i.repo, facts: `${PLACE_WORD[i.place]}${i.owners.length ? ` · ${i.owners.join(", ")}` : ""}` })} />
         </div>
@@ -379,7 +379,7 @@ function Held({ id, v, tick, done }: { id: string; v: WideView; tick: number; do
   const columns: Column<string>[] = [
     { key: "repo", label: "Repository", cell: (repo) => <span className="lk-long">{repo}</span> },
     { key: "label", label: ownerNo ? "Where it is" : "How it ended", w: 260, cell: (repo) => { const i = by.get(repo), t = i ? lastTry(i) : null; return <>{!i ? <None /> : ownerNo ? stateWord(i) : <Label i={i} />} <RunLink t={t} />{t?.why || t?.said ? <Hint> {t.why || t.said}</Hint> : null}</>; } },
-    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose", ownerNo)} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
+    { key: "do", label: "What to do", w: 190, cell: (repo) => <Select label={`What to do with ${repo}`} value={pick[repo]?.do ?? ""} disabled={!can} options={ChoiceOptions("Choose", ownerNo)} onChange={(d) => set(repo, { do: d as AfterEnd | "" })} /> },
     { key: "note", label: "Your note for the next try", w: 260, cell: (repo) => (pick[repo]?.do === "again" ? <TextField kind="text" label={`Note for ${repo}`} value={pick[repo]?.note ?? ""} onChange={(e) => set(repo, { note: e.target.value })} placeholder="Optional" autoComplete="off" /> : <None />) },
   ];
   return (
@@ -452,7 +452,7 @@ function LeftOutCheck({ id, v, tick, done }: { id: string; v: WideView; tick: nu
     ...(can ? [{ key: "needs", label: "If it needs the change", w: 320, cell: (i: WideItem) => (
       <div className="lk-acts">
         <TextField kind="text" label={`Why ${i.repo} needs the change`} value={why[i.repo] ?? ""} onChange={(e) => setWhy((w) => ({ ...w, [i.repo]: e.target.value }))} placeholder="Your reason, one line" autoComplete="off" />
-        <Button disabled={busy || !(why[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: (why[i.repo] ?? "").trim() }] }); return `${i.repo} needs the change.`; })}>This one needs it</Button>
+        <Button aria-label={`This one needs it: ${i.repo}`} disabled={busy || !(why[i.repo] ?? "").trim()} onClick={() => void act(async () => { await changeScope(id, { set: [{ repo: i.repo, to: "in", reason: (why[i.repo] ?? "").trim() }] }); return `${i.repo} needs the change.`; })}>This one needs it</Button>
       </div>) }] : []),
   ];
   return (
@@ -477,7 +477,7 @@ function PilotDiff({ id, v, tick }: { id: string; v: WideView; tick: number }): 
       <p className="lk-f2 lk-sm">{pick.repo}, one of {ended.length}.{ended.length > 1 ? <> <Button small kind="plain" className="lk-tap" onClick={() => setAt((at + 1) % ended.length)}>Show another</Button></> : null}</p>
       {d.loading ? <Loading what="Reading the change" rows={2} /> : d.error ? <Note tone="bad">{d.error}</Note> : d.data ? (
         <>
-          <pre className="lk-code" tabIndex={0} aria-label={`The change made in ${pick.repo}`}>{d.data.diff || "This run left no change to show."}</pre>
+          <pre className="lk-code" tabIndex={0} role="region" aria-label={`The change made in ${pick.repo}`}>{d.data.diff || "This run left no change to show."}</pre>
           {d.data.cut ? <p className="lk-f2 lk-sm">The change is long, so this shows its start. <RunLink t={lastTry(pick)} /> has all of it.</p> : null}
         </>
       ) : null}
