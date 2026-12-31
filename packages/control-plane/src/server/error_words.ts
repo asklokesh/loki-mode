@@ -104,11 +104,16 @@ export function failureOf(err: unknown): string | null {
 }
 
 const said = new Map<string, number>();
+const failures: { count: number; last: { where: string; at: string } | null } = { count: 0, last: null };
+/** Failures of background work since this process started (server/hub_health.ts). `where` is a caller's own words or a route pattern, never a value. */
+export const backgroundFailures = (): { count: number; last: { where: string; at: string } | null } => ({ count: failures.count, last: failures.last });
 /** THE one line for work that failed with nobody waiting for it: what stopped, that the Hub goes on, and how to see more. The same line is written once a
  *  minute at most. The stack stays out unless LOKI_DEBUG=1. */
 export function background(where: string, err: unknown): void {
   const first = masked(String((err as Error | null)?.message ?? err).split("\n")[0]!.slice(0, 300)), line = `loki control: ${where} failed: ${first}`;
   const now = Date.now();
+  failures.count++; // every failure, the ones the line below keeps quiet about too
+  failures.last = { where, at: new Date(now).toISOString() };
   if (now - (said.get(line) ?? 0) < 60_000) return;
   if (said.size > 500) said.clear();
   said.set(line, now);

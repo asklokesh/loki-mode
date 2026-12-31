@@ -116,7 +116,7 @@ runs without a bearer token:
   pod mounts the audit claim, the Deployment uses the Recreate strategy.
 - With a database, what runners send (receipts, event logs, app proof records,
   pictures) is kept as files on the Hub that took the request, and so are the keys
-  handed over in Settings. `persistence.hubFiles.existingClaim` names a
+  handed over in Settings and the secrets key that seals them. `persistence.hubFiles.existingClaim` names a
   ReadWriteMany claim that uid 1000 can write to, which every Hub mounts. Set it
   when `controlplane.replicas` is above 1, or each Hub keeps only its own. With
   no claim these files are lost when the pod is replaced. Without a database the

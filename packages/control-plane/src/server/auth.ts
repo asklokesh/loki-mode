@@ -100,7 +100,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/runs/:source/:run/why", "runs:read"], ["POST", "/v1/runs/:source/:run/mark", "work:start"], // why a run was held and a person's mark on it (routes/improve.ts)
   ["GET", "/v1/runs/:source/:run/events", "runs:read"],
   ["GET", "/v1/runs/:source/:run/card", "runs:read"],
-  ["GET", "/v1/runs/:source/:run/receipt", "runs:read"], ["POST", "/v1/runs/:source/:run/verify", "runs:read"], // held to the hash the run was sealed with (routes/verify.ts)
+  ["GET", "/v1/runs/:source/:run/receipt", "runs:read"], ["GET", "/v1/runs/:source/:run/receipt/key", "runs:read"], ["POST", "/v1/runs/:source/:run/verify", "runs:read"], // held to the hash the run was sealed with (routes/verify.ts)
   ["GET", "/v1/runs/:source/:run/stream", "runs:read"],
   ["POST", "/v1/runs/:source/:run/answer", "runs:write"],
   ["GET", "/v1/runs/:source/:run/answers", "runs:read"],
@@ -441,6 +441,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/playbooks", "runs:read"], ["PUT", "/v1/playbooks", "runs:write"], ["DELETE", "/v1/playbooks/:id", "runs:write"], ["POST", "/v1/playbooks/:id/restore", "runs:write"], ["POST", "/v1/playbooks/:id/run", "work:start"],
   ["PUT", "/v1/holes/imports", "runs:write"], ["GET", "/v1/holes/imported", "runs:read"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/holes/imported/state", "runs:write"],
   ["GET", "/v1/tools", "org:read"], ["PUT", "/v1/tools", "org:admin"], ["DELETE", "/v1/tools/:id", "org:admin"], ["POST", "/v1/tools/:id/restore", "org:admin"], ["PUT", "/v1/tools/:id/rules", "org:admin"], ["POST", "/v1/tools/:id/test", "org:admin"], ["POST", "/v1/tools/:id/call", "runs:ingest"], ["GET", "/v1/tools/calls", "runs:read"],
+  ["PUT", "/v1/tools/:id/uses", "org:admin"], ["POST", "/v1/tools/read", "runs:ingest"], ["POST", "/v1/tools/:id/sign-in", "org:admin"],
   // a sender proves itself by its signature, never by a token (CHAT_CALL, SIGNAL_CALL and STATION_CALL below): no API token opens these
   ["POST", "/v1/chat/in/:adapter", "machine"], ["POST", "/v1/signals/in/:kind/:id", "machine"], ["POST", "/v1/stations/answer/:ask", "machine"],
   ["POST", "/v1/signals", "queue:enqueue"], ["GET", "/v1/proposals", "runs:read"], ["POST", "/v1/proposals/:id/decide", "work:start"],

@@ -1,0 +1,22 @@
+{
+  "id": "github",
+  "title": "GitHub",
+  "address": "https://api.githubcopilot.com/mcp/",
+  "fields": [],
+  "client": [
+    "pasted"
+  ],
+  "issuer": null,
+  "key": "Bearer",
+  "read_only": {
+    "suffix": "readonly"
+  },
+  "unattended": {
+    "how": "service_key",
+    "say": "Runs on their own use a fine-grained token."
+  },
+  "approve": "An organization owner allows the registered app or the fine-grained token for the organization.",
+  "notes": [
+    "Not checked against the vendor's own service."
+  ]
+}

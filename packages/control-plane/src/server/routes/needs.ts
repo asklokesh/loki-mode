@@ -26,7 +26,7 @@ import { productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import { folderOf } from "../lines_keeper.ts";
 import { blockedCard } from "../answer.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { riskOf, sayWrong, type RiskView } from "../risk_reading.ts";
+import { ranOf, riskOf, sayWrong, type RanView, type RiskView } from "../risk_reading.ts";
 import { clean } from "./decisions.ts";
 import { currentActor, personKey } from "../auth.ts";
 import { noNewStart, resultLines, type ResultLines } from "../result_lines.ts";
@@ -108,6 +108,10 @@ export interface Need {
   left_out?: { repo: string; name: string; why: string }[];
   /** What the verify stage stored as its reading of the change; null when the need has no finished run or the run has no stored reading. */
   risk: RiskView | null;
+  /** The checks its run recorded; absent for a need with no run, null when this viewer may not read the run. */
+  ran?: RanView | null;
+  /** An approval: what the merge policy of its repository says about this kind of change; null when the kind or the repository is not known. */
+  alone_say?: string | null;
   /** The group of the queue it stands in (needsQueue): the one order every page reads. */
   group?: NeedGroup;
   /** Alike changes that wait for a yes: one owner and one kind of change, only a kind the merge policy allows by rule for that repository. */
@@ -806,6 +810,16 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
   }
   n.actions = worded(n.actions);
+  // read from what aloneKinds last kept (readDeliveries), behind the same gate as the cards about merging alone (aloneNeeds)
+  const who = currentActor();
+  if (n.kind === "approval" && x.origin_repo && mayAllowAlone() && (!who || who.kind === "owner" || (who.repos === null && tenantOf(db, x.origin_repo.split("/").slice(-2).join("/")) === who.orgId))) {
+    const at = repositories(ctx.repoDir, null).find((r) => sameRepo(r.key, x.origin_repo!) || sameRepo(x.origin_repo!, r.key));
+    const files = at ? diffStatFor(db, run.source_id, run.run_id)?.files : undefined;
+    const category = files?.length ? categoryOf(files.map((f) => f.path)) : null;
+    const kind = at && aloneRead.get(at.dir)?.kinds.find((k) => k.category === category);
+    // a kind that merges alone is not why this one waits, so its policy sentence is not offered as the reason
+    n.alone_say = kind && !(kind.allowed && kind.record.meets && kind.github_app_id) ? kind.say : null;
+  }
   const one = o.canAct ? mergeOne(ctx, x, row, !!held) : null;
   if (one) { const after = n.actions.findIndex((a) => a.id === "open_pr"); n.actions.splice(after < 0 ? n.actions.length : after + 1, 0, one); }
   if (row.harm === "secret") {
@@ -1020,6 +1034,7 @@ export function mount(ctx: RouteCtx): void {
     // a need with a finished run and a stored reading is a change to look at: the reading is read, never decided here
     const rank = (n: Need): number => (n.risk ? TIER_RANK[n.risk.tier] * 2 + (n.risk.reading === "look" ? 0 : 1) : 99);
     for (const n of out) if (n.run && n.lines !== null) n.risk = riskOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
+    for (const n of out) if (n.run) n.ran = ranOf(db, n.run.source_id, n.run.run_id, n.pr_url, actor);
     const changes = first ? out.filter((n) => n.risk).sort((x, y) => rank(x) - rank(y) || (y.at ?? "").localeCompare(x.at ?? "")) : [];
     const odd = first ? out.filter((n) => n.group === "harm" && n.odd).map((n) => ({ ...n, id: `odd:${n.id}` })) : [];
     const next = offset + PAGE < queue.slots.length ? Buffer.from(JSON.stringify({ o: offset + PAGE })).toString("base64url") : null;
