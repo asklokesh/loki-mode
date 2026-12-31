@@ -6,6 +6,7 @@
 //
 // Needs loki-ts/node_modules. Each old file keeps its core and re-exports what moved, so import paths do not change.
 // A declaration that is missing, new, or listed twice stops the run before anything is written: give it a home in PLAN.
+// The split also needs those files committed, and points the lists that name verify_pr.ts at its new modules (follow).
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -340,6 +341,29 @@ function plan(old: string): Map<string, string> {
   return out;
 }
 
+/** git status of everything the split reads or writes; anything listed stops the run. */
+function requireClean(): void {
+  const paths = [...Object.keys(PLAN).flatMap((old) => [old, old.replace(/\.ts$/, "_*.ts")]), ...Object.keys(follow([]))];
+  const dirty = execFileSync("git", ["-C", ROOT, "status", "--porcelain", "--", ...paths], { encoding: "utf8" }).trimEnd();
+  if (dirty) fail(`commit or set aside these first:\n${dirty}`);
+}
+
+/** The new text of each file that names verify_pr.ts for code that moves out of it. `made` is what the split writes; [] only asks which files. */
+function follow(made: string[]): Record<string, (text: string) => string> {
+  const mods = made.filter((f) => f.startsWith("loki-ts/src/commands/verify_pr_")).map((f) => f.slice("loki-ts/src/".length, -".ts".length)).sort();
+  const swap = (file: string, anchor: string, next: string) => (text: string): string => {
+    if (text.split(anchor).length !== 2) fail(`${file}: expected exactly one ${anchor.trim()}`);
+    return text.replace(anchor, () => next);
+  };
+  const gate = "scripts/release_evidence.py", ci = ".github/workflows/controls-evidence.yml", census = "tests/min/fixtures/fv-cheats.ts";
+  const path = "      - loki-ts/src/commands/verify_pr.ts\n", word = `"commands/verify_pr.ts": [1, "the kind of`;
+  return {
+    [gate]: swap(gate, `"commands/verify_pr", `, `"commands/verify_pr", ${mods.map((m) => `"${m}", `).join("")}`),
+    [ci]: swap(ci, path, `${path}      - loki-ts/src/commands/verify_pr_*.ts\n`),
+    [census]: swap(census, word, word.replace("verify_pr.ts", "verify_pr_result.ts")),
+  };
+}
+
 // ---- --check --------------------------------------------------------------------------------------------------------------------------
 
 type Read = (file: string) => string | null;
@@ -510,7 +534,9 @@ if (argv.includes("--check")) {
   check(at >= 0 ? argv[at + 1] ?? fail("--base needs a revision") : "HEAD");
 } else if (argv.length) fail(`unknown argument ${argv[0]}`);
 else {
+  requireClean();
   const files = new Map(Object.keys(PLAN).flatMap((old) => [...plan(old)]));
+  for (const [f, edit] of Object.entries(follow([...files.keys()]))) files.set(f, edit(readFileSync(join(ROOT, f), "utf8")));
   for (const [f, text] of files) writeFileSync(join(ROOT, f), text);
   for (const [f, text] of [...files].sort()) console.log(`${String(text.split("\n").length - 1).padStart(5)} ${f}`);
 }
