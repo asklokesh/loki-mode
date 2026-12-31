@@ -795,7 +795,8 @@ export async function withEnterpriseIncidentJournal(ctx: RouteCtx, c: Context, n
       if (!isDeepStrictEqual(paymentIncidentScope(ctx.incidentEnrollment?.(viewer)), scope) || !authorized(scope)) return denied();
       if (!paymentIncidentOrigin(dir, host, repo) || productionPolicy(dir).team !== scope.team) return missing();
       const localKey = repoId(dir).key;
-      if (localKey !== `${host}/${repo}`) return missing();
+      // The record key names no port; paymentIncidentOrigin holds the checkout to the exact one.
+      if (localKey !== `${host.replace(/:\d*$/, "")}/${repo}`) return missing();
       const result = read({ scope, key: localKey, root: recordDir(localKey) });
       if (!isDeepStrictEqual(paymentIncidentScope(ctx.incidentEnrollment?.(viewer)), scope) || !authorized(scope)) return denied();
       if (!paymentIncidentOrigin(dir, host, repo) || productionPolicy(dir).team !== scope.team) return missing();
@@ -814,7 +815,7 @@ function enterpriseIncidentRead(ctx: RouteCtx, c: Context, name: { host: string;
   return withEnterpriseIncidentJournal(ctx, c, name, ({ scope, key, root }) => {
     const rows = paymentIncidents(root, key, scope), one = c.req.query("settlement");
     return one !== undefined ? settlementRead(c, rows, root, key, one, scope) :
-      c.json({ repo: key, incidents: rows }, 200, { "Cache-Control": "private, no-store" });
+      c.json({ repo: `${scope.host}/${scope.repo}`, incidents: rows }, 200, { "Cache-Control": "private, no-store" });
   });
 }
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
