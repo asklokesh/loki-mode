@@ -236,9 +236,9 @@ export function openDb(store: string) {
   const refused = storeRefusal(store);
   if (refused) throw new Error(refused);
   const folder = migrationsFolder();
-  const journal = readJournal(folder);
-  const newest = newestMigration(journal);
-  const entries = (): Migration[] => journal.entries.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
+  const read = readJournal(folder), journal = read.entries;
+  const newest = newestMigration(read);
+  const entries = (): Migration[] => journal.map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
   // refuseNewer is asked again after migrating: a newer version may commit while this opener waits to migrate, and then neither migrator has anything to do.
   // That is all it covers: a file opener with nothing pending does not wait for a newer migration still uncommitted, and a Hub already running is not asked.
   if (isPgUrl(store)) {
