@@ -11,7 +11,7 @@ variable "region" {
 # -- Networking ---------------------------------------------------------------
 
 variable "vpc_id" {
-  description = "ID of an existing VPC. Leave empty to create a new one."
+  description = "ID of an existing VPC. Leave empty to create a new one. Works only with create_cluster = false: the module looks up no subnets for a new cluster."
   type        = string
   default     = ""
 }
@@ -43,9 +43,9 @@ variable "cluster_name" {
 }
 
 variable "cluster_version" {
-  description = "Kubernetes version for EKS."
+  description = "Kubernetes version for EKS. Null (the default) gives a new cluster the EKS default version and leaves an existing one as it is."
   type        = string
-  default     = "1.29"
+  default     = null
 }
 
 variable "node_instance_type" {

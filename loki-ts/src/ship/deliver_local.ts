@@ -14,6 +14,7 @@ import { unsupported, type AdapterResult, type GitHubQueueState, type SourceCont
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
+import { appAnswers } from "../features/app_proof.ts";
 import { mergeState } from "../util/base_guard.ts";
 import { runCost } from "../util/child_ledger.ts";
 import { parseOnce, signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
@@ -58,7 +59,7 @@ const tryGit = (repoDir: string, ...args: string[]): string | null => {
   }
 };
 /** A commit the host named may not be here yet. A name that is not a branch or a full commit is never handed to git. */
-const fetched = (repoDir: string, ref: string): void => {
+export const fetched = (repoDir: string, ref: string): void => {
   if (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(ref)) tryGit(repoDir, "fetch", "--quiet", "origin", ref);
 };
 /** A cached tracking ref cannot attest to the target after a failed fetch. Ask for the branch, never a tag of the same name. */
@@ -119,9 +120,15 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
   try {
     fetched(repoDir, commit);
     git(repoDir, "worktree", "add", "--quiet", "--detach", dir, commit);
+    const until = Date.now() + 180_000;
     const probe = await appProbe(dir, join(dir, ".loki"), { skipStop: true, ownProject, timeoutMs: 180_000 });
     const booted = probe.checks.find((c) => c.name === "app boot")?.result === "pass";
     if (!booted || !probe.url) return no("the app of this commit could not be started here", true);
+    // The runner's own health check gives up early: an app still starting keeps the rest of the start limit, while its process lives.
+    while (probe.pid && probe.checks.find((c) => c.name === "http probe")?.result !== "pass" && Date.now() < until && !(await appAnswers(probe.url))) {
+      try { process.kill(probe.pid, 0); } catch { break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
     return yes(await use(probe.url));
   } catch (e) {
     return no(said(e), true);
@@ -682,10 +689,10 @@ async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinned
   if (b.value.unexamined_rules || (host.system === "github" &&
       (b.value.merge_queue !== Boolean(grant) || b.value.review_gate !== false || b.value.unexamined_rules !== false)))
     return blocked("A repository maintainer must review the unconfirmed branch rules on the host before merging.");
-  if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}".`);
+  if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}". Preview the rule: loki merge policy rule --branch ${r.base}.`);
   if (!grant && !b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
   const app = trustedApp(repoDir, r.category, env);
-  if (!app) return blocked("No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it.");
+  if (!app) return blocked(`No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it. For Loki to merge the next ones: loki merge policy allow ${r.category} --by NAME --github-app-id N.`);
   // GitHub's commit status context is case-insensitive. A differently cased second source counts too.
   const pins = b.value.status_sources?.filter((s) => s.context.toLowerCase() === STATUS_NAME.toLowerCase());
   if (!pins?.length || pins.some((s) => s.integration_id !== app)) return blocked(`Every rule for "${STATUS_NAME}" must require GitHub App ${app}. A person reviews this change.`);

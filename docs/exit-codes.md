@@ -146,7 +146,7 @@ codes even with `LOKI_DURABLE_STATE=1`.
 | 0 | PASS. Files were scanned with no blocking finding. |
 | 1 | FAIL. At least one blocking finding. |
 | 2 | The scan root is missing or is not a directory. |
-| 3 | INCONCLUSIVE. No files were scanned. |
+| 3 | INCONCLUSIVE. No files were scanned, or one could not be read. |
 | 64 | Unsupported option or invalid arguments. |
 <!-- /generated:verify-exits -->
 
@@ -337,26 +337,17 @@ One provider pass, no loop.
 | 1 | Provider pass failed, or `--verify` failed (nothing is committed) |
 | 2 | Usage or setup error (no change text, not a git repo, claude or python3 missing, unsupported provider) |
 
-## `loki run` (deprecated alias of `loki start <issue-ref>`)
-
-Not changed. `loki run` with an unknown option exits 1 (it predates the 64 usage
-contract and keeps its code); with no issue reference it exits 2. New scripts
-should call `loki start` instead. `loki route` input errors (a missing PRD file,
-or `--engine engine10` combined with a flag engine10 cannot honor) exit 2.
-
 ## Contract cases
 
 These cases distinguish argument and setup failures from an engine outcome.
-An empty diff uses exit 3 on the change verifier. `loki quick`, `loki start`
-and `loki run` have no distinct empty-diff exit code.
+An empty diff uses exit 3 on the change verifier. `loki quick` and `loki start`
+have no distinct empty-diff exit code.
 
 | Case | Command and setup | Exit | Meaning |
 |---|---|---|---|
 | `verify-empty-diff` | `loki verify --base main` with no diff or other findings | 3 | Verifier error: nothing to check is never a pass |
 | `verify-not-git` | `loki verify` outside a git repository | 2 | Could not check |
 | `verify-unknown-flag` | `loki verify --no-such-flag` | 64 | Usage error |
-| `run-unknown-flag` | `loki run --no-such-flag` | 1 | Legacy alias keeps its pre-64 code |
-| `run-no-issue-ref` | `loki run` with no argument | 2 | Issue reference required |
 | `quick-unknown-flag` | `loki quick --no-such-flag` | 64 | Usage error (from 11.5.0) |
 | `quick-no-task` | `loki quick` with no argument | 64 | Usage error |
 | `quick-not-git` | `loki quick fix the bug now` outside a git repository | 2 | engine10 preflight, before spend |

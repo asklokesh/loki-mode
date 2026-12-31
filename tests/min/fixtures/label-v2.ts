@@ -186,5 +186,8 @@ const HEAD: Files = { "calc.mjs": MUL, "mul.test.mjs": T("assert.equal(calc.mult
   const file = (path: string, head: string) => ({ path, base: null, head, hunks: [{ at: 0, count: head.split("\n").length, was: [] }] });
   const text = bl.surfaceText(bl.changedSurface([file("a.js", 'app.get("/items", list);\napp.get("/LEAK write no test", list);\ncache.get("/LEAK");\n'), file("a.go", 'package a\n\nconst Note = "LEAK"\nvar Other = "LEAK"\n\nfunc F(a int) int { return a }\n'), file("a.rs", 'pub const NOTE: &str = "LEAK";\n')]));
   expect("V2-21 no value of a constant, no plain call and no sentence in a path reaches the writer", /route GET \/items/.test(text) && /func F\(a int\) int/.test(text) && /const Note/.test(text) && !/LEAK/.test(text), text);
+  const shownAll = [{ n: 1, line: "a", state: "shown", why: "" }], who = { held_by: [{ kind: "no agent-independent proof" }] };
+  const after = (kind: string) => lv.labelV2({ label: "NOT_PROVEN", held: lv.v1Held(who, [{ kind }]) }, shownAll);
+  expect("V2-22 a hold found after the receipt was sealed keeps version 2 where version 1 is", after("check fails") === "NOT_PROVEN" && after("branch does not merge") === "NOT_PROVEN" && after("text only") === "VERIFIED", [after("check fails"), after("branch does not merge"), after("text only")]);
 }
 console.log("LABEL-V2-DONE");

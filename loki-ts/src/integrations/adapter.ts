@@ -141,7 +141,9 @@ export interface SourceControlAdapter {
   /** id: the host's own name for the review. writes: its author may write on the repository and is no bot; absent or unreadable is no. A host that needs
    *  a read for each author to say so fills it only when asked (writers). */
   reviews(a: HostAsk & { change: string; writers?: boolean }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string; id?: string; writes?: boolean }[]>>;
-  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null }>>;
+  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null;
+    /** true: the host says it cannot merge into its base; false: it says it can. Absent is unknown, never false. */ conflicts?: boolean;
+    /** the host requires the branch to hold its base and it does not. Absent is unknown, never false. */ behind?: boolean }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
   /** Opt-in GitHub.com operations for signed policy callers only. A mutation
    * correlation ID is not an idempotency key. Never retry an uncertain reply. */

@@ -1,6 +1,6 @@
 import "./home-guard.ts";
 // Driver for the store, the commands and the figures of the three pieces of work kept by migration 0065. Every leg fails when the guard it names is taken out.
-//   S1 SQLite, S2 Postgres (only with LOKI_TEST_PG, else SKIP): a store made up to 0063, one that also has 0064, and one that already has 0065 without 0064
+//   S1 SQLite, S2 Postgres (only with LOKI_TEST_PG, else SKIP): a store made up to 0063 and one that also has 0064
 //      open with their old rows unchanged, owner, review_by and expires_on null, the four tables present, and a second open changes nothing
 //   N1 a store without the new tables still answers "not available" (server/drift_facts.ts, server/routes/targets.ts)
 //   F1 no sample is "not known"; a server without upper_95 draws the counts alone
@@ -37,17 +37,12 @@ const entries: Migration[] = (JSON.parse(readFileSync(join(folder, "meta/_journa
   .map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
 const upTo63 = entries.filter((e) => Number(e.tag.slice(0, 4)) <= 63);
 const m65 = entries.find((e) => e.tag.startsWith("0065_"));
-// 0064_tool_effects may not be in this checkout yet: then its own two statements, with its own journal time.
-const m64: Migration = entries.find((e) => e.tag === "0064_tool_effects") ?? { tag: "0064_tool_effects", when: 1799852612206, sql: [
-  "CREATE TABLE `tool_results` (`call_id` text PRIMARY KEY NOT NULL, `org_id` text NOT NULL, `text` text NOT NULL, `at` text NOT NULL);",
-  "CREATE TABLE `tool_status_reads` (`server_id` text NOT NULL, `tool` text NOT NULL, `status_tool` text NOT NULL, `by` text NOT NULL, `at` text NOT NULL, PRIMARY KEY(`server_id`, `tool`));",
-].join("\n--> statement-breakpoint\n") };
+const m64 = entries.find((e) => e.tag === "0064_tool_effects")!;
 
 const NEW_TABLES = ["hole_packages", "cost_limits", "tool_results", "tool_status_reads"];
 const VARIANTS: { name: string; applied: () => Migration[] }[] = [
   { name: "made up to 0063", applied: () => upTo63 },
   { name: "0064 then 0065", applied: () => [...upTo63, m64] },
-  { name: "already has 0065 and not 0064", applied: () => [...upTo63, m65!] },
 ];
 
 const INSERT_ITEM = "insert into knowledge_items (tenant, id, source_id, kind, title, body, url, at, state, access_key) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";

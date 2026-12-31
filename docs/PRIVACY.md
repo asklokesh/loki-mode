@@ -358,7 +358,6 @@ that choice plainly so you can decide whether to opt out.
 
 - The default applies to new events. Loki does not upload past local history.
 - Reports exclude free text and request that PostHog skip IP geolocation.
-- The optional profile form requires a separate submission.
 - Delete local crash reports by removing the files under `.loki/crash/`.
   Removing local data does not delete reports already sent to a service.
 - Payment intake files you supply stay where you put them. `~/.loki/intake-orders/` holds only

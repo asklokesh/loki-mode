@@ -390,6 +390,16 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const forIssue = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
   const noLoad = junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }]), allDown = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), allDownOwn = await suite(done(1, noLoad), done(1, noLoad)), trivial = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(1, s === "head" ? junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "Cannot find module 'x'" }, { name: "new and empty" }]) : noLoad) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }), onlyHead = await suite(done(1, noLoad), done(1, junit([{ name: "tests/a.test.ts", cls: "tests/a.test.ts", fail: "x" }, { name: "ok" }])));
   expect("T6f VERIFIED is refused when the suite could not be judged, also when no test of it passes on both commits (one new passing test changes nothing); TESTED says so, and a suite that still passed tests on base is never called silent", [forIssue, allDown, onlyHead, trivial].every((x) => x.res.verdict === "NOT PROVEN" && x.res.suiteUnjudged === undefined) && allDownOwn.res.verdict === "TESTED" && allDownOwn.res.suiteUnjudged === true, JSON.stringify([forIssue.res.verdict, allDown.res, allDownOwn.res.verdict, onlyHead.res.verdict]));
+  const two = { packageSuites: () => ({ suites: ["npm test", "cd web && npm test"], removed: [], reported: { "cd web && npm test": "cd web && npm test -- --reporter=junit --outputFile=__LOKI_REPORT__" } }) };
+  const behindQuiet = await run(trees(BASE, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (!isSuite(cmd) ? own(s === "base" ? "overlay" : s) : !cmd.startsWith("cd web") ? done(0) : done(s === "head" ? 1 : 0, junit([s === "head" ? { name: "web", fail: "x" } : { name: "web" }]))), { ...two, issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" });
+  expect("T6t a red package suite listed after one that leaves no report still fails the issue check", behindQuiet.res.failed === true && /did not pass on the pull request/.test(behindQuiet.res.reasons.join(" ")), JSON.stringify(behindQuiet.res));
+  const quiet: (typeof r3)[] = [];
+  for (const test of ["mocha", "node --test", "vitest run && eslint ."]) {
+    const base = { ...BASE, "package.json": JSON.stringify({ name: "calc", scripts: { test }, devDependencies: { vitest: "^2" } }) };
+    quiet.push(await run(trees(base, headChange), (s, cmd) => (isSuite(cmd) ? done(0) : own(s))));
+    quiet.push(await run(trees(base, { "src/calc.ts": headChange["src/calc.ts"] }), (s, cmd) => (isSuite(cmd) ? done(0) : own(s === "base" ? "overlay" : s)), { issueRefs: ["o/r#2"], issueBody: "Check: `npx vitest run tests/calc.test.ts`" }));
+  }
+  expect("T6s a green suite run by mocha, node --test or a compound script leaves no report: NOT PROVEN for an issue check, TESTED with other tests not checked for the pull request's own tests", quiet.every((x, i) => x.res.verdict === (i % 2 ? "NOT PROVEN" : "TESTED") && x.res.suiteUnjudged === (i % 2 ? undefined : true) && /other tests were not checked, so Loki does not know whether the change breaks one: the package suite passes and leaves no test report/.test(x.res.reasons.join(" "))), JSON.stringify(quiet.map((x) => [x.res.verdict, x.res.reasons])));
   const newCode = await run(trees(BASE, { "src/mul.ts": "export const mul = 1\n", "tests/calc.test.ts": "new test\n" }), (s, cmd) => (isSuite(cmd) ? suitePass() : s === "overlay" ? done(1, junit([{ name: "tests/calc.test.ts", fail: "Error: Cannot find module '../src/mul'" }])) : done(0, junit([{ name: "mul" }]))));
   expect("T6g tests that only miss the pull request's new code on base: NOT PROVEN, neutral, with a title that says there was nothing to compare with", newCode.res.verdict === "NOT PROVEN" && newCode.res.onlyNew === true && title(newCode) === "Not proven: the tests pass with the new code, and there was nothing on the base commit to compare with" && vp.checkRunFor(newCode.res).conclusion === "neutral", JSON.stringify(newCode.res));
 }
@@ -1177,6 +1187,18 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
       shadow.check === actual.check && shadow.receipt === actual.receipt && shadow.summary === actual.summary &&
       !actual.stdout.includes("Policy preview") && shadow.stdout.includes(line);
   };
+  {
+    const why = "o/web calls o/r through .github/workflows/x.yml@main, which would fail: the workflow is gone or can no longer be called";
+    const stuck = { ...base, verdict: "NOT PROVEN" as const, obstacle: "callers_would_break" as const, reasons: [why] };
+    const record = { ...stuck, decision: vp.prDecision(stuck) }, back = vp.readResultFile(JSON.stringify(record)), dir = join(TMP!, `callers-${n++}`), file = join(dir, "result.json");
+    mkdirSync(dir);
+    writeFileSync(file, JSON.stringify(record));
+    const code = await vp.runVerifyPr(["reseal", "--from", file, "--out", dir], { env: {}, out: () => {}, err: () => {} });
+    const check = code === 0 ? JSON.parse(readFileSync(join(dir, "loki-verify-check.json"), "utf8")) : null;
+    expect("C3b a saved result held for callers that would break reads back with its obstacle and reseals to a neutral check",
+      back?.obstacle === "callers_would_break" && record.decision.follow_up === "update_callers_first" && JSON.stringify(vp.prDecision(back)) === JSON.stringify(record.decision) &&
+      check?.conclusion === "neutral" && check.output.summary.includes("would fail"), JSON.stringify([back?.obstacle, code, check?.conclusion]));
+  }
   const tested = { ...base, verdict: "TESTED", source: "pr-tests" };
   expect("C6 preview reports a would-hold for TESTED and leaves the neutral check and receipt intact",
     await preview(tested, [], "would-hold", "neutral"), "TESTED");

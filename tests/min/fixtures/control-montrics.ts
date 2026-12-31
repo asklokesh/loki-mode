@@ -381,6 +381,12 @@ for (const [who, token] of askers) {
   for (const [id, evs] of Object.entries(logs)) { const d = join(repo, ".loki/runs", id); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "events.jsonl"), `${evs.map((e) => JSON.stringify(e)).join("\n")}\n`); await ingest(l, "src-local", id, evs); }
   const here = local.localFacts(repo, NOW), there = mf.factsOf(l.db, undefined, NOW), MS = ["waiting", "not_delivered", "finished_no_pr", "sessions", "spent"];
   say("M7 this checkout with no Hub counts the same logs as the Hub", MS.every((m) => JSON.stringify(ids(here, m)) === JSON.stringify(ids(there, m))) && ids(here, "waiting").length > 0 && !ids(here, "sessions").includes("cmd"), MS.map((m) => [m, ids(here, m), ids(there, m)]));
+  // a long goal's part run names its goal only in its change id. Plant: local.ts without goalOfChange: null.
+  const goalDir = join(scratch, "goal-checkout"), part = join(goalDir, ".loki/runs/part-l"), goal = "cd".repeat(8);
+  mkdirSync(part, { recursive: true });
+  writeFileSync(join(part, "events.jsonl"), `${eventsOf("part-l", "red/api", "failed", 2, { change_id: `program-${goal}` }).map((e) => JSON.stringify(e)).join("\n")}\n`);
+  const parts = local.localFacts(goalDir, NOW).pieces;
+  say("M7 with no Hub a long goal's part run is counted under its goal", parts.length === 1 && parts[0].goal_id === goal, parts.map((p: any) => p.goal_id));
   // a run that arrives shows at once, in Needs you and here
   const waitsNow = async (): Promise<[number, number]> => [(await call(h, "GET", "/v1/montrics", "owner-token")).body.six[2].n, (await call(h, "GET", "/v1/needs", "owner-token")).body.total];
   const w0 = await waitsNow(); await ingest(h, "src-new", "new-1", eventsOf("new-1", "red/api", "failed", 1)); const w1 = await waitsNow();
@@ -797,30 +803,6 @@ for (const [who, token] of askers) {
   const { oneWait } = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`), text = "Loki delivered 4 pieces. 17 wait on people; the oldest has waited 29 hours. 5 were not delivered.";
   const all = oneWait(text, 23, false), some = oneWait(text, 23, true), none = oneWait("Nothing waits on people.", 2, false);
   say("patch 13.23.1: one number waits on people on Montrics", all.includes("23 wait on people; the oldest") && some.includes("17 wait on people in this choice") && none === "2 wait on people.", [all, some, none]);
-}
-
-// Metrics by the week: the bounds, the five answers and the order of people.
-{
-  const m = await import(`${root}/packages/control-plane/ui/src/components/Montrics.tsx`);
-  const week = (a: Record<string, string>, iso: string): string[] => Object.values(m.periodOf(m.askedOf(a), Date.parse(iso))).map((x: any) => x.slice(0, 10));
-  say("week bounds: a Sunday night is still the week of its Monday, and Monday starts the next", JSON.stringify([week({ period: "week" }, "2026-12-27T23:59:59Z"), week({ period: "week" }, "2026-12-28T00:00:00Z")]) === JSON.stringify([["2026-12-21", "2026-12-28"], ["2026-12-28", "2027-01-04"]]), week({ period: "week" }, "2026-12-27T23:59:59Z"));
-  const bad = ["2026-12-15", "2026-13-01", "last", "2027-02-01"].map((w) => week({ period: "week", week: w }, "2026-12-30T12:00:00Z")[0]);
-  say("a week that is no Monday, no date or later than now is this week, and an earlier Monday is kept", bad.every((d) => d === "2026-12-28") && week({ period: "week", week: "2026-12-14" }, "2026-12-30T12:00:00Z")[0] === "2026-12-14" && m.askedOf({ period: "week", week: "2026-12-15" }).week === undefined, bad);
-  say("an old period=7 link still reads 7 days", JSON.stringify(week({ period: "7" }, "2026-12-30T12:00:00Z")) === JSON.stringify(["2026-12-24", "2026-12-31"]), week({ period: "7" }, "2026-12-30T12:00:00Z"));
-  const fig = (id: string, value: number | null, text: string, change: string | null = null) => ({ id, name: id, value, n: value ?? 0, of: null, text, note: "", change, rows: `/v1/montrics/rows?measure=${id}`, unmeasured: null });
-  const page = { six: [fig("delivered", 4, "4", "2 more"), fig("kept", 1, "1"), fig("waiting", 0, "0"), fig("not_delivered", 0, "0"), fig("time_to_delivered", null, "Not measured"), fig("spent", null, "$0.00")], cost_per_kept: "Not measured", activity: { sessions: fig("sessions", 7, "7 sessions"), pieces: 6 }, causes: [], waits: [] };
-  const rows = m.weekRows(page, { needs: null, filtered: false, soFar: false }), text = m.weekText(rows);
-  say("with no account the first answer is Worked on, from the sessions", rows.length === 5 && rows[0].q === "Worked on" && text.startsWith("Worked on 7 sessions. Started on 6 pieces of work."), text);
-  say("a null spend reads Not measured, never a zero", text.includes("What did it cost? Not measured.") && !text.includes("$0.00"), text);
-  say("a week in progress prints no change", m.weekText(rows).includes("2 more") && !m.weekText(m.weekRows(page, { needs: null, filtered: false, soFar: true })).includes("2 more"));
-  const failedRead = m.weekText(m.weekRows(page, { cost: null, needs: null, filtered: false, soFar: false }));
-  say("an accepted cost that could not be read is not said as not measured", failedRead.includes("Cost per accepted change could not be read"), failedRead);
-  const waits = m.weekText(m.weekRows({ ...page, waits: [{ on: "answer", n: 1, oldest: "2026-12-29T00:00:00Z", rows: "" }, { on: "decide", n: 1, oldest: null, rows: "" }] }, { needs: null, filtered: false, soFar: false, now: Date.parse("2026-12-30T00:00:00Z") }));
-  say("with a wait of unknown age the oldest is only the oldest with a known start", waits.includes("The oldest with a known start began waiting"), waits);
-  const soFarSay = m.sayOfWeekSoFar("Loki delivered 4 pieces of work in the last 7 days, 2 more than the 7 days before. Nothing waits on people.", "2 more than the 7 days before");
-  say("the Hub's sentence for a week in progress compares with nothing", soFarSay === "Loki delivered 4 pieces of work in this week so far. Nothing waits on people.", soFarSay);
-  const people = m.splitRows([{ key: "b", name: "Zed" }, { key: "a", name: "Amy" }], "person").map((r: any) => r.name);
-  say("people are listed by name", JSON.stringify(people) === JSON.stringify(["Amy", "Zed"]), people);
 }
 
 // ---- ends one-story: the page, the list and Montrics tell a piece of work by the same run ----

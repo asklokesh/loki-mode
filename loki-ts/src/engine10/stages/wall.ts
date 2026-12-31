@@ -35,8 +35,6 @@ export const BASE_RUN_TIMEOUT_MS = 60_000; // same per-check budget as verify.ts
 /** NO-DEFAULT-BUDGET: a base run's per-file limit, BASE_RUN_TIMEOUT_MS only with LOKI_E10_DEFAULT_BUDGETS=1; otherwise none, and a file's run stops only
  *  after cmdSilenceS() with no output (spawnGroupSync and spawnCollect arm the silence guard for a non-finite limit), as a verify check does. */
 export const baseRunTimeoutMs = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? BASE_RUN_TIMEOUT_MS : Infinity);
-export { sealedWallCopy, sealedWallDir } from "../../util/check_result.ts";
-export { classify, notRunReason, pytestCollectionIsRed } from "../../util/check_result.ts"; // moved to util/check_result.ts (core line budget)
 /** Only the local diff verifier opts in after a matching package test gate. */
 export interface DiffRunner { oldCargo?: boolean; vitestConfig?: string; cases?: CaseBook }
 // One process per file, through verify's own interpreter resolution (E-98a) so a missing `python` is never misread as a failing test. env is explicit, matching verify.ts's runOnce (its default PATH lookup can otherwise resolve a
@@ -78,7 +76,7 @@ export class RealBaseTestRunner implements BaseTestRunner {
     this.lastNotRunFiles = not_run_files; return { pass, fail, not_run, assertFail };
   }
   async runEach(repoDir: string, files: TestRef[], jobs: number, corroborate = false, remaining?: () => number): Promise<BaseEachResult[]> { // TEN-SPEED-19: same classification as run(), at most `jobs` processes at once
-    const api = this.api === undefined ? loadProjectApi(repoDir) : this.api; return mapPool(files, jobs, async (f) => { const { cmd, args, interpreter, cwd } = commandFor(f, repoDir, api), r = await spawnCollect(cmd, f.runner === "pytest" ? [...args, "-rfE"] : args, { cwd, env: plainTestEnv(), timeoutMs: Math.max(1000, Math.min(this.timeoutMs, remaining?.() ?? this.timeoutMs)) }), out = stripAnsi(r.output), base = classify(f, r.status, out, repoDir, this.trustSystem ? undefined : interpreter), result = corroborate && base === "not_run" && r.status === 0 && f.runner === "go" && interpreter !== "system" && (await corroboratePass(classifyCheck({ kind: "test", ok: true, out, ...goRunner(cmd, args) }), out, cmd, args.filter((a, k) => a !== "-run" && args[k - 1] !== "-run") /* corroboration refuses the -run regex, so it reruns the package */, { cwd, env: plainTestEnv() })).result === "pass" ? "pass" : base; return { pass: +(result === "pass"), fail: +(result === "fail"), not_run: +(result === "not_run"), notRunFiles: result === "not_run" ? [{ file: f.path, reason: notRunReason(r.status, interpreter, { cmd, out }), ...(interpreter === "system" ? { interpreter } : {}) }] : [] }; }, () => remaining !== undefined && remaining() <= 0); // remaining: the caller's budget; no new file starts once it is spent
+    const api = this.api === undefined ? loadProjectApi(repoDir) : this.api; return mapPool(files, jobs, async (f) => { const { cmd, args, interpreter, cwd } = commandFor(f, repoDir, api, this.diff.vitestConfig), r = await spawnCollect(cmd, f.runner === "pytest" ? [...args, "-rfE"] : args, { cwd, env: { ...plainTestEnv(), ...this.extraEnv }, timeoutMs: Math.max(1000, Math.min(this.timeoutMs, remaining?.() ?? this.timeoutMs)) }), out = stripAnsi(r.output), base = classify(f, r.status, out, repoDir, this.trustSystem ? undefined : interpreter), result = corroborate && base === "not_run" && r.status === 0 && f.runner === "go" && interpreter !== "system" && (await corroboratePass(classifyCheck({ kind: "test", ok: true, out, ...goRunner(cmd, args) }), out, cmd, args.filter((a, k) => a !== "-run" && args[k - 1] !== "-run") /* corroboration refuses the -run regex, so it reruns the package */, { cwd, env: { ...plainTestEnv(), ...this.extraEnv } })).result === "pass" ? "pass" : base; return { pass: +(result === "pass"), fail: +(result === "fail"), not_run: +(result === "not_run"), notRunFiles: result === "not_run" ? [{ file: f.path, reason: notRunReason(r.status, interpreter, { cmd, out }), ...(interpreter === "system" ? { interpreter } : {}) }] : [] }; }, () => remaining !== undefined && remaining() <= 0); // remaining: the caller's budget; no new file starts once it is spent
   }
 }
 
@@ -271,11 +269,15 @@ function* installCore(ctx: RunContext, a: WallAuthored, baseDir: string, opts: W
       iteration_ids: [a.iterationId ?? `${ctx.runId}-wall`],
       already_satisfied: false, ...(alreadySatisfied ? { green_on_base: true } : {}), ...(a.holdoutDir ? { holdout_dir: a.holdoutDir } : {}), // opaque path only: names stay in the private store
       ...(discarded.length ? { discarded } : {}),
-      ...(a.clauses ? { clauses: a.clauses.clauses.length, ...untaggedData(a.clauses, contents), ...(a.clauses.dropped ? { not_proven: [clauseDroppedNote(a.clauses.dropped)] } : {}) } : {}),
+      ...(a.clauses ? { clauses: a.clauses.clauses.length, ...untaggedData(a.clauses, contents) } : {}),
+      ...notProven([...(a.clauses?.dropped ? [clauseDroppedNote(a.clauses.dropped)] : []), ...(generated.length === 0 && !a.holdoutDir ? [WALL_NO_FILE] : [])]),
     },
   }, a.evidence, alreadySatisfied, generated.length === 0);
 }
 
+const notProven = (lines: string[]): { not_proven?: string[] } => (lines.length ? { not_proven: lines } : {});
+/** An author that failed or wrote nothing: the independent tests that were asked for are not there, and the run says so. */
+export const WALL_NO_FILE = "the Wall author left no test file, so no independent test was written";
 const untaggedData = (set: ClauseSet, files: Map<string, string>): Record<string, string[]> => { const u = untaggedClauses(set, files); return { ...(u.untagged.length ? { untagged: u.untagged } : {}), ...(u.untagged_files.length ? { untagged_files: u.untagged_files } : {}) }; }; // listed, never silently counted as covered
 const WALL_SESSION_MAX_S = 300; // the largest size default of sizing.ts wallLimitS is 180; 300 is the floor a rung is sized for
 export const WALL_BASE_FILES = 4; // files one rung's base run is sized for; RealBaseTestRunner spawns once per file at BASE_RUN_TIMEOUT_MS each

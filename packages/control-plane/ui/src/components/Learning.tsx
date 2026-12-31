@@ -3,10 +3,10 @@
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
-import { keepChange, replayChange, type CandidateCan } from "../client/learning";
 import { actOnProductionLearning, getProductionLearning, type LearningExample, type ProductionLearningRead, type ProductionRepair, authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
 import { KEPT_MIN } from "../../../../../loki-ts/src/measures/kept";
-import type { CheckValue, ChecksAnswer, ChecksPart } from "../client/learning";
+import type { CheckValue, ChecksAnswer, ChecksPart } from "../lib/learning";
+import { keepChange, replayChange, type CandidateCan } from "../lib/learning";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, useRoute, withQuery } from "../lib/router";
@@ -540,10 +540,10 @@ export function RequestedLearning({ row, evidence }: { row: RequestedGoal; evide
 }
 
 /** What a person allows, said before the Allow button. */
-export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident ends this permission.";
+export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself; it merges one only once a GitHub App ID is signed for the kind. The first revert, rollback or incident ends this permission.";
 
 /** The one question asked before a kind is allowed: what it allows and how to take it back. */
-export const allowSay = (kind: string): string => `From now on a ${kind} change that is VERIFIED and not held is merged without a reviewer. To take this back, press Take back on the ${kind} row here; the first revert, rollback or incident also ends it.`;
+export const allowSay = (kind: string): string => `From now on a ${kind} change that is VERIFIED and not held may merge without a reviewer once a GitHub App ID is signed for it (loki merge policy allow ${kind} --by NAME --github-app-id N); until then a person merges. To take this back, press Take back on the ${kind} row here; the first revert, rollback or incident also ends it.`;
 
 export type LearningAct = CandidateCan | "allow" | "take_back_alone";
 

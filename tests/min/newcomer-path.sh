@@ -60,7 +60,7 @@
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
 #   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
 #   First label (#923): on a machine that never ran Loki, doctor and the run say how long it has been, the run that gives the first label says the total, and
-#              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md gives the four commands.
+#              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md opens with three steps.
 #   30. util/first_label.ts open(): drop the USED check: the upgraded-machine check fails.
 #   31. util/first_label.ts roadNext: swap the git and model checks: the one-next-step check fails.
 #   32. util/first_label.ts firstFix: change the regex: the first-thing-to-fix check fails.
@@ -851,6 +851,7 @@ flh="$T/fl-doctor"; mkdir -p "$flh"; fl_out="$(cd "$T" && env -u CI HOME="$flh" 
 case "$fl_out" in "First run: "*" since the first timed step. "*) ok "first label: loki doctor on a new machine ends with the time so far and what is next" ;; *) bad "first label: doctor ended with: $fl_out" ;; esac
 has_not "first label: doctor's last line names no tour" "$fl_out" "loki tour"
 has_not "first label: doctor's last line asks for no issue number" "$fl_out" "owner/repo#N"
+grep -qF 'loki onboard pilot-summary --this-machine' "$ROOT/docs/QUICKSTART.md" && ok "first use: docs/QUICKSTART.md names the summary of this machine's own records" || bad "first use: docs/QUICKSTART.md lacks loki onboard pilot-summary --this-machine"
 grep -q "loki doctor --fix" "$ROOT/docs/QUICKSTART.md" && grep -q "loki tour --live" "$ROOT/docs/QUICKSTART.md" && grep -q "first label in 15 minutes" "$ROOT/docs/QUICKSTART.md" && ok "first label: docs/QUICKSTART.md gives the path" || bad "first label: the path is not in docs/QUICKSTART.md"
 
 # Exercise the real run hooks and seal check with a private HOME and a sender
@@ -908,11 +909,11 @@ for (const minutes of [9, 11]) {
   assert.deepEqual(read("decision"), { outcome: "decision", minutes, verdict: "VERIFIED" });
 }' "$ROOT" "$T" && ok "first PR: local minutes, distinct outcomes and one decision" || bad "first PR funnel"
 
-# The first words after an install and a first start's offers to fix: each driver prints ok/bad lines and exits 1 on any bad.
+# The first words after an install (fixtures/first-words.ts) and a first start's offers to fix (fixtures/first-start-fix.ts).
 for d in first-words first-start-fix; do
     mkdir -p "$T/$d-home"
     out="$(HOME="$T/$d-home" bun --no-env-file "$ROOT/tests/min/fixtures/$d.ts" 2>&1)"; rc=$?
-    [ "$rc" = 0 ] && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
+    [ "$rc" = 0 ] && grep -q '^ok ' <<< "$out" && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
 done
 
 finish
