@@ -338,6 +338,19 @@ await leg("a store changed by a newer Loki is refused at start and left as it wa
   }
 });
 
+await leg("after loki control copy, a command run with LOKI_CONTROL_DB naming the database changes it and not the old file", async () => {
+  const dir = join(T, "moved"), file = join(dir, ".loki", "control", "control.db"); mkdirSync(join(dir, "repo"), { recursive: true }); // the default store: where a command that ignored the variable would write
+  mkdirSync(join(dir, ".loki", "control"), { recursive: true });
+  createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true, owner: "ana" }).close();
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }), freePort = String(probe.port); probe.stop(true); // never the default port
+  const url = database(), env = { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir, LOKI_CONTROL_PORT: freePort };
+  const cli = (args: string[], extra: Record<string, string> = {}) => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { cwd: dir, env: { ...env, ...extra }, stdin: "ignore" });
+  const moved = cli(["copy", "--to", url]); eq(moved.exitCode, 0, `${moved.stdout}${moved.stderr}`);
+  const made = cli(["tenancy", "org", "create", "after-move"], { LOKI_CONTROL_DB: url }); eq(made.exitCode, 0, `${made.stdout}${made.stderr}`);
+  const has = (store: string) => { const db = openReadOnly(store); try { return db.query("select id from orgs where id = 'after-move'").all().length; } finally { db.close(); } };
+  eq([has(url), has(file)], [1, 0], "the database, then the file");
+});
+
 await leg("an offline organisation restore checks references and audit links, preserves the other tenant and rolls back collisions", () => {
   const src = join(T, "both.db"), dst = join(T, "only-b.db"), file = join(T, "a.json");
   for (const path of [src, dst]) {

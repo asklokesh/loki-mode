@@ -629,7 +629,7 @@ function historyCmd(place: Place, a: Args): number {
   // Keep observations in journal order here, separate from the moves that establish ownership.
   const moves = new Set(settled(p.lines));
   const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review" ||
-    (json && l.kind === "migration_effect")) && (!only || l.target === only));
+    (l.kind === "journey" && l.data.act === "traffic_contain") || (json && l.kind === "migration_effect")) && (!only || l.target === only));
   if (json) {
     out(JSON.stringify(lines));
     return 0;
@@ -673,6 +673,11 @@ function historyCmd(place: Place, a: Args): number {
       const scope = !linked ? "Review IDs unconfirmed" : automatic ? `automatic reversal of deployment ${expected_deploy}` : [`${direct ? "direct " : ""}rollback ${expected_deploy}`,
         ...(!direct ? [`acceptance ${acceptance}`] : []), `migration ${migration_deploy}`].join(", ");
       out(`${l.at}  migration_review  ${l.target} ${l.environment}  ${l.id}  ${scope}. ${observed}`);
+      continue;
+    }
+    if (l.kind === "journey") {
+      // A started line with no later done or unknown line means the command's result was never recorded.
+      out(`${l.at}  traffic   ${l.target} ${l.environment}  ${short(l.commit)}  by ${l.by}  ${l.data.reason}${l.trusted ? "" : "  (untrusted record)"}`);
       continue;
     }
     if (l.kind === "program_check") {
