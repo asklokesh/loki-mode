@@ -455,7 +455,7 @@ export interface ChecksPart { rows: CheckValue[]; receipts_read: number; receipt
 
 const didNotHold = (v: CheckValue): boolean => v.changes >= KEPT_MIN && v.taken_back + v.repaired > 0;
 const neverTold = (v: CheckValue): boolean => v.changes >= KEPT_MIN && !didNotHold(v) && v.failed === 0 && v.told_apart === 0;
-const secondsWords = (v: CheckValue): string => (v.untimed === v.runs ? "no time measured" : `${Math.round(v.seconds)} seconds measured`);
+const secondsWords = (v: CheckValue): string => (v.untimed === v.runs ? "no time measured" : `${Math.round(v.seconds)} seconds measured${v.untimed ? `, ${v.untimed} of ${v.runs} runs with none` : ""}`);
 function sayOf(v: CheckValue): string {
   if (v.changes < KEPT_MIN) return `Not enough yet: ${v.changes} of ${KEPT_MIN} changes`;
   if (didNotHold(v)) return `A pass did not hold on ${v.taken_back + v.repaired} of ${v.changes} merged changes (${v.kinds.map((k) => (k === "unknown" ? "kind not read" : k)).join(", ")}).`;
@@ -472,7 +472,8 @@ export function checkValues(rows: readonly CardRow[], runs: readonly CheckRun[])
     const was = mine.get(r.run_id);
     // a name listed twice in one receipt is one run of it: a failure wins, and it passed only when every entry did
     const result = !was ? r.result : was.result === "fail" || r.result === "fail" ? "fail" : was.result === "pass" && r.result === "pass" ? "pass" : "not_run";
-    mine.set(r.run_id, { ...r, result, seconds: (was?.seconds ?? 0) + (r.seconds ?? 0), untimed: (was?.untimed ?? false) || r.seconds === null });
+    const untimed = r.seconds === null || (r.seconds === 0 && r.result !== "pass" && r.result !== "fail"); // a check that did not run is written with 0
+    mine.set(r.run_id, { ...r, result, seconds: (was?.seconds ?? 0) + (r.seconds ?? 0), untimed: (was?.untimed ?? false) || untimed });
   }
   return [...byName].map(([name, mine]) => {
     const all = [...mine.values()]; // oldest first
@@ -519,7 +520,7 @@ function checkLines(c: ChecksPart | undefined, name: (s: string) => string): str
   for (const v of shown) out.push(`  ${name(v.name)}: ${clean(v.say)}`);
   const rest = c.rows.length - shown.length, short = Math.max(0, ...c.rows.map((v) => v.changes));
   if (c.rows.length && c.rows.every((v) => v.changes < KEPT_MIN)) out.push(`  Not enough yet: ${short} of ${KEPT_MIN} changes`);
-  if (rest) out.push(`  ${rest} ${shown.length ? "more " : ""}check${rest === 1 ? "" : "s"}${shown.length ? "" : ", none to act on"}`);
+  if (rest) out.push(`  ${rest} ${shown.length ? "more " : ""}check${rest === 1 ? "" : "s"}`);
   if (c.receipts_not_read) out.push(`  ${c.receipts_not_read} receipt${c.receipts_not_read === 1 ? " was" : "s were"} not read, so ${c.receipts_not_read === 1 ? "it is" : "they are"} not counted.`);
   if (!c.complete) out.push("  The run record is not complete, so checks may be missing.");
   return out;
