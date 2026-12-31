@@ -39,7 +39,7 @@ export function productionPlantedDeps(env: NodeJS.ProcessEnv): PlantedDeps {
   const sandbox: VerifyPrDeps["sandbox"] = (d, c, o) => defaultSandbox(d, c, env, o);
   return {
     env, sandbox,
-    docker: () => spawnSync(dockerBin(env), ["version"], { env: tokenFreeEnv(env), stdio: "ignore", timeout: 60_000 }).status === 0,
+    docker: () => spawnSync(dockerBin(env), ["version"], { env: tokenFreeEnv(env), stdio: "ignore" }).status === 0,
     prMeta: (ref) => defaultPrMeta(ref, env, true),
     checkout: (ref, meta, workDir) => defaultCheckout(ref, meta, workDir, env),
     image: (dir, changed) => { const p = pickImage(dir, changed, env), e = ensureImage(p.image, p.pinned, env); return "blocked" in e ? e : { image: p.image, kind: p.kind }; },
@@ -83,8 +83,10 @@ function runOn(deps: PlantedDeps, co: Checkout, dir: string, cmd: string, image:
 /** One pull request. False when the stop file ended it early. */
 async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: PlantedDeps, work: string): Promise<boolean> {
   const path = join(dir, `pr-${number}.json`), old = readJson<PlantedPr>(path), stopped = (): boolean => existsSync(join(dir, "stop"));
-  const rows = new Map((old?.rows ?? []).map((r) => [r.id, r])), kept = new Set([...rows.values()].filter((r) => r.check !== null).map((r) => r.id));
-  // nothing was left to make and every row has a check: no need to fetch it again
+  const rows = new Map((old?.rows ?? []).map((r) => [r.id, r]));
+  // blocked, stalled and stale can be a passing fault of docker or GitHub: such a row is judged again
+  const kept = new Set([...rows.values()].filter((r) => r.check !== null && r.check !== "blocked" && r.check !== "stalled" && r.check !== "stale").map((r) => r.id));
+  // nothing was left to make and every row is kept: no need to fetch it again
   if (old?.done && old.not_made === 0 && kept.size === rows.size) return true;
   let notMade: number | null = old?.not_made ?? null;
   const save = (done: boolean): void => writeWhole(path, { pr: number, done, not_made: notMade, rows: [...rows.values()] } satisfies PlantedPr);
@@ -98,6 +100,17 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
   const tested = new Map<string, { wrong: boolean | null; reason: string | null; seconds: number }>();
   const edited = co.changed.filter((f) => isTestFile(f) && existsSync(join(co.headDir, f)));
 
+  // once per command on the unaltered merged tree: where it does not pass there, its result on a copy says nothing
+  const controls = new Map<string, string | null>();
+  const onCopy = (copy: string, cmd: string, img: Parameters<typeof runOn>[4]): ReturnType<typeof runOn> => {
+    let bad = controls.get(cmd);
+    if (bad === undefined) {
+      const got = runOn(deps, co, co.headDir, cmd, img, work);
+      controls.set(cmd, (bad = got.outcome === "pass" ? null : `\`${cmd}\` does not pass on the unaltered merged tree: ${got.reason ?? got.outcome}`));
+    }
+    return bad === null ? runOn(deps, co, copy, cmd, img, work) : { outcome: "unknown", reason: bad };
+  };
+
   const passing = (copy: string, tests: readonly string[]): readonly string[] => {
     const id = basename(copy); // withPlantCopies names a copy's folder by its id
     if (kept.has(id) || stopped()) return tests;
@@ -107,7 +120,7 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
       let got: { outcome: Outcome; reason: string | null } = { outcome: "unknown", reason: `no runner for ${test}` };
       try {
         const group = ownTestGroups(co.baseDir, copy, [test]).groups[0], img = imageOf();
-        if (group) got = "blocked" in img ? { outcome: "unknown", reason: img.blocked } : runOn(deps, co, copy, group.cmd, img, work);
+        if (group) got = "blocked" in img ? { outcome: "unknown", reason: img.blocked } : onCopy(copy, group.cmd, img);
       } catch (e) { got = { outcome: "unknown", reason: why(e) }; }
       results.set(test, got.outcome);
       reason ??= got.reason;
@@ -118,13 +131,14 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
     return tests.filter((t) => results.get(t) === "pass");
   };
 
-  const suiteOf = (copy: string): PlantedRow["suite"] => {
+  const suiteOf = (copy: string): { suite: PlantedRow["suite"]; reason: string | null } => {
     try {
       const { suites } = deps.packageSuites(co.baseDir, copy, co.changed), img = suites.length ? imageOf() : null;
-      if (!img || "blocked" in img) return null;
-      const all = suites.map((cmd) => runOn(deps, co, copy, cmd, img, work).outcome);
-      return all.includes("fail") ? "fail" : all.every((o) => o === "pass") ? "pass" : null;
-    } catch { return null; }
+      if (!img || "blocked" in img) return { suite: null, reason: img ? img.blocked : null };
+      const all = suites.map((cmd) => onCopy(copy, cmd, img));
+      const suite = all.some((r) => r.outcome === "fail") ? "fail" : all.every((r) => r.outcome === "pass") ? "pass" : null;
+      return { suite, reason: suite === null ? (all.find((r) => r.reason !== null)?.reason ?? null) : null };
+    } catch (e) { return { suite: null, reason: why(e) }; }
   };
 
   return withPlantCopies({ before: co.baseDir, after: co.headDir, changed: co.changed, max: job.versions ?? Infinity, passing, env: deps.env }, async (plants) => {
@@ -132,7 +146,7 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
     for (const c of plants.copies) {
       if (kept.has(c.id)) continue;
       if (stopped()) { save(false); return false; }
-      const began = Date.now(), t = tested.get(c.id), suite = suiteOf(c.dir), baseDir = join(work, `base-${c.id}`);
+      const began = Date.now(), t = tested.get(c.id), ran = suiteOf(c.dir), baseDir = join(work, `base-${c.id}`);
       let check: PlantedRow["check"] = null, reason: string | null = null;
       try { // the judge comes last: it may write into its trees
         cpSync(co.baseDir, baseDir, { recursive: true, verbatimSymlinks: true });
@@ -150,7 +164,7 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
         rmSync(baseDir, { recursive: true, force: true });
       }
       const wrong = t?.wrong ?? null;
-      rows.set(c.id, { pr: number, id: c.id, kind: c.kind, ...placeOf(c), wrong, suite, check, reason: wrong === null ? (t?.reason ?? reason) : reason, seconds: Math.round((t?.seconds ?? 0) + (Date.now() - began) / 1000) });
+      rows.set(c.id, { pr: number, id: c.id, kind: c.kind, ...placeOf(c), wrong, suite: ran.suite, check, reason: (wrong === null ? t?.reason : null) ?? ran.reason ?? reason, seconds: Math.round((t?.seconds ?? 0) + (Date.now() - began) / 1000) });
       save(false);
     }
     // a stop during the test runs leaves copies untested, so the pull request is not done

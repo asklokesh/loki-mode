@@ -13,8 +13,8 @@ const MID = "\nexport const one = 1;\n\n";
 const pkg = JSON.stringify({ scripts: { test: "vitest run" } });
 const tree = (math: string, test: string) => ({ "package.json": pkg, "src/math.js": math, "tests/total.test.js": test });
 
-/** `cannotRun`: no run completes. `stopAtJudge`: the stop file appears during the first judge. */
-async function run(name: string, o: { cannotRun?: boolean; stopAtJudge?: boolean; docker?: boolean } = {}) {
+/** `cannotRun`: no run completes. `failsAll`: every run fails, on every tree. `stopAtJudge`: the stop file appears during the first judge. */
+async function run(name: string, o: { cannotRun?: boolean; failsAll?: boolean; stopAtJudge?: boolean; docker?: boolean } = {}) {
   const dir = join(TMP!, name), judged: string[] = [];
   mkdirSync(dir, { recursive: true });
   if (!existsSync(join(dir, "job.json"))) writeFileSync(join(dir, "job.json"), JSON.stringify({ schema: "loki.verify-pr-planted/1", repo: "o/r", pid: 1, started_at: "2026-01-01T00:00:00Z", ended_at: null, prs: [7], versions: null }));
@@ -32,7 +32,7 @@ async function run(name: string, o: { cannotRun?: boolean; stopAtJudge?: boolean
     install: () => ({}),
     packageSuites: () => ({ suites: ["npm test --silent"], removed: [] }),
     sandbox: (copy: string) => (o.cannotRun ? { status: "BLOCKED", exit_code: null, detail: "no runner" }
-      : { status: "COMPLETED", exit_code: readFileSync(join(copy, "src/math.js"), "utf8").includes("a + b") ? 0 : 1 }),
+      : { status: "COMPLETED", exit_code: !o.failsAll && readFileSync(join(copy, "src/math.js"), "utf8").includes("a + b") ? 0 : 1 }),
     judge: async (ref: unknown, inject: any) => {
       judged.push(inject.checkout().headDir);
       if (o.stopAtJudge) writeFileSync(join(dir, "stop"), "");
@@ -52,6 +52,9 @@ expect("an equivalent copy is not wrong", hunk("1")?.wrong === false && hunk("1"
 
 const none = await run("cannot", { cannotRun: true });
 expect("a test that cannot run is unknown, not a pass", none.pr.rows.length === 3 && none.pr.rows.every((r: any) => r.wrong === null && r.suite === null), JSON.stringify(none.pr));
+
+const broken = await run("broken", { failsAll: true });
+expect("a test that fails on the merged tree too is unknown, not a fail", broken.pr.rows.length === 3 && broken.pr.rows.every((r: any) => r.wrong === null && r.suite === null && r.reason.includes("unaltered merged tree")), JSON.stringify(broken.pr));
 
 const first = await run("stop", { stopAtJudge: true });
 expect("a stop file ends the job after the copy and keeps its row", first.code === 0 && first.judged.length === 1 && first.pr.rows.length === 1 && first.pr.done === false && typeof first.job.ended_at === "string", JSON.stringify(first.pr));
