@@ -11,6 +11,7 @@ import "./home-guard.ts";
 //   Q7 a secret in the record is masked before the model sees it
 //   Q8 a later reply in an answered thread is judged again
 //   Q9 the reply mentions nobody and carries no mark of the model's own
+//   Q10 a held thread that was answered is tried again after a new push
 // Usage: HOME=<throwaway> bun address-answer.ts <repo root> <temp dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,7 +39,7 @@ const mkrepo = (name: string, folder: boolean): string => {
 };
 type Comment = Record<string, unknown>;
 function world(dir: string, o: { thread?: Comment[]; plain?: Comment[]; wants?: (body: string) => "change" | "none" | "answer" | null; answer?: (q: string) => string | null }) {
-  const head = g(dir, ["rev-parse", "HEAD"]), posts: string[] = [], records: string[] = [], thread = o.thread ?? [], plain = o.plain ?? [];
+  const posts: string[] = [], records: string[] = [], thread = o.thread ?? [], plain = o.plain ?? [];
   const receipt = { id: 1, user: { login: "lokibot" }, created_at: "2026-01-01T00:00:00Z", body: `<!-- loki-receipt -->\n## Loki receipt\nRun \`loki verify ${RUN}\`` };
   let fixes = 0, asked = 0;
   const gh = async (args: string[]) => {
@@ -47,7 +48,7 @@ function world(dir: string, o: { thread?: Comment[]; plain?: Comment[]; wants?: 
       const body = args[args.length - 1]!.slice("body=".length), to = /pulls\/5\/comments\/(\d+)\/replies/.exec(a)?.[1], row = { id: 500 + posts.length, user: { login: "lokibot" }, created_at: "2026-01-03T00:00:00Z", body };
       posts.push(body); if (to) thread.push({ ...row, in_reply_to_id: Number(to) }); else plain.push(row); return J({});
     }
-    if (a === "api repos/acme/calc/pulls/5") return J({ head: { ref: `loki/${RUN}`, sha: head }, base: { ref: "main" }, state: "open", user: { login: "lokibot" }, mergeable: true, created_at: "2026-01-01T00:00:00Z", body: "" });
+    if (a === "api repos/acme/calc/pulls/5") return J({ head: { ref: `loki/${RUN}`, sha: g(dir, ["rev-parse", "HEAD"]) }, base: { ref: "main" }, state: "open", user: { login: "lokibot" }, mergeable: true, created_at: "2026-01-01T00:00:00Z", body: "" });
     if (a === "api --paginate repos/acme/calc/issues/5/comments") return J([receipt, ...plain]);
     if (a === "api --paginate repos/acme/calc/pulls/5/comments") return J(thread);
     if (a === "api --paginate repos/acme/calc/pulls/5/files") return J([{ filename: "b.ts", additions: 1, deletions: 0, patch: "+export const b = 2;" }]);

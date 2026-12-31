@@ -1507,6 +1507,9 @@ export async function openReviewComments(gh: GhClient, repo: string, num: number
       words.set(root, [...(words.get(root) ?? []), b]); if (Number(c.id) > read) unread.push({ id: Number(c.id), body: b });
     }
     const key = againKey(root, Math.max(0, ...unread.map((u) => u.id)));
+    // An answer reads past words judged to ask for nothing; what was said there still stands after the next push.
+    const heldRead = Math.max(0, ...thread.filter((c) => String(c.body ?? "").includes("<!-- loki-respond-held:")).map((c) => Number(/<!-- loki-respond-read:(\d+) -->/.exec(String(c.body))?.[1] ?? c.id)));
+    if (!unread.length && promised.has(root) && [...(o.seen ?? [])].some((k) => k.startsWith(`thread:${root}:`) && Number(k.split(":")[2]) > heldRead)) answered.add(root);
     if (!unread.length || fixed.has(root) || !tried.length) continue;
     if (o.seen?.has(key)) {
       answered.add(root); // still undone, and the person's to do

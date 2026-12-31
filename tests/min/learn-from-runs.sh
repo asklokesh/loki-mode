@@ -1117,7 +1117,7 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "update: ${l#PASS }" ;; FAIL\ 
 mkdir -p "$T/address-answer/home"
 res="$(HOME="$T/address-answer/home" bun "$ROOT/tests/min/fixtures/address-answer.ts" "$ROOT" "$T/address-answer" 2>&1)"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "answer: ${l#PASS }" ;; FAIL\ *) bad "answer: ${l#FAIL }" ;; esac; done <<< "$res"
-[ "$(grep -c '^PASS ' <<< "$res")" = 9 ] || bad "answer: expected 9 legs: $(tail -5 <<< "$res")"
+[ "$(grep -c '^PASS ' <<< "$res")" = 10 ] || bad "answer: expected 10 legs: $(tail -5 <<< "$res")"
 
 # MERGED-IN (util/base_guard.ts mergedIn): the real engine on a pull request branch, started as `loki address` starts it. The branch adds multiply() with a test. Main
 # gains a file with a test, a CI file, a test setting and a dropped assertion, all of them holds when they are read as the run's own. mi <name> <main also changes calc.ts: 1 or 0>
