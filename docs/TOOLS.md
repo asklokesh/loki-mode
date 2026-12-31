@@ -1,6 +1,6 @@
 # Bundled tools
 
-`tools/` holds 7 standalone scripts that ship with loki-mode. They read
+`tools/` holds 8 standalone scripts that ship with loki-mode. They read
 artifacts a run leaves behind and answer one question each. None of them starts
 a build or spends money on inference.
 
@@ -28,6 +28,22 @@ The receipt and merge-gate tools (`receipt-*`, `ci-gate.py`, `gate-*`,
 `cost-per-outcome.py`, `verification-tax.py`, `verify-demo.sh`) read the legacy
 loop's `.loki/proofs/<id>/proof.json` and were removed with it. A Loki 10
 run's receipt is checked with `loki verify <run id>`; see `loki receipt --help`.
+
+## Checking a statement without Loki
+
+`statement-verify.py` is a second verifier for receipts and key-signed
+statements ([STATEMENT-SPEC.md](./STATEMENT-SPEC.md)). It shares no code with
+Loki, needs only Python's standard library and uses no network.
+
+```
+python3 tools/statement-verify.py --pubkey KEY.jwk FILE
+python3 tools/statement-verify.py --conformance DIR
+```
+
+The first line it prints is the answer. It exits 0 when the statement holds and
+the label passes, 1 when it does not hold, 2 when it was not checked, 4 when it
+holds and the label does not pass, and 64 on wrong usage. Get the key from the
+signer by another road, never from the statement.
 
 ## Exit codes
 
