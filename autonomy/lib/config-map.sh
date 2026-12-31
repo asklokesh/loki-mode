@@ -92,6 +92,7 @@ LOKI_CONFIG_COMMENTS=(
 # under it; an env var is a glob, so only one ending in * covers longer names (one row per key otherwise, so a
 # misspelling stays unknown). A yaml key of - is a setting that never had one.
 LOKI_CONFIG_IGNORED=(
+    "notifications.sound|LOKI_NOTIFY_SOUND|an older config template wrote it; no sound setting is read"
     "completion.council|LOKI_COUNCIL_*|the completion council was removed with the legacy loop; nothing reads it"
     "completion|LOKI_COMPLETION_PROMISE*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
     "completion|LOKI_MAX_ITERATIONS*|the completion section (promise, max_iterations, uncertainty) belonged to the removed legacy loop; a Loki 10 run ends at its verdict"
