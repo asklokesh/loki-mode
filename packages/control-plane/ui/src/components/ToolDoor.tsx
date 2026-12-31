@@ -31,6 +31,9 @@ const VERDICT: Record<ToolVerdict, { verb: string; say: string }> = {
   done: { verb: "It happened", say: "The call is recorded as done. It is never sent again." },
   not_done: { verb: "It did not happen", say: "The call is recorded as not done. The same call may be sent again." },
 };
+/** A call with no answer time that a person frees may still arrive; one recorded as done with none was never answered. */
+export const verdictSay = (verdict: ToolVerdict, ms: number | null): string => verdict === "not_done" && ms === null ? `No end of this send is recorded, so it may still arrive. Check the service first. ${VERDICT.not_done.say}` : VERDICT[verdict].say;
+export const answeredWords = (ms: number | null): string => (ms === null ? "Recorded as done. No answer was recorded." : "Answered");
 /** The calls of one run, or of every run, and a person's word on an unsure one. After any answer the calls are read again. */
 function useCalls(runId: string | undefined) {
   const [data, setData] = useState<ToolCallsAnswer | null>(null);
@@ -48,7 +51,7 @@ function useCalls(runId: string | undefined) {
   const decide = async (): Promise<void> => {
     if (!ask) return;
     setBusy(true);
-    try { setSaid((await decideToolCall(ask.call.id, ask.verdict)).say); } catch (e) { setSaid(words(e)); }
+    try { setSaid((await decideToolCall(ask.call.id, ask.verdict, ask.verdict === "not_done" && ask.call.ms === null)).say); } catch (e) { setSaid(words(e)); }
     await read();
     setAsk(null); setBusy(false);
   };
@@ -57,7 +60,7 @@ function useCalls(runId: string | undefined) {
   ) : null;
   const dialog: ReactNode = <>
     {said ? <p className="lk-f2" role="status">{said}</p> : null}
-    {ask ? <ConfirmDialog title={`${VERDICT[ask.verdict].verb}: ${ask.call.server}: ${ask.call.tool}`} say={VERDICT[ask.verdict].say} verb={VERDICT[ask.verdict].verb} busy={busy} onClose={() => setAsk(null)} onConfirm={() => void decide()} /> : null}
+    {ask ? <ConfirmDialog title={`${VERDICT[ask.verdict].verb}: ${ask.call.server}: ${ask.call.tool}`} say={verdictSay(ask.verdict, ask.call.ms)} verb={VERDICT[ask.verdict].verb} busy={busy} onClose={() => setAsk(null)} onConfirm={() => void decide()} /> : null}
   </>;
   return { data, error, buttons, dialog };
 }
@@ -332,7 +335,7 @@ export function CallsTable({ data, error, buttons, dialog }: ReturnType<typeof u
   return (
     <section className="lk-sect"><h2>Tool calls</h2><DataTable label="Tool calls" rows={data.calls} rowId={(r) => r.id} columns={[
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
-      { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? "Answered"
+      { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? answeredWords(r.ms)
         : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
           : r.outcome === "unsure" ? <>{r.ms === null ? NO_ANSWER_YET : UNSURE}{buttons(r)}</>
           : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."

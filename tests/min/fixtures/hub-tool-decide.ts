@@ -77,6 +77,13 @@ try {
   check("a call with no answer time is not said to have had no answer", open.includes("No answer is recorded yet") && !open.includes("no answer came back"), open);
   check("each run draws its own calls", view.ToolCalls({ runId: "a" }).key === "a" && view.ToolCalls({ runId: "b" }).key === "b");
 
+  const before = globalThis.fetch, bodies: string[] = [];
+  globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => { bodies.push(String(init?.body)); return new Response(JSON.stringify({ outcome: "failed", say: "" }), { headers: { "content-type": "application/json" } }); }) as typeof fetch;
+  try { const { decideToolCall } = await import("../../../packages/control-plane/ui/src/lib/tools.ts"); await decideToolCall("op_two", "not_done", true); } finally { globalThis.fetch = before; }
+  check("freeing a call with no recorded end says it was told", bodies[0] === '{"verdict":"not_done","confirm_unfinished":true}', bodies);
+  check("the person is told it may still arrive before freeing it, and only then", view.verdictSay("not_done", null).includes("may still arrive") && !view.verdictSay("not_done", 5).includes("may still arrive") && !view.verdictSay("done", null).includes("may still arrive"));
+  check("a call a person recorded as done is not shown as answered", view.answeredWords(null).startsWith("Recorded as done") && view.answeredWords(5) === "Answered");
+
   const wrote: unknown[] = [];
   const listing = (tool: Record<string, unknown>) => (async () => ({ servers: [{ id: "s1", tools: [tool] }] })) as never;
   const write = (async (_id: string, b: unknown) => { wrote.push(b); return {}; }) as never;
