@@ -1,7 +1,7 @@
 // Changed database migrations read by rule at verify time, before anything is deployed. New file: ship/migrations.ts proves migrations on a copy of the data
 // at deploy time; no module read them at verify time. Reads the base commit and the files on disk; runs nothing and never throws. A later step calls it.
-import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, join, sep } from "node:path";
 import { isDocument, MIGRATION_FILE } from "../ship/change.ts";
 import { readAt, sectionsOf } from "../ship/migrations.ts";
 import { safeGit } from "../util/safe_git.ts";
@@ -56,8 +56,11 @@ function code(path: string, text: string): string {
   }).map((l) => l.trimEnd()).join("\n");
 }
 
-/** SQL with its comments and quoted values blanked, line breaks kept. */
-const bare = (sql: string): string => sql.replace(/--[^\n\r]*|\/\*[\s\S]*?(\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (m) => (m.startsWith('"') ? "q" : m.startsWith("'") ? "''" : "") + m.replace(/[^\n]/g, ""));
+/** SQL with its comments and quoted values blanked, line breaks kept. The body between dollar quotes is read as SQL, and so is an executable
+ *  comment. A # comment is read only where a line or a statement starts with it, since # is also an operator. An E'' string escapes with a backslash. */
+const bare = (sql: string): string =>
+  sql.replace(/\/\*!\d*/g, "  ").replace(/(\$(?:[A-Za-z_]\w*)?\$)([\s\S]*?)\1|--[^\n\r]*|(?<=(?:^|[;\n])[ \t]*)#(?![>-])[^\n\r]*|\/\*[\s\S]*?(?:\*\/|$)|\b[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, (m, tag?: string, body?: string) =>
+    tag !== undefined ? ` ${bare(body!)} ` : (m.startsWith('"') ? "q" : /^[Ee]?'/.test(m) ? "''" : "") + m.replace(/[^\n]/g, ""));
 
 /** Splits at commas that are inside no bracket. */
 function actions(text: string): string[] {
@@ -76,8 +79,8 @@ function kindsOf(statement: string): string[] {
   if (/\bDROP (FOREIGN |TEMP |TEMPORARY )?TABLE\b/.test(s)) out.add("DROP TABLE");
   if (/\bDROP COLUMN\b/.test(s)) out.add("DROP COLUMN");
   for (const m of s.matchAll(/\bDROP (SCHEMA|DATABASE)\b/g)) out.add(`DROP ${m[1]}`);
-  if (/^(BEGIN )?TRUNCATE\b/.test(s)) out.add("TRUNCATE");
-  if (/\bDELETE FROM\b/.test(s) && !/\bWHERE\b/.test(s)) out.add("DELETE with no WHERE");
+  if (/^(BEGIN )?TRUNCATE\b|\b(THEN|ELSE|BEGIN|LOOP) TRUNCATE\b/.test(s)) out.add("TRUNCATE");
+  if ((/\bDELETE FROM\b/.test(s) || /^DELETE\b/.test(s)) && !/\bWHERE\b/.test(s)) out.add("DELETE with no WHERE");
   if (/\bSET NOT NULL\b/.test(s)) out.add("SET NOT NULL");
   const alter = /\bALTER TABLE (?:IF EXISTS )?(?:ONLY )?\S+ (.*)$/.exec(s);
   for (const a of alter ? actions(alter[1]!).map((x) => x.trim()) : []) {
@@ -96,14 +99,19 @@ function literals(path: string, text: string): { line: number; sql: string }[] {
   const ruby = extname(path).toLowerCase() === ".rb", hash = ruby || extname(path).toLowerCase() === ".py";
   const re = new RegExp(`${ruby ? "<<[~-]?['\"]?(\\w+)['\"]?[^\\n]*\\n([\\s\\S]*?)\\n\\s*\\1\\b|" : "(?!)()()|"}"""([\\s\\S]*?)"""|'''([\\s\\S]*?)'''|"((?:\\\\[\\s\\S]|[^"\\\\\\n])*)"|'((?:\\\\[\\s\\S]|[^'\\\\\\n])*)'|\`((?:\\\\[\\s\\S]|[^\`\\\\])*)\`|${hash ? "#[^\\n]*" : "\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/"}`, "g");
   const out: { line: number; sql: string }[] = [];
-  let end = -1;
+  let end = -1, at = 0, line = 1;
+  /** The line of an offset; offsets only grow, so the file is counted once. */
+  const lineOf = (to: number): number => {
+    for (let n = text.indexOf("\n", at); n >= 0 && n < to; n = text.indexOf("\n", at)) { line++; at = n + 1; }
+    return line;
+  };
   for (const m of text.matchAll(re)) {
     const body = m.slice(2, 8).find((g) => g !== undefined);
     if (body === undefined) continue; // a comment
     // a written \n ends a comment and is no new line of the file
     const sql = body.replace(/\\n/g, "\r").replace(/\\(["'])/g, "$1");
     if (end >= 0 && /^[\s+()\\]*[rfbu]{0,2}$/i.test(text.slice(end, m.index))) out[out.length - 1]!.sql += sql;
-    else out.push({ line: text.slice(0, m.index).split("\n").length + (m[2] !== undefined ? 1 : 0), sql });
+    else out.push({ line: lineOf(m.index) + (m[2] !== undefined ? 1 : 0), sql });
     end = m.index + m[0].length;
   }
   return out;
@@ -150,11 +158,23 @@ function upOnly(path: string, text: string): string {
   return lines.join("\n");
 }
 
+/** Whether a file says how to take itself back: an SQL down section, a Rails change, or a reversal function with something in it. */
+function reverses(path: string, text: string | null): boolean {
+  if (!text) return false;
+  const ext = extname(path).toLowerCase();
+  if (ext === ".sql") return !!sectionsOf(text)?.down.trim();
+  if (!DOWN_START[ext]) return false;
+  if (ext === ".rb" && /^\s*def (self\.)?change\b/m.test(text)) return true;
+  const up = upOnly(path, text).split("\n"), taken = text.split("\n").filter((l, i) => up[i] === "" && l.trim() !== "");
+  if (taken.length === 1) return !/(\{\s*\}|\bpass|\bdown\b[^;\n]*;\s*end)\s*;?\s*$/.test(taken[0]!);
+  return taken.slice(1).some((l) => !/^\s*(pass|end|#.*|\/\/.*|[)\]}{;,]*)\s*$/.test(l));
+}
+
 /** The calls of a migration library that drop, remove or empty, by the extension of the file. */
-const JS_CALLS: [RegExp, string][] = [[/\.dropTable(IfExists)?\s*\(/, "DROP TABLE"], [/\.(dropColumns?|removeColumn|dropTimestamps)\s*\(/, "DROP COLUMN"], [/\.truncate\s*\(\s*\)/, "TRUNCATE"]];
+const JS_CALLS: [RegExp, string][] = [[/\.(alter|changeColumn)\s*\(/, "ALTER COLUMN"], [/\.dropTable(IfExists)?\s*\(/, "DROP TABLE"], [/\.(dropColumns?|removeColumn|dropTimestamps)\s*\(/, "DROP COLUMN"], [/\.truncate\s*\(\s*\)/, "TRUNCATE"]];
 const ORM_CALLS: Record<string, [RegExp, string][]> = {
-  ".py": [[/\b(drop_table\s*\(|DeleteModel\s*\()/, "DROP TABLE"], [/\b(drop_column\s*\(|RemoveField\s*\()/, "DROP COLUMN"]],
-  ".rb": [[/\bdrop_(join_)?table\b/, "DROP TABLE"], [/\bremove_(columns?|reference|belongs_to|timestamps)\b|\bt\.remove(_references|_belongs_to|_timestamps)?\b/, "DROP COLUMN"], [/(?<![.\w])truncate(_tables?)?\b|\.truncate_tables?\b/, "TRUNCATE"]],
+  ".py": [[/\b(alter_column|AlterField)\s*\(/, "ALTER COLUMN"], [/\b(drop_table\s*\(|DeleteModel\s*\()/, "DROP TABLE"], [/\b(drop_column\s*\(|RemoveField\s*\()/, "DROP COLUMN"]],
+  ".rb": [[/\bchange_column(_null)?\b|\bt\.change\b/, "ALTER COLUMN"], [/\bdrop_(join_)?table\b/, "DROP TABLE"], [/\bremove_(columns?|reference|belongs_to|timestamps)\b|\bt\.remove(_references|_belongs_to|_timestamps)?\b/, "DROP COLUMN"], [/(?<![.\w])truncate(_tables?)?\b|\.truncate_tables?\b/, "TRUNCATE"]],
   ".js": JS_CALLS,
   ".ts": JS_CALLS,
 };
@@ -243,7 +263,13 @@ const MIGRATES = /\bdef (self\.)?(up|down|upgrade|downgrade)\b|\b(exports\.|expo
 
 export function migrationFindings(repoDir: string, baseSha: string, changed: readonly string[]): MigrationFindings {
   const files: string[] = [], problems: string[] = [], notChecked: string[] = [];
-  const read = readAt(repoDir, baseSha);
+  const show = readAt(repoDir, baseSha), texts = new Map<string, string | null>();
+  const read = (path: string): string | null => {
+    if (!texts.has(path)) texts.set(path, show(path));
+    return texts.get(path)!;
+  };
+  /** A plain file that no link on the way takes out of the repository. Throws when it is not there. */
+  const plain = (path: string): boolean => lstatSync(join(repoDir, path)).isFile() && realpathSync(join(repoDir, path)).startsWith(realpathSync(repoDir) + sep);
   const listings = new Map<string, string[] | null>();
   /** Every file below `dir` at the base commit, or null when git could not list it. */
   const listed = (dir: string): string[] | null => {
@@ -260,13 +286,13 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
     if (!named && isDocument(path)) continue;
     const dir = dirname(path), there = listed(dir);
     if (there === null) {
-      if (named) { files.push(path); notChecked.push(`${path}: the base commit could not be read, so it was not checked`); }
+      if (named || /\.sql$/i.test(path) || numbered(basename(path))) { files.push(path); notChecked.push(`${path}: the base commit could not be read, so it was not checked`); }
       continue;
     }
     if (!named && there.filter((p) => dirname(p) === dir && numbered(basename(p)) && !isDocument(p)).length < 3) continue;
     if (!named && !/\.sql$/i.test(path)) {
       let now = "";
-      try { if (lstatSync(join(repoDir, path)).isFile()) now = readFileSync(join(repoDir, path), "utf8"); } catch { /* a deleted file is read at the base commit */ }
+      try { if (plain(path)) now = readFileSync(join(repoDir, path), "utf8"); } catch { /* a deleted file is read at the base commit */ }
       if (!MIGRATES.test(now) && !(there.includes(path) && MIGRATES.test(read(path) ?? ""))) continue;
     }
     files.push(path);
@@ -275,7 +301,7 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
     if (existed && before === null) { notChecked.push(`${path}: its text at the base commit could not be read, so it was not checked`); continue; }
     let after: string | null = null;
     try {
-      if (!lstatSync(join(repoDir, path)).isFile()) { notChecked.push(`${path}: it is not a plain file, so it was not checked`); continue; }
+      if (!plain(path)) { notChecked.push(`${path}: it is not a plain file, so it was not checked`); continue; }
       after = readFileSync(join(repoDir, path), "utf8");
     } catch (e) {
       if ((e as { code?: string }).code !== "ENOENT") { notChecked.push(`${path}: it could not be read, so it was not checked`); continue; }
@@ -298,21 +324,23 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
   const merged = (a: Changed, b: Changed): boolean => added.some((m) => { const p = m.parent; return !!p && p !== "unreadable" && p.kind === "django" && [a, b].every((x) => p.deps.some((d) => d[1] === stemOf(basename(x.path)))); });
   for (const r of added) {
     const { group, unit, version, down } = r.unit;
-    if (!version || down) continue;
-    const base = (listed(group) ?? []).map((path) => ({ path, u: unitOf(path) })).filter((x) => x.u.group === group && x.u.version && !isDocument(x.path));
+    // Alembic names its files by their revision, not by a number: they are still held to the reversal rule
+    const alembic = !!r.parent && r.parent !== "unreadable" && r.parent.kind === "alembic";
+    if ((!version && !alembic) || down) continue;
+    const base = (listed(group) ?? []).map((path) => ({ path, u: unitOf(path) })).filter((x) => x.u.group === group && (x.u.version || (alembic && x.path.endsWith(".py") && /^down_revision\b/m.test(read(x.path) ?? ""))) && !isDocument(x.path));
     if (base.some((x) => x.u.unit === unit)) continue;
     // a file that names its parent (Alembic) is ordered by that, not by its name
-    if (!(r.parent && r.parent !== "unreadable" && r.parent.kind === "alembic")) {
+    if (!alembic && version) {
       const head = base.filter((x) => !x.u.down).reduce<bigint[] | null>((a, x) => (!a || above(x.u.version!, a) ? x.u.version : a), null);
       if (head && !above(version, head)) problems.push(`${r.path} has a number that is not above every migration of ${group} at the base commit`);
       const twin = counted.find((o) => o.unit.group === group && o.unit.unit !== unit && same(o.unit.version!, version) && !merged(o, r));
       if (twin) problems.push(`${r.path} and ${twin.path} are two new migrations with one number`);
       counted.push(r);
     }
-    const reverses = (text: string | null): boolean => !!text && !!sectionsOf(text)?.down.trim();
-    if (reverses(r.after) || added.some((o) => o.unit.group === group && o.unit.down && (o.unit.unit === unit || (basename(o.path).startsWith("U") && same(o.unit.version!, version))))) continue;
+    const undo = (a: bigint[] | null, b: bigint[] | null): boolean => !!a && !!b && same(a, b);
+    if (reverses(r.path, r.after) || added.some((o) => o.unit.group === group && o.unit.down && (o.unit.unit === unit || (basename(o.path).startsWith("U") && undo(o.unit.version, version))))) continue;
     const ups = base.filter((x) => !x.u.down);
-    const has = (x: (typeof base)[number]): boolean => base.some((o) => o.u.down && (o.u.unit === x.u.unit || (basename(o.path).startsWith("U") && same(o.u.version!, x.u.version!)))) || reverses(read(x.path));
+    const has = (x: (typeof base)[number]): boolean => base.some((o) => o.u.down && (o.u.unit === x.u.unit || (basename(o.path).startsWith("U") && undo(o.u.version, x.u.version)))) || reverses(x.path, read(x.path));
     if (ups.length && ups.every(has)) problems.push(`${r.path} has no reversal, and every migration of ${group} at the base commit has one`);
   }
 
@@ -345,7 +373,6 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
       const used = new Set(ids.flatMap(parentsOf));
       return ids.filter((id) => !used.has(id) && !squashed.has(id));
     };
-    if (!before.size) continue;
     const baseHeads = headsOf([...before]), all = headsOf([...nodes.keys()]);
     for (const r of fresh) {
       const id = (r.parent as Exclude<Parent, "unreadable" | null>).id;
