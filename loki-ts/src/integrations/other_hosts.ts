@@ -7,13 +7,14 @@ import type { StandInForge } from "./git_plain.ts";
 import type { SourceControlAdapter } from "./adapter.ts";
 import { bitbucketAdapter } from "./bitbucket.ts";
 import { forgejoAdapter } from "./forgejo.ts";
+import { azureDevopsAdapter } from "./azure_devops.ts";
 import { gitlabAdapter } from "./gitlab.ts";
 import { hostOf, hostSystem, remoteAddress } from "./host_names.ts";
 import { ghHost, GITHUB } from "../util/code_host.ts";
 
-export const OTHER_HOSTS: readonly SourceControlAdapter[] = [gitlabAdapter(), forgejoAdapter(), bitbucketAdapter()];
+export const OTHER_HOSTS: readonly SourceControlAdapter[] = [gitlabAdapter(), forgejoAdapter(), bitbucketAdapter(), azureDevopsAdapter()];
 /** A host that answers a remote by its format only once its key is set: without one the remote is treated as it was with no adapter at all. */
-const configured = (h: SourceControlAdapter, env: NodeJS.ProcessEnv): boolean => h.system !== "bitbucket" || (h.secretNames ?? []).some((n) => (env[n] ?? "").trim() !== "");
+const configured = (h: SourceControlAdapter, env: NodeJS.ProcessEnv): boolean => (h.system !== "bitbucket" && h.system !== "azure-devops") || (h.secretNames ?? []).some((n) => (env[n] ?? "").trim() !== "");
 
 // Only the current rehearsal can see these file-backed hosts. Never register them globally.
 const rehearsing = new AsyncLocalStorage<readonly StandInForge[]>();
