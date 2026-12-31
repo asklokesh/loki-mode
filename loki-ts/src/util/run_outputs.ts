@@ -429,7 +429,7 @@ export function resumeModelInputs(provider: string, env: NodeJS.ProcessEnv = pro
 /** A resumed worker must send the original choice to the adapter. Never take a variable name or command from the log. */
 export async function resumeModelEnv(st: Record<string, unknown>, current: NodeJS.ProcessEnv): Promise<{ provider: string; model: string; env: NodeJS.ProcessEnv } | { error: string; recorded?: string }> {
   const invalid = { error: "the run's provider or model record is incomplete or invalid" } as const;
-  const changed = { error: "the model or its routing changed. Resume with the original settings or start a new run", recorded: String(st?.provider ?? "") };
+  const changed = { error: "the model or its routing changed. Resume with the original settings or start a new run" } as const;
   if (!st || typeof st !== "object") return invalid;
   const provider = st.provider, model = st.model, policy = st.model_policy as ModelPolicy | undefined;
   if (typeof provider !== "string" || !VALID_PROVIDERS.has(provider)) return invalid;
