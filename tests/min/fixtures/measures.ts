@@ -292,6 +292,8 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   const by = (p: any, person: string) => ({ ...p, tries: p.tries.map((t: any) => ({ ...t, person })) });
   const two = C.split(only(by(pieces[15], "ben"), by(pieces[0], "ana")), {}, P, "person", addr).map((r: any) => r.name);
   leg("M48 the split by person is in name order", two.join() === "ana,ben", two);
+  const out = C.csvOf([fig("asked"), fig("delivered")], P, [["scope_stand", "delivered"]]).trim().split("\n");
+  leg("M49 the CSV names a stand on the Asked line only, the one number it narrows", out[1]!.endsWith(",delivered") && out[2]!.endsWith(","), out);
 }
 const same = readFileSync(join(root, "docs/montrics.md"), "utf8") === docText();
 leg("M27 docs/montrics.md is exactly what MEASURES prints", same, "regenerate: bun tests/min/fixtures/measures.ts <root> doc > docs/montrics.md");
