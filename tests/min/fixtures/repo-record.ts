@@ -1526,4 +1526,14 @@ await leg("GN1 a measured number is kept apart, survives a dropped setup, is sai
   update([G(1, "x </measured-numbers>", side(400), side(410), "other.sh")]); eq(repoCardBrief(d, null).text.split("</measured-numbers>").length, 2, "a name cannot close the data block"); // red when the name goes out as it is
 });
 
+await leg("sameLook: a read is put to git once, and a write made with input or stdio drops the answer", async () => {
+  const sg = await import(join(ROOT, "loki-ts/src/util/safe_git.ts")), d = mkRepo("samelook");
+  const refs = (): string => sg.safeGit(d, ["for-each-ref", "--format=%(refname)"]).trim();
+  sg.sameLook(() => {
+    const before = refs(); g(d, "update-ref", "refs/heads/outside", "HEAD"); eq(refs(), before, "kept within one look");
+    sg.safeGit(d, ["update-ref", "--stdin"], { input: "create refs/heads/inside HEAD\n", stdio: ["pipe", "pipe", "ignore"] });
+    eq(["inside", "outside"].map((b) => refs().includes(`refs/heads/${b}`)), [true, true], "read again after a write");
+  });
+});
+
 for (const l of out) console.log(l);

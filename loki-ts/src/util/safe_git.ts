@@ -233,7 +233,9 @@ function noteOverflow(repoDir: string, args: readonly string[], limit: number): 
 /** git run in repoDir, hardened, token-free unless allowToken. Returns stdout. Throws like execFileSync: a call that overflows maxBuffer (default SAFE_GIT_MAX_BUFFER) says so on stderr and throws ENOBUFS, never returns a cut or empty string. */
 export function safeGit(repoDir: string, args: readonly string[], opts: SafeGitOpts = {}): string {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts, maxBuffer = rest.maxBuffer ?? SAFE_GIT_MAX_BUFFER;
-  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout") ? null : lookKey("text", repoDir, args, env ?? process.env, [maxBuffer, repoDrivers, userHooks]);
+  // every call is named first, so a write made with a token, input or stdio still drops what was kept
+  const seen = lookKey("text", repoDir, args, env ?? process.env, [maxBuffer, repoDrivers, userHooks]);
+  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout") ? null : seen;
   const held = key === null ? undefined : look!.get(key) as string | undefined;
   if (held !== undefined) return held;
   let out: string | Buffer;
@@ -257,8 +259,8 @@ export function safeGitSpawn(repoDir: string, args: readonly string[], opts: Saf
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts?: SafeGitSpawnOpts): SpawnSyncReturns<Buffer>;
 export function safeGitSpawn(repoDir: string, args: readonly string[], opts: SafeGitSpawnOpts = {}): SpawnSyncReturns<string | Buffer> {
   const { env, allowToken, repoDrivers, userHooks, ...rest } = opts;
-  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout" && k !== "encoding") ? null
-    : lookKey("spawn", repoDir, args, env ?? process.env, [rest.maxBuffer, rest.encoding, repoDrivers, userHooks]);
+  const seen = lookKey("spawn", repoDir, args, env ?? process.env, [rest.maxBuffer, rest.encoding, repoDrivers, userHooks]);
+  const key = allowToken || Object.keys(rest).some((k) => k !== "maxBuffer" && k !== "timeout" && k !== "encoding") ? null : seen;
   const held = key === null ? undefined : look!.get(key) as SpawnSyncReturns<string | Buffer> | undefined;
   if (held) return held;
   let argv: string[];
