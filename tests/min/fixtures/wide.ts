@@ -621,6 +621,16 @@ async function stopThenGo(at: string, r: Rec, d: Deps, back: string): Promise<vo
   await stopThenGo("held", f, fd, "rolling");
   failFirst.clear();
 }
+{ // the runs finished, each with a pull request, before the stop was read
+  const [r] = await atScope(), running = makeDeps(withModel, { keepRunning: true }), after = makeDeps(withModel);
+  await machine.act(r, { act: "scope", go: true }, ana, running, null);
+  await settle(r, running);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  await machine.act(r, { act: "stop", reason: "wait" }, ana, running, null);
+  const went = await machine.act(r, { act: "go" }, ana, after, null);
+  await settle(r, after);
+  say("G5 a run that finished before the stop was read keeps its label and is not started again", went.ok && cut.length > 0 && cut.every((n) => item(r, n).tries.length === 1 && item(r, n).tries[0]!.label === "VERIFIED" && item(r, n).tries[0]!.pr_url !== null), [went, cut.map((n) => item(r, n).tries)]);
+}
 
 // ===== O: an owner's no is asked about once =====
 {

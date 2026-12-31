@@ -23,9 +23,10 @@ export const WIDE_USAGE = `One change, every repository:
        loki wide show [<id>] [--place in|out|unsure|unread] [--repo <name>] [--hits N] [--all]   what was found and where each repository is now
        loki wide scope <id> [--in <repo>] [--out <repo>] --why "<reason>" [--pilot a,b] [--pilot-count N] [--wave-size N|auto] [--at-once N] [--go]
                                 move repositories in or out, choose the first few, or let it go (--go)
-       loki wide go <id>                       let the scope go (it starts the first few), after a hold decide what happens to each that did not make it, or let a stopped change go on:
+       loki wide go <id>                       let the scope go (it starts the first few), or after a hold decide what happens to each that did not make it:
                 [--again <repo>]... [--leave-out <repo>]... [--stand <repo>]... [--rest again|leave-out|stand] [--note "<text>"]
                 [--others [--use-version "<version>"]]   let the repositories that depend on a library go before its pull request is merged
+                                on a stopped change: let it go on where it was
        loki wide way <id> [--edit <file> | --approve]   read the way the first few taught, change it, or approve it for all the rest
        loki wide again <id> <repo> [--note "<text>"]   send one repository again, with a note for the new try
        loki wide stop <id> [--reason "<text>"]         stop the runs that are going; nothing is taken back
