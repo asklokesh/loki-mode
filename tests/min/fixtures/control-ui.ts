@@ -1751,6 +1751,23 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
     for (const t of ["GET /health returns 200", "The branch merges into origin/main", "$0.12 to $0.39, about 4 minutes", "It cannot open a pull request", ">Start with this</button>", ">Change something</button>"]) if (!card.includes(t)) throw new Error(`the contract card lacks: ${t}`);
     if (card.replace(/<details[\s\S]*?<\/details>/g, "").includes(v.id)) throw new Error("the contract id shows outside Details");
   });
+  await leg("hub wiring: the preview shows the cost limit, a fact stated twice as disputed, a run shows its recorded agreement, and no approval before a start", async () => {
+    sent = []; answer = toRoute; dryOut = { exit: 0, stdout: `${JSON.stringify(contractJson)}\n`, stderr: "", timedOut: false };
+    const words = "add a health route\nOwner: asha\nOwner: ben";
+    const v = await api.previewContract(words, undefined, { budget: "5" });
+    const card = html(createElement(nwc.ContractCard, { c: v, busy: false, onStart: () => {}, onChange: () => {} }));
+    for (const t of ["Cost limit: $5 for this start.", "Disputed facts. owner: the goal says &quot;asha&quot; and also &quot;ben&quot;.", "Not recorded yet: nothing has started"]) if (!card.includes(t)) throw new Error(`the contract card lacks: ${t}`);
+    const none = await api.previewContract("add a health route\nOwner: asha\nOwner: asha", undefined, {});
+    const plain = html(createElement(nwc.ContractCard, { c: none, busy: false, onStart: () => {}, onChange: () => {} }));
+    if (plain.includes("Disputed") || !plain.includes("Cost limit: none set on this start.")) throw new Error("one value stated twice reads as disputed, or an unset limit is not said");
+    const { runAgreement, GoalAgreement } = await import(join(ROOT, "packages/control-plane/ui/src/components/Agreement.tsx"));
+    const kept = runAgreement([{ type: "run.started", data: { agreement: { ...v.agreement, limits: ["spend at most $5.00"] } } }, { type: "run.started", data: { agreement: { goal_sha256: "a".repeat(64) } } }]);
+    if (!kept || !html(createElement(GoalAgreement, { agreement: kept, status: "recorded", now: Date.now() })).includes("spend at most $5.00")) throw new Error("a run's recorded agreement and limits are not shown");
+    if (runAgreement([{ type: "run.started", data: { agreement: { goal_sha256: "a".repeat(64), approval: {} } } }])) throw new Error("a digest alone is drawn as an agreement");
+    const { plainRefusal } = await import(join(ROOT, "packages/control-plane/ui/src/lib/issues.ts"));
+    let m = ""; await api.startContract(`ctr_${"0".repeat(24)}`).catch((e: Error) => { m = e.message; });
+    if (!plainRefusal(m).includes("That preview can no longer be started.")) throw new Error(`a preview the Hub no longer holds is told as: ${plainRefusal(m)}`);
+  });
   await leg("hub wiring: a failed contract preview shows the server's plain reason", async () => {
     sent = []; answer = toRoute; dryOut = { exit: 1, stdout: `${JSON.stringify({ ...contractJson, ok: false, reason: "this folder is not a git repository" })}\n`, stderr: "", timedOut: false };
     let m = ""; await api.previewContract("add a health route", undefined, {}).catch((e: Error) => { m = e.message; });
@@ -3620,6 +3637,15 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await card.getByRole("button", { name: "Change something" }).press("Enter");
           eq(await box.evaluate(el => el === document.activeElement), true, "changing a contract restores focus to its draft");
           eq([previews, starts], [["Add a health route", "Keep the billing labels readable"], 0], "only explicit matching previews were read");
+          await p.route(u => u.pathname === `/v1/contract/ctr_${"a".repeat(24)}`, route => route.fulfill({ json: { ok: true, id: "ctr_" + "a".repeat(24), input: previews.at(-1), repo: "web",
+            created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 300_000).toISOString(),
+            options: {}, command: "start", acceptance: [], merges: null, estimate: null, cannot: [], raw: {}, state: "ready" } }));
+          await preview.press("Enter");
+          await card.getByText("Keep the billing labels readable", { exact: true }).waitFor();
+          await p.reload();
+          await p.getByRole("button", { name: "More options" }).press("Enter");
+          await p.getByRole("region", { name: "What Loki promises" }).getByText("Keep the billing labels readable", { exact: true }).waitFor();
+          eq([previews.length, starts], [3, 0], "a reload shows the same preview again without reading or starting anything");
         } finally { release(); await p.close(); }
       });
       await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and opens on one start box with lines to try", async () => {
