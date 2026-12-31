@@ -44,7 +44,7 @@ export function NotAdmin({ who }: { who: WhoAmI | null }) {
   return <Empty icon="lock" title="These pages are for admins">{`Ask an admin of your organisation if you need them.${who?.role ? ` Your role here is ${who.role}.` : ""}`}</Empty>;
 }
 /** Why a part is not shown to this sign-in, and the command that does the same. */
-function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
+export function Refused({ what, err, cli, retry }: { what: string; err: Err; cli?: string; retry: () => void }) {
   const denied = err.status === 401 || err.status === 403 || err.status === 404 || err.code === "owner_no_org";
   return denied
     ? <NotAllowed>{accessText(what, ADMINS, err)}{cli ? ` Run this ${AT_HUB_STORE}: ${cli}` : ""}</NotAllowed>
