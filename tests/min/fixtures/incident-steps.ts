@@ -24,7 +24,7 @@ const leg = async (name: string, f: () => Promise<void>) => { try { await f(); c
 const app = createApp({ dbPath: join(T, "control.db"), repoDir: T, loopbackOnly: true });
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 
-interface RunSpec { pr?: boolean; running?: boolean; receipt?: "tests" | "no tests" | "unsigned" | "oversize" | "missing" }
+interface RunSpec { pr?: boolean; running?: boolean; receipt?: "tests" | "no tests" | "absent" | "unsigned" | "oversize" | "missing" }
 interface Scene { state?: string; item?: string | null; runs?: RunSpec[]; record?: { by?: string | null; merged?: boolean; takenBack?: boolean } | null; deploy?: { by: string | null } | null; folder?: boolean }
 let n = 0;
 /** One repository with its repair runs (oldest first), its delivery record of the newest run and the deploy that carried the fix. */
@@ -41,7 +41,7 @@ async function scene(o: Scene) {
   for (const [i, r] of (o.runs ?? []).entries()) {
     const run = `e10-${k}-${i}`, kind = r.receipt ?? "tests", at = (s: number) => new Date(Date.UTC(2026, 11, 1, i, 0, s)).toISOString();
     newest = run;
-    const body: Record<string, unknown> = { run_id: run, verdict: "NOT_PROVEN", ...(kind === "no tests" ? {} : { fail_before: [{ test: "t", class: "assertion", counted: true }, { test: "u", class: "import", counted: true }] }),
+    const body: Record<string, unknown> = { run_id: run, verdict: "NOT_PROVEN", ...(kind === "absent" ? {} : { fail_before: [{ test: "t", class: "assertion", counted: kind !== "no tests" }, { test: "u", class: "import", counted: true }] }),
       ...(kind === "oversize" ? { padding: "x".repeat(4 * 1024 * 1024) } : {}) };
     const sha256 = computeReceiptHash(body);
     mkdirSync(join(dir, ".loki", "runs", run), { recursive: true });
@@ -77,19 +77,19 @@ async function scene(o: Scene) {
 }
 const row = (got: { steps: { id: string; state: string }[] }, id: string) => got.steps.find((s) => s.id === id) as { id: string; state: string; say: string; at: string | null; by: string | null; link: string | null };
 
-await leg("six steps in order, reported done, cause done with its pull request or unknown", async () => {
+await leg("six steps in order, reported done, cause unknown with the pull request of one matched change", async () => {
   const s = await scene({ state: "proposed", item: null, record: null });
   const got = s.read();
   eq(got.steps.map((x: { id: string }) => x.id), ["reported", "cause", "fix", "case", "review", "live"], "order");
   eq([row(got, "reported").state, row(got, "reported").say, row(got, "reported").at], ["done", "2 error reports.", "2026-12-01T00:00:00Z"], "reported");
-  eq([row(got, "cause").state, row(got, "cause").link], ["done", `https://github.com/${s.repo}/pull/7`], "cause");
-  eq(row(s.read(false), "cause").state, "unknown", "no named deployment");
+  eq([row(got, "cause").state, row(got, "cause").link], ["unknown", `https://github.com/${s.repo}/pull/7`], "cause");
+  eq([row(s.read(false), "cause").state, row(s.read(false), "cause").link], ["unknown", null], "no named deployment");
   eq([row(got, "fix").state, row(got, "case").state, row(got, "review").state, row(got, "live").state], ["waiting", "unknown", "waiting", "waiting"], "nothing accepted");
 });
 await leg("a finished repair: fix, test, review and release done", async () => {
   const got = (await scene({ runs: [{ pr: true }], deploy: { by: "bo" } })).read();
   eq([row(got, "fix").state, row(got, "fix").by], ["done", "owner"], "fix");
-  eq([row(got, "case").state, row(got, "case").say], ["done", "The fix has 1 test that fails on the code that was live."], "case");
+  eq([row(got, "case").state, row(got, "case").say], ["done", "The fix has 1 test that fails on the code before the fix."], "case");
   eq([row(got, "review").state, row(got, "review").by], ["done", "ana"], "review");
   eq([row(got, "live").state, row(got, "live").by], ["done", "bo"], "live");
   eq([got.fix.merged, got.fix.live.state], [true, "yes"], "recovery counts from the release");
@@ -99,12 +99,19 @@ await leg("a running repair waits, one that ended without a pull request failed,
   eq(row((await scene({ runs: [{}], record: null })).read(), "fix").state, "failed", "no pull request");
   eq(row((await scene({ item: null, record: null })).read(), "fix").state, "unknown", "no item");
 });
+await leg("a repair stopped on a question waits, and merged work with no repair run is unknown", async () => {
+  const asked = (await scene({ runs: [{}], record: null })).read(true, { say: "Loki has a question before it can go on.", ended: null, merged: false, over: false, asks: { source: "s", run: "r", question: "q" } });
+  eq([row(asked, "fix").state, row(asked, "fix").say], ["waiting", "Loki has a question before it can go on."], "question");
+  const lost = (await scene({ record: null })).read(true, { say: "The work ended: merged.", ended: null, merged: true, over: true, asks: null });
+  eq([row(lost, "fix").state, row(lost, "fix").say], ["unknown", "The work is merged, and the repair run is not in the record."], "merged, no run");
+});
 await leg("of two repairs the newest is read", async () => {
   const got = (await scene({ runs: [{ pr: true }, { receipt: "no tests" }] })).read();
   eq([row(got, "fix").state, row(got, "case").state], ["failed", "failed"], "the older run's pull request and test do not count");
 });
 await leg("a receipt with no such test failed; a missing, unsigned or oversize one is unknown", async () => {
-  eq(row((await scene({ runs: [{ pr: true, receipt: "no tests" }] })).read(), "case").say, "The fix has no test that fails on the code that was live.", "no test");
+  eq(row((await scene({ runs: [{ pr: true, receipt: "no tests" }] })).read(), "case").say, "The fix has no test that fails on the code before the fix.", "no test");
+  eq([row((await scene({ runs: [{ pr: true, receipt: "absent" }] })).read(), "case").state, row((await scene({ runs: [{ pr: true, receipt: "absent" }] })).read(), "case").say], ["unknown", "The receipt does not record whether a test fails without the fix."], "nothing measured");
   for (const receipt of ["missing", "unsigned", "oversize"] as const) eq(row((await scene({ runs: [{ pr: true, receipt }] })).read(), "case").state, "unknown", receipt);
 });
 await leg("review and release: not merged waits, a missing name is unknown, taken back failed, no folder unknown", async () => {

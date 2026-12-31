@@ -49,8 +49,10 @@ export function incidentSteps(a: {
     if (p.state !== "accepted") return rest("waiting", "No repair has been accepted.");
     if (!p.item_id) return rest("unknown", "The work of this repair is not in the record.");
     if (run?.tampered || run?.conflict) return rest("unknown", "The record of the repair run was changed after it was written.");
+    if (!run?.ended_at && a.end?.merged) return rest("unknown", "The work is merged, and the repair run is not in the record.");
     if (!run?.ended_at) return a.end?.over ? rest("failed", a.end.say, { at: a.end.ended }) : rest("waiting", "The repair is still running or has not started.");
     if (run.pr_url) return rest("done", "The repair opened a pull request.", { at: run.ended_at, by: p.decided_by, link: run.pr_url });
+    if (a.end?.asks) return rest("waiting", a.end.say, { at: run.ended_at });
     return rest("failed", a.end?.say ?? "The repair ended without a pull request.", { at: run.ended_at });
   });
 
@@ -61,10 +63,12 @@ export function incidentSteps(a: {
     if (statSync(file).size > RECEIPT_MAX) return rest("unknown", "The receipt of the repair is too large to read.");
     const read = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
     if (read["run_id"] !== run.run_id || computeReceiptHash(read) !== receipt.sha256) return rest("unknown", "The receipt here is not the one the repair run sealed.");
-    const tests = (Array.isArray(read["fail_before"]) ? read["fail_before"] as ({ counted?: unknown; class?: unknown } | null)[] : [])
-      .filter((t) => t?.counted === true && t.class === "assertion").length;
-    return tests ? rest("done", `The fix has ${tests} ${tests === 1 ? "test that fails" : "tests that fail"} on the code that was live.`, { at: run.ended_at })
-      : rest("failed", "The fix has no test that fails on the code that was live.", { at: run.ended_at });
+    // the receipt carries the list only when something was measured, so its absence says nothing about the fix
+    const list = Array.isArray(read["fail_before"]) ? read["fail_before"] as ({ counted?: unknown; class?: unknown } | null)[] : [];
+    if (!list.length) return rest("unknown", "The receipt does not record whether a test fails without the fix.", { at: run.ended_at });
+    const tests = list.filter((t) => t?.counted === true && t.class === "assertion").length;
+    return tests ? rest("done", `The fix has ${tests} ${tests === 1 ? "test that fails" : "tests that fail"} on the code before the fix.`, { at: run.ended_at })
+      : rest("failed", "The fix has no test that fails on the code before the fix.", { at: run.ended_at });
   });
 
   /** The folder of the repository and the delivery record of the repair run, or why they cannot be told. */
@@ -123,7 +127,8 @@ export function incidentSteps(a: {
   return {
     steps: [
       { id: "reported", ...rest("done", a.headline, { at: a.first_at }) },
-      { id: "cause", ...(one ? rest("done", a.cause.say, { link: one.pr_url }) : rest("unknown", a.cause.say)) },
+      // a change matched to the build is named and linked; it is not a recorded cause
+      { id: "cause", ...rest("unknown", a.cause.say, { link: one?.pr_url ?? null }) },
       fix, caught, review, released,
     ],
     fix: { merged, live },
