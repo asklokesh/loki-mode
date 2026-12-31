@@ -19,7 +19,7 @@ import { compareOutbound, exportLines, goalTrailLines, isFormat, isGoalId, outbo
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE, tokenExpired } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { installRoot } from "../util/paths.ts";
+import { absoluteEntries, installRoot } from "../util/paths.ts";
 import { parseOnce, signedRecordProblem } from "../util/receipt_signer.ts";
 import { createPublicKey, randomBytes, type KeyObject } from "node:crypto";
 import { suggestWord } from "../cli/registry.ts";
@@ -1137,9 +1137,9 @@ export function lokiEntryArgv(env: NodeJS.ProcessEnv): string[] | null {
 
 /** What a unit names: the `loki` on PATH when it is this install's launcher, a path an update keeps. Else the versioned one above. */
 export function stableLokiArgv(env: NodeJS.ProcessEnv): string[] | null {
-  const launcher = Bun.which("loki", { PATH: env.PATH ?? "" });
+  const launcher = Bun.which("loki", { PATH: absoluteEntries(env.PATH ?? "") });
   try {
-    if (launcher && isAbsolute(launcher) && realpathSync(launcher) === realpathSync(join(REPO_ROOT, "bin/loki"))) return [launcher];
+    if (launcher && realpathSync(launcher) === realpathSync(join(REPO_ROOT, "bin/loki"))) return [launcher];
   } catch { /* a dangling link or no launcher in this install: the versioned path */ }
   return lokiEntryArgv(env);
 }

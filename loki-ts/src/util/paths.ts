@@ -1,6 +1,6 @@
 // Repo + .loki path resolution.
 // Mirrors autonomy/loki:67-91 (find_skill_dir) and :128 (LOKI_DIR default).
-import { resolve, dirname } from "node:path";
+import { delimiter, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -66,3 +66,6 @@ export function lokiDir(): string {
 export function homeLokiDir(): string {
   return resolve(homedir(), ".loki");
 }
+
+/** A PATH with its absolute folders only. Bun 1.4 answers a relative entry with an absolute file, so the answer alone no longer shows where it came from. */
+export const absoluteEntries = (path: string): string => path.split(delimiter).filter((d) => isAbsolute(d)).join(delimiter);

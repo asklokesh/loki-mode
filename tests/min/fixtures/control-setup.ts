@@ -277,7 +277,7 @@ await leg("S3 service install writes the unit with PATH and HOME only and no tok
     ok(/<key>KeepAlive<\/key>\s*<true\/>/.test(plist) && /<key>RunAtLoad<\/key>\s*<true\/>/.test(plist) && !plist.includes("StartInterval") && plist.includes("<string>serve</string>") && plist.includes("dev.autonomi.loki.hub"), "plist shape");
     ok(unit.service.includes("Restart=always") && unit.service.includes("control serve") && unit.service.includes("WantedBy=default.target") && unit.timer === "", "systemd unit shape");
     ok(!ctl.launchdPlist(entry, e).includes("KeepAlive"), "the helper's plist changed");
-    // Plant: drop isAbsolute from stableLokiArgv. A login service has another working folder, so a relative PATH entry must not reach its unit.
+    // Plant: drop absoluteEntries from stableLokiArgv. A login service has another working folder, so a relative PATH entry must not reach its unit.
     const links = join(h, "links");
     mkdirSync(links);
     symlinkSync(join(ROOT, "bin/loki"), join(links, "loki"));

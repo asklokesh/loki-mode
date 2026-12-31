@@ -1759,7 +1759,7 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
     const words = "add a health route\nOwner: asha\nOwner: ben";
     const v = await api.previewContract(words, undefined, { budget: "5" });
     const card = html(createElement(nwc.ContractCard, { c: v, busy: false, onStart: () => {}, onChange: () => {} }));
-    for (const t of ["Cost limit: $5 for this start.", "Disputed facts. owner: the goal says &quot;asha&quot; and also &quot;ben&quot;.", "Not recorded yet: nothing has started"]) if (!card.includes(t)) throw new Error(`the contract card lacks: ${t}`);
+    for (const t of ["Cost limit: $5.00 for this start.", "Disputed facts. owner: the goal says &quot;asha&quot; and also &quot;ben&quot;.", "Not recorded yet: nothing has started"]) if (!card.includes(t)) throw new Error(`the contract card lacks: ${t}`);
     const none = await api.previewContract("add a health route\nOwner: asha\nOwner: asha", undefined, {});
     const plain = html(createElement(nwc.ContractCard, { c: none, busy: false, onStart: () => {}, onChange: () => {} }));
     if (plain.includes("Disputed") || !plain.includes("Cost limit: none set on this start.")) throw new Error("one value stated twice reads as disputed, or an unset limit is not said");
