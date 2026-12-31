@@ -4893,7 +4893,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
       await leg("a remark box keeps its typed words when the range widens, the layout changes and the remarks are read again", async () => {
-        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        // the Unified and Side by side choice is offered from 1440 (styles/parts.css .lk-wideonly)
+        const p = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
         p.setDefaultTimeout(10_000);
         let free = (): void => undefined;
         try {

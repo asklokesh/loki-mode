@@ -324,7 +324,7 @@ const PIECE = (o: Record<string, unknown> = {}) => { const piece = { work: { id:
 const CHANGED = "src/money/round.ts";
 const ROAD = { ...PIECE(),
   "/v1/work/rounds/diff": { work_id: "rounds", here: true, base: "a".repeat(40), head: "b".repeat(40), files: [{ path: CHANGED, from: null, added: 1, removed: 0, kind: "code", why: "The change", promise: null, read: "unread", read_at: null }], folds: [], added: 1, removed: 0, say: null, code: null, since: null, read: { n: 0, of: 1 }, can_mark: true },
-  "/v1/work/rounds/diff?*": { file: CHANGED, patch: { added: 1, removed: 0, lines: ["@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"], from: 0, more: 0 }, since: null, say: null, code: null },
+  "/v1/work/rounds/diff?*": { work_id: "rounds", head: "b".repeat(40), file: CHANGED, patch: { added: 1, removed: 0, lines: ["@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"], from: 0, more: 0 }, since: null, say: null, code: null },
   "/v1/work/rounds/remarks": { rows: [], kept: 0, host: { read: true, say: null }, can_remark: true, can_send: true, verdict: { can: true, as: "ana", on: "github.com", head: "b".repeat(40), last: null, url: null } },
 };
 export const changeSeen = then(amend("/v1/runs/s/rounds", { diff_stat: { base: "a".repeat(40), head: "b".repeat(40), files: [{ path: CHANGED, added: 1, removed: 0 }], added: 1, removed: 0 } }), (p) => serve(p, ROAD), (p) => p.click('text="See what changed"'));
