@@ -1935,123 +1935,15 @@ cmd_resume() {
 # Session statistics
 
 # Provider management
+# Every form but `set`, `models` and the plain `info` is loki-ts/src/commands/provider.ts, which hands those three back here.
 cmd_provider() {
     local subcommand="${1:-show}"
-    shift || true
-
     case "$subcommand" in
-        show|current)
-            cmd_provider_show "$@"
-            ;;
-        set)
-            cmd_provider_set "$@"
-            ;;
-        list)
-            case " $* " in
-                *" --json "*) _loki_bun_delegate provider list "$@" || { echo "loki provider list --json needs bun: ${_LOKI_DELEGATE_WHY}" >&2; return 1; } ;;
-            esac
-            cmd_provider_list
-            ;;
-        info)
-            case " $* " in
-                *" --json "*) _loki_bun_delegate provider info "$@" || { echo "loki provider info --json needs bun: ${_LOKI_DELEGATE_WHY}" >&2; return 1; } ;;
-            esac
-            cmd_provider_info "$@"
-            ;;
-        matrix)
-            _loki_bun_delegate provider matrix "$@" || { echo "loki provider matrix needs bun: ${_LOKI_DELEGATE_WHY}" >&2; return 1; }
-            ;;
-        models)
-            cmd_provider_models
-            ;;
-        help|--help|-h)
-            _cmd_provider_help
-            ;;
-        *)
-            echo "loki provider: unknown subcommand '${subcommand}' (see 'loki provider help')" >&2
-            return 2
-            ;;
+        set) shift; cmd_provider_set "$@"; return ;;
+        models) cmd_provider_models; return ;;
+        info) case " $* " in *" --json "*) ;; *) shift; cmd_provider_info "$@"; return ;; esac ;;
     esac
-}
-
-_cmd_provider_help() {
-            echo -e "${BOLD}Loki Mode Provider Management${NC}"
-            echo ""
-            echo "Usage: loki provider <command>"
-            echo ""
-            echo "Commands:"
-            echo "  show     Show current provider (default)"
-            echo "  set      Set provider for this project"
-            echo "  list     List available providers (--json: name, tier, installed, version)"
-            echo "  info     Show provider details (--json: capability contract)"
-            echo "  matrix   Show the capability matrix per provider and engine"
-            echo "  models   Show resolved model configuration for all providers"
-            echo ""
-            echo "Precedence (highest wins):"
-            echo "  1. loki start --provider NAME         CLI flag (per-invocation)"
-            echo "  2. LOKI_PROVIDER env var              shell session default"
-            echo "  3. .loki/state/provider               saved value (per-project)"
-            echo "  4. claude                             built-in default"
-            echo ""
-            echo "  Note: LOKI_PROVIDER, when set, beats the saved value; 'loki status' and 'loki provider show' follow the same order."
-            echo "  Run 'loki provider set <name>' to make a project-level choice persist."
-            echo ""
-            echo "Examples:"
-            echo "  loki provider show"
-            echo "  loki provider set claude"
-            echo "  loki provider set opencode"
-            echo "  loki provider list"
-            echo "  loki provider info opencode"
-            echo "  loki provider models"
-}
-
-cmd_provider_show() {
-    local positional_arg="${1:-}"
-
-    local saved_provider=""
-    if [ -f "$LOKI_DIR/state/provider" ]; then
-        saved_provider=$(cat "$LOKI_DIR/state/provider" 2>/dev/null)
-    fi
-
-    local current="${positional_arg:-${LOKI_PROVIDER:-${saved_provider:-claude}}}"
-    # A removed provider saved in .loki/state/provider (and not overridden by LOKI_PROVIDER): the migration line and how to clear it, as `loki start` says.
-    if [ -z "$positional_arg" ] && [ -z "${LOKI_PROVIDER:-}" ] && [ "$current" = "$saved_provider" ] && loki_is_removed_provider "$saved_provider"; then
-        loki_removed_provider_message "$saved_provider" >&2
-        loki_removed_saved_provider_hint "$saved_provider" >&2
-        exit 2
-    fi
-
-    echo -e "${BOLD}Current Provider${NC}"
-    echo ""
-    echo -e "${CYAN}Provider:${NC} $current"
-
-    # Show capability status
-    case "$current" in
-        claude)
-            echo -e "${GREEN}Status:${NC}   Full features (subagents, parallel, MCP)"
-            ;;
-        opencode)
-            echo -e "${GREEN}Status:${NC}   Model-agnostic mode (75+ providers, MCP)"
-            ;;
-        codex | gemini)
-            echo -e "${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)"
-            ;;
-        loki)
-            echo -e "${GREEN}Status:${NC}   Loki's own loop, any model, in a container (docs/coding-agents.md)"
-            ;;
-    esac
-
-    if [ -z "$positional_arg" ] && [ -n "${LOKI_PROVIDER:-}" ]; then
-        echo -e "${DIM}(from LOKI_PROVIDER, which beats the saved choice)${NC}"
-    elif [ -n "$saved_provider" ]; then
-        echo -e "${DIM}(saved in .loki/state/provider)${NC}"
-    else
-        echo -e "${DIM}(default - not explicitly set)${NC}"
-    fi
-
-    echo ""
-    echo -e "Switch provider: ${CYAN}loki provider set <name>${NC}"
-    echo -e "Available:       ${CYAN}loki provider list${NC}"
+    _loki_needs_bun provider "$@"
 }
 
 cmd_provider_set() {
@@ -2105,50 +1997,6 @@ cmd_provider_set() {
     echo ""
     echo "This will be used for all future runs in this project."
     echo "Override temporarily with: loki start --provider <name>"
-}
-
-cmd_provider_list() {
-    echo -e "${BOLD}Available Providers${NC}"
-    echo ""
-
-    local saved_provider=""
-    if [ -f "$LOKI_DIR/state/provider" ]; then
-        saved_provider=$(cat "$LOKI_DIR/state/provider" 2>/dev/null)
-    fi
-    local current="${LOKI_PROVIDER:-${saved_provider:-claude}}"
-
-    # Check which CLIs are installed
-    local claude_status="${RED}not installed${NC}"
-    local opencode_status="${RED}not installed${NC}"
-
-    if command -v claude &> /dev/null; then
-        claude_status="${GREEN}installed${NC}"
-    fi
-    if command -v opencode &> /dev/null; then
-        opencode_status="${GREEN}installed${NC}"
-    fi
-
-    # Display providers
-    local marker=""
-    [ "$current" = "claude" ] && marker=" ${CYAN}(current)${NC}"
-    echo -e "  claude  - Claude Code (Anthropic)     $claude_status$marker"
-
-    marker=""
-    [ "$current" = "opencode" ] && marker=" ${CYAN}(current)${NC}"
-    echo -e "  opencode - opencode (multi-provider)  $opencode_status$marker"
-
-    local agent
-    for agent in "${PROTOCOL_PROVIDERS[@]}"; do
-        marker=""
-        [ "$current" = "$agent" ] && marker=" ${CYAN}(current)${NC}"
-        echo -e "  $(printf '%-8s' "$agent") - in a container, Agent Client Protocol  ${DIM}in the sandbox image${NC}$marker"
-    done
-    marker=""
-    [ "$current" = "$LOOP_PROVIDER" ] && marker=" ${CYAN}(current)${NC}"
-    echo -e "  $(printf '%-8s' "$LOOP_PROVIDER") - Loki's own loop, any model behind an API  ${DIM}in the sandbox image${NC}$marker"
-
-    echo ""
-    echo -e "Set provider: ${CYAN}loki provider set <name>${NC}"
 }
 
 cmd_provider_info() {

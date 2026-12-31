@@ -103,20 +103,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       const failed = "Fix the first line of that list, then check again: loki doctor";
       let next = rc === 0 ? "Open the Hub: loki dashboard" : failed;
       try { // local reads only: no model call, no network, no port
-        const d = await import("./commands/doctor.ts");
-        const { slugOnHost } = await import("./util/code_host.ts");
-        const { spawnSync } = await import("node:child_process");
-        const provider = d.readEffectiveProvider() ?? "claude";
-        const auth = d.providerAuthPath(provider, process.env);
-        let model: "ok" | "no" | "unknown" = "unknown";
-        if (d.claudeSdkReady(process.env)) model = "ok";
-        else if (provider === "claude" && Bun.which("claude")) {
-          const li = !auth.startsWith("cli_login") && auth !== "none" ? "yes" : d.claudeLoginProbeDetailed("claude").loggedIn; // a key or token is not probed, as in preflight
-          model = li === "no" ? "no" : li === "" ? "unknown" : "ok";
-        }
-        const remote = spawnSync("git", ["config", "--get", "remote.origin.url"], { encoding: "utf8" });
-        const host = slugOnHost(remote.stdout ?? "") === null ? "none" : Bun.which("gh") === null ? "no" : "ok";
-        const n = first.roadNext({ git: Bun.which("git") !== null, model, host, inRepo: remote.status === 0, hub: null });
+        const n = first.roadNext(await (await import("./front/now.ts")).roadFacts());
         next = rc !== 0 && n.run === "loki dashboard" ? failed : `${n.say} ${n.run}`;
       } catch { /* the fallback sentence stands */ }
       const line = first.firstRunStep("doctor", next);
@@ -258,6 +245,8 @@ async function dispatch(argv: readonly string[]): Promise<number> {
           "                  or human with a one-line reason. Driven by loki backlog.",
           "  tracker-list    List the open items of a Jira project or Linear team",
           "                  (jira:PROJ, linear:TEAM) as JSON. Driven by loki backlog.",
+          "  front           Read what a person typed at a terminal and hand bin/loki the",
+          "                  command line for it (descriptor 3). Starts nothing itself.",
           "  suggest-command The closest command to a mistyped one, or nothing. Driven by",
           "                  the unknown-command line of the bash dispatcher.",
           "  run-home        Print the .loki folder of the newest run when it works",
@@ -290,6 +279,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         process.stdout.write(`${help}\n`);
         return 0;
       }
+      if (subcmd === "front") return (await import("./front/index.ts")).front(rest.slice(1)); // what a person typed at a terminal, before bin/loki routes it
       if (subcmd === "suggest-command") { // the did-you-mean line of the bash dispatcher, so one registry answers for both
         const { suggestCommand } = await import("./cli/registry.ts");
         const hint = suggestCommand(rest[1] ?? "");
