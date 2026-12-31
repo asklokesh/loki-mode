@@ -34,7 +34,10 @@ export function scoped(f: Facts, s: Scope): Facts {
     return true;
   };
   const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
-  const facts = { ...f, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
+  // a link belongs to a repository, not to a model, a person or a goal: under those scopes its counts are not known
+  const linked = (x: { org: string | null; repo: string }): boolean => same(x.org, s.org) && same(x.repo.toLowerCase(), s.repo) && (!s.team || repos.has(x.repo.toLowerCase()));
+  const journey = s.model || s.person || s.goal || !f.journey_repos?.some(linked) ? undefined : f.journey?.filter(linked).map((x) => ({ ...x, repo: x.repo.toLowerCase() }));
+  const facts = { ...f, journey, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
 }
@@ -127,7 +130,9 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   const forPeriod = (period: Period): Row[] => id === "sessions" ? sessionRows(sf, period) : m.rows(sf, s, period);
   const rows = forPeriod(p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
-  if (f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
+  const onLinks = id === "missed_dependencies" || id === "stale_links" || id === "regressions_prevented";
+  if (onLinks && sf.journey === undefined) return { ...base, value: null, text: "Not available", note: "", unmeasured: m.unmeasured };
+  if (!onLinks && f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
   let value: number | null = n, text = String(n), note = "", unmeasured: string | null = null;
   switch (id) {

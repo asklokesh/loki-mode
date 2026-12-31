@@ -102,13 +102,13 @@ new IDs, and shared installations may represent multiple people.
   |---|---|---|
   | `installed` | first eligible command on a fresh home | `first_command` (a known loki subcommand, else `other`) |
   | `cli_command` | eligible commands | `command` (a known loki subcommand, else `other`) |
-  | `first_start_attempted` | first `loki start`, outcome setting (section 4) | `entry` (a known loki subcommand, else `other`) |
-  | `first_run_blocked` | first run stopped, outcome setting (section 5) | `blocker` (fixed enum, section 5) |
-  | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, outcome setting (section 4) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |
-  | `seal_hook_decision` | the loki-seal Stop hook decides, outcome setting (section 4) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
-  | `command_finished` | a supported command returns, outcome setting (section 4) | `command`, `exit_code`, `duration_s`, `execution`, `ci_system`, `git_context` |
-  | `run_started` | the default engine starts, outcome setting (section 4) | `engine` (engine10), `execution`, `ci_system`, `git_context` |
-  | `run_finished` | a default-route run ends, outcome setting (section 4) | `engine`, `verdict` (VERIFIED, NOT_PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), execution context as above, receipt, failure, check, session and GitHub label fields (section 4), and bucketed `stack`, `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
+  | `first_start_attempted` | first `loki start`, outcome setting (section 3) | `entry` (a known loki subcommand, else `other`) |
+  | `first_run_blocked` | first run stopped, outcome setting (section 4) | `blocker` (fixed enum, section 4) |
+  | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, outcome setting (section 3) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |
+  | `seal_hook_decision` | the loki-seal Stop hook decides, outcome setting (section 3) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
+  | `command_finished` | a supported command returns, outcome setting (section 3) | `command`, `exit_code`, `duration_s`, `execution`, `ci_system`, `git_context` |
+  | `run_started` | the default engine starts, outcome setting (section 3) | `engine` (engine10), `execution`, `ci_system`, `git_context` |
+  | `run_finished` | a default-route run ends, outcome setting (section 3) | `engine`, `verdict` (VERIFIED, NOT_PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), execution context as above, receipt, failure, check, session and GitHub label fields (section 3), and bucketed `stack`, `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
 
   The `install` event of older versions is now `installed`. The npm postinstall
   script (`bin/loki-postinstall.js`) names no URL and sends nothing itself. There are no `node_version` or `providers_installed`
@@ -119,10 +119,9 @@ new IDs, and shared installations may represent multiple people.
   secrets, emails, usernames, or hostnames. No IP address is placed in the
   payload; the receiving service still sees the request's source address (see
   the Summary).
-- Every analytics request (CLI and the welcome form) carries the PostHog
+- Every analytics request carries the PostHog
   property `$geoip_disable: true`, which asks the analytics service not to derive
-  a location from the request's source address (`autonomy/lib/proof-analytics-props.py:107`,
-  `assets/welcome/welcome.html`).
+  a location from the request's source address (`autonomy/lib/proof-analytics-props.py:107`).
 
 - Inspect it yourself. `loki telemetry show` prints this schema and the last
   events recorded under `LOKI_TELEMETRY_DEBUG=1`. With that variable set, the
@@ -152,27 +151,11 @@ new IDs, and shared installations may represent multiple people.
 | `run_finished` | `execution` (enum), `ci_system` (enum), `git_context` (enum), `evidence` (enum), `github_label` (enum), `label_upsert` (enum), `pr_label` (enum), `issue_label` (enum), `checks_passed` (int), `checks_failed` (int), `checks_other` (int), `session_count` (int), `failure_stage` (enum), `failure_kind` (enum), `stack` (enum), `engine` (enum), `verdict` (enum), `duration_s` (int), `fix_rounds` (int), `exit_code` (int), `provider` (enum), `model_tier` (enum), `lang_bucket` (enum), `repo_size_bucket` (enum), `test_runner` (enum), `cost_bucket` (enum), `token_bucket` (enum), `provider_failovers` (int), `stage_s_intake` (int), `stage_s_plan` (int), `stage_s_wall` (int), `stage_s_implement` (int), `stage_s_verify` (int), `stage_s_fix` (int), `stage_s_commit` (int), `stage_s_seal` (int), `stage_s_pr` (int), `stage_s_deep` (int) |
 <!-- telemetry-show:end -->
 
-With `LOKI_AIRGAP=true` nothing in sections 2 to 5 is sent, whatever is turned
-on: the CLI sender, the loki-seal Stop hook and the welcome page stay silent.
+With `LOKI_AIRGAP=true` nothing in sections 2 to 4 is sent, whatever is turned
+on: the CLI sender and the loki-seal Stop hook stay silent.
 Crash reports (section 1) are still written on your machine.
 
-### 3. Welcome page form (anonymous, explicit submit, opt-in)
-
-Opening the bundled welcome page makes no network request. The optional
-profile form is hidden by default. `loki welcome` enables it only when usage
-reports are on, `LOKI_AIRGAP=true` and `LOKI_TELEMETRY_DEBUG=1` are absent,
-and no `LOKI_TELEMETRY_ENDPOINT` override is set. Opening the file directly
-without the launcher parameters leaves the form off. Close the page and
-reopen it after changing settings. The browser cannot read later CLI changes.
-
-Only a click on the send button posts a `welcome_profile` event directly to
-`https://us.i.posthog.com/capture/`. It contains the selected role, company
-size and tools, Loki version, a welcome page source label, a fresh random ID
-and `$geoip_disable`. The browser uses its own fixed choices outside the CLI
-schema. It sends no CLI installation ID. PostHog sees the request's source
-address. The terminal welcome has no form.
-
-### 4. Command and run analytics
+### 3. Command and run analytics
 
 This covers `command_finished`, `run_started`, `run_finished`,
 the `activation_*` milestones, `first_start_attempted` and `seal_hook_decision`.
@@ -219,7 +202,7 @@ diffs. Because they sit below the base telemetry gate, every telemetry opt-out
 (`loki telemetry off` / `LOKI_TELEMETRY=off` / `DO_NOT_TRACK=1`) also disables
 them -- opt-out always wins.
 
-### 5. First-run blocker
+### 4. First-run blocker
 
 The outcome setting also controls `first_run_blocked`. This reports a
 dependency category at most once per installation.
@@ -316,7 +299,7 @@ A readable regular settings file is required if one exists. Conflicting
 switches or malformed reporting settings suppress the affected reports.
 
 If `curl` is not installed, nothing is sent. The same opt-outs cover every path:
-command events, the welcome form and crash reports. The npm postinstall script
+command events and crash reports. The npm postinstall script
 sends nothing.
 
 ### OpenTelemetry (separate, self-hosted)

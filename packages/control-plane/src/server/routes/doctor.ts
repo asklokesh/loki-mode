@@ -20,6 +20,8 @@ function fixOf(name: string, status: DoctorStatus): { do: string | null; command
   if (name === "git") return { do: "Install git there, then press Check again.", command: false };
   if (name === "gh") return { do: "gh auth login", command: true };
   if (name === "Disk space") return { do: "Free some space there, then press Check again.", command: false };
+  if (name === "loki installs") return { do: "Run `which -a loki` there and remove or re-point every entry earlier than the one you want.", command: false };
+  if (name === "Selected provider") return { do: "Install that provider CLI there, or unset LOKI_PROVIDER, then press Check again.", command: false };
   return { do: "loki doctor --fix", command: true };
 }
 
