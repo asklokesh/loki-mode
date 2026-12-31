@@ -10,7 +10,6 @@ import { auditContinuity } from "../../../packages/control-plane/src/server/audi
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
 import { orgRowCounts, ownerOrg, pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { PgDatabase } from "../../../packages/control-plane/src/db/pg.ts";
-import { actorLabel } from "../../../packages/control-plane/src/server/actor.ts";
 import { audit } from "../../../packages/control-plane/src/server/audit.ts";
 import { seenHome } from "../../../packages/control-plane/src/server/routes/artifacts.ts";
 import { collectFiles, KEYS_FOLDER, keptValues, NEVER_COPIED, ORG_SETTINGS, writeCopy, type BackupFiles } from "../../../packages/control-plane/src/server/routes/backup.ts";
@@ -287,8 +286,11 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
   return 0;
 }
 
+const BY_HAND = "loki control backup on the Hub's computer";
 /** A Hub open to other computers (every container install) serves no route that writes files on its machine. On that machine the same copy is taken from
- *  the store file, once the Hub has said, as it does to its owner alone, that this file is its store. null: not this computer's Hub, so its answer stands. */
+ *  the store file, which whoever runs this must be able to read and write. The Hub at the loopback address has to name the same file as its store, so a
+ *  forwarded port never gets a copy of some other store. The store is not migrated: a newer command leaves an older running Hub's tables as they are.
+ *  null: not this computer's Hub, so its answer stands. */
 async function copyHere(to: string, withKeys: boolean, filesOnly: boolean, url: string, env: NodeJS.ProcessEnv): Promise<number | null> {
   const store = storeAt(env);
   if (!/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.test(url) || isPgUrl(store) || !existsSync(store)) return null;
@@ -296,15 +298,16 @@ async function copyHere(to: string, withKeys: boolean, filesOnly: boolean, url: 
   if (typeof health?.db !== "string" || resolve(health.db) !== resolve(store)) return null;
   const taken = [`${to}.files`, ...(filesOnly ? [] : [to, `${to}.sha256`, `${to}.keys`])].find((f) => existsSync(f));
   if (taken) return fail("backup", `${taken} exists already; a copy is never written over a file`);
-  const { sqlite } = openDb(store), id = randomBytes(8).toString("hex");
+  const sqlite = new Database(store, { readwrite: true, create: false }), id = randomBytes(8).toString("hex");
   try {
+    sqlite.exec("pragma busy_timeout = 5000"); // the Hub is writing beside us
     const org = ownerOrg(dbOf(sqlite)) ?? "", trace_id = traceOfAct(null, id);
     const record = (result: "intent" | "ok" | "failed"): void => {
-      audit(dbOf(sqlite), { kind: "backup.copy", target: to, result, detail: JSON.stringify({ by: actorLabel(), with_keys: withKeys, work: null, run: null, trace_id }), org: org || undefined });
+      audit(dbOf(sqlite), { kind: "backup.copy", target: to, result, detail: JSON.stringify({ by: BY_HAND, with_keys: withKeys, work: null, run: null, trace_id }), org: org || undefined });
     };
     record("intent");
     try {
-      const files = writeCopy({ sqlite, to, withKeys, filesOnly, org, id, by: actorLabel(), requestsDir: requestsOf(store) });
+      const files = writeCopy({ sqlite, to, withKeys, filesOnly, org, id, by: BY_HAND, requestsDir: requestsOf(store) });
       record("ok");
       if (filesOnly) out("The database is not in this copy.");
       else {
@@ -316,7 +319,9 @@ async function copyHere(to: string, withKeys: boolean, filesOnly: boolean, url: 
       return 0;
     } catch (e) {
       record("failed");
-      return fail("backup", `The copy could not be made: ${redactSecrets((e as Error).message).slice(0, 200)}`);
+      // a parse error quotes the text it read, and that text is the kept keys
+      const why = e instanceof SyntaxError ? "the file of kept keys cannot be read" : redactSecrets((e as Error).message).slice(0, 200);
+      return fail("backup", `The copy could not be made: ${why}`);
     }
   } finally { sqlite.close(); }
 }

@@ -194,16 +194,27 @@ else:  # the world outside the cluster
 
 # Runs on the node's network, outside every product pod: what each pod sends on its own link. A line per new (source, destination, port).
 CAPTURE = r'''
-import json, socket, struct, sys
+import json, socket, struct, sys, time
 s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0003))  # every protocol: only that also sees what goes out to a pod
 s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 25)
 seen = set()
+s.settimeout(2)
+def lost():  # packets the kernel dropped since it was last asked: a log with a gap says so
+    dropped = struct.unpack("II", s.getsockopt(263, 6, 8))[1]
+    if dropped:
+        print(json.dumps(["dropped", dropped]), flush=True)
 def say(*row):
     if row not in seen:
         seen.add(row); print(json.dumps(row), flush=True)
 print('["ready"]', flush=True)
+checked = time.monotonic()
 while True:
-    packet, (link, ether, direction, *_) = s.recvfrom(65535)
+    if time.monotonic() - checked > 2:
+        lost(); checked = time.monotonic()
+    try:
+        packet, (link, ether, direction, *_) = s.recvfrom(65535)
+    except TimeoutError:
+        continue
     if ether != 0x0800 or not link.startswith(("cali", "veth")) or len(packet) < 20:
         continue
     ihl, proto = (packet[0] & 15) * 4, packet[9]
@@ -215,6 +226,8 @@ while True:
             say("try", "tcp", src, dst, dport)
         elif direction == 4 and flags & 0x12 == 0x12:    # to the pod: somebody answered
             say("answer", "tcp", dst, src, sport)
+        elif direction == 0 and flags & 0x12 == 0x12:    # from the pod: it answers a call, so its link is watched
+            say("serve", "tcp", src, dst, sport)
     elif proto == 17 and len(body) >= 8:
         sport, dport = struct.unpack("!HH", body[:4])
         if direction == 0:
@@ -477,8 +490,9 @@ class Drill:
                   "--set", f"image.repository={repo},image.tag={tag},image.pullPolicy=Never",
                   "--set", "secrets.existingSecret=loki-control,controlplane.tenancy=true", "--wait", "--timeout", "8m")
         claim = json.loads(self.kube("get", "pvc", "-n", HUB_NS, "-o", "json"))["items"]
-        self.row("install with values-enterprise.yaml", len(claim) == 1 and claim[0]["status"]["phase"] == "Bound",
-                 f"Hub ready, {len(claim)} claim {claim[0]['status']['phase']}, tenancy on, airgap on")
+        said = self.hub_exec("sh", "-c", 'echo "tenancy=$LOKI_TENANCY airgap=$LOKI_AIRGAP"')
+        self.row("install with values-enterprise.yaml", len(claim) == 1 and claim[0]["status"]["phase"] == "Bound" and said == "tenancy=1 airgap=true",
+                 f"Hub ready, {len(claim)} claim {claim[0]['status']['phase']}, in its pod {said}")
 
     def seed(self):
         for org in ("acme", "globex"):
@@ -544,11 +558,11 @@ class Drill:
         time.sleep(10)
         waiting = self.item(queued)
         after = sum("asked-by-alice" in r.get("tags", []) and "path" in r and r["t"] > closed for r in self.model_log())
-        self.row("removed member: queued work does not start", waiting.get("state") == "cancelled" and not waiting.get("lease_owner") and after == 0,
+        self.row("removed member: queued work does not start", waiting.get("state") == "cancelled" and "leased_at" in waiting and waiting["leased_at"] is None and after == 0,
                  f"1 item {waiting.get('state')}, never leased; model calls for the removed member after the stop: {after} (before removal: {before_calls})")
         status = self.api(self.tokens["alice"], "GET", "/v1/queue/items?limit=1")[0]
-        bob_calls = sum("asked-by-bob" in r.get("tags", []) and "path" in r for r in self.model_log())
-        self.row("removed member: token refused, others work on", status in (401, 403) and bob_calls > 0,
+        bob_calls = sum("asked-by-bob" in r.get("tags", []) and "path" in r and r["t"] > removed for r in self.model_log())
+        self.row("removed member: token refused, others work on", status in (401, 403) and bob_calls > 0 and self.item(kept).get("state") in ("done", "failed"),
                  f"token answered {status}; the other member's 1 item ended ({self.item(kept).get('state')}) after {bob_calls} model calls")
 
     # ---- network ----
@@ -594,12 +608,17 @@ class Drill:
                 component = p["metadata"].get("labels", {}).get("app.kubernetes.io/component")
                 name = component if component in ("worker", "controlplane") else p["metadata"].get("labels", {}).get("app.kubernetes.io/name", p["metadata"]["name"])
                 services[p["status"]["podIP"]] = f"{p['metadata']['namespace']}/{name}"
-        lines = [r for r in self.logs("kube-system", "drill-capture") if r != ["ready"]]
+        log = self.logs("kube-system", "drill-capture")
+        capture = json.loads(self.kube("get", "pod", "-n", "kube-system", "drill-capture", "-o", "json"))["status"]["containerStatuses"][0]
+        dropped = sum(r[1] for r in log if r[0] == "dropped")
+        lines = [r for r in log if r[0] not in ("ready", "dropped")]
         allow = {f"{WORK_NS}/{n}:443/tcp" for n in PRIVATE.values()} | {"kube-system/kube-dns:53/udp", "kube-system/kube-dns:53/tcp"}
         allow |= {a.replace("kube-dns:", "coredns:") for a in allow if "kube-dns" in a}
         named = lambda ip, port, proto: f"{services.get(ip, ip)}:{port}/{proto}"
         answered = {(src, dst, port, proto) for kind, proto, src, dst, port in lines if kind == "answer"}
         sources = {ip for ip, n in services.items() if n in (f"{WORK_NS}/worker", f"{HUB_NS}/controlplane")}
+        watched = {src for _, _, src, _, _ in lines}
+        unknown = sorted({src for kind, _, src, _, _ in lines if kind in ("try", "name") and src not in services})
         flows, outside, names = {}, set(), set()
         for kind, proto, src, dst, port in lines:
             if src not in sources:
@@ -619,8 +638,10 @@ class Drill:
         for (source, target), ok in sorted(flows.items()):
             print(f"    {source} -> {target} {'answered' if ok else 'no answer'}")
         print(f"    names asked: {', '.join(sorted(names)) or 'none'}")
-        self.row("log of what left matches the allowlist", not outside and required <= workers_reached and len(sources) == 3,
-                 f"{len(flows)} distinct flows from {len(sources)} product pods, {len(outside)} outside the allowlist" + (": " + "; ".join(sorted(outside))[:300] if outside else ""))
+        whole = capture["restartCount"] == 0 and not dropped and not unknown
+        self.row("log of what left matches the allowlist", whole and not outside and required <= workers_reached and len(sources) == 3 and sources <= watched,
+                 f"{len(flows)} distinct flows, {len(sources & watched)} of {len(sources)} product pods seen on their links, {len(outside)} outside the allowlist, "
+                 f"{dropped} packets dropped, {capture['restartCount']} capture restarts, {len(unknown)} unattributed senders" + (": " + "; ".join(sorted(outside))[:300] if outside else ""))
         model = self.model_log()
         calls = [r for r in model if "path" in r and r.get("method") == "POST"]
         self.row("model stand-in used, no call elsewhere", bool(calls) and not external and not outside,
@@ -635,11 +656,10 @@ class Drill:
         copy, whole = f"{DIR}/acme-copy", f"{DIR}/whole-copy"
         self.helm("uninstall", "builders", "-n", WORK_NS, "--wait")
         self.start("carol", "globex", "asked-by-carol: write a note in the readme")  # the other team has work of its own, waiting
-        acme = self.digest("acme")
+        acme, others = self.digest("acme"), self.digest("globex")  # both as they were, before anything is done to either
         self.hub_exec("loki", "control", "backup", copy, "--org", "acme")
         self.tenancy("org", "delete", "acme", "--confirm", "acme")
         gone = self.digest("acme")
-        others = self.digest("globex")
         self.hub_exec("env", "LOKI_CONTROL_URL=http://127.0.0.1:47821", "loki", "control", "backup", whole)
         # as values-enterprise.yaml writes it: stop the Hub, a short-lived pod on its claim, restore, start
         self.kube("scale", "-n", HUB_NS, "deploy/hub-autonomi-controlplane", "--replicas=0")
@@ -667,13 +687,15 @@ class Drill:
         wanted = [t for t in acme if t != "api_tokens"]
         short = [t for t in wanted if t not in back or back[t][0] < acme[t][0]]
         unequal = [t for t in wanted if t not in may_differ and back.get(t) != acme[t]]
-        self.row("one team restored from its copy", not gone.get("orgs") and {"orgs", "memberships", "projects", "queue_items"} <= set(wanted) and not short and not unequal,
+        left = [t for t in wanted if t in gone and t not in ("actions", "audit")]  # the deletion records itself in the logs
+        self.row("one team restored from its copy", not left and {"orgs", "memberships", "projects", "queue_items"} <= set(wanted) and not short and not unequal,
                  f"team deleted then back: {len(wanted) - len(short)} of {len(wanted)} record tables with every row ({sum(acme[t][0] for t in wanted)} rows before), "
                  f"{len([t for t in wanted if back.get(t) == acme[t]])} identical; Hub serving again in {seconds:.0f} s" +
-                 (f"; differs: {', '.join(unequal)}" if unequal else "") + (f"; rows missing: {', '.join(short)}" if short else "") + ("" if "Restored acme" in said else "; no restore line"))
+                 (f"; differs: {', '.join(unequal)}" if unequal else "") + (f"; left by the deletion: {', '.join(left)}" if left else "") + (f"; rows missing: {', '.join(short)}" if short else "") + ("" if "Restored acme" in said else "; no restore line"))
         # the restore stops the Hub's queue and ends sign-ins for everybody: those rows change on purpose and are named, not hidden
         changed = sorted(t for t in set(others) | set(others_after) if others.get(t) != others_after.get(t))
         unexpected = [t for t in changed if t not in ("api_tokens", "actions", "audit", "stops")]
+        unexpected += [t for t in others if others_after.get(t, [0])[0] < others[t][0]]  # no table of theirs may lose a row
         self.row("the other team's records unchanged", "queue_items" in others and not unexpected,
                  f"1 other team, {len(others) - len(changed)} of {len(others)} tables identical row for row; changed by the restore: {', '.join(changed) or 'none'}")
         status = self.api(self.tokens["carol"], "GET", "/v1/queue/items?limit=1")[0]

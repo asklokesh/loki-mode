@@ -1701,7 +1701,10 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         const place = itemPlace(d.lokiDir, item, brief, gitEnv);
         // A worker pod has no git identity, so a brief's new clone takes the account its git credential belongs to (the issue path's rule)
         if (brief !== null && "cwd" in place) (await import("./issues_run.ts")).managedIdentity({ kind: "mirror", git: place.cwd, record: "" },
-          (a) => { const r = Bun.spawnSync(["gh", ...a], { env: gitEnv, stdout: "pipe", stderr: "ignore", timeout: 15_000 }); return { code: r.exitCode, out: String(r.stdout ?? "").trim() }; });
+          (a) => { // no gh on this machine is no identity, which the run says itself
+            try { const r = Bun.spawnSync(["gh", ...a], { env: gitEnv, stdout: "pipe", stderr: "ignore", timeout: 15_000 }); return { code: r.exitCode, out: String(r.stdout ?? "").trim() }; }
+            catch { return { code: 1, out: "" }; }
+          });
         if ("fail" in place) {
           d.err(`loki queue ${name}: ${item.id} (${item.repo}): ${place.fail}\n`);
           try { await cp.call("POST", `/v1/queue/items/${encodeURIComponent(item.id)}/fail`, leased(token, epoch, { error: place.fail })); } catch { /* the lease expires */ }
