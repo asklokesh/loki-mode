@@ -224,7 +224,7 @@ async function startTry(rec: WideRecord, deps: WideDeps, item: WideItem, existin
   const res = await deps.start(rec, item, briefFor(rec, item), runEnvFor(rec, item));
   if ("request_id" in res) {
     t.request_id = res.request_id;
-    if (!isAnswer) { item.note = null; item.state = "running"; }
+    if (!isAnswer) { item.note = null; item.blocked = null; item.state = "running"; }
     const head = isAnswer ? headOfAnswer(t) : null;
     ev(rec, deps, isAnswer ? "wide.answer.started" : "wide.item.started", LOKI, { repo: item.repo, n: t.n, change_id: changeIdOf(rec.id, item.repo), request_id: t.request_id, recovered: existing !== null, ...(head !== null ? { head } : {}) });
     deps.save(rec);
@@ -238,7 +238,7 @@ async function startTry(rec: WideRecord, deps: WideDeps, item: WideItem, existin
   if (res.busy === true || isMachineTrouble(said)) {
     // Nothing began and nothing is lost: the try is taken back and the item waits. A machine trouble (sign-in lost, disk full) uses up no try and is held once.
     item.tries.splice(item.tries.indexOf(t), 1);
-    if (!isAnswer) item.state = "waiting";
+    if (!isAnswer) { item.state = "waiting"; item.blocked = res.busy === true ? (item.folder ? res.refused.replaceAll(item.folder, item.repo) : res.refused) : null; } // a machine trouble holds the change, which says why
     deps.save(rec);
     return res.busy === true ? "busy" : { machine: res.refused };
   }
