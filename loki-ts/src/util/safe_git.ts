@@ -103,16 +103,18 @@ export function sameLook(check: () => boolean): boolean {
     return yes && [...before].every(([dir, was]) => checkoutState(dir) === was);
   } finally { look = null; asked = null; }
 }
-/** A checkout as two git programs tell it, asked outside any look. A bare repository has no status, so its HEAD file stands for it. */
+/** A checkout as three git programs tell it: status, refs and the configuration (a remote's address decides where a push goes). Asked outside any look,
+ *  also outside its own list of checkouts, or its first question would ask for this again without end. A bare repository has no status, so its HEAD file
+ *  stands for it. */
 function checkoutState(repoDir: string): string {
-  const held = look; look = null;
+  const held = look, list = asked; look = null; asked = null;
   try {
     const say = (args: string[]): string => { const r = safeGitSpawn(repoDir, args, { encoding: "utf8" }); return `${r.status}\0${r.stdout ?? ""}`; };
     const status = say(["--no-optional-locks", "status", "--porcelain=v2", "--branch"]);
     let head = "";
     if (!status.startsWith("0\0")) try { head = readFileSync(join(repoDir, "HEAD"), "utf8"); } catch { /* no repository: the failed reads say the same both times */ }
-    return `${status}\0${say(["for-each-ref", "--format=%(objectname) %(refname)"])}\0${head}`;
-  } finally { look = held; }
+    return `${status}\0${say(["for-each-ref", "--format=%(objectname) %(refname)"])}\0${say(["config", "--list", "--show-scope", "-z"])}\0${head}`;
+  } finally { look = held; asked = list; }
 }
 const seeFirst = (repoDir: string): void => { if (asked && !asked.has(repoDir)) asked.set(repoDir, checkoutState(repoDir)); };
 const PURE_READS: ReadonlySet<string> = new Set(["rev-parse", "check-ref-format", "merge-base", "show-ref", "for-each-ref", "cat-file", "ls-tree", "status"]);
