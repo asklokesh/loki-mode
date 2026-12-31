@@ -946,7 +946,7 @@ function closedRuns(lines: readonly ReadLine[], target: string, environment: Env
   const closed = new Set(lines.filter((l) => l.trusted && l.kind === "migration_close" && l.target === target && l.environment === environment &&
     l.data["direction"] === "reversal" && l.data["observed"] !== "partial").map((l) => l.data["snapshot"]));
   const applied = lines.flatMap((l) => {
-    const step = l.kind === "deploy" ? (l.data["data"] as KeptStep | null | undefined) ?? closedStep(lines, l.id) : null;
+    const step = l.trusted && l.kind === "deploy" ? (l.data["data"] as KeptStep | null | undefined) ?? closedStep(lines, l.id) : null;
     return step?.applied && step.database === database ? [{ id: l.id, step }] : [];
   });
   const under = applied.slice(0, applied.findLastIndex((x) => closed.has(x.step.snapshot)) + 1).filter((x) => standingMoves.has(x.id)).map((x) => x.step);
