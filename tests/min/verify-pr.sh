@@ -80,6 +80,40 @@ if [ "${1:-}" = --enterprise-merge ]; then
     exit "$?"
 fi
 
+# `bash tests/min/verify-pr.sh --rehearsal`: our own rehearsal of the combined revision before merging and of an interrupted queue request. It needs
+# Docker and the pinned oven/bun image (pulled when absent, and then removed). GitHub is stood in from local repositories; the commits, merges,
+# containers, checks and process kills are real. It ends with a table of what was measured.
+if [ "${1:-}" = --rehearsal ]; then
+    need bun
+    need git
+    need docker
+    cd "$ROOT" || exit 2
+    echo "REHEARSAL (our own, on synthetic data; not a customer's)"
+    image="oven/bun@sha256:e10577f0db68676a7024391c6e5cb4b879ebd17188ab750cf10024a6d700e5c4" pulled=0
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        docker pull -q "$image" >/dev/null || { bad "the check image could not be pulled: nothing was measured"; finish; exit $?; }
+        pulled=1
+    fi
+    mkdir -p "$T/group" "$T/queue/home"
+    : > "$T/table"
+    part() { # <name> <command...>
+        local name="$1" rc; shift
+        "$@" > "$T/$name.log" 2>&1; rc=$?
+        grep '^REHEARSAL' "$T/$name.log" >> "$T/table"
+        if [ "$rc" = 0 ] && grep -q '^REHEARSAL' "$T/$name.log"; then ok "$name rehearsal"
+        else bad "$name rehearsal exited $rc"; tail -20 "$T/$name.log" | cut -c1-600 | sed 's/^/    | /'; fi
+    }
+    part group env ROOT="$ROOT" TMPDIR="$T/group" LOKI_VPR_IMAGE="$image" GIT_CONFIG_NOSYSTEM=1 \
+        bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr-group.ts" "$T/group/event.json" --rehearsal
+    part queue env HOME="$T/queue/home" TMPDIR="$T/queue" SHIP_LEGS=J22r GIT_CONFIG_NOSYSTEM=1 \
+        bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/queue"
+    [ "$pulled" = 0 ] || docker rmi "$image" >/dev/null || bad "the pulled image was not removed"
+    printf '\n%-52s | %-52s | %s\n' "measured" "result" "sample"
+    awk -F'\t' '{ printf "%-52s | %-52s | %s\n", $2, $3, $4 }' "$T/table"
+    finish
+    exit $?
+fi
+
 need bun
 need git
 need python3
