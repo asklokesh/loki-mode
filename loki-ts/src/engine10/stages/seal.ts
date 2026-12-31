@@ -35,7 +35,7 @@ import { sealEvidence } from "../../features/visual_evidence.ts";
 import { buildTestMap, cargoTargets, estateUnchecked, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
 import { coverageMerged, crossReview, reviewGapNotes, reviewGaps, sawAllCode, type CrossReview, issueLineCheck, isUnmetNote, readCosts, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
-import { cascadeV0On } from "../../util/wall_knobs.ts";
+import { cascadeV0On } from "../../util/wall_knobs.ts"; import { unreproducedAtSeal } from "../../util/wall_cases.ts";
 import { LABEL_DEFINITION_VERSION, STAGE_BUDGETS, type RunnerName, type Obj, type PushRefusal, type Receipt, type ReceiptCheck, type RunContext, type Stage, type StageName, type StageResult, type TestRef, type Verdict, type Wanted } from "../types.ts";
 import { policyInForce, policyPrLine, policyStatement, policyStatementLines } from "../../runner/router/policy.ts";
 import { judgeModel, judgeOff } from "../../features/opus_consult.ts";
@@ -1429,6 +1429,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     if (gatherMemo !== null && !stands() && verdict === "NOT_PROVEN") notProven.add(`${NO_FAIL_THEN_PASS}${ownLine.startsWith("test fails without the fix: yes") ? ", by a check that counts" : ""}: ${noProof}`); // only when the harness actually ran it and nothing discriminated
     if (wallNotRun > 0) notProven.add(`wall base run not_run: ${wallNotRun}`);
     for (const n of strs(o.wall?.not_proven)) notProven.add(n);
+    { const unreproduced = unreproducedAtSeal(o.intake?.runtime_evidence, o.wall, notProven); if (unreproduced) notProven.add(unreproduced); }
     for (const n of strs(o.fix?.not_proven)) notProven.add(n); // E5: a fix session the harness stopped
     if (typeof o.verify?.wall_failure_tail === "string" && o.verify.wall_passed === false) notProven.add(`Wall failure output kept: ${withheldName(ctx.runDir, basename(o.verify.wall_failure_tail))}`); // WALL-FAILOUT: names the file only, below the home folder (this line reaches the public PR body); the verdict is already decided
     for (const x of Array.isArray(o.wall?.arbitrated) ? (o.wall!.arbitrated as Obj[]) : []) notProven.add(`Wall assertion arbitrated (${x.kind === "legacy" ? "legacy re-author, no referees, no validation" : "spec clause, two referees"}): ${String(x.check)} test ${String(x.test)}: old assertion ${JSON.stringify(x.old_assertion)} replaced by ${JSON.stringify(x.new_assertion)}; spec quote ${JSON.stringify(x.spec_quote)}${arbCap ? "; verdict capped at NOT PROVEN" : ""}`); // listed here and capped at NOT PROVEN above (verdict3): a replacement test body is validated syntactically, not per-test against the base // TEN-COST-09: a skipped Wall is disclosed, never read as passed
