@@ -47,8 +47,8 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
               {f.status === "kept" && !f.can_start && f.why ? <p className="lk-f2">{f.why}</p> : null}
               {f.status === "kept" ? (
                 <div className="lk-line">
-                  {f.can_start && f.id ? <Button kind="main" disabled={busy} onClick={() => onStart?.(f.id!)}>Make this change</Button> : null}
-                  {f.id ? <Button disabled={busy} onClick={() => onDrop?.(f.id!)}>Drop it</Button> : null}
+                  {f.can_start && f.id ? <Button disabled={busy} onClick={() => onStart?.(f.id!)}>Make this change</Button> : null}
+                  {f.id ? <Button disabled={busy} onClick={() => onDrop?.(f.id!)}>Drop</Button> : null}
                 </div>
               ) : null}
             </li>
@@ -63,12 +63,12 @@ export function SteerView({ st, text, busy, msg, onText, onSend, onStopAfterStep
   const stopAsked = st.feed.find((f) => f.kind === "stop_after_step");
   return (
     <div className="lk-sect">
-      <h2 className="lk-h2">Tell the run something</h2>
+      <h2 className="lk-h2">Tell Loki something</h2>
       <p className="lk-text">Say it in a sentence. Loki reads it once, before the run's next plan or build session, and the feed below says whether it was applied.</p>
       {st.can_steer || st.can_keep ? (
         <>
           {st.can_keep ? <p className="lk-text">{LATE}</p> : null}
-          <TextArea kind="text" label="Tell the run something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
+          <TextArea kind="text" label="Tell Loki something" value={text} onChange={(e) => onText(e.target.value)} placeholder="For example: keep the public API as it is" />
           <div className="lk-line">
             <span className={over ? "lk-sm" : "lk-f3 lk-sm"}>{n} of {STEER_MAX} characters{over ? ": shorten it to send" : ""}</span>
             <Button kind="main" busy={busy} disabled={over || text.trim() === ""} reason="Write something short first" onClick={onSend}>{st.can_keep ? "Keep it for after this run" : "Send"}</Button>
@@ -116,7 +116,7 @@ function CurrentSteer({ source, run, events }: SteerProps) {
     });
     return () => { alive = false; };
   }, [source, run, seen, retry]);
-  if (!st) return readError ? <p className="lk-line" role="alert">{readError} <Button small onClick={() => setRetry(n => n + 1)}>Read again</Button></p> : null;
+  if (!st) return readError ? <p className="lk-line" role="alert">{readError} <Button small onClick={() => setRetry(n => n + 1)}>Try again</Button></p> : null;
   const act = async (f: () => Promise<string>): Promise<void> => {
     if (pending.current) return;
     pending.current = true;

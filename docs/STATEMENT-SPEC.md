@@ -228,7 +228,7 @@ The verifier starts with a public key it got from the signer by another road, ne
 7. `verdict` is `VERIFIED` or `ALREADY_SATISFIED`. Any other outcome: genuine, and not verified. A `VERIFIED` is not verified
    either when its receipt holds no record of a check that fails without the change.
 
-`loki verify --pubkey KEY FILE` does this. With the run's folder instead of an envelope it also checks the event log.
+`loki verify --pubkey KEY FILE` does this. With a run id, or the `receipt.json` in the run's folder, instead of an envelope it also checks the event log.
 
 ## Checking a pull request check
 

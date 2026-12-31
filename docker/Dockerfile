@@ -1,7 +1,7 @@
 # Loki Mode Docker Image (multi-arch: amd64 + arm64)
 # Build: docker buildx build --platform linux/amd64,linux/arm64 -f docker/Dockerfile -t loki-mode .   (from the repo root)
 # Run:   docker run -it -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" -v $(pwd):/workspace asklokesh/loki-mode start prd.md
-# Dash:  docker run -it -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" -p 127.0.0.1:47821:47821 -v $(pwd):/workspace asklokesh/loki-mode start --api prd.md
+# Dash:  docker run -it -e ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" -e LOKI_DASHBOARD=true -p 127.0.0.1:47821:47821 -v $(pwd):/workspace asklokesh/loki-mode start prd.md
 #        then open http://localhost:47821/#token=<token>; the token is in ./.loki/dashboard/control-token (or pass -e LOKI_CONTROL_TOKEN)
 
 ARG BUN_VERSION=1.4.2
@@ -30,12 +30,12 @@ RUN bun run build:all
 FROM ubuntu:24.04
 
 LABEL maintainer="Lokesh Mure"
-LABEL version="13.122.0"
+LABEL version="13.123.0"
 # v7.4.5 fix (BUG-3): override the OCI-standard image.version label that
 # BuildKit auto-injects from the FROM ubuntu:24.04 base. Registries and
 # scanners read this; without the override they reported the Ubuntu version
 # (24.04) instead of the Loki Mode version.
-LABEL org.opencontainers.image.version="13.122.0"
+LABEL org.opencontainers.image.version="13.123.0"
 LABEL description="Loki Mode by Autonomi - Autonomous spec-to-product system (RARV-C closure loop). Providers: Claude Code (CLI or Agent SDK) and opencode"
 LABEL url="https://www.autonomi.dev/"
 
@@ -205,7 +205,7 @@ RUN mkdir -p /workspace /home/loki/.loki/control /home/loki/.loki/dashboard/audi
 # Set workspace as working directory
 WORKDIR /workspace
 
-# Expose Control Plane port (LOKI_CONTROL_PORT, default 47821). With --api or
+# Expose Control Plane port (LOKI_CONTROL_PORT, default 47821). With
 # LOKI_DASHBOARD=true it binds 0.0.0.0 in the container, always behind a token
 # (LOKI_IN_CONTAINER below; loki-ts/src/commands/control.ts containerPublishPlan).
 EXPOSE 47821

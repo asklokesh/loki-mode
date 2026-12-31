@@ -1,7 +1,5 @@
 # Enterprise Setup Guide
 
-> Removed engine: this page documents the legacy engine (`run.sh`), which was removed after 11.231.0. It is kept as history only; nothing here runs now. For the current Loki 10 commands (`loki "<task>"`, `loki owner/repo#N`, `loki backlog`, `loki verify`) see [[Home]] and [docs/v10/GUIDE.md](https://github.com/asklokesh/loki-mode/blob/main/docs/v10/GUIDE.md).
-
 Quick setup guide for enabling Loki Mode enterprise features. All features are opt-in -- set the relevant environment variables to activate.
 
 ## Minimal Setup
@@ -17,7 +15,7 @@ curl http://127.0.0.1:47821/health
 ```
 
 That is all you need. The Control Plane serves its UI and the `/v1` API on 127.0.0.1:47821 (`loki control status` prints the real URL);
-with `LOKI_CONTROL_TOKEN` set, `/v1` requests need `Authorization: Bearer <token>`. The classic API on port 57374 was removed (#677).
+every `/v1` request needs `Authorization: Bearer <token>`: `LOKI_CONTROL_TOKEN` when set, else the Hub's own token in `~/.loki/control/token`. The classic API on port 57374 was removed (#677).
 
 ## Installing inside your network
 
@@ -99,8 +97,6 @@ loki policy check pr
 | `LOKI_TRACE_FILE` | -- | A folder that gets the same spans as OTLP JSON lines |
 | `LOKI_CONTROL_TOKEN` | -- | Owner bearer token for the Control Plane `/v1` API |
 | `LOKI_TENANCY` | -- | `0` turns off organisations, roles, sign-in and scoped API tokens (on by default) |
-| `LOKI_TLS_CERT` | -- | TLS certificate path |
-| `LOKI_TLS_KEY` | -- | TLS key path |
 
 ### Audit
 
@@ -124,18 +120,18 @@ Set with `loki enterprise sign-in set <org> oidc|saml`, not with environment var
 | `LOKI_JIRA_EMAIL` | -- | Jira user email for the API token |
 | `LOKI_JIRA_TOKEN` | -- | Jira API token |
 | `LOKI_LINEAR_TOKEN` | -- | Linear API key |
-| `LOKI_GITHUB_SYNC` | -- | Enable GitHub sync |
 | `SLACK_BOT_TOKEN` | -- | Slack bot token (`loki slack serve`) |
 | `SLACK_SIGNING_SECRET` | -- | Slack signing secret (`loki slack serve`, `loki trigger` `/slack`) |
 | `LOKI_SLACK_WEBHOOK_URL` | -- | Slack webhook URL |
 | `TEAMS_SECURITY_TOKEN` | -- | Teams outgoing webhook security token (`loki trigger` `/teams`) |
+| `LOKI_TEAMS_WEBHOOK_URL` | -- | Teams webhook URL for run notices |
 
 ## SDKs
 
 Install the official SDKs for programmatic access:
 
 ```bash
-# Python (zero dependencies, Python 3.9+)
+# Python (zero dependencies, Python 3.10+)
 pip install loki-mode-sdk
 
 # TypeScript (zero dependencies, Node.js 18+)

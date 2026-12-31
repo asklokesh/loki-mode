@@ -2,10 +2,10 @@
 // and {target} filled in, no shell, through runStep so only the deploy step's values reach it and its output comes back masked. Exit 0 is ok, and says only
 // that the command ended: what serves is confirmed only when the target names a `serving` command whose whole output is the exact full commit.
 import { runStep } from "../secrets.ts";
-import type { DeployRequest, DeployResult } from "../providers.ts";
+import { type DeployRequest, type DeployResult, type Served } from "../providers.ts";
 import { healthTries } from "../record.ts";
 
-export interface CommandSpec { deploy: string[]; rollback: string[]; plan?: string[]; health?: string[]; remove?: string[]; serving?: string[] } // argv, no shell; {commit} {environment} {target} filled in
+export interface CommandSpec { deploy: string[]; rollback: string[]; plan?: string[]; health?: string[]; remove?: string[]; serving?: string[]; /** run only when a named person asks: loki deploy outcome --isolate or --restore */ isolate?: string[]; restore?: string[] } // argv, no shell; {commit} {environment} {target} filled in
 export type Said = DeployResult & { unsupported?: true };
 export interface OpenPlan { ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true }
 
@@ -52,6 +52,11 @@ async function readBack(r: DeployRequest, got: Said, verb: "deploy" | "rollback"
 /** A deploy or rollback command, then the health command when the target names one, asked as often as a health address is. One that keeps failing is said, and
  *  the build is not healthy: it is there, so the move goes on to hold it. A rollback is read back even then. */
 async function put(r: DeployRequest, verb: "deploy" | "rollback", done: string): Promise<Said> {
+  if (verb === "rollback" && r.recovery) {
+    const there = await serving(r);
+    if (!there?.commit || there.commit !== r.expectedDeployment?.commit)
+      return no(`automatic recovery did not run: ${there?.note ?? "the target names no serving command"}, not the build it was to replace`);
+  }
   const got = await call(r, verb, done);
   if (!got.ok) return got;
   if (!specOf(r)?.health?.length) return readBack(r, got, verb);
@@ -66,6 +71,16 @@ async function put(r: DeployRequest, verb: "deploy" | "rollback", done: string):
   return verb === "rollback" && specOf(r)?.serving?.length ? readBack(r, sick, verb) : { ...sick, note: `${sick.note}; which build serves ${r.environment} is not confirmed` };
 }
 
+/** One run of the team's own `serving` command, read only. */
+async function serving(r: DeployRequest): Promise<Served | null> {
+  const argv = specOf(r)?.serving;
+  if (!argv?.length) return null;
+  const read = await run(r, argv), said = read.stdout.trim();
+  if (read.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(said))
+    return { confirmed: false, note: `the serving command ${read.code !== 0 ? `ended with exit ${read.code}` : "did not print a full commit"}` };
+  return { commit: said, confirmed: said === r.commit, note: `the serving command reports ${said.slice(0, 12)}` };
+}
+
 async function plan(r: DeployRequest): Promise<OpenPlan> {
   const argv = specOf(r)?.plan;
   if (!argv || argv.length === 0) return { ok: true, changes: [], note: `target ${r.target.name} names no plan command, so Loki cannot list what a deploy would change; its deploy command still makes the move`, unlisted: true };
@@ -78,6 +93,8 @@ async function plan(r: DeployRequest): Promise<OpenPlan> {
 export const commandDeploy = {
   name: "command",
   rehearsal: false,
+  serving,
+  recovers: (target: DeployRequest["target"]) => !!target.command?.serving?.length,
   deploy: (r: DeployRequest) => put(r, "deploy", "the deploy command finished for"),
   rollback: (r: DeployRequest) => put(r, "rollback", "the rollback command finished for"),
   plan,

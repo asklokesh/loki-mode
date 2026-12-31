@@ -106,7 +106,7 @@ What the bundled SDK path does today, written before it stopped being bundled an
 | Install method | What it provides | What you still need |
 | --- | --- | --- |
 | `npm install -g loki-mode` | Loki, a bundled Bun binary and the Claude Agent SDK as npm optional dependencies | Node 20+, git, curl, and one execution path above (python3 and jq are optional) |
-| `npm install -g loki-mode --omit=optional` (slim) | Loki only; no bundled Bun, no Agent SDK | Everything above, plus Bun from https://bun.sh for the Bun route. Without Bun, `bin/loki` falls back to the bash CLI. The API-key path is unavailable |
+| `npm install -g loki-mode --omit=optional` (slim) | Loki only; no bundled Bun, no Agent SDK | Everything above, plus Bun from https://bun.sh for the Bun route. Without Bun, `bin/loki` falls back to the bash CLI, but `loki start` does not run. The API-key path is unavailable |
 | Homebrew (`brew install loki-mode`) | Loki | Same as npm, and install Bun yourself if you want the Bun route |
 | git clone | Loki sources | Same as npm; see the Git Clone section above for the clone steps |
 

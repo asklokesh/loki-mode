@@ -22,7 +22,7 @@ import { cleanQuoted, redactSecrets } from "../util/redact.ts";
 import { rawHostId } from "../util/outbox.ts";
 import type { MergeTarget } from "../util/sealed_head.ts";
 import { outcomeRows, prRefOf } from "../util/receipt_record.ts";
-import { createExclusive, ensureSub, holderLive, listRuns, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
+import { createExclusive, ensureSub, holderLive, keepHostId, listRuns, recordDir, recordedHostId, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { declaredNames } from "../util/check_result.ts";
@@ -543,6 +543,8 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   const rules = seen.value.base && typeof host.branchRules === "function" ? await host.branchRules({ ...ask, branch: target?.branch ?? seen.value.base }) : null;
   if (!rules?.ok || rules.value.merge_queue === true || (host.system === "github" && rules.value.merge_queue !== false))
     return refused(`${rules?.ok ? "This branch requires a merge queue" : "The rules of this branch could not be read"}, so nothing was armed: a pressed merge could not be taken back. Use the signed queue path (delivery on with a signed queue grant), or merge it on the code host yourself.`);
+  const other = otherRepository(repoDir, env, rules.value.host_repo_id);
+  if (other) return refused(`${other} Nothing was armed.`);
   if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force. Nothing was armed.");
   const unchecked = target ? "" : " Loki did not build or check this pull request.";
   if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
@@ -577,6 +579,14 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   }
   const watched = deliverState(repoDir, env).on && readRecords(record).some((r) => r.change === change && !ended(r));
   return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}${unchecked}` };
+}
+
+/** Why nothing may merge when the host's repository under this name is not the one the record was made for (renamed away, another created); else null. */
+function otherRepository(repoDir: string, env: NodeJS.ProcessEnv, now: string | undefined): string | null {
+  const was = recordedHostId(repoDir, env);
+  if (!was && now) keepHostId(repoDir, now, env);
+  return !was || !now || was === now ? null
+    : `The code host has a different repository under this name than the one Loki recorded (record.json in ${recordDir(repoId(repoDir), env)}). A repository maintainer checks which one is meant.`;
 }
 
 /** Takes the arm back. Nothing but the host itself can refuse this. */
@@ -637,6 +647,8 @@ async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinned
   if (typeof host.branchRules !== "function") return unsupported((host.title ?? host.system) + " cannot read branch rules.");
   const b = await host.branchRules({ ...ask, branch: r.base });
   if (!b.ok) return blocked("The repository maintainer must check access to the branch rules and review this pull request on the host.");
+  const other = otherRepository(repoDir, env, b.value.host_repo_id);
+  if (other) return blocked(other);
   if (b.value.branch !== r.base || !b.value.pull_request) return blocked(`No pull request rule was confirmed for ${r.base}.`);
   if (b.value.required_reviews !== 0 || b.value.review_gate)
     return blocked("A required reviewer must approve the current revision on the host. Follow the branch rules before merging.");
@@ -1081,7 +1093,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     if (r.queue_request?.github || journal.lines.some(l => l.kind === "deliver" && l.data.act === "queue_request" && l.data.change === r.change)) {
       if (!r.merge_commit) return blocked;
       const result = await githubQueue(r, false);
-      return result && "final" in result && result.final === r.merge_commit ? null : blocked;
+      if (result && "final" in result) return result.final === r.merge_commit ? null : blocked;
+      // A wait that keeps the approval says what holds delivery; anything else gets the general advice.
+      return result && !result.revoke ? result.wait : blocked;
     }
     const inspect = env.LOKI_GITHUB_QUEUE_OBSERVE === "1";
     const automatic = !!r.receipt_pin || !!r.status_app_id || r.done.includes(mayKey(r)) || mayBeArmed(r);
@@ -1251,6 +1265,14 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return !!line && (approvedArm(line, r, "arm_request") || approvedArm(line, r));
     };
     if (q && !validArm()) return changed();
+    // This request's own merge moves the tip, and so does each later queue member. That alone does not take the approval back.
+    const tipHeld = async (): Promise<boolean> => {
+      if (currentBase(repoDir, r.base) === tip) return true;
+      const now = await host.queueState!(bound);
+      if (!now.ok || now.value.state !== "merged" || !now.value.mergeCommit || !queueEligible(now.value, head, r.base!, q?.github?.pull)) return false;
+      const stands = mergeStands(repoDir, r.base, tip, now.value.mergeCommit);
+      return stands === "stands" || stands === "touched";
+    };
     const recheck = async () => {
       if (!current() || !validArm() || !host.queueVerified || !r.receipt_pin) return false;
       const [authorityHold, checks, verified, combined, headStatus, reviews] = await Promise.all([armAuthority(r), checkHold(r.change),
@@ -1258,7 +1280,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         q?.group && grant.policy_source === "worker"
           ? host.queueVerified({ ...ask, revision: q.group, app: grant.check_app_id, member: { head, base: tip } }) : null,
         approvedHeadStatus(), reviewsClear()]);
-      if (authorityHold || checks || !reviews || !verified.ok || !headStatus || (combined && !combined.ok) || currentBase(repoDir, r.base) !== tip) return false;
+      if (authorityHold || checks || !reviews || !verified.ok || !headStatus || (combined && !combined.ok) || !await tipHeld()) return false;
       const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
       return answer.may && answer.category === r.category && answer.receipt_pin === r.receipt_pin &&
         answer.customer_pin === r.customer_pin && current() && validArm();
@@ -1395,8 +1417,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     const final = pr.mergeCommit;
     if (!final || !pr.branchTip || !queueFinalMatches({ ...pr, branchTip: final }, q, final) || !current() || !validArm() || (r.merge_commit && r.merge_commit !== final)) return changed();
     // A merged request is never revoked for waiting: a later member on top is the queue at work.
-    const passed = "A later commit on the branch changed a file this change also changed, so it may be undone. A person reviews it before delivery.";
-    const unread = "The target branch could not be read. Loki looks again before delivering this merge.";
+    const passed = "GitHub merged this change. A later commit on the branch changed a file it also changed, so part of it may be undone. Loki does not deploy it. Check those files on the branch, then deploy it yourself or open a new change.";
+    const unread = "GitHub merged this change, but the target branch could not be read. Loki looks again before it delivers.";
     const landed = mergeStands(repoDir, r.base, q.github!.tip, final);
     if (landed !== "stands") return landed === "gone" ? changed() : wait(landed === "touched" ? passed : unread);
     if (grant.policy_source === "worker") {
@@ -1968,7 +1990,12 @@ export async function needReviewer(repoDir: string, category: string, by: string
         }
       }
       const off = mayBeArmed(r) ? await deps.disarm(r) : null;
-      if (off && !off.ok) failed.push(`${r.pr_url} may still merge by itself, because it could not be disarmed: ${because(off.reason)}. Disarm it on the code host.`);
+      if (off && !off.ok) {
+        const seen = await host.mergeState({ repoDir, pinnedOrigin, env, change: r.change }).catch(() => null);
+        const over = seen?.ok && (seen.value.state === "merged" || seen.value.state === "closed") ? seen.value.state : null;
+        failed.push(over ? `${r.pr_url} is ${over} already, so there was no merge to disarm.`
+          : `${r.pr_url} may still merge by itself, because it could not be disarmed: ${because(off.reason)}. Disarm it on the code host.`);
+      }
       const current = readRecords(record); // the host took a while, and a pass may have gone on meanwhile
       if (current.unreadable && !failed.includes(UNREADABLE_DELIVERIES)) failed.push(UNREADABLE_DELIVERIES);
       const now = current.find((x) => x.change === r.change);

@@ -64,7 +64,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
   const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", "-e",
     `await (await import(${JSON.stringify(import.meta.path)})).runStore()`],
     { cwd: root, env, stdin: "ignore", stdout: "pipe", stderr: "ignore", detached: true });
-  let interrupted = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  let interrupted = 0, timer: ReturnType<typeof setTimeout> | undefined, drain: ReturnType<typeof setTimeout> | undefined;
   const stop = (status: number) => {
     if (interrupted) return;
     interrupted = status;
@@ -78,7 +78,12 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
   try {
     const decoder = new TextDecoder();
     let pending = "";
-    for await (const bytes of child.stdout) {
+    // Once the worker has ended, only drain what it wrote: a process it left behind can hold the pipe open for ever.
+    const reader = child.stdout.getReader();
+    void child.exited.then(() => { drain = setTimeout(() => { reader.cancel().catch(() => {}); }, 500); });
+    for (;;) {
+      const { done, value: bytes } = await reader.read();
+      if (done) break;
       const lines = (pending + decoder.decode(bytes, { stream: true })).split("\n");
       pending = lines.pop()!;
       for (const line of lines) {
@@ -100,6 +105,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
   } finally {
     if (child.exitCode === null && child.signalCode === null) { stop(1); await child.exited; }
     clearTimeout(timer);
+    clearTimeout(drain); // after the worker has ended, so the timer it arms then is cleared too
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
   }

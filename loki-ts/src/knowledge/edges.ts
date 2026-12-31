@@ -9,6 +9,7 @@ import { isTestSidePath } from "../util/test_file_text.ts";
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { redactSecrets } from "../util/redact.ts";
+import { breaks, callsIn, fixedRef, isActionFile, isWorkflowFile, promisedBy, targetOf, type Promised, type WorkflowCall } from "./workflows.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 
 export interface RepoRef {
@@ -18,8 +19,12 @@ export interface RepoRef {
   identity?: string;
   /** Undefined for a direct program read, null for an index that is not current. */
   indexed?: string | null;
+  /** In a program: the branch this repository's change merges into. A caller naming any other ref does not follow the change. */
+  moves?: string;
+  /** In a program: the commit this repository stood at before the work, "" when that is not known. Undefined: the work does not change it. */
+  base?: string | null;
 }
-export type EdgeKind = "package" | "openapi" | "protobuf" | "catalogue" | "trace" | "unresolved";
+export type EdgeKind = "workflow" | "workflow_break" | "package" | "openapi" | "protobuf" | "catalogue" | "trace" | "unresolved";
 /** `from` calls or uses `to`. For unresolved observations, name explains the uncertainty, to is a possible affected repository. */
 export interface Edge {
   from: string;
@@ -54,6 +59,8 @@ export interface Declared {
   /** Absent in an older index. Rebuild its declarations on the next read. */
   imports?: Named[];
   http?: HttpScan;
+  /** Reusable workflows and composite actions: what this repository calls elsewhere, and what it promises its own callers. Absent in an older index. */
+  workflows?: { calls: WorkflowCall[]; callees: Record<string, Promised> };
   incomplete?: ("go" | "py" | "npm")[];
   /** The owner a catalogue file names, if any. */
   catalogueOwner: string | null;
@@ -76,12 +83,13 @@ export function lineOf(content: string, needle: string): number {
 
 /** Read by object id. Do not follow links or let a staged deletion hide a caller of the current commit. */
 type Blob = { path: string; id: string; bytes: number };
-function trackedFiles(dir: string): Blob[] | null {
+function trackedFiles(dir: string, rev = "HEAD"): Blob[] | null {
   try {
-    const records = safeGit(dir, ["--no-replace-objects", "ls-tree", "-rlz", "HEAD"], { timeout: 10000 });
+    const records = safeGit(dir, ["--no-replace-objects", "ls-tree", "-rlz", rev], { timeout: 10000 });
     return records.split("\0").flatMap((r) => {
       const m = /^100(?:644|755) blob ([a-f0-9]{40,64}) +(\d+)\t(.+)$/s.exec(r);
-      return m && !SKIP.test(m[3]!) ? [{ path: m[3]!, id: m[1]!, bytes: Number(m[2]) }] : [];
+      // A step may name an action in a folder such as build/ or dist/, so those are read too.
+      return m && (!SKIP.test(m[3]!) || (isActionFile(m[3]!) && !/(^|\/)(node_modules|\.loki)\//.test(m[3]!))) ? [{ path: m[3]!, id: m[1]!, bytes: Number(m[2]) }] : [];
     });
   } catch { return null; }
 }
@@ -392,9 +400,26 @@ function openapiKey(content: string): string | null {
 }
 const GENERATOR = /^(openapitools\.json|openapi-?generator[\w.-]*\.(ya?ml|json)|orval\.config\.\w+|\.orvalrc(\.\w+)?|openapi-ts\.config\.\w+)$/;
 
+function workflowFile(into: NonNullable<Declared["workflows"]>, path: string, content: string): void {
+  into.calls.push(...callsIn(path, content));
+  const promised = promisedBy(path, content);
+  if (promised) into.callees[targetOf(path)] = promised;
+}
+
+/** The workflows and actions of one checkout at a commit; null when it cannot be read. */
+function workflowsAt(dir: string, rev: string): Declared["workflows"] | null {
+  const files = rev ? trackedFiles(dir, rev) : null;
+  if (!files) return null;
+  const out: NonNullable<Declared["workflows"]> = { calls: [], callees: {} };
+  try {
+    for (const f of files) if ((isWorkflowFile(f.path) || isActionFile(f.path)) && f.bytes <= MAX_BYTES) workflowFile(out, f.path, safeGit(dir, ["--no-replace-objects", "cat-file", "blob", f.id], { timeout: 10000 }));
+  } catch { return null; }
+  return out;
+}
+
 /** What one checkout declares: what it publishes, what it uses, and what a catalogue file says of it. Tracked files only. */
 export function declaredBy(dir: string): Declared {
-  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, importVersion: 2, imports: [], http: { operations: [], requests: [] } };
+  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, importVersion: 2, imports: [], http: { operations: [], requests: [] }, workflows: { calls: [], callees: {} } };
   const files = trackedFiles(dir);
   if (!files) return { ...out, unavailable: true };
   const specs = new Map<string, string>();
@@ -407,6 +432,8 @@ export function declaredBy(dir: string): Declared {
       manifest(path, read(dir, path) ?? "", out);
     } else if (/^catalog-info\.ya?ml$/.test(file)) {
       catalogue(path, read(dir, path) ?? "", out);
+    } else if (isWorkflowFile(path) || isActionFile(path)) {
+      workflowFile(out.workflows!, path, read(dir, path) ?? "");
     } else if (ext === "proto") {
       proto(path, read(dir, path) ?? "", out);
     }
@@ -649,6 +676,20 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
     }
     return checked.get(r.name)!;
   };
+  const before = new Map<string, Declared["workflows"] | null>();
+  const workflowsBefore = (r: RepoRef): Declared["workflows"] | null => {
+    if (r.base === undefined) return declared.get(r.name)!.workflows ?? null;
+    if (!before.has(r.name)) before.set(r.name, workflowsAt(r.dir, r.base ?? ""));
+    return before.get(r.name)!;
+  };
+  /** The reasons a call already failed for before a program's work. None outside a program, or when the earlier trees cannot be read. */
+  const alreadyBroken = (from: RepoRef, to: RepoRef, call: WorkflowCall): string[] => {
+    if (from.base === undefined && to.base === undefined) return [];
+    const caller = workflowsBefore(from), callee = workflowsBefore(to);
+    if (!caller || !callee) return [];
+    return caller.calls.filter((c) => c.path === call.path && c.repo === call.repo && c.target === call.target && c.ref === call.ref)
+      .flatMap((c) => breaks(c, callee.callees[c.target] ?? null));
+  };
   for (const from of repos) {
     const d = declared.get(from.name)!;
     if (d.unavailable) add({ from: from.name, to: from.name, kind: "unresolved", incompleteFor: repos.map(r => r.name), name: "Cannot read the checkout's tracked files", path: "git", line: 0 });
@@ -680,6 +721,25 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
         }
         if (!ambiguous && !review) confirmed.add(to.name);
         add({ from: from.name, to: to.name, kind: ambiguous || review ? "unresolved" : kindOf(hit.key), name: review || (ambiguous ? `Several repositories provide ${name}` : name), path: use.path, line: use.line });
+      }
+    }
+    for (const call of d.workflows?.calls ?? []) {
+      const own = (r: RepoRef): string => (r.identity ?? r.name).toLowerCase();
+      let matches = repos.filter((r) => own(r) === call.repo || own(r).endsWith("/" + call.repo));
+      let unsure = matches.length > 1 ? "Several repositories answer to this name" : "";
+      if (!matches.length) {
+        matches = repos.filter((r) => !own(r).includes("/") && own(r) === call.repo.split("/")[1]);
+        if (matches.length) unsure = "The owner of this repository could not be confirmed";
+      }
+      const named = `${call.target || "the action"}@${call.ref}`;
+      for (const to of matches) {
+        if (to === from) continue;
+        if (unsure) { add({ from: from.name, to: to.name, kind: "unresolved", name: `${unsure}. Check the call of ${named}`, path: call.path, line: call.line }); continue; }
+        add({ from: from.name, to: to.name, kind: "workflow", name: named, path: call.path, line: call.line });
+        const callee = declared.get(to.name)!;
+        let why = fixedRef(call.ref) || (to.moves && call.ref !== to.moves) || callee.unavailable || !callee.workflows ? [] : breaks(call, callee.workflows.callees[call.target] ?? null);
+        if (why.length) { const old = alreadyBroken(from, to, call); why = why.filter((w) => !old.includes(w)); }
+        if (why.length) add({ from: from.name, to: to.name, kind: "workflow_break", name: `${named}, which would fail: ${why.join("; ")}`, path: call.path, line: call.line });
       }
     }
     for (const request of d.http?.requests ?? []) {

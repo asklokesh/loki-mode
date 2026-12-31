@@ -132,7 +132,7 @@ export class CodeIndex {
     // Older rows missed Go and Python callers. Read the checkout until the next sync replaces the row.
     return new Map(now.flatMap((r) => {
       const d = this.read.get(r.source_id)!.declared;
-      return d.importVersion === 2 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) ? [[r.source_id, d] as const] : [];
+      return d.importVersion === 2 && d.qualified && Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && Array.isArray(d.workflows?.calls) ? [[r.source_id, d] as const] : [];
     }));
   }
 

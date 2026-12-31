@@ -8,11 +8,14 @@ Loki Mode includes branch protection features that prevent direct commits to mai
 
 ## Configuration
 
-### Environment Variables
+### Options of `loki start`
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LOKI_AUTO_PR` | off | Set to `1` to push the session branch and open a PR at session end |
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `--no-pr` | off | Keep the work on the run's local branch: push nothing and open no pull request |
+| `--isolation` or `LOKI_ISOLATION` | `worktree` | Where the run works (see [Where a run works](#where-a-run-works)) |
+| `--no-follow` or `pr: { follow: false }` in `loki.yaml` | follows | See [After the pull request opens](#after-the-pull-request-opens) |
+| `--base-current` or `LOKI_BASE_CURRENT=1` | off | Build on the branch you are on and open the pull request into that branch |
 
 ## Manual Git Workflow
 
@@ -29,6 +32,8 @@ git checkout -b feature/my-feature
 ```bash
 loki start ./prd.md
 ```
+
+The run commits on its own `loki/<run id>` branch, not on the branch you created (see [Where a run works](#where-a-run-works)).
 
 ### 3. Review Changes
 
@@ -58,16 +63,8 @@ git push origin feature/my-feature
 
 ### Automatic PR Creation
 
-When `LOKI_AUTO_PR=1` and GitHub CLI is installed:
-
-```bash
-# Loki Mode automatically runs at session end
-gh pr create \
-  --title "Loki Mode session $(date +%Y-%m-%d)" \
-  --body "$(cat .loki/session-summary.md)" \
-  --base main \
-  --head loki/session-20260215-143022-12345
-```
+With a GitHub `origin` and a signed-in GitHub CLI, a run pushes its branch `loki/<run id>` and opens a pull request
+when it ends. `--no-pr` turns that off.
 
 ## Where a run works
 
@@ -100,6 +97,7 @@ run itself. `--no-follow`, or `pr: { follow: false }` in `loki.yaml`, turns it o
 
 It follows only a command you typed yourself and wait for. It does not follow from a script, make, npm or npx, a git
 hook, a pipe, the background (`&`) or CI, with `LOKI_NONINTERACTIVE`, `--json`, `--detach` or `--no-pr`,
+with `--deploy`, `--workspace`, `--spec`, `--spec-first` or `--dry-run`,
 from a start made by the Hub, a queue, a watch or another Loki run, after a run you cancelled or your spend limit
 stopped, after `loki resume` or `loki answer`, while Loki delivers the repository, or where a watch on this machine
 already covers it. A pull request of `--attempts` 2 or more, one of a split goal that is opened for the whole, and one
@@ -142,7 +140,8 @@ See [Audit Logging](audit-logging.md).
 
 ## Git Hooks
 
-Loki Mode respects Git hooks:
+A run's commit runs your repository's commit hooks, and a hook that refuses is obeyed (`LOKI_E10_COMMIT_HOOK_BYPASS=1`
+commits past it). Loki's own push does not run your `pre-push` hook; the second example guards pushes you make.
 
 ### Pre-commit Hook
 
@@ -221,32 +220,6 @@ gh pr merge 123 --delete-branch
 
 ## Integration with GitHub Actions
 
-### Automatic PR Creation Workflow
-
-```yaml
-# .github/workflows/loki-pr.yml
-name: Loki PR Creation
-on:
-  push:
-    branches:
-      - 'loki/session-*'
-
-jobs:
-  create-pr:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Create Pull Request
-        run: |
-          gh pr create \
-            --title "Loki Mode session $(date +%Y-%m-%d)" \
-            --body-file .loki/session-summary.md \
-            --base main
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
 ### Code review on pull requests
 
 Loki no longer ships a pull request review action (removed in the release after 11.178.0). For review on pull requests use Claude Code itself: `anthropics/claude-code-action@v1`, `/code-review --comment` from a terminal, or Code Review on Team and Enterprise plans. A workflow pinned to an older tag (`asklokesh/loki-mode@v5` and the like) keeps working. To turn a labelled issue into a verified pull request in GitHub Actions, see [Triggers without a cloud](v10/GUIDE.md#triggers-without-a-cloud).
@@ -257,13 +230,13 @@ Loki no longer ships a pull request review action (removed in the release after 
 
 ```bash
 # List existing Loki branches
-git branch -a | grep loki/session
+git branch -a | grep loki/
 
-# Delete old session branch
-git branch -D loki/session-20260214-120000-11111
+# Delete an old run branch
+git branch -D loki/RUN_ID
 
 # Or delete remote branch
-git push origin --delete loki/session-20260214-120000-11111
+git push origin --delete loki/RUN_ID
 ```
 
 ### PR Creation Fails
@@ -286,7 +259,7 @@ gh pr create --title "My PR" --body "Description"
 
 ```bash
 # Update feature branch with latest main
-git checkout loki/session-20260215-143022-12345
+git checkout loki/RUN_ID
 git fetch origin
 git merge origin/main
 
@@ -297,7 +270,7 @@ git add .
 git commit -m "Resolve merge conflicts"
 
 # Push updated branch
-git push origin loki/session-20260215-143022-12345
+git push origin loki/RUN_ID
 ```
 
 ### Detached HEAD State
@@ -306,11 +279,11 @@ git push origin loki/session-20260215-143022-12345
 # Check current state
 git status
 
-# Return to feature branch
-git checkout loki/session-20260215-143022-12345
+# Return to the run branch
+git checkout loki/RUN_ID
 
 # Or create new branch from current commit
-git checkout -b loki/session-new
+git checkout -b my-branch
 ```
 
 ## Security

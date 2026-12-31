@@ -3,10 +3,11 @@ import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { isPgUrl, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
+import { isPgUrl, openDb, openReadOnly, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
 import { carryWork, endWork, WORK_MISSING, WORK_NOT_CARRIED, WORK_SELECTION, WORK_TRIGGERS } from "../../../packages/control-plane/src/db/org_work.ts";
 import { auditContinuity } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
+import { pinOf, pinRefusal, REGION_KIND, regionsOutside } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { setQueueSettings } from "../../../packages/control-plane/src/server/routes/queue.ts";
 import { secretStore } from "../ship/secret_stores.ts";
 import { agentSeated } from "../util/agent_identity.ts";
@@ -137,6 +138,9 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         if (createHash("sha256").update(data).digest("hex") !== readFileSync(`${file}.sha256`, "utf8").trim()) throw new Error("wrong archive checksum");
         const copy = JSON.parse(data.toString("utf8")) as Snapshot;
         if (copy.org !== org || copy.version !== 1) throw new Error("wrong organisation or archive version");
+        const pin = (copy.rows.actions ?? []).filter((a) => a.kind === REGION_KIND).sort((a, b) => Number(b.id) - Number(a.id))[0];
+        const outside = pin ? pinRefusal(org, pinOf(pin.detail), env) : null;
+        if (outside) { process.stderr.write(`loki control restore: ${outside}. Restore it into a Hub in its region.\n`); return 1; }
         const absent = Object.keys(selection).filter((t) => !copy.rows[t]);
         // an archive made before the limits were carried still restores, and says that it brought none
         if (absent.some((t) => !LIMITS.includes(t) && t !== "budget_reservations")) throw new Error("the archive lacks a table");
@@ -224,6 +228,12 @@ function refusalOf(file: string): string | null {
   } catch (e) { return `this is not a copy of a Hub that can be read (${(e as Error).message})`; }
 }
 
+/** The organisations of a store that a Hub in this environment may not hold (db/tenancy.ts region pin). */
+function outsideRegions(store: string, env: NodeJS.ProcessEnv): string[] {
+  const db = openReadOnly(store);
+  try { return regionsOutside(db, env); } finally { db.close(); }
+}
+
 /** The copy is of an earlier moment: its queue, its standing takes and its switches would start work a second time, and it still has sign-ins that were ended since.
  *  So it comes back stopped, with nobody signed in, and a person lifts the stop. */
 export function stopCopy(file: string): string {
@@ -254,6 +264,7 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (await hubAnswers(env, store)) return fail("restore", "Stop the Hub first: loki control stop");
     try {
       stoppedNote(stopCopy(store));
+      for (const no of outsideRegions(store, env)) out(`${no}.`);
     } catch (e) { return fail("restore", `the loaded store could not be stopped; keep the Hub down (${redactSecrets((e as Error).message).slice(0, 200)})`); }
     return 0;
   }
@@ -283,6 +294,8 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (hashOf(next) !== want) return fail("restore", "the copy changed while it was being read");
     const why = refusalOf(next);
     if (why) return fail("restore", why);
+    const outside = outsideRegions(next, env);
+    if (outside.length) return fail("restore", `${outside.join(". ")}. Restore this copy on a Hub in that region`);
     stop = stopCopy(next);
     // The Hub could have restarted while the copy was being checked and migrated. Check again before touching the old store.
     if (await hubAnswers(env, store)) return fail("restore", "Stop the Hub first: loki control stop");

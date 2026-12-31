@@ -344,6 +344,10 @@ async function dispatch(argv: readonly string[]): Promise<number> {
         process.stdout.write([...r.lines, ...pp.lines].map((l) => `${l}\n`).join(""));
         return 0;
       }
+      if (subcmd === "related-preview") {
+        // `loki start <several issues> --dry-run` (autonomy/route.sh): what the tickets say about each other, nothing run.
+        return (await import("./brief/related.ts")).relatedPreview(rest.slice(1));
+      }
       if (subcmd === "spec-text") {
         const { runInternalSpecText } = await import("./commands/start.ts");
         return runInternalSpecText(rest.slice(1));

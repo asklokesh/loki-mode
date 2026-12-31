@@ -43,7 +43,9 @@ login covers several organisations).
 runs nothing. Loki deploys only behind `--execute` plus a VERIFIED, HEAD-anchored receipt, a
 clean tree, a destructive-op refusal and a policy permission (`.loki/policies.json`
 `autonomy: operate`, or an explicit `actions.deploy` allow). With `--health-url URL` it probes the
-deployed URL after the command. A non-2xx result is recorded as FAILED_HEALTH and exits non-zero;
+deployed URL after the command (`--health-match STR` also requires STR in the response).
+`--domain HOST` (with `--execute`) attaches a custom domain after a deploy that did not fail health.
+A non-2xx result is recorded as FAILED_HEALTH and exits non-zero;
 with `--auto-rollback` it also runs the provider's documented rollback verb (`vercel rollback`,
 `fly releases rollback <captured version>`; Netlify and Cloudflare print a manual note). With no
 URL, health is recorded as "unchecked", never healthy. The deploy record in `.loki/deploys` is a

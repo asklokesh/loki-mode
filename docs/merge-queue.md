@@ -5,6 +5,8 @@ Serial PR merge queue (requires the `gh` CLI, authenticated).
     loki merge add 101 102 103   # queue PRs (stored in .loki/merge-queue)
     loki merge run --dry-run     # list what would happen, change nothing
     loki merge run               # merge one at a time
+    loki merge list              # show the queue
+    loki merge clear             # empty the queue
 
 Rules: a PR merges (squash) only when `gh pr checks` exits 0. Pending checks are
 polled (LOKI_MERGE_POLL_S, default 20s; LOKI_MERGE_MAX_POLLS, default 90). PRs that
@@ -56,6 +58,8 @@ a merge. A failed check reports `gate: verdict`. A missing receipt reports
 it is on, the merge policy must allow that same PR head.
 The merge passes `--match-head-commit`, so a
 push after the gate cannot land unjudged.
+When a policies file (`.loki/policies.json` or `.yaml`, then `~/.loki`) names merge,
+the gate also asks it and a refusal reports `gate: policy`.
 
     loki merge watch <pr|branch> [--require-verified] [--delete-branch]
 
@@ -261,7 +265,9 @@ unless `--mark` is given. It needs the Bun runtime and an authenticated `gh`.
 A PR is READY only when all of these hold:
 
 - it is not a draft;
+- its base is not another `loki/*` branch (merge that one first);
 - `gh pr checks` is green (no checks reported counts as not green);
+- every changed line could be read;
 - the risk tier is low. The tier is recomputed from the PR's live diff with the
   same classifier the run used (`classifyRisk`); `LOKI_RISK_TIER` is ignored, so
   nothing can lower it. This is not the `loki review --risk` score, which stays a

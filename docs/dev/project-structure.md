@@ -101,6 +101,15 @@ Each reader gives the units, links, record fields and unread parts of one kind o
 | `loki-ts/src/estate/cobol/source.ts`, `layout.ts` | COBOL text to words with COPY and REPLACE; the byte layout of records |
 | `loki-ts/src/estate/cobol/program.ts`, `exec.ts`, `jcl.ts` | COBOL statements; embedded Db2 SQL and CICS; jobs, procs and their datasets |
 
+### The brief of a request
+
+Written before anything is built, from the plan stage's one understand call (`loki-ts/src/engine10/stages/plan.ts` understandAnswer, understandFor).
+
+| File | Role |
+|---|---|
+| `loki-ts/src/brief/sources.ts` | What a claim can be checked against, each with an id: code lines, commits, past pull requests, linked tickets, trusted comments, repository rules, knowledge |
+| `loki-ts/src/brief/brief.ts` | The question (BRIEF_ASK), the marks said, found and assumed, the check of the stated lines, the one question a person is asked, and the text for the card, `brief.md`, the sessions and the pull request |
+
 ### `loki improve` modules (why runs fail)
 
 Read and advise only; see `docs/dev/architecture-reference.md` "Why runs fail" for the rules.

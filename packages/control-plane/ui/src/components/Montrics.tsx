@@ -4,11 +4,12 @@
 // The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { downloadMontricsCsv, get, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
+import { downloadMontricsCsv, get, getRunners, sendJson, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type Runner, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
+import { getPools, type PoolsAnswer } from "../lib/teams";
 import { getStages, getTarget, removeTarget, ruleSay, setTarget, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { copyText, useLive, useTouch } from "../lib/touch";
@@ -343,10 +344,134 @@ function DeliveryBaseline({ report }: { report: TeamBaseline | null }) {
   </details>;
 }
 
-export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged }: {
+/** What the Hub sends beside the page's figures when the company has sent numbers of its own (routes/montrics.ts). Absent for a reader held to some repositories. */
+interface CompanyNumber { org: string | null; goal: string; goal_name: string | null; metric: string; source: string; value: number; unit: string; measured_at: string; received_at: string; loki: { delivered: Figure; spent: Figure } | null }
+interface CompanyNumbers { rows: CompanyNumber[]; can: { remove: boolean } }
+
+const numberKey = (n: CompanyNumber): string => JSON.stringify([n.org, n.goal, n.metric, n.source]);
+
+/** The company's own numbers by goal, each with where it came from and how old it is, beside what Loki counted for that goal in the period. */
+function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen: (rows: string) => void; changed: () => void }) {
+  const [asked, setAsked] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const remove = (n: CompanyNumber): void => {
+    setBusy(true); setErr(null);
+    sendJson("DELETE", "/v1/montrics/business", { ...(n.org ? { org: n.org } : {}), goal: n.goal, metric: n.metric, source: n.source })
+      .then(() => { setAsked(null); changed(); }, (e: unknown) => { setErr(actionFailure(e)); if (outcomeUnknown(e)) changed(); }).finally(() => setBusy(false));
+  };
+  const counted = (f: Figure | undefined): React.ReactNode => !f ? "Goal not on this Hub" : <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.text}</button>;
+  const cols: Column<CompanyNumber>[] = [
+    { key: "goal", label: "Goal", cell: (n) => <a className="lk-tap" href={n.goal.startsWith("wc-") ? `#wide/${encodeURIComponent(n.goal)}` : href.goal(n.goal)} title={n.goal}>{n.goal_name ?? n.goal}</a> },
+    { key: "number", label: "Your number", cell: (n) => `${n.metric}: ${n.value.toLocaleString("en-US", { maximumFractionDigits: 6 })}${n.unit ? ` ${n.unit}` : ""}` },
+    { key: "source", label: "Source", cell: (n) => n.source },
+    { key: "age", label: "Measured", cell: (n) => <span title={n.measured_at}>{n.measured_at.slice(0, 10)}, {ago(n.measured_at) || "just now"}</span> },
+    { key: "delivered", label: "Delivered", num: true, cell: (n) => counted(n.loki?.delivered) },
+    { key: "spent", label: "Spent", num: true, cell: (n) => counted(n.loki?.spent) },
+    ...(company.can.remove ? [{ key: "remove", label: "Remove", cell: (n: CompanyNumber) => asked === numberKey(n)
+      ? <><Button small busy={busy} onClick={() => remove(n)}>Confirm removal</Button> <Button small onClick={() => setAsked(null)}>Keep</Button></>
+      : <Button small onClick={() => setAsked(numberKey(n))}>Remove</Button> }] : []),
+  ];
+  return (
+    <section className="lk-sect" data-testid="montrics-company">
+      <h2>What did it do for the business?</h2>
+      {company.rows.length ? <>
+        <p className="lk-f2 lk-sm">Your numbers are shown as your systems sent them; Loki does not count or check them. Each is the newest one measured, whatever period is chosen. An audit retention setting removes numbers sent longer ago than it keeps, so send them more often than that. Delivered and Spent are Loki's own counts for that goal under the filters above. A number beside a count does not show that one caused the other.</p>
+        <DataTable label="Company numbers by goal" figures flush wrap columns={cols} rows={company.rows} rowId={numberKey} />
+      </> : <p className="lk-f2 lk-sm">No company numbers for this choice.</p>}
+      <details className="lk-sm">
+        <summary className="lk-tap">How to send your numbers</summary>
+        <p className="lk-long">An organisation admin's system sends PUT /v1/montrics/business to this Hub with a JSON body:</p>
+        <pre className="lk-long">{'{ "source": "billing system", "numbers": [\n  { "goal": "<goal id>", "metric": "Sign-ups per week", "value": 412, "unit": "accounts", "measured_at": "2026-01-31T00:00:00Z" }\n] }'}</pre>
+        <p>The goal id is the one in the address of that goal. Sending a newer measurement under the same goal, name and source replaces what is shown. Where an audit retention period is set, a number sent longer ago than that is removed.</p>
+      </details>
+      {err ? <Note tone="bad">{err}</Note> : null}
+    </section>
+  );
+}
+
+interface CapRow { scope: string; subject: string; usd: number; spent_usd: number | null; unpriced_runs: number | null; reached: boolean | null }
+interface CapsAnswer { org?: string; month: string; caps: CapRow[] }
+interface HubLimits { settings: { halted: boolean; reason: string | null; max_open: number | null }; org?: { max_open: number | null } }
+type Read<T> = T | "failed" | null | undefined; // undefined: still reading; null: this reader may not see it
+const readOf = <T,>(p: Promise<T>): Promise<Read<T>> => p.then((x) => x, (e: unknown) => (e instanceof HttpError && (e.status === 403 || e.status === 404) ? null : "failed"));
+const money = (n: number): string => `$${n.toFixed(2)}`;
+const spentOf = (usd: number, unpriced: number | null | undefined): string => `${unpriced ? "at least " : ""}${money(usd)}`;
+
+/** Within cost and within capacity. Every number is the one its own screen shows (spending limits, team budgets, runners): the same reads, so there is one definition
+ *  of each, and the Hub decides who may read them. */
+function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; org: string; team: string; orgs: number; names?: Record<string, string>; readAt: string }) {
+  const [caps, setCaps] = useState<Read<CapsAnswer>>();
+  const [pools, setPools] = useState<Read<PoolsAnswer>>();
+  const [runners, setRunners] = useState<Read<Runner[]>>();
+  const [hub, setHub] = useState<Read<HubLimits>>();
+  const admin = !who || who.kind === "owner" || (who.held_to == null && !!who.scopes?.includes("org:admin"));
+  const owner = !who || who.kind === "owner";
+  // team budgets and workers are read for the caller's own organisation only, so another organisation's page does not borrow them
+  const own = !org || (owner ? orgs < 2 : who?.org === org);
+  // spending limits too, except that the Hub's owner may read a named organisation's: for anyone else ?org is not honoured
+  const askCaps = admin && (owner || own);
+  useEffect(() => {
+    let live = true;
+    setCaps(undefined); setPools(undefined); setRunners(undefined); setHub(undefined);
+    const keep = <T,>(set: (v: Read<T>) => void) => (v: Read<T>): void => { if (live) set(v); };
+    void readOf(askCaps ? get<CapsAnswer>(`/v1/org/caps${org ? `?org=${encodeURIComponent(org)}` : ""}`) : Promise.resolve(null as unknown as CapsAnswer)).then(keep(setCaps));
+    void readOf(own ? getPools() : Promise.resolve(null as unknown as PoolsAnswer)).then(keep(setPools));
+    void readOf(own ? getRunners().then((x) => x.runners) : Promise.resolve(null as unknown as Runner[])).then(keep(setRunners));
+    void readOf(owner ? get<HubLimits>(`/v1/queue/settings${org ? `?org=${encodeURIComponent(org)}` : ""}`) : Promise.resolve(null as unknown as HubLimits)).then(keep(setHub));
+    return () => { live = false; };
+  }, [who, org, own, readAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  const budgets = pools && pools !== "failed" ? pools.teams.filter((t) => t.pool_usd !== null && (!team || t.team === team)) : [];
+  const live = runners && runners !== "failed" ? runners.filter((r) => r.kind === "queue" && r.state === "live") : [];
+  const slotted = live.filter((r) => r.capacity !== null && r.holding !== null);
+  const sum = (k: "capacity" | "holding"): number => slotted.reduce((n, r) => n + (r[k] ?? 0), 0);
+  if (own && caps === null && pools === null && runners === null && hub === null) return null;
+  const capRows = caps && caps !== "failed" ? caps.caps : [];
+  const orgName = (id: string | undefined): string => (id ? names?.[id] ?? id : "your own organisation");
+  // with several organisations on the Hub, the limits say whose they are
+  const whose = orgName((caps && caps !== "failed" ? caps.org : undefined) ?? who?.org);
+  return (
+    <section className="lk-sect" aria-label="Within cost and capacity" data-testid="montrics-limits">
+      <h2>Are we within cost?</h2>
+      <p className="lk-f2 lk-sm">This calendar month (UTC), as the limits count it: the priced cost of runs that started in the month. The period and repository filters do not apply.</p>
+      {caps === undefined || pools === undefined ? <Loading what="Reading the limits" rows={2} /> : <>
+        {caps === "failed" || pools === "failed" ? <p className="lk-sm" role="status">Some limits could not be read.</p> : null}
+        {orgs > 1 && (capRows.length || budgets.length) ? <p className="lk-f2 lk-sm">Limits shown for {whose}.</p> : null}
+        {team && capRows.length ? <p className="lk-f2 lk-sm">Spending limits are for the whole organisation and are not split by team.</p> : null}
+        {capRows.map((c) => <p key={`${c.scope}/${c.subject}`} className="lk-sm">
+          <span className="lk-name">{c.subject === "*" ? `Each ${c.scope}` : c.subject}</span>{" "}
+          {c.spent_usd === null ? `limit ${money(c.usd)} a month` : `${spentOf(c.spent_usd, c.unpriced_runs)} of ${money(c.usd)}`}
+          {c.reached ? <b> (limit reached)</b> : null}
+        </p>)}
+        {budgets.map((t) => <p key={t.team} className="lk-sm"><span className="lk-name">Team {t.name}</span> {t.spent_usd === null ? "spend not measured" : spentOf(t.spent_usd, t.unpriced_runs)} of {money(t.pool_usd ?? 0)}
+          {t.spent_usd !== null && t.spent_usd >= (t.pool_usd ?? 0) ? <b> (budget reached)</b> : null}</p>)}
+        {!own ? <p className="lk-f2 lk-sm">{!owner && admin ? "Spending limits and team budgets" : "Team budgets"} are shown for your own organisation only.</p> : null}
+        {!capRows.length && caps !== "failed" && (own ? !budgets.length && pools !== "failed" : owner && caps)
+          ? <p className="lk-f2 lk-sm">{!own ? `No spending limit is set for ${whose}.`
+            : `No spending limit${team ? ", and no budget for this team," : " or team budget"} that you can see is set${orgs > 1 ? ` for ${whose}` : ""}.`}</p> : null}
+      </>}
+      <h2>Are we within capacity?</h2>
+      {runners === undefined ? <Loading what="Reading the workers" rows={1} /> : runners === "failed" ? <p className="lk-sm" role="status">The workers could not be read.</p>
+        : runners === null ? <p className="lk-f2 lk-sm">Workers are shown for your own organisation only.</p> : <>
+          <p className="lk-sm">{slotted.length ? `${sum("holding")} of ${sum("capacity")} worker slots in use on ${slotted.length} live ${plural(slotted.length, "queue runner", "queue runners")}.` : "No live queue runner reports its slots."}
+            {live.length > slotted.length ? ` ${live.length - slotted.length} more live ${plural(live.length - slotted.length, "queue runner does", "queue runners do")} not report slots.` : ""} <a className="lk-tap" href="#runners">See the runners</a></p>
+          <p className="lk-f2 lk-sm">Slots as the runners last reported them, now; no filter applies.</p>
+        </>}
+      {hub === "failed" ? <p className="lk-sm" role="status">The Hub's queue limit could not be read.</p> : hub ? <p className="lk-sm">
+        {hub.settings.halted ? `The queue is halted${hub.settings.reason ? `: ${hub.settings.reason}` : ""}.` : hub.settings.max_open === null ? "No Hub-wide limit on open queue items is set." : `The Hub takes at most ${hub.settings.max_open} open queue items.`}
+        {hub.settings.halted ? null : !org ? (orgs > 0 ? " Choose an organisation to see its own limit." : null)
+          : !hub.org ? null : hub.org.max_open === null ? ` No limit of its own is set for ${orgName(org)}.` : ` ${orgName(org)} takes at most ${hub.org.max_open} open queue items.`}
+      </p> : null}
+    </section>
+  );
+}
+
+export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilter, said, share, csv, target, targetChanged, numbersChanged }: {
   page: MontricsPage; cost?: AcceptedCost | null; needs: NeedsAnswer | null | undefined; asked: Asked; q: Record<string, string>; here: Record<string, string>; onOpen: (rows: string) => void; onFilter: (k: string, v: string) => void;
-  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | "reading" | "failed" | null; targetChanged?: () => void;
+  said: { t: string; bad: boolean } | null; share: () => void; csv: () => void; target?: TargetView | "reading" | "failed" | null; targetChanged?: () => void; numbersChanged?: () => void;
 }) {
+  const company = (page as MontricsPage & { company?: CompanyNumbers }).company;
+  const byGoal = company ? <ByGoal company={company} onOpen={onOpen} changed={numbersChanged ?? (() => undefined)} /> : null;
   // the target and its baseline are of the whole organisation: a filtered figure, and one of several organisations, is not compared with them
   const known = typeof target === "object" ? target : null;
   const baseline = (id: Speed): string | undefined => (known?.set && known.speed === id && known.base.ms !== null && page.filters.orgs.length < 2 && !q["org"] && !q["team"] && !q["repo"] && !q["goal"] ? `Against ${known.base.text} before the target` : undefined);
@@ -402,7 +527,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
         <p className="lk-say" aria-live="polite">{oneWait(page.say, needs?.count, !!(q["org"] || q["team"] || q["repo"] || q["goal"]))}</p>
         {rule && rule.lowered > 0 ? <p className="lk-f2 lk-sm" data-testid="rule-since">{ruleSay(rule)}</p> : null}
         {page.removed ? <p className="lk-f2 lk-sm">{page.removed}</p> : null}
-        {nothing ? <Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty> : <>
+        {nothing ? <><Empty title="No work activity in this period" action={<Button href="#work">See all work</Button>}>Choose a wider period or change the repository, team or organisation filter.</Empty>{company?.rows.length ? byGoal : null}</> : <>
           <Tiles>
             {delivered ? <Tile label="Delivered" value={delivered.text} href={rowsHref(delivered.rows)} change={delivered.change ?? undefined} /> : null}
             {kept ? <Tile label={kept.name} state="said" value={kept.text} href={rowsHref(kept.rows)} change={kept.change ?? undefined} sample={[kept.note, `Cost per such change: ${page.cost_per_kept}`].filter(Boolean).join(" · ")} /> : null}
@@ -417,6 +542,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
               state={cost?.per_accepted_usd == null ? "missing" : "value"}
               href={rowsHref(delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
+          {byGoal}
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
             <p className="lk-f2 lk-sm">The chart covers 13 weeks in the selected scope. The date filter applies to the other figures. A week starts on Monday, UTC. A piece of work counts in the week it was merged or given up.</p>
@@ -607,7 +733,8 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
     <>
       <div className="lk-scroll" tabIndex={0} aria-label="Metrics">
         {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
-        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} />
+        <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} />
+        <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs.length} names={page.names?.orgs} readAt={page.read_at.runs} />
         {who && (who.kind === "owner" || who.kind === "user") && (who.kind === "owner" || who.held_to === null) ?
           <InstallationHistory key={key} who={who} period={page.period} /> : null}
         {(who?.company || who?.kind === "owner") && readiness === "unavailable" ?

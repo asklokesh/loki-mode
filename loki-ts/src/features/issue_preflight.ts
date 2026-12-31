@@ -10,6 +10,7 @@ import { ghHost, GITHUB } from "../util/code_host.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { RESULT_BEGIN } from "../engine10/hold_labels.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
+import { taskKeywords } from "../util/relevance.ts";
 
 export const PREFLIGHT_FILE = "issue-preflight.json";
 export const issuePreflightOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_ISSUE_PREFLIGHT"] ?? "").trim());
@@ -63,7 +64,7 @@ export type Git = (args: readonly string[], timeoutMs?: number) => { rc: number;
 const HEX40 = /^[0-9a-f]{40}$/;
 export interface PreflightDeps { gh?: Gh; git?: Git; now?: () => number; env?: NodeJS.ProcessEnv }
 
-const MAX_CANDIDATES = 8, MAX_PR_SEARCHES = 3, MAX_ISSUE_SEARCHES = 2, CALL_MS = 20_000, GIT_MS = 10_000;
+const VAGUE_WORDS = 3, MAX_CANDIDATES = 8, MAX_PR_SEARCHES = 3, MAX_ISSUE_SEARCHES = 2, CALL_MS = 20_000, GIT_MS = 10_000;
 const budgetMs = (env: NodeJS.ProcessEnv): number => { const n = Number(env["LOKI_ISSUE_PREFLIGHT_BUDGET_S"]); return (Number.isFinite(n) && n > 0 ? n : 60) * 1000; };
 const clip = (s: string, n: number): string => { const one = s.replace(/\s+/g, " ").trim(); return one.length > n ? `${one.slice(0, n - 3)}...` : one; };
 const parse = <T>(s: string): T | null => { try { return JSON.parse(s) as T; } catch { return null; } };
@@ -170,8 +171,8 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
 
   // 2. Search in all states by error string and file path, not by issue number. One phrase per query.
   const prPhrases = [...ph.errors, ...ph.paths.slice(0, 1), ...ph.idents.slice(0, 1)].slice(0, MAX_PR_SEARCHES), issuePhrases = [...ph.errors, ...ph.idents.slice(0, 1)].slice(0, MAX_ISSUE_SEARCHES);
-  const search = (kind: "pr" | "issue", phrase: string): void => {
-    const q = `"${phrase}"`, page = `${kind === "pr" ? "pull request" : "issue"} search ${q}`;
+  const search = (kind: "pr" | "issue", phrase: string, asWords = false): void => {
+    const q = asWords ? phrase : `"${phrase}"`, page = `${kind === "pr" ? "pull request" : "issue"} search ${q}`;
     const r = gh(page, [kind, "list", "--repo", a.slug, "--state", "all", "--search", q, "--json", "number,title,state,url", "--limit", "5"]);
     if (!r || r.rc !== 0) return;
     const rows = parse<{ number?: number; title?: string; state?: string; url?: string }[]>(r.stdout);
@@ -181,6 +182,9 @@ export function collectPreflight(a: { repoDir: string; slug: string; number: num
   };
   for (const p of prPhrases) search("pr", p);
   for (const p of issuePhrases) search("issue", p);
+  // A vague issue has no error, path or identifier to search by: its own first words (letters and digits only, so no search qualifier) stand in for them.
+  const words = prPhrases.length || issuePhrases.length ? [] : taskKeywords(scrub(a.title || a.body)).slice(0, VAGUE_WORDS);
+  if (words.length >= 2) for (const kind of ["pr", "issue"] as const) search(kind, words.join(" "), true);
 
   // 3. Each candidate read through gh pr view: state, review, CI and mergeability come from structured fields, never from scraped page text.
   const order = [...found.entries()].sort((x, y) => Number(y[1].kind === "pr") - Number(x[1].kind === "pr") || y[1].by.size - x[1].by.size);

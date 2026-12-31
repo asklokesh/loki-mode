@@ -59,7 +59,7 @@ A call a flag rules out fails with one plain line.
 | --- | --- |
 | LOKI_BOX_DRIVER | host, container or kubernetes. Unset is host. container: each session runs in a box made through the container driver. kubernetes: the stop and loki doctor use it; sessions stay where they are. Naming host in LOKI_ISOLATION wins. |
 | LOKI_INSTALL_ID | Names this install on every label. Unset: made once in ~/.loki/install-id. The chart sets 12 hex of the release namespace and name. |
-| LOKI_BOX_REQUIRE_ISOLATION | The lowest isolation a run accepts. Unset: none required. Sessions have none (this machine) or container today, so a higher level refuses every run. |
+| LOKI_BOX_REQUIRE_ISOLATION | The lowest isolation a run accepts. Unset: none required. Sessions have none (this machine) or container; a level above container needs LOKI_BOX_DRIVER=container and a LOKI_BOX_RUNTIME_CLASS that gives it (runsc or gvisor: user-space-kernel; kata: microvm), and any other run is refused. |
 | LOKI_BOX_END_MINUTES | Minutes a box lives before it ends by itself, a whole number from 1 to 1440. Unset: 15. A session's box is renewed while Loki watches it. |
 | LOKI_BOX_NAMESPACE | Namespace of the boxes. Unset: the pod's own. The chart sets <release namespace>-boxes. |
 | LOKI_BOX_RUNTIME_CLASS | Runtime class of a box pod, or with the container driver the name of the Docker or Podman runtime. Unset: none, level container. |

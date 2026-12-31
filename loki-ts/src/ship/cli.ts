@@ -17,11 +17,11 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, canObserveOwner, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reconcileWrite, reconcileWriteCommand, reconcileRun, readbackSay, servingNow, setRecovery, type WriteClose, type WritePreview, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
-import { deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
+import { containProgram, deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, outcomeInbox, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { recordDir, repoId } from "../util/repo_record.ts";
@@ -47,7 +47,7 @@ const HELP = `loki deploy: moving a proven build to production
       Bind a signed serving observation to one GitOps move. No cluster connection. Check controller_verified in the result.
   loki deploy payments FILE --sender T --receiver T --environment E --plan [--expected-outcomes-sha256 DIGEST] [--json]
   loki deploy payments FILE --sender T --receiver T --environment E --sha256 BOUNDARY [--expected-outcomes-sha256 DIGEST] [--json]
-                                                          Inspect signed reports in preview or staging. Supply the original intake digest
+                                                          Compare signed reports. Production is compared only, never recorded. Supply the original intake digest
                                                           on both calls to reject an omitted or changed expected payment.
   loki deploy expectations FILE [--json]                  Compute the operation digest and, for version 2, the expected outcome digest
   loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]     Review signed order, owners and local holds offline.
@@ -62,9 +62,10 @@ const HELP = `loki deploy: moving a proven build to production
                                                           For all program commands, --sha256 pins the reviewed composite_sha256
                                                           --require-workspace-digest refuses a workspace without this pin
   Read current evidence by default. --history reads an exact archived goal after --fresh and cannot record a change.
-  loki deploy outcome PROGRAM --move ID --target T --environment E --sha256 COMPOSITE [--history | --report FILE | --repair-ref REF --miss ID --by NAME [--from-move SOURCE_MOVE]] [--json]
+  loki deploy outcome PROGRAM --move ID --target T --environment E --sha256 COMPOSITE [--history | --report FILE | --repair-ref REF --miss ID --by NAME [--allowed-by NAME] [--from-move SOURCE_MOVE] | --isolate --by NAME | --restore --by NAME] [--json]
     Read the current outcome, admit one signed observation or record a repair reference.
     Reporting a repair leaves promotion on hold until an independent window meets the target.
+    --isolate and --restore run the command of that name in the target's command block. Loki does not read the traffic back.
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT --expected-deploy ID
@@ -85,8 +86,15 @@ const HELP = `loki deploy: moving a proven build to production
       For an interrupted acceptance, reopen all signed migration step receipts. No database, health or controller checks run.
       Use --automatic with the held deployment ID when it is also the migration ID. Add --acceptance only for a separate interrupted acceptance named in history.
       Direct and automatic SQLite reviews compare the original pre-migration state. Neither form retries SQL or accepts the application.
-  loki deploy reconcile-data --target T --environment E --intent ID [--preview-sha256 D --observed unchanged|complete|partial --by NAME --reason TEXT]
+  loki deploy reconcile-data --target T --environment E --intent ID [--preview-sha256 D --observed unchanged|complete|partial|repaired-applied|repaired-removed --by NAME --reason TEXT]
       A schema write with no recorded result. Without a digest it previews and changes nothing. With one, a named approver records what they saw. No SQL runs.
+      On Postgres or Neon, a move that recorded its result as unknown is closed the same way: give the move ID as --intent.
+      repaired-applied and repaired-removed are for a database repaired by hand, when the recorded facts can no longer tell.
+  loki deploy serving --target T --environment E          Ask the target what serves real requests now. Read only
+  loki deploy recovery --target T --environment E --on|--off --by NAME
+      Automatic take-back for a local target, or a command target with a serving command. Off until a named approver turns it on.
+      With a database, a take-back also reverses the release's applied migrations (down migration or snapshot restore) without asking again,
+      and turning it on for production takes a production-data approver.
   loki deploy reconcile-data --target T --environment E --move ID [--observed deployed|not-deployed --by NAME --reason TEXT]\n      A pipeline or command with no recorded result. Reads the original run, then records what a person found. Nothing is run.\n  loki deploy incident --commit C --link URL --by NAME [--target T --deploy ID]    Record an incident and its exact deployment when known
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
   loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
@@ -140,7 +148,7 @@ function argsOf(argv: readonly string[], known: readonly string[]): Args {
       continue;
     }
     const [name, inline] = a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
-    const flag = name === "--history" || name === "--plan" || name === "--preview-writes" || name === "--merge-only" || name === "--require-workspace-digest" || name === "--auto-rollback" || name === "--automatic";
+    const flag = name === "--history" || name === "--isolate" || name === "--restore" || name === "--plan" || name === "--preview-writes" || name === "--merge-only" || name === "--require-workspace-digest" || name === "--auto-rollback" || name === "--automatic";
     if (flag && known.includes(name) && inline === null) flags.set(name, ["1"]);
     else if (SWITCHES.has(name)) flags.set(name, ["1"]);
     else if (flag) bad ??= `unexpected option ${a}`;
@@ -730,17 +738,18 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy", "--expected-deploy"];
-export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "reconcile-data", "incident", "history", "program", "watch", "outcome"] as const;
+export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "reconcile-data", "incident", "history", "program", "watch", "outcome", "serving", "recovery"] as const;
 
 async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (argv.length === 1 && ["-h", "--help"].includes(argv[0]!)) { out(HELP); return 0; }
   const program = argv[0], options = argv.slice(1);
-  const flags = ["--move", "--target", "--environment", "--sha256", "--report", "--repair-ref", "--miss", "--by", "--from-move", "--history"];
+  const flags = ["--move", "--target", "--environment", "--sha256", "--report", "--repair-ref", "--miss", "--by", "--allowed-by", "--from-move", "--history", "--isolate", "--restore"];
   const a = argsOf(options, flags), names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
   const move = a.get("--move"), target = a.get("--target"), where = a.get("--environment"), composite_sha256 = a.get("--sha256");
   const reference = a.get("--repair-ref"), miss = a.get("--miss"), by = a.get("--by");
-  const from = a.get("--from-move");
-  const correcting = reference !== null || miss !== null || by !== null || from !== null;
+  const from = a.get("--from-move"), allowed_by = a.get("--allowed-by");
+  const containing = a.has("--isolate") ? "isolate" as const : a.has("--restore") ? "restore" as const : null;
+  const correcting = reference !== null || miss !== null || (by !== null && !containing) || allowed_by !== null || from !== null;
   const validId = (s: string | null | undefined): s is string => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(s);
   if (a.bad || a.words.length || options.includes("--") || options.some(x => x.startsWith("--json=")) ||
       new Set(names).size !== names.length || names.some(n => ![...flags, "--json"].includes(n) || !a.has(n)) ||
@@ -748,8 +757,10 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
       (a.has("--history") && (correcting || a.has("--report"))) ||
       (from !== null && (from === move || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(from))) ||
       (correcting && (a.has("--report") || !reference || !validId(miss) || !by || personOf(by, env) !== by)) ||
+      (allowed_by !== null && personOf(allowed_by, env) !== allowed_by) ||
+      (containing !== null && (correcting || a.has("--report") || a.has("--history") || !by || (a.has("--isolate") && a.has("--restore")))) ||
       !composite_sha256 || !/^[a-f0-9]{64}$/.test(composite_sha256))
-    return usage("use outcome PROGRAM --move ID --target T --environment E --sha256 COMPOSITE [--history | --report FILE | --repair-ref REF --miss ID --by NAME [--from-move SOURCE_MOVE]] [--json]");
+    return usage("use outcome PROGRAM --move ID --target T --environment E --sha256 COMPOSITE [--history | --report FILE | --repair-ref REF --miss ID --by NAME [--allowed-by NAME] [--from-move SOURCE_MOVE] | --isolate --by NAME | --restore --by NAME] [--json]");
   const refused = sessionProblem(env);
   if (refused) return answerWith(a, false, refused);
   let report: unknown;
@@ -768,6 +779,10 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
   }
   try {
     const ask = { program, move, target, environment: where, composite_sha256 };
+    if (containing) {
+      const done = await containProgram(process.cwd(), { ...ask, act: containing, by: by! }, env);
+      return answerWith(a, done.ok, done.say, done);
+    }
     if (a.has("--history")) {
       const archive = await historicalProgramMeasurement(process.cwd(), ask, env);
       const summary = [
@@ -778,7 +793,7 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
       return answerWith(a, true, summary.join("\n"), archive);
     }
     const view = await programMeasurement(process.cwd(), ask, env, report,
-      reference && miss && by ? { reference, miss, by, ...(from ? { from_move: from } : {}) } : undefined);
+      reference && miss && by ? { reference, miss, by, ...(from ? { from_move: from } : {}), ...(allowed_by ? { allowed_by } : {}) } : undefined);
     const incident = view.measurement?.incident;
     const status = {
       pending: "No observation has been admitted for this deployment.",
@@ -807,7 +822,7 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
       times.goal_opened_at ? `\nFrom goal open: ${elapsed(times.goal_opened_at, first)}` : "",
       times.first_restored_at && incident ? `\nFrom last miss to first accepted recovery: ${elapsed(incident.opened_at, times.first_restored_at)}` : "",
     ].join("") : "";
-    const say = status + detail + (a.has("--json") ? "" : `${replacement}${timing}\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
+    const say = status + detail + (a.has("--json") ? "" : `${replacement}${timing}\nA Hub running on this machine at a loopback address collects the observer's next signed window from ${outcomeInbox(process.cwd(), program, env).path}\nWithout such a Hub, submit each window with --report.\nNext generation: ${view.next_generation}\n${JSON.stringify(view.boundary, null, 2)}`);
     return answerWith(a, requestFile === null || view.observation === "met", say, view);
   } catch (e) {
     return answerWith(a, false, e instanceof Error ? redactSecrets(e.message.split("\n", 1)[0]!) : "The measurement boundary could not be confirmed.");
@@ -825,7 +840,8 @@ function previewText(x: WritePreview, target: string, environment: Environment):
     x.current_matches === "both" ? "both recorded states, so they cannot tell the two apart" : "neither recorded state";
   return [`Schema write ${x.intent} of move ${x.move} (${x.direction}).`, `Migrations: ${x.migrations.join(", ")}`, `Snapshot: ${x.snapshot}`,
     ...tables, `The current facts match ${match}.`, ...(x.readback ? [readbackSay(x.readback)] : []), "Nothing was changed. To record what you observed:",
-    `${reconcileWriteCommand(target, environment, x.intent)} --preview-sha256 ${x.preview_sha256} --observed unchanged|complete|partial --by NAME --reason TEXT`].join("\n");
+    `${reconcileWriteCommand(target, environment, x.intent)} --preview-sha256 ${x.preview_sha256} --observed unchanged|complete|partial --by NAME --reason TEXT`,
+    "If you repaired the database by hand and neither state can match: --observed repaired-applied (it holds the migration) or repaired-removed (it does not). Loki will not reverse that data afterwards."].join("\n");
 }
 
 async function reconcileWriteCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
@@ -836,7 +852,7 @@ async function reconcileWriteCmd(options: readonly string[], env: NodeJS.Process
   const closing = ["--observed", "--by", "--reason"].map(f => a.get(f));
   if (a.bad || a.words.length || names.some(n => !a.has(n) || (n !== "--json" && !flags.includes(n))) || new Set(names).size !== names.length ||
       !target || !isEnvironment(where) || !intent || !SHIP_ID.test(intent) || (previewSha256 === null ? closing.some(v => v !== null) : closing.some(v => !v)))
-    return usage("use reconcile-data --target T --environment E --intent ID to preview, then add --preview-sha256 DIGEST --observed unchanged|complete|partial --by NAME --reason TEXT");
+    return usage("use reconcile-data --target T --environment E --intent ID to preview, then add --preview-sha256 DIGEST --observed unchanged|complete|partial|repaired-applied|repaired-removed --by NAME --reason TEXT");
   try {
     const repoDir = realpathSync(a.get("--dir") ?? process.cwd()), record = recordDir(repoId(repoDir), env);
     const p: Place = { repoDir, recordDir: record, policy: productionPolicy(repoDir), lines: readShipJournal(record).lines, env,
@@ -872,6 +888,37 @@ async function reconcileRunCmd(options: readonly string[], env: NodeJS.ProcessEn
     return answerWith(a, true, got.say, { run: got.run, ...(got.id ? { id: got.id } : {}) });
   } catch {
     return answerWith(a, false, "Could not confirm the review. Check the signed history before any further action.");
+  }
+}
+
+/** `serving` asks the adapter what answers real requests; `recovery` turns automatic take-back on or off. */
+async function targetCmd(word: "serving" | "recovery", options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+  if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
+  const flags = ["--target", "--environment", "--dir", ...(word === "recovery" ? ["--by"] : [])];
+  const switches = ["--json", ...(word === "recovery" ? ["--on", "--off"] : [])];
+  const on = options.includes("--on"), off = options.includes("--off");
+  const a = argsOf(options.filter(x => x !== "--on" && x !== "--off"), flags);
+  const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
+  const target = a.get("--target"), where = a.get("--environment"), by = a.get("--by");
+  if (a.bad || a.words.length || names.some(n => !flags.includes(n) && !switches.includes(n)) || new Set(names).size !== names.length ||
+      !target || !isEnvironment(where) || (word === "recovery" && (on === off || !by)))
+    return usage(word === "serving" ? "use serving --target T --environment E [--dir PATH] [--json]" : "use recovery --target T --environment E --on|--off --by NAME [--dir PATH] [--json]");
+  try {
+    byPerson(env);
+    const p = placeOf(a.get("--dir") ?? process.cwd(), env);
+    if (word === "recovery") {
+      const got = setRecovery(p, { target, environment: where, on, by: by! });
+      return "refused" in got ? answerWith(a, false, got.refused, { refused: [got.refused] }) : answerWith(a, true, got.say, { on });
+    }
+    const t = p.policy.targets.find(x => x.name === target && x.environments.includes(where));
+    if (!t) return answerWith(a, false, `${target} in ${where} is not on the allow list in .loki/policies.json`);
+    const now = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === where);
+    if (!now?.commit) return answerWith(a, false, `nothing Loki put there is in ${where} of ${target}`);
+    const read = await servingNow(p, t, where, now.commit, now.provider_id ?? now.deploy, now);
+    if (!read) return answerWith(a, false, `${t.provider} has no way to read what serves ${where} on this target`, { recorded: now.commit });
+    return answerWith(a, read.confirmed, `recorded build ${now.commit.slice(0, 12)}: ${read.note}`, { recorded: now.commit, ...read });
+  } catch (e) {
+    return answerWith(a, false, redactSecrets((e as Error).message.split("\n", 1)[0]!));
   }
 }
 
@@ -924,6 +971,7 @@ async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessE
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv[0] === "reconcile-data") return await reconcileDataCmd(argv.slice(1), env);
   if (argv[0] === "outcome") return await outcomeCmd(argv.slice(1), env);
+  if (argv[0] === "serving" || argv[0] === "recovery") return await targetCmd(argv[0], argv.slice(1), env);
   if (argv[0] === "controller") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
     const importing = argv[1] === "import", file = importing ? argv[2] : undefined;
@@ -958,7 +1006,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       const p = placeOf(args.get("--dir") ?? process.cwd(), env);
       const target = p.policy.targets.find(t => t.name === args.get("--target"));
       if (!target?.kubernetes?.image_signer && !target?.pipeline?.image_signer && !target?.gitops?.image_signer)
-        return usage("choose a Kubernetes, pipeline or GitOps target with image_signer configured");
+        return usage("choose a Kubernetes, pipeline or GitOps target with image_signer");
       out(JSON.stringify(await imageEvidence(p, target, args.get("--commit")!, file, sign ? args.get("--sha256")! : undefined)));
       return 0;
     } catch (e) { err("loki deploy image: " + (e as Error).message); return 1; }
@@ -974,8 +1022,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
         flags.some(k => a.all(k).length > 1) || options.some(x => /^--(?:json|plan)=/.test(x)) ||
         ["--plan", "--json"].some(k => options.filter(x => x === k).length > 1) ||
         (expected !== null && !/^[a-f0-9]{64}$/.test(expected)) || !from || !to || from === to ||
-        (e !== "preview" && e !== "staging") || (a.has("--plan") ? pin !== null : !/^[a-f0-9]{64}$/.test(pin ?? "")))
-      return usage("use payments FILE --sender T --receiver T --environment preview|staging with either --plan or --sha256 BOUNDARY");
+        !isEnvironment(e) || (a.has("--plan") ? pin !== null : !/^[a-f0-9]{64}$/.test(pin ?? "")))
+      return usage("use payments FILE --sender T --receiver T --environment preview|staging|production with either --plan or --sha256 BOUNDARY");
     try {
       byPerson(env);
       const intake = intakeExpectation(file);
@@ -1016,7 +1064,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       const message = !ok ? "Reconcile the outstanding payments." : expected
         ? "Each payment in the supplied intake digest matched."
         : "Each payment in the selected file matched. Coverage beyond this file is unknown.";
-      return answerWith(a, ok, message + " " + JSON.stringify(result.totals), { boundary_sha256: pin, ...intakeScope, ...result });
+      const kept = e === "production" ? " Nothing was recorded: production is compared only." : "";
+      return answerWith(a, ok, message + kept + " " + JSON.stringify(result.totals), { boundary_sha256: pin, ...intakeScope, ...result });
     } catch { return answerWith(a, false, "The local payment reports or signed deployment history could not be verified."); }
   }
   if (argv[0] === "expectations") {

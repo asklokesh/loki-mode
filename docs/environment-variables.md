@@ -2,7 +2,7 @@
 
 Generated from `SETTINGS` in `loki-ts/src/cli/registry.ts` by `bun loki-ts/scripts/gen-command-lists.ts settings`. Do not edit by hand: a test fails when this page differs from that list.
 
-These 120 are the settings Loki supports. The code reads 1270 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
+These 122 are the settings Loki supports. The code reads 1272 `LOKI_` names in all; a name not on this page is either described on the page of its own feature or is internal and may change in any release. A flag or a `loki.yaml` key that sets the same thing is named in the row, and a flag wins over the variable. Other pages describe the names that only matter to one feature, next to that feature.
 
 ## Running a change
 
@@ -87,6 +87,8 @@ These 120 are the settings Loki supports. The code reads 1270 `LOKI_` names in a
 | `LOKI_PROJECT_SETTINGS` | - | off: the repo's own Claude settings are not loaded; its instruction files are put in the prompt | Set to 1 to load the repo's Claude settings too. |
 | `LOKI_E10_COMMIT_HOOK_BYPASS` | - | off: a commit hook that refuses is obeyed | Set to 1 to commit past a hook that refuses Loki's commit. |
 | `LOKI_ALLOW_AGENT_GITHUB_TOKEN` | - | off: the GitHub tokens in your environment are withheld from the agent | Set to 1 to give the agent those tokens. |
+| `LOKI_GITHUB_ACCESS` | - | off: how far the sign-in reaches is not checked before work | Set to repo to refuse work on a GitHub repository when the gh sign-in is known to reach further than that repository, or its reach cannot be read. |
+| `LOKI_HUB_REGION` | - | the Hub does not say where it is | Set on a Hub to the region its database is in. An organisation pinned with loki control tenancy org region is refused by a Hub anywhere else. |
 | `LOKI_ENTERPRISE` | - | off | Set to true for a company install: usage reports turn off (docs/PRIVACY.md), and a run does not start when the Hub it names cannot say which model endpoints are allowed (docs/network-security.md). |
 | `LOKI_AIRGAP` | - | off | Set to true where nothing may leave the machine (docs/air-gapped.md). |
 | `LOKI_TELEMETRY_DISABLED` | - | usage and outcome reports on unless disabled | Set to true to make sure no usage reports are sent, even after loki telemetry on. DO_NOT_TRACK=1 does the same. |

@@ -5,6 +5,7 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { notAllBack } from "../../../../loki-ts/src/ship/deliver.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
+import { ghHost } from "../../../../loki-ts/src/util/code_host.ts";
 import { NOTIFIERS, cleanLink, noticeOrder, questionKey, sendOnce, type Notice, type NoticeIds, type NoticeRecord } from "../../../../loki-ts/src/util/notify.ts";
 import type { Db } from "../db/migrate.ts";
 import { choicesOf, deliveriesOf, recordDelivery } from "../db/connections.ts";
@@ -86,7 +87,13 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
   });
 }
 
-export interface TakenStep { repo: string; change: string; state: string; say: string; by: string | null }
+export interface TakenStep { repo: string; change: string; state: string; say: string; by: string | null; /** what the notice calls the repository (noticeName); repo stays owner/name, as the Hub's records name it */ name?: string }
+/** A repository on a second code host is told with its host in front, so it is never read, or counted as told, as the one with the same owner/name.
+ *  A change told before under owner/name alone is told once more: that record does not say which host it meant. */
+export const noticeName = (key: string, env: NodeJS.ProcessEnv = process.env): string => {
+  const [host, ...rest] = key.split("/");
+  return host === "local" || host === ghHost(env) ? rest.join("/") : key;
+};
 
 /** The newest sentence about a repair of this change, as the delivery page reads it. */
 function repairSaid(db: Db, org: string, target: string): string {
@@ -104,13 +111,13 @@ function repairSaid(db: Db, org: string, target: string): string {
 export async function tellDelivery(db: Db, org: string, step: TakenStep, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const part = notAllBack(step);
   if (step.state !== "taken_back" && !part) return;
-  const orgKey = org || (ownerOrg(db) ?? ""), id = `delivery:${part ? "part" : "taken"}:${step.repo}:${step.change}`, start = `${id}:`;
+  const orgKey = org || (ownerOrg(db) ?? ""), name = step.name ?? step.repo, id = `delivery:${part ? "part" : "taken"}:${name}:${step.change}`, start = `${id}:`;
   await alone(`${orgKey}|${id}`, async () => {
     // the repair sentence can change between two passes, and with it the question key: any kept try of this change ends it, however old
     const told = db.$client.query("select 1 from notice_record where org_id = ? and substr(question_key, 1, ?) = ? limit 1").get(orgKey, start.length, start);
     if (told) return;
     const clean = (t: string): string => redactSecrets(t).slice(0, 500);
-    const lines: Notice["lines"] = [["Repository", step.repo], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", repairSaid(db, org, `${step.repo}#${step.change}`)]];
+    const lines: Notice["lines"] = [["Repository", name], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", name === step.repo ? repairSaid(db, org, `${step.repo}#${step.change}`) : "Not known here: repairs are recorded without the code host."]];
     const link = cleanLink(await needsYouLink(env).catch(() => null));
     const notice: Notice = { id, kind: "alarm", title: part ? "A change could not be taken back whole" : "A change was taken back from production", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
     await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);

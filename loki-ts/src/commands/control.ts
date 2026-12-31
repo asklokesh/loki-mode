@@ -17,7 +17,7 @@ import { listSinks, putSink, removeSink } from "../../../packages/control-plane/
 import { compareOutbound, exportLines, isFormat, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
-import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
+import { ensureOwnerTenant, pinnedElsewhere, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
 import { installRoot } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { registeredCheckouts, repoRecord, withGate } from "../util/repo_record.ts";
@@ -2048,6 +2048,8 @@ function copy(args: string[], env: NodeJS.ProcessEnv): number {
   try {
     openDb(from).sqlite.close(); // brings an older file up to this version first, as starting the Hub would
     source = openReadOnly(from);
+    const outside = [...pinnedElsewhere(source, env).values()]; // region pin: the database copied into is where the records would be
+    if (outside.length) return err(`${outside.join(". ")}. Nothing was copied. Set LOKI_HUB_REGION to the region of the database you copy into`);
     target = openDb(to);
     const rows = copyStore(source, target.sqlite), n = (t: string): number => rows[t] ?? 0;
     process.stdout.write(`loki control: copied ${n("runs")} runs, ${n("events")} events, ${n("actions")} actions and ${Object.values(rows).reduce((a, b) => a + b, 0)} rows in all to ${storeLabel(to)}. The file keeps every row.\nStart the Hub on it with: LOKI_CONTROL_DB=postgres://... loki control serve\n`);

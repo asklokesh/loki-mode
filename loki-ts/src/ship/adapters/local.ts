@@ -6,11 +6,11 @@ import { connect } from "node:net";
 import { mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ensureSub, writeAtomic } from "../../util/repo_record.ts";
-import type { DeployRequest } from "../providers.ts";
+import { type DeployRequest, type Served } from "../providers.ts";
 import type { OpenPlan, Said } from "./command.ts";
 
 export interface LocalSpec { start: string[]; port: number }
-interface Kept { pid: number; commit: string; port: number; started_at: string; proc_start: string }
+interface Kept { pid: number; commit: string; port: number; started_at: string; proc_start: string; id?: string }
 
 const specOf = (r: DeployRequest): LocalSpec | undefined => (r.target as { local?: LocalSpec }).local;
 const base = (r: DeployRequest): string => ensureSub(r.recordDir, "local");
@@ -75,6 +75,9 @@ async function put(r: DeployRequest, going: string): Promise<Said> {
   const spec = specOf(r);
   if (!spec || !Array.isArray(spec.start) || spec.start.length === 0 || !Number.isInteger(spec.port)) return no(`target ${r.target.name} names no local block (start command and port) in .loki/policies.json`);
   const before = kept(r);
+  // A take-back replaces only the installation it was decided about.
+  if (r.recovery && (!before || before.commit !== r.expectedDeployment?.commit || before.id !== r.expectedDeployment.deploy))
+    return no("automatic recovery did not run: what this computer records as installed is not the build it was to replace");
   const was = before ? await stop(before) : false;
   if (await taken(spec.port)) return no(`something else already answers on port ${spec.port} of this machine, so ${r.commit.slice(0, 12)} was not started; stop it, or give this target another port`);
   const to = join(dirOf(r), r.commit.slice(0, 12));
@@ -88,7 +91,7 @@ async function put(r: DeployRequest, going: string): Promise<Said> {
   child.unref();
   if (failed || !child.pid) return no(`the start command did not start: ${(failed || "no process was made").slice(0, 200)}`);
   const at = new Date().toISOString();
-  writeAtomic(recFile(r), `${JSON.stringify({ pid: child.pid, commit: r.commit, port: spec.port, started_at: at, proc_start: procStart(child.pid) } satisfies Kept)}\n`);
+  writeAtomic(recFile(r), `${JSON.stringify({ pid: child.pid, commit: r.commit, port: spec.port, started_at: at, proc_start: procStart(child.pid), id: r.id } satisfies Kept)}\n`);
   return { ok: true, ref: r.id, url: address(spec.port), note: `${going} ${r.commit.slice(0, 12)} in ${r.environment} on this machine at ${address(spec.port)}${was ? `, after stopping ${before!.commit.slice(0, 12)}` : ""}; ${UNREAD}; ${WHERE}` };
 }
 
@@ -100,6 +103,45 @@ async function plan(r: DeployRequest): Promise<OpenPlan> {
   if (running && k.commit === r.commit) return { ok: true, changes: [], note: `${r.commit.slice(0, 12)} is already running here` };
   const changes = [...(running ? [`stop ${k.commit.slice(0, 12)} (process ${k.pid})`] : []), `start ${r.commit.slice(0, 12)} on port ${spec.port} with: ${spec.start.join(" ")}`];
   return { ok: true, changes, note: `a deploy would run ${r.commit.slice(0, 12)} on this machine only; nothing was changed` };
+}
+
+/** True when the recorded process is known to be gone: no such PID, or the PID now belongs to a process started at another time. */
+function exited(k: Kept): boolean {
+  try { process.kill(k.pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") return true; }
+  const now = procStart(k.pid);
+  return k.proc_start !== "" && now !== "" && now !== k.proc_start;
+}
+/** The PIDs listening on the port, asked of lsof. null when there is no lsof, or it answers with something other than PIDs. */
+function listeners(port: number): number[] | null {
+  const p = spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
+  if (p.error) return null;
+  const lines = p.stdout.split("\n").map((x) => x.trim()).filter(Boolean);
+  return lines.every((x) => /^\d+$/.test(x)) ? lines.map(Number) : null;
+}
+/** The recorded process leads its own group, so what it started is in that group or has it among its parents. */
+function startedBy(pid: number, root: number): boolean {
+  const seen = new Set<number>();
+  for (let at = pid; at > 1 && !seen.has(at);) {
+    seen.add(at);
+    const [group, parent] = (spawnSync("ps", ["-o", "pgid=", "-o", "ppid=", "-p", String(at)], { encoding: "utf8" }).stdout ?? "").trim().split(/\s+/).map(Number);
+    if (at === root || group === root) return true;
+    at = parent ?? 0;
+  }
+  return false;
+}
+
+/** `other` is set only for what is known: the started process has exited, or it is another commit's. A listener that cannot be traced to the start (a
+ *  container runtime or a service manager holds the port for it) is unconfirmed, and no more than that. */
+async function serving(r: DeployRequest): Promise<Served | null> {
+  const k = kept(r);
+  if (!k) return { confirmed: false, note: "nothing is recorded as started here" };
+  const pids = listeners(k.port);
+  if (exited(k)) return { confirmed: false, other: true, note: `the process Loki started from ${k.commit.slice(0, 12)} has exited${pids?.length ? `, and something else listens on port ${k.port}` : ""}` };
+  if (pids === null || !stillOurs(k)) return null;
+  const older = k.commit === r.commit ? {} : { commit: k.commit };
+  if (!pids.length) return { ...older, confirmed: false, note: `nothing listens on port ${k.port}` };
+  if (!pids.every((pid) => startedBy(pid, k.pid))) return { ...older, confirmed: false, note: `port ${k.port} is held by a process Loki cannot trace to its start, so which build answers is not confirmed` };
+  return { commit: k.commit, confirmed: k.commit === r.commit, note: `the process started from ${k.commit.slice(0, 12)} holds port ${k.port}` };
 }
 
 async function health(r: DeployRequest): Promise<Said> {
@@ -131,6 +173,8 @@ async function remove(r: DeployRequest): Promise<Said> {
 export const localDeploy = {
   name: "local",
   rehearsal: false,
+  serving,
+  recovers: () => true,
   deploy: (r: DeployRequest) => put(r, "started"),
   rollback: (r: DeployRequest) => put(r, "went back to"),
   plan,

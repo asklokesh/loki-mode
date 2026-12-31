@@ -20,7 +20,7 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     // One row for Start: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
-    { group: "Do", icon: "plus", label: "Start from an issue, a PRD or one line", go: o.onNew, words: "new start build fix dry run preflight check contract estimate preview promises spending" },
+    { group: "Do", icon: "plus", label: `${NEW_WORK}: an issue, a PRD or one line`, go: o.onNew, words: "new start build fix dry run preflight check contract estimate preview promises spending" },
     { group: "Do", icon: "sun", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
   ];
   if (o.onStop) a.push({ group: "Do", icon: "stop", label: "Stop everything", go: o.onStop, words: "halt kill switch pause runs" });

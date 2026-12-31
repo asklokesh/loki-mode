@@ -25,6 +25,9 @@ const { app, db, close } = createApp({ dbPath: join(T, "hub.db"), token: OWNER, 
 const sqlite = db.$client;
 ten.createOrg(db, { id: "acme" });
 ten.createOrg(db, { id: "beta" });
+// Each organisation holds its own repository: the queue hands an item only to the organisation its repository belongs to.
+ten.addProjectRepos(db, { orgId: "acme", repos: ["acme/api"] });
+ten.addProjectRepos(db, { orgId: "beta", repos: ["beta/api"] });
 const svcAcme = ten.createToken(db, { orgId: "acme", name: "svc", role: "admin" }).token;
 const svcBeta = ten.createToken(db, { orgId: "beta", name: "svc", role: "admin" }).token;
 

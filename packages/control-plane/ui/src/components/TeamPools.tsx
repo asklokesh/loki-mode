@@ -45,6 +45,7 @@ export function TeamPools() {
       r.regional_capacity == null ? "Placement policy unavailable" : !r.regional_capacity.length ?
         "No regional assignment for repositories in view" : <ul className="lk-long">{r.regional_capacity.map(p => (
           <li key={p.region}>{p.region}: {p.recently_polling === 0 ? "no recent polls" : `${p.recently_polling} recently polling`},
+            {" "}{p.free_slots === null ? "idle count unknown" : `${p.free_slots} idle`},
             {" "}{p.authorized} authorized across {p.repos} {p.repos === 1 ? "repository" : "repositories"}</li>
         ))}</ul> });
   }
@@ -54,7 +55,7 @@ export function TeamPools() {
       <h2>Team budgets</h2>
       {data.teams.length ? <p className="lk-f2">{data.say}</p> : null}
       {regional ? <>
-        <p className="lk-f2">The Hub counts each authorized worker credential once across servers sharing this store. Recent polls cover up to three minutes under the current regional settings. Free slots are unknown.</p>
+        <p className="lk-f2">The Hub counts each authorized worker credential once across servers sharing this store. Recent polls cover up to three minutes under the current regional settings. An idle worker recently asked for work and holds none. Its provider usage limit is not checked, so it may still wait before it takes a goal.</p>
         <div className="lk-line">
           {refreshed ? <span>Read <time dateTime={refreshed}>{refreshed.slice(11, 19)} UTC</time></span> : null}
           <Button small onClick={load}>Refresh regional workers</Button>

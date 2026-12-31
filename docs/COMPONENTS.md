@@ -5,14 +5,14 @@ purpose, key files, public interface, and dependencies on other components.
 
 Loki Mode is an autonomous spec-to-product system. It takes a spec (PRD, GitHub
 issue, OpenAPI/JSON/YAML, or one-line brief) to a deployed product through the
-RARV-C closure loop (Reason - Act - Reflect - Verify - Close) with 8 quality
-gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter).
+RARV-C closure loop (Reason - Act - Reflect - Verify - Close), with verify
+checks, proof, cross-review and a seal deciding the label. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter).
 
 ## Component Map
 
 | Component | Language | Role |
 |---|---|---|
-| `autonomy/` | Bash + Python | CLI and orchestration engine (RARV loop) |
+| `autonomy/` | Bash + Python | Bash CLI, start routing and shared helpers |
 | `loki-ts/` | TypeScript (Bun) | Modern runner: CLI, runner, council, providers, metrics |
 | `providers/` | Bash + Python | Multi-provider config and model registry |
 | `packages/control-plane/` | TypeScript | Control Plane (browser UI and service) |
@@ -29,28 +29,27 @@ gates. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any mod
 
 ## autonomy/
 
-The CLI and orchestration engine. This is the heart of the bash route: the
-RARV loop, completion detection, code review, healing, and all runtime state
-management.
+The Bash CLI and shell helpers. It keeps the commands that have not moved to
+TypeScript, such as healing; runs go to the Loki 10 engine.
 
-**Purpose:** Drive autonomous execution from spec to verified completion.
+**Purpose:** Command dispatch and support scripts around the engine.
 
 **Key files:**
-- `loki` - Main CLI (~23K lines, 100+ `cmd_` functions, dispatch in `main()`).
+- `loki` - Bash CLI (~15K lines, ~80 `cmd_` functions, dispatch in `main()`).
 - `route.sh` - The one route decision for `loki start`, `loki quick` and `loki "<task>"` (the Loki 10 engine; the previous bash loop, `run.sh`, was removed).
 - `app-runner.sh` - Manages the generated app's run/healthcheck lifecycle.
 - `crash.sh`, `grill.sh`, `docker-run.sh` - Crash capture, spec interrogation
   and containerized runs.
 - `hooks/` - Lifecycle hooks: `migration-hooks.sh` (healing safety gates),
-  `validate-bash.sh`.
+  `validate-bash.sh`, `child-cap.sh`.
 - `lib/` - Helper library: proof redaction (`proof_redact.py`), crash redaction (`crash_capture.py`, `crash_redact.py`),
-  claude flags, MCP config and launch kit.
-- `issue-providers.sh` - GitHub issue import.
+  claude flags and MCP config.
+- `issue-providers.sh` - Issue fetching and normalization (GitHub, Sentry and others).
 - `CONSTITUTION.md` - Behavioral constitution for the autonomous agent.
 
 **Public interface:**
 - CLI commands: `loki start`, `loki verify`, `loki spec`, `loki grill`,
-  `loki heal` / `loki modernize heal`, `loki preview` / `loki open`,
+  `loki heal` / `loki modernize heal`, `loki preview` / `loki dashboard open`,
   `loki deploy`, `loki docker`, `loki mcp`, `loki memory`, `loki plan`,
   `loki quickstart`, `loki demo`, `loki status`, `loki stop`, `loki doctor`.
 - `.loki/` filesystem state files (session, queue, memory, checkpoints,
@@ -66,8 +65,8 @@ management.
 
 ## loki-ts/
 
-The modern Bun/TypeScript runner. Default execution path; mirrors the bash
-route's behavior with strict parity (checked by the parity suites under `tests/`).
+The modern Bun/TypeScript runner. Default execution path, holding the Loki 10
+engine (`src/engine10/`).
 
 **Purpose:** Fast, typed implementation of the runner, CLI, council,
 provider abstraction, and metrics.
@@ -82,15 +81,14 @@ provider abstraction, and metrics.
 - `src/commands/` - Command implementations.
 - `src/metrics/` - Efficiency and reward metrics.
 - `src/util/` - Shared utilities.
-- `tests/` - Bun test suite; `stryker.config.json` for mutation testing.
 
 **Public interface:**
-- The `loki` binary behavior (parity with the bash CLI).
+- The `loki` binary behavior (with `bin/loki` and the bash CLI).
 - Provider invocation contract consumed by the orchestration layer.
 
 **Dependencies:**
 - `providers/` (shared model catalog and provider semantics).
-- `.loki/` state (shared with the bash route, byte-identical where required).
+- `.loki/` state (shared with the bash CLI).
 
 ---
 
@@ -120,32 +118,24 @@ one-line migration message (`loki_removed_provider_message` in `loader.sh`).
 
 ---
 
-## dashboard/
+## packages/control-plane/
 
-The FastAPI web dashboard: a control plane and observability surface for live
-runs, plus auth, tenancy, telemetry, and migration tooling.
+The Control Plane (the Hub): a Bun service and browser UI for runs.
 
 **Purpose:** Visualize and control autonomous runs from the browser.
 
 **Key files:**
-- `server.py` - FastAPI app (~6K lines, 100+ endpoints, WebSocket).
-- `api_v2.py`, `control.py`, `runs.py` - Run control and v2 API.
-- `auth.py`, `api_keys.py`, `tenants.py`, `app_secrets.py` - Auth, API keys,
-  multi-tenancy, secret storage.
-- `database.py`, `models.py`, `registry.py` - Persistence and models.
-- `activity_logger.py`, `audit.py`, `telemetry.py` - Logging and telemetry.
-- `static/` - Built frontend (`index.html`, served by the API).
-- `frontend/` - Frontend source assets.
-- `run.py`, `Dockerfile`, `docker-compose.yml`, `requirements.txt` - Runtime.
+- `src/server/` - HTTP service and `/v1/*` routes, including a server-sent event stream.
+- `src/db/` - Persistence.
+- `src/shipper/` - Sends run data to the Hub.
+- `ui/` - React and Vite browser UI.
 
 **Public interface:**
-- HTTP/WebSocket endpoints (run status, control, memory, council, cost,
-  context, escalations, notifications, app runner, migration).
-- Served by `loki web` / `loki start --api`.
+- `/v1/*` HTTP endpoints, `/health` and `/ready`.
+- Served by `loki control serve`, also started by `loki dashboard` and `loki api start`.
 
 **Dependencies:**
-- `events/` for live event streaming.
-- `.loki/` state from `autonomy/` runs.
+- `.loki/` run records.
 
 ---
 
@@ -158,10 +148,11 @@ The legacy browser UI source and its bundle were deleted in CPE-24. The browser 
 ## loki-ts/src/mcp/
 
 The Model Context Protocol server, TypeScript, started by `loki mcp`. Exposes Loki
-capabilities (memory, project state, runs, code search, Control Plane data) to MCP
+capabilities (project state, runs, code search, Control Plane data) to MCP
 clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 
-**Purpose:** Make Loki's memory, tools, and search available over MCP.
+**Purpose:** Make Loki's tools and search available over MCP. The former memory
+tools are removed; their names remain and answer with one line naming `.loki-knowledge/`.
 
 **Key files:**
 - `server.ts` - the server (up to 41 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
@@ -301,14 +292,14 @@ Claude Code plugin packaging and marketplace metadata.
 - `.claude-plugin/marketplace.json` (repo root) - Marketplace entry.
 
 **Dependencies:**
-- Packages `SKILL.md`, `skills/`, and `references/`.
+- Ships slash commands, hooks, scripts and an MCP server entry.
 
 ---
 
 ## Cross-cutting state: `.loki/`
 
 Not a source directory, but the integration substrate. The orchestrator,
-dashboard, API, memory, and MCP server all communicate through filesystem
-state under `.loki/` (session, queue, memory, checkpoints, findings, metrics,
-healing artifacts, verify evidence). This file-based contract is what keeps the
-bash route and the loki-ts runner interchangeable.
+Control Plane and MCP server all communicate through filesystem
+state under `.loki/` (session, queue, runs, checkpoints, findings, metrics,
+healing artifacts, verify evidence). The bash CLI and loki-ts share this
+file-based contract.

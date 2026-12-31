@@ -79,9 +79,10 @@ One row per action taken through the Control Plane: `ts`, `actor`, `kind`,
 writer never stores secrets. Kinds include run start, stop, retry, resume and
 steer; service stop and restart; queue changes (`queue.` kinds); runner key
 trust and forget; accuracy overrides; workspace saves; checkpoints; config
-writes; merges. An answer is recorded only when sent with a scoped token.
+writes. Every answer to a blocked run is recorded, the owner's included.
 
-The owner token is required when `LOKI_CONTROL_TOKEN` is set.
+A token is always required: the owner token, or a token with `org:admin`, which
+reads its own organisation's rows.
 
 | Query | Meaning |
 |-------|---------|

@@ -56,7 +56,7 @@ import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
 import { auditSteps, cliAnswer, repairHeld, startRepair, workerReceipts } from "../follow.ts";
 import { personKey } from "../auth.ts";
 import { incidentLine } from "./signals.ts";
-import { tellDelivery } from "../notices.ts";
+import { noticeName, tellDelivery } from "../notices.ts";
 import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../../db/lines.ts";
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
@@ -1168,8 +1168,8 @@ function mountDelivery(ctx: RouteCtx): void {
           const last = readRecords(shipRecordDir(dir, process.env)).find((x) => x.change === change && x.state === "taken_back")?.steps.at(-1);
           if (last) {
             // the name and organisation the delivery pass uses, so the press and the pass keep one key and tell once
-            const named = repoId(dir).key.split("/").slice(1).join("/");
-            void tellDelivery(ctx.db, tenantOf(ctx.db, named) ?? tenantOf(ctx.db, null) ?? "", { repo: named, change, state: "taken_back", say: last.say, by: actorLabel() }, process.env).catch(unsent);
+            const { key } = repoId(dir), named = key.split("/").slice(1).join("/");
+            void tellDelivery(ctx.db, tenantOf(ctx.db, named) ?? tenantOf(ctx.db, null) ?? "", { repo: named, name: noticeName(key), change, state: "taken_back", say: last.say, by: actorLabel() }, process.env).catch(unsent);
           }
         } catch (e) {
           unsent(e);

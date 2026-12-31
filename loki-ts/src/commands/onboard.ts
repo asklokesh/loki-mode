@@ -10,8 +10,9 @@ import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
+import { codeHostAccess, NARROW_HOW, repoAccessRequired } from "../runner/github_token.ts";
 
-const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard access [owner/repo] [--require] [--json]  Say how far the code host sign-in reaches.\n  loki onboard pilot-summary FILE  Summarize consented first-use observations locally.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
 const PILOT_HELP = "Usage: loki onboard pilot-summary FILE\n  Summarize loki.first-use-pilot/1 observations from a local JSON file.\n  Report ready and blocked cohorts, including attempts without a useful result.\n  See docs/QUICKSTART.md for the input format.\n";
 
 const cohorts = ["ready", "blocked"] as const;
@@ -94,9 +95,35 @@ export async function localPreflight(git: boolean) {
     model: { required: false, setup_detected: modelHint } };
 }
 
+const ACCESS_USAGE = "Usage: loki onboard access [owner/repo] [--require] [--json]\n  Says what the code host states about the gh sign-in for one repository (this checkout's when none is named).\n  --require, or LOKI_GITHUB_ACCESS=repo, exits 2 when the sign-in is known to reach further than that repository.\n  What the host does not state is reported as not read and is not refused.\n";
+
+export function runOnboardAccess(argv: readonly string[], o: { repoDir?: string; env?: NodeJS.ProcessEnv; gh?: Gh; out?: (s: string) => void; err?: (s: string) => void } = {}): number {
+  const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
+  const env = o.env ?? process.env, repoDir = o.repoDir ?? process.cwd();
+  let named = "", json = false, required = repoAccessRequired(env);
+  for (const a of argv) {
+    if (a === "--help" || a === "-h") { out(ACCESS_USAGE); return 0; }
+    else if (a === "--json") json = true;
+    else if (a === "--require") required = true;
+    else if (!a.startsWith("-") && !named && /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(a)) named = a;
+    else { err(`loki onboard access: unknown argument ${a}\n`); return 1; }
+  }
+  const repo = named || githubRepoOf(repoDir, env);
+  if (!repo) { err("loki onboard access: name a repository as owner/repo, or run this in a checkout with a GitHub origin.\n"); return 1; }
+  const access = codeHostAccess(repo, o.gh ?? realGh(repoDir, env));
+  if (!access) { err(`loki onboard access: could not read ${repo} with the gh sign-in. Check it with gh auth status.\n`); return 1; }
+  const refused = required && access.wider.length > 0;
+  if (json) out(`${JSON.stringify({ ...access, required, refused }, null, 2)}\n`);
+  else out([access.say, ...access.wider.map((w) => `  wider: ${w}`),
+    ...(refused ? [`Refused: this sign-in reaches further than ${repo}.`] : []),
+    ...(access.wider.length ? [NARROW_HOW] : [])].join("\n") + "\n");
+  return refused ? 2 : 0;
+}
+
 /** Read fixed root manifests only. Never print script bodies, workflow arguments, paths or remote URLs. */
 export async function runOnboard(args: readonly string[]): Promise<number> {
   if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) { process.stdout.write(HELP); return 0; }
+  if (args[0] === "access") return runOnboardAccess(args.slice(1));
   if (args[0] === "pilot-summary") {
     if (args.length === 2 && ["--help", "-h"].includes(args[1]!)) { process.stdout.write(PILOT_HELP); return 0; }
     if (args.length === 2) return pilotSummary(args[1]!);
@@ -190,10 +217,11 @@ const realGh = (cwd: string, env: NodeJS.ProcessEnv): Gh => (args, input) => {
 /** Every step is one gh call; any failure stops with one plain line and changes nothing more. Returns the exit code. */
 export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env?: NodeJS.ProcessEnv; gh?: Gh; out?: (s: string) => void; err?: (s: string) => void } = {}): number {
   const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
-  let dry = false;
+  let dry = false, required = false;
   for (const a of argv) {
     if (a === "--dry-run") dry = true;
-    else if (a === "--help" || a === "-h") { out("Usage: loki onboard pr [--dry-run]\n  Opens one pull request that adds loki.yaml (knowledge writing, receipt comment and early draft settings) and a CODEOWNERS line for .loki-knowledge/.\n  --dry-run prints the files and the pull request text without changing anything.\n"); return 0; }
+    else if (a === "--require") required = true;
+    else if (a === "--help" || a === "-h") { out("Usage: loki onboard pr [--dry-run] [--require]\n  Opens one pull request that adds loki.yaml (knowledge writing, receipt comment and early draft settings) and a CODEOWNERS line for .loki-knowledge/.\n  --dry-run prints the files and the pull request text without changing anything.\n  --require, or LOKI_GITHUB_ACCESS=repo, changes nothing when the sign-in is known to reach further than this repository.\n  A reach the code host does not state (a fine-grained token) is reported as not read and is not refused.\n"); return 0; }
     else { err(`loki onboard pr: unknown argument ${a}\n`); return 1; }
   }
   const repoDir = o.repoDir ?? process.cwd(), env = o.env ?? process.env, gh = o.gh ?? realGh(repoDir, env);
@@ -204,6 +232,11 @@ export function runOnboardPr(argv: readonly string[], o: { repoDir?: string; env
   const info = gh(["api", `repos/${repo}`, "--jq", "[.default_branch, .owner.login] | @tsv"]);
   const [base] = info.out.split("\t");
   if (!info.ok || !base) { err(`loki onboard pr: could not read ${repo} on GitHub (${info.err || "no answer"}), so nothing was changed.\n`); return 1; }
+  required ||= repoAccessRequired(env);
+  const access = codeHostAccess(repo, gh);
+  if (required && !access) { err(`loki onboard pr: how far the sign-in reaches could not be read for ${repo}, so nothing was changed.\n`); return 1; }
+  if (access) out(`${access.say}\n`);
+  if (required && access && access.wider.length) { err(`loki onboard pr: this sign-in reaches further than ${repo} (${access.wider.join("; ")}), so nothing was changed. ${NARROW_HOW}\n`); return 1; }
   const fileAt = (path: string): { sha: string; text: string } | null => {
     const r = gh(["api", `repos/${repo}/contents/${path}?ref=${encodeURIComponent(base)}`, "--jq", "[.sha, .content] | @tsv"]);
     if (!r.ok) return null;
@@ -236,6 +269,11 @@ const STATE_WORD: Record<OrgRow["state"], string> = { ready: "ready", not_yet: "
 const noneListed = (owner: string, only: readonly string[]): string => only.length
   ? `None of ${only.join(", ")} was listed for ${owner}. Check the names given to --only.`
   : `No repository of ${owner} was listed. Check the name, and that this sign-in can see its repositories.`;
+
+type Tally = { total: number; finished: number; stopped: number; closed_without_result: number };
+type ScanAttempts = Tally & { running: number; earlier?: Tally };
+const tally = (t: Tally): string => `${t.finished} finished, ${t.stopped} stopped, ${t.closed_without_result} closed without a result`;
+const attemptsLine = (a: ScanAttempts): string => `On the Hub, latest try of each repository: ${a.total} tried, ${tally(a)}, ${a.running} running.${a.earlier?.total ? ` Earlier tries: ${a.earlier.total}, ${tally(a.earlier)}.` : ""}`;
 
 export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.ProcessEnv; out?: (s: string) => void; err?: (s: string) => void } = {}): Promise<number> {
   const out = o.out ?? ((s: string) => { process.stdout.write(s); }), err = o.err ?? ((s: string) => { process.stderr.write(s); });
@@ -319,6 +357,8 @@ export async function runOnboardOrg(argv: readonly string[], o: { env?: NodeJS.P
   try {
     const res = await send("PUT", "/v1/org/ready", { owner: name, partial: only.length > 0, rows, done: true, ...(rows.length === 0 ? { error: noneListed(name, only) } : {}), ...(generation ? { generation } : {}) });
     if (!res.ok) { err(`loki onboard org: the Hub did not take the rows (HTTP ${res.status})${connectAgain(env, url, res.status)}.\n`); return 1; }
+    const kept = ((await res.json().catch(() => null)) as { attempts?: ScanAttempts } | null)?.attempts;
+    if (!json && kept?.total) out(`${attemptsLine(kept)}\n`);
   } catch {
     err("loki onboard org: the Hub did not answer, so the rows are only printed here.\n");
     return 1;

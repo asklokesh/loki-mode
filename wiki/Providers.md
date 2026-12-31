@@ -1,6 +1,6 @@
 # Providers
 
-Loki is provider-agnostic: the autonomy loop is the product, and the coding CLI underneath is swappable. Supported providers: Claude Code (including the Anthropic Agent SDK path for API-key users) opencode (any model, including OpenRouter), and Loki's own loop (any model behind an API, with no agent program).
+Loki is provider-agnostic: the autonomy loop is the product, and the coding CLI underneath is swappable. Supported providers: Claude Code (including the Anthropic Agent SDK path for API-key users), opencode (any model, including OpenRouter), Codex and Gemini CLI (in a container, limited; see [docs/coding-agents.md](https://github.com/asklokesh/loki-mode/blob/main/docs/coding-agents.md)), and Loki's own loop (any model behind an API, with no agent program).
 
 ---
 
@@ -65,13 +65,11 @@ When multiple sources specify a provider, Loki picks the first match in this ord
 | Priority | Source | Scope | Example |
 |---|---|---|---|
 | 1 | `loki start --provider NAME` | Per-invocation CLI flag | `loki start --provider opencode ./prd.md` |
-| 2 | `.loki/state/provider` | Per-project saved value | `loki provider set claude` writes this file |
-| 3 | `LOKI_PROVIDER` env var | Shell session default | `export LOKI_PROVIDER=opencode` |
+| 2 | `LOKI_PROVIDER` env var | Shell session | `export LOKI_PROVIDER=opencode` |
+| 3 | `.loki/state/provider` | Per-project saved value | `loki provider set claude` writes this file |
 | 4 | `claude` | Built-in default | (no config) |
 
-**Important:** `loki status` reflects the **SAVED** value, not the env var. If you set `LOKI_PROVIDER=opencode` in your shell but ran `loki provider set claude` earlier in this project, `loki status` will show `claude`. To make a per-project choice persist, use `loki provider set NAME`.
-
-`loki provider show` prints the saved choice; `loki status --json` reports runs, not the provider setting.
+**Important:** `LOKI_PROVIDER` beats the saved choice. `loki provider show` prints the provider in effect and says when it comes from `LOKI_PROVIDER`; `loki status --json` reports runs, not the provider setting.
 
 ---
 
@@ -93,9 +91,11 @@ claude auth login
 
 | Tier | Model | Use Case |
 |------|-------|----------|
-| **Planning** | claude-opus-4-7 | Architecture, system design (1M context, adaptive thinking) |
-| **Development** | claude-sonnet-4-6 | Implementation, testing (1M context) |
-| **Fast** | claude-haiku-4-5 | Simple tasks, monitoring (200K context) |
+| **Planning** | claude-opus-5-6 | Architecture, system design (1M context, adaptive thinking) |
+| **Development** | claude-sonnet-5-6 | Implementation, testing (1M context) |
+| **Fast** | claude-haiku-5-5 | Simple tasks, monitoring (1M context) |
+
+A run uses Sonnet unless you name a tier (`--session-model`). Model ids come from `providers/model_catalog.json`.
 
 ### Invocation
 
@@ -170,7 +170,8 @@ Docker the run is refused with one line and nothing is run.
 # Set as provider
 export LOKI_PROVIDER=opencode
 
-# Pick the model as provider/model (default comes from the catalog)
+# Pick the model as provider/model (default: your opencode config's model, else
+# the catalog's when an OpenRouter key is present)
 export LOKI_OPENCODE_MODEL=openrouter/deepseek/deepseek-v3.2
 
 loki start ./prd.md --provider opencode
@@ -188,29 +189,22 @@ With `--provider opencode`, any `--model` value becomes opencode's `-m`. With
 
 ```bash
 loki provider show
-# Output: Current provider: claude
+# Prints "Provider: claude", its status, and where the choice came from
 ```
 
 ### List Available Providers
 
 ```bash
 loki provider list
-# Output:
-# Available providers:
-#   claude    (installed, default)
-#   opencode  (installed)
+# Each provider, whether its CLI is installed, and which one is current;
+# codex, gemini and loki are listed as part of the sandbox image
 ```
 
 ### Get Provider Info
 
 ```bash
 loki provider info claude
-# Output:
-# Provider: claude
-# Status: Full features
-# Model: claude-opus-4-7
-# Context: 1M tokens
-# Capabilities: Task tool, parallel, MCP, adaptive thinking
+# Name, vendor, CLI and features of that provider
 ```
 
 ### Set Default Provider
@@ -249,22 +243,20 @@ All tasks run sequentially in main context
 
 ### Parallel Execution
 
-**Claude:** Git worktrees + parallel agents
-```bash
-export LOKI_PARALLEL_MODE=true
-export LOKI_MAX_PARALLEL_SESSIONS=3
-```
+**Claude:** Parallel subagents through the Task tool
 
 **opencode:** Sequential only
 ```
 Each task completes before next begins
 ```
 
+To work several issues at once, with any provider: `loki start owner/repo --label L --parallel K`.
+
 ### Context Window
 
 | Provider | Context | Effective Use |
 |----------|---------|---------------|
-| Claude | 200K | Large codebases |
+| Claude | 1M | Large codebases |
 | opencode | varies | Depends on backend model |
 
 ---
@@ -292,8 +284,8 @@ Each task completes before next begins
 ### Provider Not Found
 
 ```bash
-loki provider info opencode
-# Error: Provider 'opencode' not installed
+loki provider list
+# opencode shows "not installed"
 
 # Solution: Install the CLI
 npm install -g opencode-ai

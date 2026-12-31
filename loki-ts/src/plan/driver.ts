@@ -12,7 +12,8 @@ import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, 
 import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
 import { receiptDollars } from "../util/child_ledger.ts";
 import { chooseSessionModel } from "../util/claude_model.ts";
-import { groupEnv, ledgerSum } from "../e10ext/budget_cap.ts";
+import { groupEnv, ledgerSum, planHold } from "../e10ext/budget_cap.ts";
+import { judgeOff } from "../features/opus_consult.ts";
 import { USAGE_POLL_MS, USAGE_RESET_SLACK_MS } from "../runner/retry_class.ts";
 import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { labelWords } from "../engine10/output.ts";
@@ -20,7 +21,7 @@ import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } fr
 import * as co from "../knowledge/change_order.ts";
 import { GUIDE_FILES } from "../project_model/guides.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
-import { programCompositeLines, programHolds, programVerdict, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
+import { callHolds, programCompositeLines, programHolds, programVerdict, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { approvedSlugOnHost } from "../util/code_host.ts";
 import { confirmRequested, issueAcceptance } from "../util/intent_card.ts";
@@ -681,7 +682,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
     rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
     const progRef = `refs/heads/${br.branch}`, tipOf = (): string => g(o.repoDir, ["rev-parse", "--verify", "-q", `${progRef}^{commit}`]);
-    if (o.provider !== "claude" || !proveByRunningOn(env)) d.out(`loki: program ${progId}: provider ${o.provider}${o.provider === "claude" ? " with LOKI_E10_PROVE_BY_RUNNING off" : ""} has no proof road, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (NOT PROVEN)\n`); // said at the start, not only in the account
+    if (!proveByRunningOn(env)) d.out(`loki: program ${progId}: LOKI_E10_PROVE_BY_RUNNING is off, so no part keeps a proof script Loki can re-run on the merged tree; the program still runs, and every goal line will end open (NOT PROVEN)\n`); // said at the start, not only in the account
     // The managed worktrees: one integration worktree (its own scratch branch) and one per attempt, under the repo record's worktrees root.
     const mb = checkoutBase(o.repoDir, env), wts = makeWorktrees(o.repoDir, { managed: mb, say: d.out }), idn = managedIdentity(mb);
     if (!idn.ok) { d.out(`loki: program ${progId}: ${idn.error}\n`); return 1; }
@@ -883,12 +884,27 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (receiver) say("only this repository may change. The separate checkout is for final verification only");
     else if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
     if (capLeft() <= 0) return hold(capReason());
+    /** Reading the goal and judging the plan's depth are model calls outside any run: under an admin's cap they are set aside like planning (e10ext
+     *  planHold) and settled to what they cost. A Hub that refuses holds the goal before the call. */
+    const heldJudging = async <T>(call: () => Promise<T>): Promise<{ stop: string } | { got: T }> => {
+      if (judgeOff(judgeEnv)) return { got: await call() };
+      const held = await planHold(o.repoDir, key, env, capLeft());
+      if ("stop" in held) return held;
+      const before = judgedCosts(p!.path).length;
+      try { return { got: await call() }; }
+      finally {
+        const spent = judgedCosts(p!.path).slice(before);
+        await held.settle(spent.some((u) => u === null) ? null : spent.reduce<number>((n, u) => n + u!, 0));
+      }
+    };
     if (!p.rec.frozen) {
       const early = p.rec.waves.length > 0;
       if (!early) {
         say("reading the goal: its lines are written down and frozen before anything is planned");
         if (!assignmentCurrent()) return hold(assignmentHold);
-        const got = await (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal, env: judgeEnv });
+        const read = await heldJudging(() => (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal, env: judgeEnv }));
+        if ("stop" in read) return hold(read.stop);
+        const got = read.got;
         rg.addAcceptance(p, 0, got.lines.map((text) => ({ text })));
         p.rec.reading = { at: rg.nowIso(), ...got.reading };
         for (const q of got.questions) ask(p, { kind: "question", text: `${q.question} (${q.choices.map((c, i) => `${i + 1}. ${c}`).join("; ")}; with no answer Loki takes: ${q.default || q.choices[0]})` });
@@ -1508,10 +1524,17 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const first = n === 1, open = goalLines(p.rec).filter((l) => l.state === "open" && !l.drop);
         let depth = p.rec.plan?.depth ?? null;
         const writable = receiver ? [] : known();
-        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: writable.map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv); say(`plan depth: ${depth.level} (${depth.reason})`); }
+        if (first && !depth) {
+          const judged = await heldJudging(() => planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p!.rec), job: p!.rec.reading?.job ?? null, repos: writable.map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv));
+          if ("stop" in judged) return hold(judged.stop);
+          depth = judged.got;
+          say(`plan depth: ${depth.level} (${depth.reason})`);
+        }
         say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
         const calls = writable.length ? await co.programCalls(o.repoDir, writable, env).catch((): Edge[] => co.unavailableCalls(writable)) : [];
-        if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], calls) : calls;
+        // A call that would fail before any work is not the program's doing: only the read of the finished trees may hold for one.
+        const planned = calls.filter((e) => e.kind !== "workflow_break");
+        if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], planned) : planned;
         if (!assignmentCurrent()) return hold(assignmentHold);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
           program: { wave: n, ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
@@ -1650,8 +1673,22 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           });
           const snapshot = ws ? workspaceVector() : null;
           const readCalls = async (record: R.ProgramRecord) => {
-            const members = all.flatMap((c) => c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : []);
-            record.calls = co.joinCalls(record.calls ?? [], await co.programCalls(intWt, members, env).catch(() => co.unavailableCalls(members)));
+            // Every known repository is read, the unchanged ones too: an unchanged caller is the one a changed workflow or action breaks.
+            const joined = new Map(all.flatMap((c) => (c.name && co.contractOf(c.name) === null ? [[c.name, c] as const] : [])));
+            const members = known().map((r) => ({ name: r.name, path: joined.get(r.name)?.intWt ?? r.path }));
+            if (!members.length) return;
+            const at = Object.fromEntries([{ name: co.HOME_REPO, path: o.repoDir }, ...members].map((m) => {
+              const c = m.name === co.HOME_REPO ? home : joined.get(m.name);
+              return [m.name, c ? { base: bases.get(c) ?? "", moves: c.st().base_branch ?? undefined } : { moves: g(m.path, ["symbolic-ref", "-q", "--short", "HEAD"]) || undefined }];
+            }));
+            const read = (dir: string, repos: typeof members) => co.programCalls(dir, repos, env, at).catch(() => co.unavailableCalls(repos));
+            record.calls = co.joinCalls(record.calls ?? [], await read(intWt, members));
+            // A contract step removes what the trees above still hold, so callers are judged against its tree as well.
+            const finalTree = (name: string, or: string): string => ctxs.get(co.contractStep(name))?.intWt ?? or;
+            const lateHome = finalTree(co.HOME_REPO, intWt), late = members.map((m) => ({ name: m.name, path: finalTree(m.name, m.path) }));
+            if (lateHome === intWt && late.every((m, i) => m.path === members[i]!.path)) return;
+            const seen = new Set(record.calls.map((e) => JSON.stringify(e)));
+            record.calls = [...record.calls, ...(await read(lateHome, late)).filter((e) => e.kind === "workflow_break" && !seen.has(JSON.stringify(e)))];
           };
           let ordersChecked: Awaited<ReturnType<typeof checkOrders>> | undefined;
           if (ws && snapshot) {
@@ -1693,7 +1730,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (snapshot && JSON.stringify(snapshot) !== JSON.stringify(workspaceVector())) throw new Error("workspace commits moved during the closing check");
           if (assignedSingle && (!singleCurrent() || Object.values(wave.parts)[0]?.result?.head_sha !== tip)) return hold(singleHold);
           if (wsSaid) Object.values(wave.parts)[0]!.note = wsSaid;
-          if (all.length > 1) await readCalls(p.rec);
+          await readCalls(p.rec);
           const at = new Date().toISOString();
           for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: assignedSingle ? tip : c.tipOf(), at }; }
           rg.writeProgram(p.path, p.rec);
@@ -1911,6 +1948,9 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   const writerPin = rec.hub_request?.assignment?.workspace_sha256;
   const receiverPin = rec.hub_request?.assignment?.receiver_sha256;
   const readRef = (ref: string): string => { try { return safeGit(o.repoDir, ["rev-parse", "--verify", "-q", ref]).trim(); } catch { return ""; } };
+  // Held whether or not a statement can be sealed: a program that breaks a caller never reads VERIFIED.
+  const brokenCalls = callHolds(rec.calls ?? [], new Set(programOrder(rec).changed));
+  state.joint_holds = brokenCalls;
   if (a.observed && !a.sealed) {
     // Program completion is also recorded for held work. Only the actual acceptance outcome may clear the joint gate.
     a.observed.goal_verdict = programOutcome(state, rec.plan_usd ?? [], env).outcome;
@@ -1955,7 +1995,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     a.out(`loki: program ${a.progId} is held: ${p.rec.stop_reason}.\n`);
     return EXIT_WAIT;
   }
-  if (joint) state.joint_holds = programHolds(joint.statement);
+  state.joint_holds = joint ? programHolds(joint.statement) : brokenCalls;
   const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec);
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
   const origin = readOriginUrl(o.repoDir), g = (a: string[]): string => { try { return safeGit(o.repoDir, a).trim(); } catch { return ""; } };

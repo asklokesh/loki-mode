@@ -517,8 +517,10 @@ await leg("Q6 fence: heartbeat, complete and fail need the lease token and a lea
   eq(Q.cancel(db, l2.body.item.id).status, 409, "cancel finished");
   eq(Q.heartbeat(db, "q-none", { lease_token: "x" }).status, 404, "unknown item");
 });
+// routes/queue.ts and, once split (scripts/dev/split-hub-routes.ts), its queue_*.ts modules
+const queueSource = (): string => readdirSync(join(CP, "server/routes")).filter((f) => /^queue(_\w+)?\.ts$/.test(f)).map((f) => readFileSync(join(CP, "server/routes", f), "utf8")).join("\n");
 await leg("Q14 review N2: the lease token hash is compared in constant time", () => {
-  const src = readFileSync(join(CP, "server/routes/queue.ts"), "utf8");
+  const src = queueSource();
   ok(/!sameHash\(sha\(token\), r\.lease_token_sha256\)/.test(src) && /timingSafeEqual\(x, y\)/.test(src) && !/sha\(token\) !== r\.lease_token_sha256/.test(src), "held() compares with timingSafeEqual");
 });
 await leg("Q7 expiry: an expired lease returns the item to queued with one more loss and no attempt used (old token now 409), and the third loss holds it for a person (13.5.0)", () => {
@@ -589,7 +591,7 @@ await leg("G4b C4 the short pause between two tries does not start the stretch a
   eq(endOf(db).held_cause, "not_now_24h", "held");
 });
 await leg("G5 C3 the comparison with the last checkpoint is gone", () => {
-  ok(!readFileSync(join(CP, "server/routes/queue.ts"), "utf8").includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
+  ok(!queueSource().includes("b.checkpoint !== r.last_checkpoint"), "one rule for progress");
 });
 await leg("R7 review 2 item 4: an hour after a 10 s lease ran out (no sweep in between), the holder renews it while nobody else took it (13.4.0), release is 409 and the item is queued with one loss; complete by that last holder is still taken; once another took it, the heartbeat is 409", () => {
   for (const how of ["heartbeat", "release", "complete"] as const) {
@@ -1505,14 +1507,28 @@ await leg("D4 work asked for by a person whose permission was withdrawn is held 
   eq(add(db, "acme/api#1", {}, 4).body.deduped, false, "a new request is its own item");
 });
 
+await leg("Q93 with the footprint switch on, an item that touches a running item's files waits; with it off it is leased", () => {
+  const db = store(), org = "", lim = { ...LIM, maxActivePerRepo: 5, maxActiveTotal: 5 };
+  const [first, second] = ["acme/api#1", "acme/api#2"].map((ref, i) => Q.enqueue(db, { kind: "start", ref, repo: "acme/api" }, { now: at(i), limits: lim }).body.item.id as string);
+  for (const id of [first, second]) db.query("insert into footprints (org_id, item_id, repo, files, at) values (?, ?, 'acme/api', ?, ?)").run(org, id, JSON.stringify(["src/a.ts"]), at(2).toISOString());
+  db.query("insert into org_switches (org_id, name, state, at, by) values (?, 'footprint', 'on', ?, 'owner')").run(org, at(2).toISOString());
+  eq(Q.lease(db, { owner: "w" }, { now: at(3), limits: lim }).body.item.id, first, "the first item runs");
+  const held = Q.lease(db, { owner: "w2" }, { now: at(4), limits: lim }).body;
+  eq([held.item, held.reason, held.behind, held.shared], [null, "waits_same_files", first, ["src/a.ts"]], "the second waits for it");
+  db.query("update org_switches set state = 'off' where org_id = ? and name = 'footprint'").run(org);
+  eq(Q.lease(db, { owner: "w2" }, { now: at(5), limits: lim }).body.item.id, second, "switched off, it is leased");
+});
+
 await leg("D5 a lost brief run that had started to send is held, not run again", async () => {
   const db = store(), ref = Q.briefRef("acme/api", "x");
   const id = Q.enqueue(db, { kind: "start", ref, repo: "acme/api", request: { brief: "x" } }, { now: at(0), limits: LIM }).body.item.id;
   Q.lease(db, { owner: "w", lease_seconds: 1 }, { now: at(1), limits: LIM });
   const insert = (table: string, given: Record<string, unknown>) => {
-    const need = (db.query(`pragma table_info(${table})`).all() as { name: string; type: string; notnull: number; dflt_value: unknown }[])
+    const columns = process.env.LOKI_TEST_PG ? `select column_name name, data_type type, 1 "notnull", null dflt_value from information_schema.columns
+      where table_schema = current_schema() and table_name = '${table}' and is_nullable = 'NO' and column_default is null` : `pragma table_info(${table})`;
+    const need = (db.query(columns).all() as { name: string; type: string; notnull: number; dflt_value: unknown }[])
       .filter((c) => c.notnull && c.dflt_value === null && !(c.name in given));
-    const row = { ...Object.fromEntries(need.map((c) => [c.name, /INT|REAL/i.test(c.type) ? 0 : ""])), ...given };
+    const row = { ...Object.fromEntries(need.map((c) => [c.name, /INT|REAL|DOUBLE|NUMERIC/i.test(c.type) ? 0 : ""])), ...given };
     db.query(`insert into ${table} (${Object.keys(row).join(",")}) values (${Object.keys(row).map(() => "?").join(",")})`).run(...Object.values(row) as string[]);
   };
   insert("runs", { source_id: "s", run_id: "r", started_by: `queue:${id}` });
@@ -1611,13 +1627,16 @@ await leg("D10 a look held by a worker that died ends with the reason and is not
   eq(w.ran, [], "no runner call");
   w.a.close();
 });
-for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase, pairedObserver = false, independent = false] of [
+for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase, pairedObserver = false, independent = false, twoRounds = false] of [
   [false, false, false, false, false], [true, false, false, false, false], [true, true, false, true, false],
   [true, true, false, false, false], [true, true, true, false, false],
   [true, false, false, true, true], [true, false, false, false, true], [false, false, false, false, true],
   [false, false, false, false, true, true],
   [false, false, false, false, false, false, true],
-] as const) await leg(independent
+  [false, false, false, false, false, false, false, true],
+] as const) await leg(twoRounds
+  ? "Local assigned goal built over two rounds waits for its own Go, survives a restart and reads its output from the last drive"
+  : independent
   ? "Local single writer requires an independent signed dependency report through rehearsal and recovery"
   : pairedObserver
   ? "Local read-only receiver preview retains a signed miss, owner repair and fresh recovery without another dispatch"
@@ -1644,7 +1663,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const invocation = independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
+  const invocation = twoRounds ? "cb3db205-878f-4a80-a797-cce1752b107a" : independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
       ownerSettlement ? "cb3db205-878f-4a80-a797-cce1752b102a" : "cb3db205-878f-4a80-a797-cce1752b103a")
     : rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
     : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
@@ -1656,7 +1675,9 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const peerAcceptance = rehearsal ? "Block cancelled shipments and ship a normal paid order once in fulfillment.txt." : "Record ready fulfillment in fulfillment.txt.";
   const paymentRule = rehearsal ? writerContract("payment") : "ready";
   const shippingRule = rehearsal ? writerContract("fulfillment") : "ready";
-  const singleRehearsal = !ownerSettlement && !writerRoster && !closePlanning && !receiverCase;
+  const singleRehearsal = !ownerSettlement && !writerRoster && !closePlanning && !receiverCase && !twoRounds;
+  const secondFile = "second.txt", secondAcceptance = "Record the ready follow-up in second.txt.";
+  let laterRounds = 0, resumes = 0, firstRevision = "";
   const signedOutput = rehearsal || singleRehearsal || receiverCase;
   const observerKey = rehearsal || singleRehearsal || pairedObserver ? generateKeyPairSync("ed25519") : undefined;
   const observer = observerKey ? {
@@ -1664,7 +1685,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
     max_age_s: 120, min_samples: 2, target: "orders", environment: pairedObserver ? "preview" as const : "staging" as const,
   } : undefined;
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
-  const fixture = independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
+  const fixture = twoRounds ? "goal-two-rounds" : independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
   const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
   const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
@@ -1712,7 +1733,7 @@ fi
       git(d, "add", "part-check.sh");
     }
   }
-  if (singleRehearsal) {
+  if (singleRehearsal || twoRounds) {
     writeFileSync(join(d, ".gitignore"), ".loki/\n");
     writeFileSync(join(d, "part-check.sh"), `test "$(cat ${file} 2>/dev/null)" = '${paymentRule}'\n`);
     git(d, "add", ".gitignore", "part-check.sh");
@@ -1771,7 +1792,9 @@ fi
           ...(writerRoster ? [{ id: "fulfillment", repo: "fulfillment", title: rehearsal ? "Apply the shipment rule" : "Record ready fulfillment", lines: ["L2"],
             acceptance: [peerAcceptance], files: [peerFile], depends_on: [], hands_over: [peerFile] }] : [])],
       };
-      writeFileSync(q.outputs![0]!, JSON.stringify(o.program.first ? proposal : { complete: true, orders: [], account: "Ready order recorded." }));
+      const followUp = { orders: [{ id: "second", title: "Record ready follow-up", lines: ["L1"], acceptance: [secondAcceptance], files: [secondFile], depends_on: [], hands_over: [secondFile] }] };
+      writeFileSync(q.outputs![0]!, JSON.stringify(o.program.first ? proposal : twoRounds && laterRounds++ === 0 ? followUp
+        : { complete: true, orders: [], account: "Ready order recorded." }));
       return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" };
     } } }),
     landDeps: async () => [],
@@ -1793,7 +1816,7 @@ fi
       return { verdict: "VERIFIED", reasons: [], ...(composite ? { programOutcome: "VERIFIED" } : {}) };
     },
     runner: async (_task, o) => {
-      ok(++dispatches <= (writerRoster ? 2 : 1), "only the owner-authorized writer orders dispatch");
+      ok(++dispatches <= (writerRoster || twoRounds ? 2 : 1), "only the owner-authorized writer orders dispatch");
       const cwd = o.cwd!, runId = o.env!.LOKI_E10_PRESET_RUN_ID!;
       const { LOKI_TRACE_ID, LOKI_CHANGE_ID, LOKI_STARTED_BY, LOKI_GOAL_ID } = o.env!;
       ok(/^queue:q-/.test(LOKI_STARTED_BY ?? ""), "the local assigned part names its exact queue item");
@@ -1808,7 +1831,8 @@ fi
       const dir = join(cwd, ".loki", "runs", runId);
       mkdirSync(dir, { recursive: true });
       const events = join(dir, "events.jsonl"), log = new EventLog(events, runId);
-      const changed = tagged.some(line => line.includes(peerAcceptance)) ? peerFile : file;
+      const changed = tagged.some(line => line.includes(secondAcceptance)) ? secondFile
+        : tagged.some(line => line.includes(peerAcceptance)) ? peerFile : file;
       const base = headOf(cwd);
       if (signedOutput) {
         log.append("run.started", null, { provider: "claude", model: "sonnet" });
@@ -2896,6 +2920,18 @@ fi
         ok(shown.body.waiting && shownAgreement?.id && shown.body.revision, "visible exact plan and original agreement");
         eq(shownAgreement?.id, expectedOutcome, "the original agreement is pinned with only the locally configured observer");
         if (observer) ok(!JSON.stringify(shownAgreement).includes(observer.public_key), "plan withholds the observer's raw key");
+        if (twoRounds && resumes === 1) {
+          stopAt("round-two");
+          if (interruptedAt === "round-two" && pauseAfter === "round-two") return;
+          const go = (revision: unknown) => call(hub, "POST", goalPath, { tok: "own", body: { go: true, revision, outcome_id: shownAgreement?.id } });
+          ok(shown.body.revision !== firstRevision, "round two is a new exact plan");
+          eq((await go(firstRevision)).status, 409, "the plan of round one cannot approve round two");
+          eq(dispatches, 1, "nothing of round two ran before its own Go");
+          eq((await go(shown.body.revision)).status, 200, "exact Go for round two");
+          ownerPhase = "resume";
+          return;
+        }
+        if (twoRounds) firstRevision = String(shown.body.revision);
         if (closePlanning) {
           waiting = { revision: String(shown.body.revision), assignment: slot.assignment_sha256 };
           stopAt("planning");
@@ -2983,7 +3019,7 @@ fi
         }
         eq((await call(hub, "POST", "/v1/programs/assignments/" + slot.assignment_sha256 + "/start", { tok: "own",
           body: { action, ...(slot.approved_revision ? { approved_revision: slot.approved_revision } : {}) } })).status, 200, "owner " + action);
-        ownerPhase = action === "accept" ? "review" : "finished";
+        ownerPhase = action === "accept" || (twoRounds && ++resumes === 1) ? "review" : "finished";
       }
     };
     const fetchImpl = (async (url: string, init: RequestInit) => {
@@ -3047,7 +3083,7 @@ fi
       },
     });
     const errors: string[] = [];
-    for (const point of closePlanning ? ["planning"] : ownerSettlement ? ["output"] : ["issued", "claimed", "approved", "output"]) {
+    for (const point of twoRounds ? ["round-two", "output"] : closePlanning ? ["planning"] : ownerSettlement ? ["output"] : ["issued", "claimed", "approved", "output"]) {
       pauseAfter = point;
       const rc = await run();
       eq([rc, interruptedAt, finishCalls], [130, point, 0], "lost CLI and Hub before finish at " + point);
@@ -3055,6 +3091,23 @@ fi
       hub = openOwner();
       db = hub.db.$client;
       interrupt = new AbortController();
+      if (point === "round-two") {
+        // The Hub stopped between the round's hold and its wait record. Only the exact held plan writes it again.
+        const waits = () => db.query("select id,detail from actions where target=? and kind='goal.plan_wait' order by id").all(item) as { id: number; detail: string }[];
+        const ask = () => call(hub, "POST", status, { tok: worker, body: {
+          repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
+          finish_operation_id: digest(JSON.stringify(["loki.local-goal/1", "finish", repo, item])),
+        } });
+        const written = waits();
+        eq(written.length, 2, "one wait for each round");
+        db.query("delete from actions where id=?").run(written[1]!.id);
+        const markdown = join(d, ".loki", "milestones", key.slice(0, 16) + ".plan.md"), shownPlan = readFileSync(markdown);
+        writeFileSync(markdown, "Replaced plan\n");
+        try { eq([(await ask()).body.state, waits().length], ["reconcile", 1], "a changed held plan writes no wait"); }
+        finally { writeFileSync(markdown, shownPlan); }
+        eq([(await ask()).body.phase, waits().at(-1)?.detail], ["planning", written[1]!.detail], "the exact held plan rebuilds the same wait");
+        eq([(await ask()).body.phase, waits().length], ["planning", 2], "and writes it once");
+      }
       const original = snapshot();
       const statusBody = {
         repo, lease_operation_id: digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item])),
@@ -3062,7 +3115,48 @@ fi
       };
       const check = await call(hub, "POST", status, { tok: worker, body: statusBody });
       eq([check.body.state, check.body.phase, check.body.lease_epoch, check.body.lease_token],
-        ["active", point === "issued" ? "leased" : point, 1, undefined], "reopen exactly the prior phase after " + point);
+        ["active", point === "issued" ? "leased" : point === "round-two" ? "planning" : point, 1, undefined], "reopen exactly the prior phase after " + point);
+      if (point === "approved") {
+        // A later round is a newly reviewed revision with its own Go. One decision per assignment made this conflict.
+        const { retainedGoalDecision } = await import(join(CP, "server/routes/programs.ts"));
+        const { actorStore } = await import(join(CP, "server/actor.ts"));
+        const first = db.query("select id,org_id,target,detail from actions where kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
+          .get(item) as { id: number; org_id: string; target: string; detail: string };
+        const prior = JSON.parse(first.detail), revision = digest("second round plan");
+        const request = Q.retainedOwnerGoal(db, invocation).goal_request, outcome = prior.decision.outcome_id;
+        db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,'owner','goal.plan',?,'ok',?)")
+          .run(new Date().toISOString(), first.org_id, first.target, JSON.stringify({ ...prior, decision: { ...prior.decision, revision } }));
+        const second = (db.query("select max(id) id from actions").get() as { id: number }).id;
+        eq([retainedGoalDecision(db, request, prior.decision.revision, outcome), retainedGoalDecision(db, request, revision, outcome),
+          retainedGoalDecision(db, request, digest("never reviewed"), outcome)], [first.id, second, null],
+          "each reviewed revision has its own decision and the earlier one stays readable");
+        const progress = actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
+          { phase?: string; plan_revision?: string } | undefined;
+        eq([progress?.phase, progress?.plan_revision], ["approved", revision], "the latest decision is the one in force");
+        db.query("delete from actions where id=?").run(second);
+        // Round one runs, the resumed drive records a wait for round two, and only a new Go moves it on. Read from rows alone, as after a restart.
+        const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
+        const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
+          .get(item, kind) as { actor: string; detail: string };
+        const write = (actor: string, kind: string, target: string, result: string, detail: object) => Number(db.query(
+          "insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,?,?,?,?)")
+          .run(new Date().toISOString(), first.org_id, actor, kind, target, result, JSON.stringify(detail)).lastInsertRowid);
+        const read = () => actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
+          { phase?: string; plan_revision?: string } | undefined;
+        const identity = JSON.parse(saved("goal.start").detail), watch = "rq-00000000000000-aaaaaaaa", service = saved("goal.drive").actor;
+        const resumed = write("owner", "goal.resume", item, "ok", { ...identity, watch_id: watch, approval_action: first.id,
+          plan_revision: prior.decision.revision, hub_plan_sha256: digest("first round pin") });
+        write(service, "goal.drive", item, "ok", { accepted_action: resumed, watch_id: watch, assignment_sha256: identity.assignment_sha256 });
+        eq(read()?.phase, "executing", "a resumed drive with no wait is a run");
+        write(service, "goal.plan_wait", item, "held", { assignment_sha256: identity.assignment_sha256, accepted_action: resumed,
+          watch_id: watch, round: 2, record_sha256: digest("round two record") });
+        eq([read()?.phase, read()?.plan_revision], ["planning", undefined], "the round wait asks for its own Go; the first Go does not answer it");
+        write("owner", "goal.plan", first.target, "ok", { ...prior, decision: { ...prior.decision, revision } });
+        eq([read()?.phase, read()?.plan_revision], ["approved", revision], "the new Go binds the new revision");
+        write("owner", "goal.plan", first.target, "ok", prior);
+        eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
+        db.query("delete from actions where id>?").run(before);
+      }
       if (receiverPin) eq(check.body.receiver_sha256, receiverPin, "restart reopens only the same receiver digest");
       if (receiverPin && point === "output") {
         const rejoin = (tok = worker) => call(hub, "POST", path + "/goal/continue",
@@ -3083,6 +3177,19 @@ fi
       eq(snapshot(), original, "status must not change any durable state");
     }
     pauseAfter = "";
+    if (twoRounds) {
+      eq([await run(), finishCalls, dispatches], [0, 1, 2], "the same assignment finishes after both rounds: " + errors.join(" "));
+      const history = db.query(`select kind,detail from actions where target=? and kind in
+        ('goal.start','goal.drive','goal.plan_wait','goal.resume','goal.output','queue.complete') order by id`).all(item) as { kind: string; detail: string }[];
+      eq(history.map(row => row.kind), ["goal.start", "goal.drive", "goal.plan_wait", "goal.resume", "goal.drive", "goal.plan_wait",
+        "goal.resume", "goal.drive", "goal.output", "queue.complete"], "each round waits, resumes and drives once");
+      eq((db.query("select count(*) n from actions where kind='goal.plan' and json_extract(detail,'$.item')=?").get(item) as { n: number }).n,
+        2, "one owner decision for each round");
+      const lastDrive = JSON.parse(history.filter(row => row.kind === "goal.drive").at(-1)!.detail).watch_id;
+      eq(JSON.parse(history.find(row => row.kind === "goal.output")!.detail).watch_id, lastDrive, "the output is that of the last drive");
+      eq((db.query("select state from queue_items where id=?").get(item) as { state: string }).state, "done", "the item is done");
+      return;
+    }
     const inbox = "/v1/programs/assignments";
     const exactInbox = async () => {
       const r = await call(hub, "GET", inbox + "?item=" + item, { tok: "own" });

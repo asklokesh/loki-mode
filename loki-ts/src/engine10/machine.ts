@@ -247,6 +247,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const sessions = { run: async (o0: Parameters<typeof ctx.sessions.run>[0]) => {
     if (limited) return { exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true }; // USAGE-LIMIT: no session starts after a limit
     startedIds.add(o0.iterationId);
+    if (o0.aside) { const a = await ctx.sessions.run(o0); if (ctx.overCap?.()) capCtl.abort(); return a; } // no quota wait and no stop classification; the person's dollar cap still holds
     const n0 = intentRevs.length, o = withSteer(unbounded && !userSessionLimit(o0.stage) ? { ...o0, limitS: Infinity } : o0, ctx.repoDir, intentRevs, { runId: ctx.runId, onDiscard: (d) => ctx.emit("steer.discarded", o0.stage, discardedData(d)) }); // operator steer (.loki/HUMAN_INPUT.md), consumed once; a Hub direction for another run is discarded
     if (intentRevs.length > n0) ctx.emit("intent.revised", o.stage, { revisions: intentRevs }); // P12-07h will seed ctx from these on re-entry; durable in events.jsonl
     const left = implementStartMs === null ? Infinity : Math.max(1, implementBudgetS - (ctx.clock.now() - implementStartMs) / 1000), imp = o.stage === "implement" ? { ...o, limitS: Math.min(Math.max(o.limitS, implementBudgetS), left) } : o;
@@ -432,7 +433,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
     const t0 = ctx.clock.now(), done = await outsideLate(sctx, capCtl.signal, impl); timeline.push({ stage: "implement", startMs: t0, endMs: ctx.clock.now() });
     if (!limited) { outputs.implement = done; ctx.emit("proof.author", "implement", done.proof_author as Obj); } // the stage's own record is already written, so this one says it; a session a usage limit cut is started again when the run goes on
   };
-  /** Q1 PROVE: once, after implement and before the first verify, on the runs stages/prove.ts proveApplies names (issue runs on claude, implement done).
+  /** Q1 PROVE: once, after implement and before the first verify, on the runs stages/prove.ts proveApplies names (issue runs, implement done).
    *  It gets the run time left before verify's window and the tail; with too little, or when it does not complete, its record says why and seal caps the label. */
   const proveNow = async (): Promise<void> => {
     const room = Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.verify.limitS ?? 0) - (STAGE_BUDGETS.commit.limitS + STAGE_BUDGETS.seal.limitS + STAGE_BUDGETS.pr.limitS)); // verify's floor and the tail; a fix round gets what verify leaves

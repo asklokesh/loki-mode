@@ -22,7 +22,7 @@ import { MoveTab, useHasMove } from "./Moves";
 import { Practice } from "./Practice";
 import { IssuesCard } from "./RepoIssues";
 import { DAY30, getRepoCounts, isProven, needLine, RepoSeal } from "./Repos";
-import { useFrame } from "./Shell";
+import { NEW_WORK, useFrame } from "./Shell";
 import { AsOf, Empty, ErrorNote, Loading, metWords, STATE_WORD, Time, Unread, proofWord } from "./Status";
 import { ListRow, ListRows } from "./Table";
 import { WideForRepo } from "./Wide";
@@ -147,13 +147,16 @@ function More({ onMore }: { onMore: () => void }) {
 const readinessRepo = /^(?:([a-z0-9.-]+(?::[0-9]{1,5})?)\/)?([a-z0-9_.-]+\/[a-z0-9_.-]+)$/i;
 
 export function RepoView({ name, d, tab = "work", part = null, folder = false, onShowWork, onHandIn, issues, wide, readiness, hasMove = false, asOf = null, onRetry, onMore }: RepoViewProps) {
-  useFrame({ title: name, repo: name, ownMain: !!onHandIn });
   const work = d.work, now = Date.now();
   const count = (s: WorkItem["state"]): number => work?.filter((w) => w.state === s).length ?? 0;
   const t: RepoTotals | null = d.totals ?? (work ? { waiting: count("waiting"), ready: count("ready"), running: count("running"), proven: work.filter(isProven).length, all: work.length, merged30: work.filter((w) => w.state === "merged" && inLast30(w, now)).length } : null);
   const code = name.includes("/") && !folder;
   const qualified = readinessRepo.exec(name), checksRepo = qualified?.[1]?.toLowerCase() === "github.com" ? qualified[2]! : name;
-  const start = onHandIn ? <Button kind="main" icon="plus" onClick={() => onHandIn(name)}>Start work here</Button> : null;
+  // what waits for a person comes before starting more
+  const owed = t ? t.waiting + t.ready : 0;
+  const start = onHandIn ? <Button kind={owed ? "quiet" : "main"} icon="plus" onClick={() => onHandIn(name)}>{NEW_WORK}</Button> : null;
+  const review = owed ? <Button kind="main" href={href.state("needs", { repo: name })}>Review {owed} that {owed === 1 ? "needs" : "need"} you</Button> : null;
+  useFrame({ title: name, repo: name, ownMain: !!onHandIn || !!review });
   const more: MenuItem[] = [
     ...(/^[\w.-]+\/[\w.-]+$/.test(name) ? [{ label: "Open on GitHub", icon: "ext" as const, onSelect: () => { window.open(`https://github.com/${name}`, "_blank", "noopener,noreferrer"); } }] : []),
     { label: "Copy name", icon: "copy", onSelect: () => { void copyText(name); } },
@@ -167,7 +170,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
     <>
       <div className="lk-pad lk-nobot lk-long">
         <PageHead title={name} seal={t ? <RepoSeal size="page" c={t} /> : undefined}
-          facts={t ? <span>{needLine({ needs: t.waiting + t.ready, running: t.running, merged30: t.merged30, all: t.all })}</span> : undefined} actions={<>{start}<MenuButton ariaLabel={`More actions for ${name}`} items={more} /></>} />
+          facts={t ? <span>{needLine({ needs: t.waiting + t.ready, running: t.running, merged30: t.merged30, all: t.all })}</span> : undefined} actions={<>{review}{start}<MenuButton ariaLabel={`More actions for ${name}`} items={more} /></>} />
       </div>
       <Tabs label={`Repository sections for ${name}`} current={tab} tabs={tabs} />
       {tab === "issues" ? <div className="lk-scroll">{issues ?? null}</div>
@@ -203,15 +206,13 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
               {d.workErr ? <ErrorNote title="The work could not be read" what={d.workErr} action={onRetry ? <Button onClick={onRetry}>Try again</Button> : undefined} /> : null}
               {!work ? (d.workErr ? null : <Loading what="Reading the work" />)
                 : work.length ? <><ListRows label="Work">{work.map(workRow)}</ListRows>{onMore ? <More key={work.length} onMore={onMore} /> : null}</>
-                : d.workErr ? null : <Empty icon="work" title="No work in this repository" action={start ?? undefined}>{code ? <a className="lk-link" href={href.repo(name, "issues")}>Review open issues</a> : null}</Empty>}
+                : d.workErr ? null : <Empty icon="work" title="No work in this repository" action={code ? <Button href={href.repo(name, "issues")}>Review open issues</Button> : undefined}>{start ? `Press ${NEW_WORK} above to start the first.` : null}</Empty>}
               {d.unread?.length ? <div className="lk-pad"><Unread what={`Not read: ${d.unread.join(" and ")}.`} retry={onRetry} /></div> : null}
               {importedPart(d.imported)}
-              {readiness ? <div className="lk-pad">{readiness}</div> : null}
               {name ? (
                 <div className="lk-pad">
-                  <div className="lk-list-head"><h2>About this repository</h2><a className="lk-link" href={href.repo(name, "about")}>Open About</a></div>
+                  <div className="lk-list-head"><h2>About this repository</h2></div>
                   <GuideIntro repo={name} />
-                  {code ? <p className="lk-line"><a className="lk-link" href={href.repo(name, "checks")}>Review safety checks</a><a className="lk-link" href={href.repo(name, "live")}>Review deployment history</a></p> : null}
                 </div>
               ) : null}
             </div>
@@ -262,7 +263,7 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
       .catch((e: unknown) => put({ know: null, knowErr: e instanceof HttpError && e.code === "repo_unknown" ? NO_COPY : (e as Error).message }));
     return () => { alive = false; };
   }, [name, wantKnow]);
-  const scanRepo = !folder && (tab === "work" || tab === "about") ? readinessRepo.exec(name) : null;
+  const scanRepo = !folder && tab === "about" ? readinessRepo.exec(name) : null;
   return <RepoView name={name} d={{ ...d, work: seen?.rows ?? null, totals: seen?.totals, workErr: list.error, unread: [...(lost.extra ? ["how many pieces are proven and merged lately"] : []), ...(lost.imported ? ["runs imported from another machine"] : [])] }} tab={tab} part={part} folder={folder} onShowWork={onShowWork} onHandIn={onHandIn} hasMove={hasMove} asOf={live ? null : asOf} onMore={list.hasMore && !list.loading ? list.more : undefined} onRetry={() => { setAgain((n) => n + 1); list.retry(); }}
     wide={tab === "work" && !folder ? <WideForRepo repo={name} /> : null}
     readiness={scanRepo ? <OrgReady repo={scanRepo[2]} host={scanRepo[1]?.toLowerCase()} /> : null}

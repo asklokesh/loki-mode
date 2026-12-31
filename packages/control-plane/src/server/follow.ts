@@ -21,7 +21,7 @@ import { runs, scorecards } from "../db/schema.ts";
 import { consentWithdrawn, startRight, tenantOf } from "../db/tenancy.ts";
 import { audit, recordAction } from "./audit.ts";
 import { forgetFacts } from "./montrics_facts.ts";
-import { tellDelivery } from "./notices.ts";
+import { noticeName, tellDelivery } from "./notices.ts";
 import { sourceId } from "../shipper/ship.ts";
 import { listedRepos, sentRun } from "./repos.ts";
 import { storeParts } from "./routes/company.ts";
@@ -552,7 +552,7 @@ function handOff(db: Db, r: Delivering, s: DeliverStep & { change: string }, env
     process.stderr.write(`loki-control: no repair for ${r.repo}#${s.change}: ${e instanceof Error ? e.message : String(e)}\n`);
   }
   // Record completion after the notice. Replay uses the repair claim and the existing notice key.
-  notices.push(tellDelivery(db, r.org ?? tenantOf(db, null) ?? "", { repo: r.repo, change: s.change, state: s.state, say: s.say, by: s.by }, env)
+  notices.push(tellDelivery(db, r.org ?? tenantOf(db, null) ?? "", { repo: r.repo, name: noticeName(r.key, env), change: s.change, state: s.state, say: s.say, by: s.by }, env)
     .then(() => { if (dispatch) finishDispatch(db, dispatch, "ok"); })
     .catch((e: unknown) => {
       process.stderr.write(`loki-control: the notice for ${r.repo}#${s.change} could not be sent: ${e instanceof Error ? e.message : String(e)}\n`);

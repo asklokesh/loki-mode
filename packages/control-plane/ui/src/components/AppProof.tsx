@@ -68,9 +68,9 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
             <Checkbox label={`Put the ${a.videos === 1 ? "video" : `${a.videos} videos`} on the page. Loki cannot check what is on screen in a video, so watch ${a.videos === 1 ? "it" : "them"} first.`} checked={videos} onChange={setVideos} />
           ) : null}
           <div className="lk-line">
-            {a.page ? <Button kind="main" href={`${origin}${a.page.path}`} target="_blank" rel="noopener noreferrer" icon="ext">Open the page</Button> : null}
+            {open}
             {a.page ? <a className="lk-btn" href={`${origin}${a.page.path}?save=1`} download>Save it as a file</a> : null}
-            {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button kind={a.page ? "quiet" : "main"} busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
+            {canShare && (!a.page || old || (a.videos > 0 && videos && !a.page.videos)) ? <Button busy={busy} onClick={() => onShare(videos)}>{busy ? "Making the page" : a.page ? "Put this run on the page" : "Make the page"}</Button> : null}
             {down}
           </div>
         </>}
@@ -84,12 +84,12 @@ export function AppProofCard({ a, busy, msg, origin, onShare, onUnshare, canShar
 const NONE: AppProofAnswer = { proof: null, problem: null, videos: 0, page: null, reach: "network" };
 
 /** Loads the run's app proof and the check of it. With neither an answer about a check nor a proof or page to show, nothing is drawn. */
-type AppProofProps = { source: string; run: string; listed?: boolean; onEnded?: () => void };
+type AppProofProps = { source: string; run: string; listed?: boolean; onEnded?: () => void; /** false: the record is read, and nothing can be started, stopped or shared */ canAct?: boolean };
 export function AppProof(props: AppProofProps) {
   return <CurrentAppProof key={JSON.stringify([props.source, props.run])} {...props} />;
 }
 
-function CurrentAppProof({ source, run, listed, onEnded }: AppProofProps) {
+function CurrentAppProof({ source, run, listed, onEnded, canAct = true }: AppProofProps) {
   const [a, setA] = useState<AppProofAnswer | null>(null);
   const [check, setCheck] = useState<ProofRunView | null>(null);
   const [read, setRead] = useState<"reading" | "read" | "failed">("reading"), [again, setAgain] = useState(0);
@@ -154,8 +154,8 @@ function CurrentAppProof({ source, run, listed, onEnded }: AppProofProps) {
     setCheck(await f());
     return "";
   });
-  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} canShare={canShare && read !== "failed"}
-    check={check && read === "failed" ? { ...check, can: [] } : check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
+  return <>{trouble}<AppProofCard a={a ?? NONE} busy={busy} msg={said} origin={base()} canShare={canAct && canShare && read !== "failed"}
+    check={check && (!canAct || read === "failed") ? { ...check, can: [] } : check} checkBusy={checking.busy} checkMsg={checking.said} listed={listed}
     onCheck={() => press(() => startProofRun(source, run))} onStop={() => press(() => stopProofRun(source, run))}
     onShare={(videos) => change(() => shareAppProof(source, run, videos), "The page is made.")} onUnshare={() => change(() => unshareAppProof(source, run), "The page is taken down.")} /></>;
 }

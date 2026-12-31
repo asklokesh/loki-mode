@@ -63,11 +63,16 @@ export function provenanceRoot(dir: string, type: string): string {
   return "";
 }
 
+/** What an adapter read from the place itself. `commit` is what it found, when it can name one; `confirmed` says that is the build asked about. */
+export interface Served { commit?: string; confirmed: boolean; note: string; /** something positively other than that build answers */ other?: true }
+
 // ---------- the interfaces of the deploy step ----------
 
 export interface WriterArchivePin { receipt_sha256: string; tree: string; archive_sha256: string }
 export interface WriterArchive extends WriterArchivePin { archive: Buffer }
 export interface DeployRequest {
+  /** A take-back a named person turned on: the adapter must confirm the installation it replaces (expectedDeployment) before it writes. */
+  recovery?: true;
   /** Signed pending invocation. An interrupted pipeline may only be observed. */
   resumePipeline?: true;
   pipelineRun?: string;
@@ -124,6 +129,10 @@ export interface DeployProvider {
   guardedRollback?(target: TargetSpec): boolean;
   /** Read-only check of the active installation against commit and id. */
   owns?(r: DeployRequest): Promise<boolean>;
+  /** Read only: what serves real requests now, as far as this provider can tell for this target. null: it cannot tell. */
+  serving?(r: DeployRequest): Promise<Served | null>;
+  /** This target can check what it replaces before a take-back, so a named person may turn automatic recovery on for it. */
+  recovers?(target: TargetSpec): boolean;
   deploy(r: DeployRequest): Promise<DeployResult>;
   /** Puts an earlier commit back. */
   rollback(r: DeployRequest): Promise<DeployResult>;

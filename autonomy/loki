@@ -5143,6 +5143,7 @@ _AIRGAP_UNCALLED=(
     "gradle.org|install help"
     "maven.apache.org|install help"
     "nodejs.org|install help"
+    "rustup.rs|install help"
     "vercel.com|install help"
     "www.python.org|install help"
     "api.slack.com|setup link shown to a person"

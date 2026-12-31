@@ -24,7 +24,7 @@ This document shows how all Loki Mode tools work together to create a unified au
          |         |         |         |         |
          v         v         v         v         v
      +------+  +------+  +------+  +------+  +------+
-     | CLI  |  | Hub  |  | API  |  | MCP  |  |SKILL |
+     | CLI  |  | Hub  |  | ACP  |  | MCP  |  |SKILL |
      +--+---+  +--+---+  +--+---+  +--+---+  +--+---+
         |         |         |         |         |
         |         +---------+---------+---------+
@@ -90,42 +90,30 @@ it offered.
 
 MCP Server exposes Loki Mode capabilities to Claude Code:
 
-```python
-# Claude calls this tool
-@mcp.tool()
-async def loki_state_get() -> str:
-    # Reads the newest run (.loki/runs/<id>/events.jsonl)
-    return json.dumps(state)
-```
+The server is TypeScript (`loki-ts/src/mcp`, started by `loki mcp`). For example,
+`loki_state_get` reads the newest run (`.loki/runs/<id>/events.jsonl`).
 
-**Tools Available to Claude:**
+**Some of the tools available to Claude** (full list: `docs/dev/mcp-capabilities.md`):
 - `loki_task_queue_list` - View tasks
 - `loki_state_get` - The newest run (stage, verdict, times)
 
 ### 5. Event Bus -> All Tools
 
-The Event Bus enables real-time communication:
+The Event Bus is file-based. The bash CLI emits events with `events/emit.sh`:
 
-```python
-# CLI emits event
-bus.emit_simple(EventType.SESSION, EventSource.CLI, 'start', provider='claude')
-
-# API receives it
-for event in bus.subscribe(types=[EventType.SESSION]):
-    broadcast_to_sse_clients(event)
-
-# VS Code sees it via SSE
-eventSource.onmessage = (e) => updateUI(JSON.parse(e.data))
+```bash
+./events/emit.sh session cli start provider=claude
 ```
+
+Events land in `.loki/events/pending` and `.loki/events.jsonl`. MCP tool calls
+are recorded on the same bus.
 
 **Event Flow Example:**
 
 1. User runs `loki start ./prd.md`
-2. CLI emits `session:start` event
-3. API server picks up event, broadcasts via SSE
-4. VS Code extension receives SSE, updates status bar
-5. Dashboard receives SSE, adds session to list
-6. MCP can query state to see session is active
+2. The engine writes the run's events to `.loki/runs/<id>/events.jsonl`
+3. The Hub serves those events and streams them to its UI (server-sent events)
+4. MCP can query state (`loki_state_get`) to see the newest run
 
 ### 6. Memory -> Every Session
 
@@ -135,8 +123,9 @@ What Loki remembers about a repository is the folder `.loki-knowledge/` in the c
 
 | File | Primary Writer | Readers |
 |------|---------------|---------|
-| `.loki/queue/*.json` | SKILL | All |
-| `.loki/CONTINUITY.md` | SKILL | SKILL, MCP |
+| `.loki/state/task-queue.json` | MCP task tools | MCP |
+| `.loki/runs/<id>/events.jsonl` | Engine | Hub, MCP, CLI |
+| `.loki/CONTINUITY.md` | SKILL sessions | SKILL, MCP |
 | `.loki-knowledge/*` | Loki; a session under `notes/` | Every session, Hub |
 | `.loki/events/*` | Event Bus | All |
 
@@ -146,7 +135,7 @@ What Loki remembers about a repository is the folder `.loki-knowledge/` in the c
 |------|---------|---------|
 | `.mcp.json` | MCP server config | Claude Code |
 | `.claude/settings.json` | Hook configuration | Claude Code |
-| `.loki/config/` | Provider settings | CLI |
+| `.loki/state/provider` | Saved provider (per project) | CLI |
 
 ---
 

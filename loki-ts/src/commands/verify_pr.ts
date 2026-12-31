@@ -38,6 +38,8 @@ import { REPO_ROOT } from "../util/paths.ts";
 import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { flakeAdd, flakeLine, type FlakeRow, flakeSeen, jestOtherOrder } from "./verify_pr_history.ts";
+import type { WorkflowView } from "../knowledge/knowledge.ts";
+import { breaks, callsIn, fixedRef, isActionFile, isWorkflowFile, promisedBy, targetOf, warns } from "../knowledge/workflows.ts";
 import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
 import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { parseOnce, pubFor } from "../util/receipt_signer.ts";
 
@@ -118,7 +120,7 @@ export function bootRecord(hits: string | undefined): { files: Set<string>; reas
 /** `host`: the GitHub server of the pull request when it is not github.com. */
 export interface PrRef { repo: string; number: number; host?: string }
 /** `files`: the files the pull request itself changes as GitHub lists them (against the merge base, renames with their old path); undefined when they could not be read. `author`: who opened it. `sideBase`: the branch it targets when that is not the repository's default branch, null when that could not be read. */
-export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string; /** Who wrote the pull request's commits, and when the first was made (#891); null when that could not be read. */ change?: ChangeAuthors | null; /** For a merged pull request: the commit it was merged onto, which is then `targetSha`; null when that could not be shown. */ mergedOnto?: string | null }
+export interface PrMeta { baseSha: string; headSha: string; cloneUrl: string; issueRefs: string[]; files?: string[]; author?: string; sideBase?: string | null; /** The tip of the branch it goes into, as it is now; `baseSha` when that could not be read. */ targetSha?: string; /** Where the pull request left that branch, as GitHub computes it for `targetSha`. */ mergeBase?: string; /** Who wrote the pull request's commits, and when the first was made (#891); null when that could not be read. */ change?: ChangeAuthors | null; /** For a merged pull request: the commit it was merged onto, which is then `targetSha`; null when that could not be shown. */ mergedOnto?: string | null; /** The name of the branch it goes into, when that could be read. */ targetBranch?: string }
 /** `renames`: old path to new path, as git's rename detection sees the two commits. */
 export interface Checkout { baseDir: string; headDir: string; changed: string[]; renames?: ReadonlyMap<string, string>; merge: MergeResult }
 /** The pull request's head merged with the tip of the branch it goes into (#889). same: the head already holds that tip, so the merge is the head's own tree.
@@ -232,6 +234,10 @@ export interface VerifyPrDeps {
   checkout: (ref: PrRef, meta: PrMeta, workDir: string) => Checkout;
   /** Known holes: the dependency files of both sides, read from the checkouts when the pull request changes one. Nothing of the pull request is run. */
   depFiles?: (base: LockText[], head: LockText[], changed: readonly string[]) => void;
+  /** The connected repositories that call, or are called by, this one's workflows and actions. Absent: none is read. */
+  workflows?: (repo: string) => Promise<WorkflowView | null>;
+  /** The names of other repositories and where they call: for the person running the check, never part of the result that is published. */
+  callerDetail?: (lines: string[]) => void;
   /** A cmd containing REPORT_TOKEN is run with the token replaced by a fresh in-sandbox path whose file contents come back as `report`. A cmd containing HITS_TOKEN gets an append-only pipe on fd 9 whose stream comes back as `hits` (`H <line>` per line written, `O` past the line cap, a final `E` only if the reader saw it close). */
   sandbox: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult;
   packageSuites: (baseDir: string, headDir: string, changed: readonly string[]) => PackageSuites;
@@ -264,7 +270,7 @@ export interface LabelV2Reading {
 }
 type CaseState = "pass" | "fail" | "missing" | "skipped" | "incomplete" | "unknown" | "load_error";
 type IssueExample = { check: number; example: string; base: CaseState; head: CaseState; merge: CaseState | "not_run" | "same_as_head" };
-const OBSTACLES = ["timeout", "runner_error", "image", "dependencies", "review_unavailable", "review_open", "revision_unavailable", "revision_changed",
+const OBSTACLES = ["timeout", "runner_error", "image", "dependencies", "review_unavailable", "review_open", "callers_would_break", "revision_unavailable", "revision_changed",
   "unsupported_runner", "mixed_runners", "runner_missing_base", "runner_missing_head", "runner_missing_merge",
   "report_missing_base", "report_missing_head", "report_missing_merge"] as const;
 export interface VerifyPrResult {
@@ -382,6 +388,7 @@ export function prRoute(r: VerifyPrResult) {
   if (r.limit !== undefined) return route("unproven", "target_not_confirmed", "confirm_default_branch");
   if (r.failed) return route("failed", "regression_or_removed_suite", "repair_and_recheck");
   if (r.obstacle === "review_open") return route("unproven", "review_open", "resolve_review_findings");
+  if (r.obstacle === "callers_would_break") return route("unproven", "callers_would_break", "update_callers_first");
   if (r.obstacle === "review_unavailable") return route("blocked", "review_unavailable", "restore_review_access");
   if (r.obstacle === "timeout") return route("stalled", "timeout", "inspect_timeout");
   if (r.obstacle === "runner_error") return route("blocked", "runner_error", "check_runner");
@@ -615,7 +622,7 @@ export function defaultPrMeta(ref: PrRef, env: NodeJS.ProcessEnv = process.env, 
   const targetSha = onto ?? (asMerged ? null : branchTip(ref.repo, now.b, env, host)) ?? j.baseRefOid;
   let mergeBase: string | undefined;
   try { mergeBase = sh(["api", `repos/${ref.repo}/compare/${targetSha}...${j.headRefOid}`, "--jq", ".merge_base_commit.sha"], env, host).trim(); } catch { /* the checkout then asks git */ }
-  return { change: changeAuthors(ref, env, host), ...(onto !== undefined ? { mergedOnto: onto } : {}), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: targetSha, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
+  return { ...(now.b ? { targetBranch: now.b } : {}), change: changeAuthors(ref, env, host), ...(onto !== undefined ? { mergedOnto: onto } : {}), targetSha, ...(mergeBase && SHA.test(mergeBase) ? { mergeBase } : {}), baseSha: targetSha, headSha: j.headRefOid, cloneUrl: `https://${host}/${ref.repo}.git`, issueRefs, files, author: j.author?.login, sideBase };
 }
 
 /** The environment of the one git call that may carry a token, the fetch: the header goes in as GIT_CONFIG_* entries git reads for `host` alone, so it is on no command line and in no file, and redirects are off so it cannot follow one elsewhere. An empty entry first drops any header the user's own config sets for that host; git tracing is off because it can print headers. safeGit still withholds every token variable. */
@@ -1268,7 +1275,7 @@ function suggestCheck(g: OwnTestGroup, file: string): string {
 }
 
 /** Every symlink in an exported tree. `escapes` is set when its target is absolute or leaves the tree (the sandbox refuses the same): checked before any host-side copy, which would follow it. */
-function treeSymlinks(root: string): { path: string; escapes: boolean }[] {
+export function treeSymlinks(root: string): { path: string; escapes: boolean }[] {
   const out: { path: string; escapes: boolean }[] = [], walk = (d: string): void => {
     for (const e of (() => { try { return readdirSync(join(root, d), { withFileTypes: true }); } catch { return []; } })()) {
       const rel = d ? `${d}/${e.name}` : e.name;
@@ -1298,12 +1305,12 @@ const inAny = (f: string, paths: readonly string[]): boolean => paths.some((p) =
 
 const lstatOr = (p: string): ReturnType<typeof lstatSync> | null => { try { return lstatSync(p); } catch { return null; } };
 /** The first folder above `f` in `root` that is a symlink or a file there, or null: writing or deleting `f` would then reach another path. */
-function blockedParent(root: string, f: string): string | null {
+export function blockedParent(root: string, f: string): string | null {
   for (const d of parents(dirname(f)).reverse()) { if (d === ".") continue; const st = lstatOr(join(root, d)); if (!st) return null; if (!st.isDirectory()) return d; }
   return null;
 }
 /** A fresh copy of `tree` in which each of `files` is what `source` has at that path, or is gone when `source` has none. Symlinks are copied as links. Used both ways: base with the pull request's tests laid over it (TESTED), and the pull request with the base commit's tests put back (VERIFIED). */
-function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
+export function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
   rmSync(dir, { recursive: true, force: true });
   cpSync(tree, dir, { recursive: true, verbatimSymlinks: true });
   for (const f of files) if (blockedParent(dir, f) === null) rmSync(join(dir, f), { recursive: true, force: true });
@@ -1403,7 +1410,7 @@ async function judgePrBody(ref: PrRef, deps: VerifyPrDeps, workDir: string, late
   const read = deps.labelV2 ? (await later.baseTests?.(v1)) ?? notMeasured(v1, "the pull request could not be run, so nothing was measured") : undefined;
   const measured: VerifyPrResult = read ? { ...v1, label_v2: later.spoiled === undefined ? read : { ...read, label: "NOT PROVEN", reasons: [later.spoiled, ...read.reasons] } } : v1;
   deps.checkpoint?.("finalizing");
-  const r = heldByFinding(voidIfMoved(measured, deps), deps, later.author ?? null);
+  const r = heldByCallers(heldByFinding(voidIfMoved(measured, deps), deps, later.author ?? null), later.callers);
   return { ...r, durations: { ...r.durations, total_s: Math.round((Date.now() - t0) / 100) / 10 } };
 }
 
@@ -1417,6 +1424,8 @@ interface Later {
   noSetup?: string;
   /** Who opened the pull request. */
   author?: string;
+  /** What this change does to those who call its workflows and actions. */
+  callers?: CallerCheck;
   /** The services started for this check, stopped by judgePr. */
   services?: Started;
 }
@@ -1448,6 +1457,96 @@ function heldByFinding(res: VerifyPrResult, deps: VerifyPrDeps, author: string |
   if (res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [...reasons, ...res.label_v2.reasons] } };
   if (res.verdict === "NOT PROVEN") return res;
   return { ...res, verdict: "NOT PROVEN", obstacle: unread ? "review_unavailable" : "review_open", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open.map(({ runId: _run, unchecked: _un, ...d }): Defect => d), tree: "" } } : {}) };
+}
+
+/** Callers that would fail hold VERIFIED and TESTED, by the same rule a program's statement holds them (knowledge/workflows.ts). */
+function heldByCallers(res: VerifyPrResult, on: CallerCheck | undefined): VerifyPrResult {
+  if (!on) return res;
+  if (on.notes.length) res = { ...res, notes: [...res.notes, ...on.notes] };
+  const reasons = on.holds;
+  if (reasons.length === 0) return res;
+  if (res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [...reasons, ...res.label_v2.reasons] } };
+  if (res.verdict === "NOT PROVEN") return { ...res, reasons: [...res.reasons, ...reasons] };
+  return { ...res, verdict: "NOT PROVEN", obstacle: "callers_would_break", reasons: [...reasons, ...res.reasons], ...(res.proof ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, tree: "" } } : {}) };
+}
+
+/** `holds` and `notes` are published with the result, so they name no other repository and nothing only another repository declares. `detail` does. */
+export interface CallerCheck { holds: string[]; notes: string[]; detail: string[] }
+
+const counted = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** What the changed workflow and action files do to their callers, and what changed calls here would meet in other repositories. Only a failure the change
+ *  brings in holds: one that was already there at the base commit does not. A caller naming a ref other than `target` does not follow this merge, so it is
+ *  noted and does not hold. `view` null: no connected repository could be read. */
+export function callerCheck(baseDir: string, headDir: string, changed: readonly string[], repo: string, view: WorkflowView | null, target?: string): CallerCheck {
+  const out: CallerCheck = { holds: [], notes: [], detail: [] };
+  const files = changed.filter((f) => isWorkflowFile(f) || isActionFile(f));
+  const text = (dir: string, path: string): string | null => { try { return lstatSync(join(dir, path)).isFile() ? readFileSync(join(dir, path), "utf8") : null; } catch { return null; } };
+  for (const file of files) {
+    const before = text(baseDir, file), after = text(headDir, file), name = targetOf(file);
+    const was = before === null ? null : promisedBy(file, before), now = after === null ? null : promisedBy(file, after);
+    if (was) {
+      const found = { fail: [] as { who: string; why: string[] }[], pinned: [] as { who: string; why: string[] }[], elsewhere: [] as { who: string; why: string[] }[], warned: [] as { who: string; why: string[] }[] };
+      for (const { repo: who, call } of view?.callers.filter((c) => c.call.target === name) ?? []) {
+        const old = breaks(call, was), why = breaks(call, now).filter((w) => !old.includes(w));
+        const oldWarns = warns(call, was), soft = warns(call, now).filter((w) => !oldWarns.includes(w));
+        const line = `${who} calls ${file} (${call.path}:${call.line}, @${call.ref})`;
+        if (soft.length) { found.warned.push({ who, why: soft }); out.detail.push(`${line}: ${soft.join("; ")}`); }
+        if (!why.length) continue;
+        found[fixedRef(call.ref) ? "pinned" : target && call.ref !== target ? "elsewhere" : "fail"].push({ who, why });
+        out.detail.push(`${line} and would fail: ${why.join("; ")}`);
+      }
+      const say = (rows: { who: string; why: string[] }[]): [string, string] => [
+        `${counted(rows.length, "call")} to ${file} in ${counted(new Set(rows.map((r) => r.who)).size, "other connected repository", "other connected repositories")}`,
+        [...new Set(rows.flatMap((r) => r.why))].join("; ")];
+      if (found.fail.length) { const [calls, why] = say(found.fail); out.holds.push(`${calls} would fail: ${why}. Change each caller so it works before and after, then run this again`); }
+      if (found.pinned.length) { const [calls, why] = say(found.pinned); out.notes.push(`${calls} on a pinned version would fail if moved: ${why}`); }
+      if (found.elsewhere.length) { const [calls, why] = say(found.elsewhere); out.notes.push(`${calls} on another tag or branch, which this merge does not move, would fail if moved: ${why}`); }
+      if (found.warned.length) { const [calls, why] = say(found.warned); out.notes.push(`${calls} would still run, with a warning from GitHub: ${why}`); }
+      if (!view) {
+        const lost = !now ? ["it is removed or can no longer be called"] : [
+          ...Object.keys(was.inputs).filter((k) => !Object.hasOwn(now.inputs, k)).map((k) => `input "${k}" is removed`),
+          ...Object.entries(now.inputs).filter(([k, need]) => need && !was.inputs[k]).map(([k]) => `input "${k}" is now required`),
+          ...Object.entries(now.secrets).filter(([k, need]) => need && !was.secrets[k]).map(([k]) => `secret "${k}" is now required`),
+          ...was.outputs.filter((k) => !now.outputs.includes(k)).map((k) => `output "${k}" is removed`),
+        ];
+        if (lost.length) out.notes.push(`${file}: ${lost.join("; ")}. Its callers were not checked, because no connected repository could be read here (loki knowledge add)`);
+      }
+    }
+    if (after === null || !view) continue;
+    const already = new Set((before === null ? [] : callsIn(file, before)).flatMap((c) => breaks(c, view.callees[c.repo]?.[c.target] ?? null).map((w) => `${c.repo}/${c.target}@${c.ref} ${w}`)));
+    for (const call of callsIn(file, after)) {
+      if (!view.callees[call.repo] || fixedRef(call.ref) || call.repo === repo.toLowerCase()) continue;
+      const why = breaks(call, view.callees[call.repo]![call.target] ?? null).filter((w) => !already.has(`${call.repo}/${call.target}@${call.ref} ${w}`));
+      if (!why.length) continue;
+      const line = `${file}:${call.line} calls ${call.repo}/${call.target}@${call.ref}`;
+      if (view.branches[call.repo] === call.ref) out.holds.push(`${line} and would not work against what that repository declares`);
+      else out.notes.push(`${line}. What that tag or branch holds was not read, so the call was not judged`);
+      out.detail.push(`${line}: ${why.join("; ")}`);
+    }
+  }
+  if (files.length && view) {
+    out.notes.push(`callers of the changed workflows and actions were looked for in ${counted(view.repositories, "other connected repository", "other connected repositories")}; a repository that is not connected was not checked`);
+    if (view.unread.length) out.notes.push(`${counted(view.unread.length, "connected repository was", "connected repositories were")} not read at the current commit, so callers may be missed`);
+    if (view.unread.length) out.detail.push(`not read at the current commit: ${view.unread.join(", ")}`);
+  }
+  return out;
+}
+
+/** The connected repositories as this machine's person may read them; null when none is connected or the read was refused. */
+async function connectedWorkflows(repo: string, env: NodeJS.ProcessEnv): Promise<WorkflowView | null> {
+  const [{ openLayer }, { knowledgeOn }] = await Promise.all([import("../knowledge/knowledge.ts"), import("../util/knowledge.ts")]);
+  if (!knowledgeOn(env)) return null;
+  let layer: Awaited<ReturnType<typeof openLayer>> = null;
+  try {
+    layer = await openLayer(env, { create: false });
+    const view = layer?.k.workflowView(repo) ?? null;
+    return view && view.repositories > 0 ? view : null;
+  } catch {
+    return null;
+  } finally {
+    layer?.close();
+  }
 }
 
 async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): Promise<VerifyPrResult> {
@@ -1588,6 +1687,10 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   res.merge = { head: meta.headSha, target, state: merged.state, ...(merged.state === "clean" ? { tree: merged.tree } : {}), ...(merged.state === "conflict" ? { files: merged.files } : {}) };
   if (merged.state === "conflict") return np(`the pull request does not merge into its target at ${target.slice(0, 12)}: conflicts in ${few(merged.files, 10)}`);
   if (merged.state === "unknown") return np(`merge result not checked: ${merged.why}, so a label would hold for the pull request alone`);
+  if (co.changed.some((f) => isWorkflowFile(f) || isActionFile(f))) {
+    later.callers = callerCheck(co.baseDir, merged.state === "clean" ? merged.dir : co.headDir, co.changed, ref.repo, (await deps.workflows?.(ref.repo)) ?? null, meta.targetBranch);
+    if (later.callers.detail.length) deps.callerDetail?.(later.callers.detail);
+  }
   if (deps.depFiles && co.changed.some(isDepFile)) { const b = depFilesAt(co.baseDir, null), h = depFilesAt(co.headDir, null); if (b && h) deps.depFiles(b, h, co.changed); }
   if (merged.state === "same") res.notes.push(`the pull request's head ${meta.headSha.slice(0, 12)} already holds its target at ${target.slice(0, 12)}, so its own tree is the merge result`);
   // Test files the trusted issue supplies (loki-test fences): a fence that cannot be used is NOT PROVEN with the reason, before anything runs.
@@ -2727,7 +2830,7 @@ function realDeps(ref: PrRef, o: { outDir: string; env: NodeJS.ProcessEnv; out: 
   const base: Omit<VerifyPrDeps, "image" | "install"> = {
     prMeta: (r) => { const m = defaultPrMeta(r, env); onto = m.mergedOnto; return m; },
     current: (r) => { const now = defaultCurrent(r, env); return now && onto ? { ...now, target: onto } : now; }, findings: (r, a) => defaultFindings(r, a, env), issue: (r) => defaultIssue(r, env, ref.host), checkout: (r, m, w) => defaultCheckout(r, m, w, env),
-    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, packageSuites: defaultPackageSuites, outDir, env, out, err, ...(outDir ? { flakesIn: process.cwd() } : {}),
+    sandbox: (d, c, op) => defaultSandbox(d, c, env, op), services: { start: (s) => startServices(s, env), stop: (s) => stopServices(s, env) }, workflows: (repo) => connectedWorkflows(repo, env), ...(env["CI"] || env["GITHUB_ACTIONS"] ? {} : { callerDetail: (lines: string[]) => err(`Callers, shown here only and left out of the published result:\n${lines.map((l) => `  ${l}`).join("\n")}\n`) }), packageSuites: defaultPackageSuites, outDir, env, out, err, ...(outDir ? { flakesIn: process.cwd() } : {}),
   };
   const deps: VerifyPrDeps = {
     ...base,

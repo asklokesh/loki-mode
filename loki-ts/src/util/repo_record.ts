@@ -273,6 +273,19 @@ function addAlias(dir: string, alias: string): void {
   writeAtomic(join(dir, "record.json"), recordText(r));
 }
 
+/** The code host's id of the repository as recorded when its record was made; null when none was recorded. */
+export function recordedHostId(repoDir: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const id = repoId(repoDir);
+  return readRecordJson(recordDir(id, env), id.key)?.node_id ?? null;
+}
+
+/** A record made without the code host's id takes the first one the host answers with, so a later repository under the same name is seen. */
+export function keepHostId(repoDir: string, hostId: string, env: NodeJS.ProcessEnv = process.env): void {
+  const id = repoId(repoDir), dir = recordDir(id, env), r = readRecordJson(dir, id.key);
+  if (!r || r.node_id || !/^[A-Za-z0-9_=-]{1,100}$/.test(hostId)) return;
+  writeAtomic(join(dir, "record.json"), recordText({ ...r, node_id: hostId }));
+}
+
 /** gh with a fixed argv and no shell, for modules that would otherwise start it themselves. No time limit unless one is given; stderr is the caller's to show. */
 export const ghSync = (args: readonly string[], o: { cwd?: string; env: NodeJS.ProcessEnv; timeout?: number }): { status: number | null; stdout: string; stderr: string } => {
   const r = spawnSync("gh", [...args], { ...(o.cwd ? { cwd: o.cwd } : {}), env: o.env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...(o.timeout ? { timeout: o.timeout, killSignal: "SIGKILL" as const } : {}) });

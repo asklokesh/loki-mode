@@ -34,5 +34,5 @@ An origin address with a user name or a token in it is refused. Set it to the pl
 ## What is different from github.com
 
 - Checking somebody's pull request is `GH_HOST=ghe.example.com loki verify-pr owner/repo#123`; see [verify-pr.md](verify-pr.md#github-enterprise-server). `loki start <pull request address>` takes github.com addresses only.
-- `loki follow`, which goes on with review comments, reads github.com only.
+- Following a pull request (what `loki start` does after it opens one, and `loki address --watch`) reads github.com only.
 - A repository is known to the Hub by `owner/repo`. If you use the same `owner/repo` on github.com and on your server, give each its own Hub, or they read as one repository there.

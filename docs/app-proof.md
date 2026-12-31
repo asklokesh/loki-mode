@@ -1,9 +1,10 @@
 # App proof
 
-`loki app-proof` shows that an app does what its acceptance lines say, by using the running app. It is for a person who wants to trust "it works" without reading code. It makes one model call (the checker session, on the test role model) and runs scripts on your machine.
+`loki app-proof` shows that an app does what its acceptance lines say, by using the running app. It is for a person who wants to trust "it works" without reading code. It calls a model (the checker session, on the test role model; a line checked on the page takes several calls) and runs scripts on your machine.
 
 ```bash
 loki app-proof run [<run-id>]       # start the app from a clean checkout, prove each line, write .loki/runs/<run-id>/app-proof.json
+                                    # options: --url URL  --live-url URL  --lines FILE  --brief TEXT  --no-safety
 loki app-proof safety [<folder>] --url <running app>
 loki app-proof accept <finding> --by <name> --reason "<why>"
 loki app-proof rerun [<run-id>] --live-url <preview link>
@@ -13,7 +14,7 @@ loki app-proof show [<run-id>]
 ## What run does
 
 1. The app is started from a clean checkout of the run's commit (tracked files only, so none of your data files, environment files or database come along) with its documented command. The command, the result and the state of the database are written in the record; an environment file in the repository that points at a database outside the checkout is named, because that database is not a fresh one. An app that does not start leaves a record with every line not runnable. With `--url` it uses an app that is already running, says so, and names no commit.
-2. A checker session that did not build the app is given the brief, the frozen acceptance lines and the app's address. It writes one script per line: an HTTP script, or a browser script that records a video. It is not shown the code.
+2. A checker session that did not build the app is given the brief, the frozen acceptance lines and the app's address. For each line it writes an HTTP script or, for a line about what a person sees or clicks, checks the page itself one step at a time in Loki's own browser, and the steps are kept as a script. It is not shown the code.
 3. Loki runs each script and keeps what it printed (and the video) under `.loki/runs/<run-id>/app-proof/`.
 4. Each script is run again against a stand-in for the app with the routes the line depends on answering 404. A script that still passes there proves nothing: its line is "not shown: the script does not detect the missing behaviour". A line with no route named, or whose script fails there without calling one of its routes, was never seen to detect the missing behaviour, so it is not shown either.
 5. Each line ends shown, not shown or not runnable, with the reason. The label follows the lines only: VERIFIED when there is at least one line and every one is shown, otherwise NOT PROVEN with the first line that is not.

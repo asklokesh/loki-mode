@@ -51,6 +51,7 @@ async function until<X>(what: string, f: () => X | Promise<X>, seconds = 60): Pr
   }
 }
 const eq = (a: unknown, b: unknown, w: string): void => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`); };
+const ok = (v: unknown, w: string): void => { if (!v) throw new Error(w); };
 const git = (dir: string, ...a: string[]): string => {
   const r = spawnSync("git", ["-C", dir, ...a], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`git ${a[0]}: ${r.stderr}`);
@@ -137,7 +138,7 @@ async function world(name: string, extra: Record<string, string> = {}, hubEnv: R
   const dir = join(T, name), work = join(dir, "work"), mark = join(dir, "mark"), log = join(dir, "runner.log");
   mkdirSync(work, { recursive: true });
   const h = await hub(join(dir, "hub"), hubEnv);
-  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, RW_GH_PAT: "pat-of-the-leg", LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, LOKI_E10_NO_FETCH: "1", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
+  const env = { LOKI_CONTROL_URL: h.url, LOKI_CONTROL_TOKEN: TOKEN, RW_GH_PAT: "pat-of-the-leg", LOKI_E10_INVOKER: "cli", LOKI_CLAUDE_CLI: join(BIN, "claude"), PATH: `${BIN}:${FIX}/bin:${process.env.PATH}`, GIT_ALLOW_PROTOCOL: "file", LOKI_NONINTERACTIVE: "1", LOKI_QUEUE_POLL_SEC: "0.3", LOKI_CONTROL: "1", RW_MARK: mark, RW_ENV_LOG: join(dir, "env.log"), LOKI_RUNNER_NAME: `runner-${name}`, VERCEL_TOKEN: "deploy-canary", KUBECONFIG: "/deploy/canary", ...extra };
   return { h, dir, env, log, mark, start: () => loki(["runner", "start", "--no-pr"], work, env, log) };
 }
 const brief = (goal: string): Record<string, unknown> => ({ target: goal, repo: "acme/calc" });

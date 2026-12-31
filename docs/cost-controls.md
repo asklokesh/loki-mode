@@ -29,7 +29,8 @@ on the no-progress guards below.
 ## Time and progress (Loki 10 engine)
 
 There is no default time limit. `--max-time 90m` (or `LOKI_RUN_DEADLINE_S`) sets an outer limit the run finishes
-inside; `--max-duration`, `LOKI_E10_CAP_S` and `budgets.run_cap_s` set a run cap. With any of them the engine budgets
+inside; `--max-duration`, `LOKI_E10_CAP_S` and `budgets.run_cap_s` set a run cap. `--verify-max-time` (or
+`LOKI_E10_VERIFY_MAX_S`) limits one verify stage. With `--max-time` or a run cap the engine budgets
 every stage as before. With none, the run stops on no progress:
 
 | Guard | Ends | Default |
@@ -64,7 +65,7 @@ section must agree; tests pin them.
 **Loki 10 engine (the default route): no default cap.** Since the no-default-budget change (founder, 2026-11-18), the
 engine sets no dollar cap, with an API key or on a subscription, and no time, round, turn or test-count budget either. A
 run ends when it is done or makes no progress (see "Time and progress" below), always with a draft PR of what is done.
-An API-key run prints: "no cost limit is set: the run stops when it is done or makes no progress (--max-cost <usd> sets
+An API-key run prints, with `--verbose`: "no cost limit is set: the run stops when it is done or makes no progress (--max-cost <usd> sets
 one)". A limit you set (`--max-cost`, `LOKI_BUDGET_LIMIT`, `budgets.per_run`) is enforced exactly as before, and an
 unusable value fails closed.
 
@@ -92,12 +93,11 @@ Highest first. The first one set wins.
 
 ### Run-start line
 
-Every start prints the active cap and where it came from.
+A start with a cap prints it and where it came from.
 
-- engine10: the start line ends the cap clause with `cap $X.XX (SOURCE)` where SOURCE
-  is `--max-cost`, `env`, `loki.yaml` or `default`, or `no dollar cap (subscription)`.
-  The same line carries the cost and time quote (see "Preview the cost before
-  spending anything"). The default output stays within its 8-line limit.
+- engine10: the start lines carry `cap $X.XX (SOURCE)` where SOURCE is `--max-cost`,
+  `env` or `loki.yaml`. With no cap, `--verbose` prints the no-limit line above, or
+  `no dollar cap (subscription)`.
 
 ### Scope
 
@@ -239,7 +239,7 @@ its `cost` block (dollars, tokens and measured sessions).
 
 ## Backend capability contract (LM-004)
 
-One table in `loki-ts/src/providers/provider_guard.ts` (`CAPABILITIES`) records what each provider guarantees on engine10. `loki provider matrix` prints it (all engines), `loki provider info <name> --json` prints one provider's rows with the source files each value was read from, and `loki start` prints one disclosure line before the run when the provider falls short of Claude. Claude prints nothing extra. On the legacy bash engine only the invocation and sandbox flags are confirmed from code; every other value there is `unknown`, which means not confirmed, not absent.
+One table in `loki-ts/src/providers/provider_guard.ts` (`CAPABILITIES`) records what each provider guarantees on engine10. `loki provider matrix` prints it, `loki provider info <name> --json` prints one provider's rows with the source files each value was read from, and `loki start` prints one disclosure line before the run when the provider falls short of Claude. Claude prints nothing extra.
 
 - cost: `measured` = provider-reported; `estimated` = parsed or size-based and flagged estimated; `none` = reported as not measured.
 - budget kill: `post-iteration` = no further stage starts once priced cost reaches the cap; `none` = no cap applies.

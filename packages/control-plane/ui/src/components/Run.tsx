@@ -373,8 +373,7 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
     <div data-testid="change-view">
       {err ? <ErrorNote what={err} action={retry} /> : null}
       <div className="lk-line"><b className="lk-name">{road.files.length} file{road.files.length === 1 ? "" : "s"}</b>{counted(road.added, "+")}{counted(road.removed, "-")}<span className="lk-grow" />
-        <span className="lk-wideonly"><Segmented label="Layout" value={mode} options={[{ value: "unified", label: "Unified" }, { value: "side", label: "Side by side" }]} onChange={setMode} /></span>
-        {link}</div>
+        <span className="lk-wideonly"><Segmented label="Layout" value={mode} options={[{ value: "unified", label: "Unified" }, { value: "side", label: "Side by side" }]} onChange={setMode} /></span></div>
       {road.read ? <p className="lk-sm">{road.read.n} of {road.read.of} files read</p> : null}
       {typeof road.can_mark === "string" ? <p className="lk-sm lk-f2">{road.can_mark}</p> : null}
       {road.say ? <p className="lk-sm lk-f2">{road.say}</p> : null}

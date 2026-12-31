@@ -125,7 +125,7 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
   if (l.kind === "accept" && l.data.provider === "gitops")
     return { word: end === "accepted" && configOid(l.data.operator_reported_configuration) ? "Operator report" : "Report unconfirmed", mark: null, weight: "look" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: null };
-  const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change" }[l.kind];
+  const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change", recovery: "Automatic recovery" }[l.kind];
   return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
 }
 function sayOf(l: ShipLine): string {
@@ -147,6 +147,7 @@ function sayOf(l: ShipLine): string {
       : "The original operator report could not be confirmed. Review the signed record and controller history.";
   if (d.provider === "gitops" && d.end === "accepted") return "The signed Git record cannot establish which image is serving.";
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
+  if (l.kind === "recovery") return `${ended(`${d.reason ?? "automatic recovery was changed"}${by}`)}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return d.deploy ? `An incident was recorded against deployment ${d.deploy}${by}.` : `An incident was recorded${by}. Its exact deployment is unknown.`;
   if (l.kind === "deploy" && d.end === "withdrawn") return `${d.reason ? `${ended(d.reason)} ` : ""}The new build was not put there. Resolve this before you deploy again.`;
