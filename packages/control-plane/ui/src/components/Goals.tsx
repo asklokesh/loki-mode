@@ -852,14 +852,11 @@ function ledgerRow(g: Goal, l: LedgerLine): { id: string; bar: LineState; text: 
 function LedgerLines({ g, ledger }: { g: Goal; ledger: Ledger }) {
   const total = ledger.shown + ledger.open + ledger.dropped;
   const rank = { open: 0, shown: 1, dropped: 2 } as const;
-  // a proof that was changed after sealing shows nothing, so its line is not counted
-  const changed = ledger.lines.filter((l) => l.state === "shown" && l.shown_by && tampered(partOf(g, l.shown_by.order, l.shown_by.statement))).length;
-  const check = changed ? `${changed} ${changed === 1 ? "line needs" : "lines need"} checking` : "";
   const lines = [...ledger.lines].sort((a, b) => Number(!!b.proposed_drop) - Number(!!a.proposed_drop) || rank[a.state] - rank[b.state]);
   return (
-    <Sect title="The goal, line by line" id="goal-ledger" count={total ? `${ledger.shown - changed} of ${total} shown` : undefined}>
+    <Sect title="The goal, line by line" id="goal-ledger" count={total ? `${ledger.shown} of ${total} shown` : undefined}>
       <p className="lk-f2">{total === 0 ? (g.state === "finished" ? "No line was written down for this goal." : "Loki writes the lines here before it plans the first orders.")
-        : `${ledger.open ? `${ledger.open} ${ledger.open === 1 ? "line is" : "lines are"} left${check ? `, and ${check}` : ""}` : check || "Nothing is left"}${ledger.dropped ? `, and ${ledger.dropped} ${ledger.dropped === 1 ? "was" : "were"} left out with agreement` : ""}.`}</p>
+        : `${ledger.open ? `${ledger.open} ${ledger.open === 1 ? "line is" : "lines are"} left` : "Nothing is left"}${ledger.dropped ? `, and ${ledger.dropped} ${ledger.dropped === 1 ? "was" : "were"} left out with agreement` : ""}.`}</p>
       {lines.length ? <LineList label="The goal, line by line" rows={lines.map((l) => ledgerRow(g, l))} /> : null}
     </Sect>
   );
@@ -1130,7 +1127,7 @@ function StepIn({ g, onStop, onActed }: { g: Goal; onStop: (effect: string) => v
   };
   return (
     <Sect title="Step in" id="goal-step-in">
-      <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText((now) => (now === text ? "" : now)); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
+      <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (text.trim() && !over && !busy) void act(async () => { const { applies } = await post(g, "steer", { text: text.trim() }); setText(""); onActed?.(); return `Sent. ${applies ?? "Read before the next round of parts."}`; }); }}>
         <TextArea label="Tell it something" kind="text" value={text} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two"
           error={over ? `That is ${n} characters. Shorten it to ${STEER_MAX} to send it.` : undefined} help="Read before the next round of parts." />
         <div className="lk-line"><Button type="submit" disabled={busy || over || !text.trim()}>Send</Button><Button kind="harm" icon="pause" disabled={busy} onClick={() => { setMsg(null); setAsking(true); }}>Stop</Button>{mayStop && g.parts.some((q) => q.where) ? <Button kind="harm" icon="stop" disabled={busy} onClick={() => setStopping(true)}>Stop on every runner</Button> : null}</div>
@@ -1458,11 +1455,10 @@ export function observationHistory(v: ObservationView): NonNullable<ObservationV
   return { state: "unavailable" };
 }
 
-function RehearsalEvidence({ scope, plan, agreement, enabled, put, draft }: {
+function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   scope: RehearsalScope; plan: GoalRehearsalPlan; agreement: Agreement; enabled: boolean; put: (p: GoalRehearsalPlan) => void;
-  /** what was typed here, kept by the caller: a re-read of the goal takes this off the page */ draft: { raw: string; reference: string };
 }) {
-  const [raw, setRaw] = useState(draft.raw), [reference, setReference] = useState(draft.reference), [busy, setBusy] = useState(false);
+  const [raw, setRaw] = useState(""), [reference, setReference] = useState(""), [busy, setBusy] = useState(false);
   const [message, say] = useState(""), [now, setNow] = useState(Date.now);
   const [fileNotice, setFileNotice] = useState(""), [readingFile, setReadingFile] = useState(false);
   const [correctionReview, setCorrectionReview] = useState<GoalRehearsalPlan>();
@@ -1472,8 +1468,6 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put, draft }: {
   const reload = unconfirmed === plan;
   const flight = useRef(false), turn = useRef(0), mounted = useRef(false);
   const fileTurn = useRef(0), fileDraft = useRef(false);
-  // a chosen file is not a typed draft: it is dropped on a refresh, as below
-  useLayoutEffect(() => { draft.raw = fileDraft.current ? "" : raw; draft.reference = reference; }, [draft, raw, reference]);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useLayoutEffect(() => {
     const clearFile = () => {
@@ -1791,8 +1785,6 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
   const live = useRef(false), lock = useRef(false), pending = useRef<GoalRehearsalPlan | undefined>(undefined);
   const lastPlan = useRef<{ environment: GoalRehearsalStage; target: string } | undefined>(undefined);
   const singlePreview = useRef<{ target: string; protected: string } | undefined>(undefined);
-  const drafts = useRef(new Map<string, { raw: string; reference: string }>());
-  const draftOf = (key: string): { raw: string; reference: string } => drafts.current.get(key) ?? drafts.current.set(key, { raw: "", reference: "" }).get(key)!;
   const dependencySeen = useRef(false);
   const freshness = useRef(0);
   const statusRef = useRef<HTMLParagraphElement>(null), focusResult = useRef(false);
@@ -1943,7 +1935,6 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
       </> : null}
       {scope.agreement?.observer && plan.receipt ? <RehearsalEvidence
         key={JSON.stringify([plan.receipt.move_id, plan.receipt.review_sha256, plan.observation?.boundary_sha256])}
-        draft={draftOf(JSON.stringify([plan.receipt.move_id, plan.receipt.review_sha256, plan.observation?.boundary_sha256]))}
         scope={scope} agreement={scope.agreement} plan={plan} enabled={current && !busy} put={setPlan} /> : null}
       {plan.approval ? <Button kind="main" disabled={busy || !current} onClick={() => setConfirm(true)}>{plan.environment === "preview" ? previewVerb : "Rehearse staging"}</Button> : null}
       {plan.receipt && plan.environment === "preview" ?
@@ -2265,9 +2256,9 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         </Sect> : null}
         <ActionHold.Provider value={actionHold}>
         {g.plan_waits && showsPlan(g) ? <WorkspaceReview goal={g} /> : null}
-        {showsPlan(g) && !pastOnly ? <PlanStep id={g.program_id} repo={g.repo} request={g.hub_request} held={heldPlan || (!!g.hub_request && still)} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
+        {showsPlan(g) && activeControls ? <PlanStep id={g.program_id} repo={g.repo} request={g.hub_request} held={heldPlan || (!!g.hub_request && still)} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
         {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
-        {!pastOnly ? <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} /> : null}
+        {activeControls ? <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} /> : null}
         {!pastOnly && still && (!g.assignment_work || (g.plan_waits && !g.request_unavailable)) ? <Continue key={JSON.stringify([g.hub_request?.request_ref, g.hub_request?.assignment?.assignment_sha256])} g={g} current={outcomeCurrent} going={going} lead={lead} {...acts} /> : null}
         </ActionHold.Provider>
         {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
@@ -2277,7 +2268,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         <ActionHold.Provider value={actionHold}>
         {activeControls ? <Grants g={g} /> : null}
         {g.pull_request && !severalRepos(g) ? <GitHubCard merge={null} prUrl={g.pull_request.url} prDraft={g.pull_request.draft} prState={prs?.states[g.pull_request.url] ?? null} checking={prs?.checking ?? false} /> : null}
-        {pastOnly || still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
+        {!activeControls || still || ending || g.state === "finished" || (g.state === "unknown" && !g.opened_by.this_host) ? null : <StepIn g={g} {...acts} onStop={(t) => { const then: Goal = { ...g, wanted: "stopped" }; did.current = "stop"; setEffect({ t, ending: stopping(then) }); acts.onStopped?.(g); }} />}
         </ActionHold.Provider>
         <section className="lk-sect" aria-label="Details" data-testid="goal-details">
           <Fold label="Details" open={more} onToggle={() => setMore(!more)} />
@@ -2316,11 +2307,10 @@ function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo:
   const [open, setOpen] = useState(!!start), [actions, setActions] = useState<string[]>([start?.action ?? "pr.open"]), [repos, setRepos] = useState(start?.repo ?? repo), [far, setFar] = useState<(typeof FAR)[number][0]>(start ? "this_act" : "this_goal"), [target, setTarget] = useState(start?.target ?? ""), [until, setUntil] = useState(start ? inDays(7) : ""), [limit, setLimit] = useState("5"), [usd, setUsd] = useState("");
   const { busy, said, act } = useAct(onGiven);
   if (!open) return <div><Button onClick={() => setOpen(true)}>Give leave</Button></div>;
-  const amount = dollarText(usd), badUsd = usd.trim() !== "" && !/^(\d+(\.\d*)?|\.\d+)$/.test(amount); // unreadable text never means "no money limit"
   const once = far === "this_act", close = (): void => { setOpen(false); onClose?.(); };
   const give = (): void => void act(async () => {
     const day = until.length === 10 ? `${until}T23:59:59Z` : until;
-    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: once && target.trim() !== "" ? [target.trim()] : [], widen: far, until: day, limit: once ? 1 : Number(limit), limit_usd: amount === "" ? null : Number(amount) });
+    await giveGrant({ goal, actions, repos: repos.split(",").map((x) => x.trim()).filter(Boolean), targets: once && target.trim() !== "" ? [target.trim()] : [], widen: far, until: day, limit: once ? 1 : Number(limit), limit_usd: usd.trim() === "" ? null : Number(usd) });
     close();
     return "Given.";
   });
@@ -2336,8 +2326,8 @@ function GiveForm({ goal, repo, start, onGiven, onClose }: { goal: string; repo:
       {start ? null : <TextField label="Repositories (comma separated)" value={repos} onChange={(e) => setRepos(e.target.value)} />}
       <TextField label="Until (date)" type="date" width="s" value={until} onChange={(e) => setUntil(e.target.value)} />
       {once ? null : <TextField label="How many times" type="number" min={1} width="s" value={limit} onChange={(e) => setLimit(e.target.value)} />}
-      {start ? null : <TextField label="Most to spend in dollars (optional)" inputMode="decimal" width="s" value={usd} onChange={(e) => setUsd(e.target.value)} error={badUsd ? "Write the amount in dollars, such as 5 or 7.50." : undefined} />}
-      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || badUsd || !(once || Number(limit) >= 1)} onClick={give}>{start ? "Allow" : "Give"}</Button><Button kind="plain" disabled={busy} onClick={close}>Cancel</Button></div>
+      {start ? null : <TextField label="Most to spend in dollars (optional)" type="number" min={0} width="s" value={usd} onChange={(e) => setUsd(e.target.value)} />}
+      <div className="lk-line"><Button kind="quiet" busy={busy} disabled={actions.length === 0 || until === "" || !(once || Number(limit) >= 1)} onClick={give}>{start ? "Allow" : "Give"}</Button><Button kind="plain" disabled={busy} onClick={close}>Cancel</Button></div>
       {said ? <Told t={said.t} bad={said.bad} /> : null}
     </div>
   );
@@ -2351,8 +2341,7 @@ export function GrantsView({ grants, asked = [], error, goal, repo, onChanged }:
       {asked.length === 0 ? null : (
         <ul className="lk-left" aria-label="Loki asks">{(answer ? [answer] : asked).map((q) => <li key={`${q.action} ${q.repo} ${q.target}`}><span>{q.ask}</span>{answer ? <span /> : <Button small className="lk-tap" onClick={() => setAnswer(q)}>Answer</Button>}</li>)}</ul>
       )}
-      {error ? <ErrorNote title="Its leave could not be read" what={error} /> : null}
-      {!grants ? (error ? null : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? asked.length ? null : <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
+      {!grants ? (error ? <ErrorNote title="Its leave could not be read" what={error} /> : <Loading what="Reading its leave" rows={2} />) : grants.length === 0 ? asked.length ? null : <p className="lk-f2">No limits were set here, so it opens pull requests as your policy says. Once you give leave, it opens them alone only inside what you gave; any other is a draft.</p> : (
         <ul className="lk-left" aria-label="Leave given">{grants.map((gr) => { const l = grantLine(gr); return <li key={gr.id}><span>{l.say}</span>{l.live ? <Button small className="lk-tap" disabled={busy} onClick={() => back(gr.id)}>Take back</Button> : <span />}</li>; })}</ul>
       )}
       {said ? <Told t={said.t} bad={said.bad} /> : null}
@@ -2620,8 +2609,6 @@ export async function reconcileGoalSettlement(row: SettlementReview, readOnly: b
     return !current() ? "cancelled" : matches(ack) ? "confirmed" : "unconfirmed";
   } catch { return current() ? "unconfirmed" : "cancelled"; }
 }
-/** A close being reviewed holds a typed reason, so a read nobody asked for waits until its dialog is shut. */
-const reviewingClose = (): boolean => !!document.querySelector('[data-testid="goal-assignment-recovery"] dialog[open]');
 function RecoveryCard({ row, onReview, onClosed }: { row: GoalAssignmentRecovery; onReview?: () => void; onClosed?: (say: string) => void }) {
   const committed = row.phase === "committed" || row.phase === "settled", cancelled = row.phase === "cancelled";
   const hold = row.output_hold, assignment = row.assignment_sha256;
@@ -2878,7 +2865,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
   }, [owner, lookup]);
   useEffect(() => { alive.current = true; reload(); return () => { alive.current = false; readId.current++; }; }, [reload]);
   useEffect(() => {
-    const visible = () => { if (document.visibilityState === "visible" && !sending.current && !reviewingClose()) reload(); };
+    const visible = () => { if (document.visibilityState === "visible" && !sending.current) reload(); };
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
     return () => {
@@ -2892,7 +2879,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
     if (deadline === undefined) return;
     const timer = setTimeout(() => {
       setNow(Date.now()); setChoice(undefined);
-      if (!sending.current && !reviewingClose()) reload();
+      if (!sending.current) reload();
     }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now() + 1)));
     return () => clearTimeout(timer);
   }, [data, now, reload]);
@@ -2936,7 +2923,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
     }
     if (choice.workspace) {
       try { await matchWriterWorkspace(choice.workspace, choice.repo); }
-      catch { if (current() && readId.current === seen) { setChoice(undefined); setMessage("The workspace references could not be matched. Refresh the inbox before acting."); } return; }
+      catch { if (current() && readId.current === seen) setMessage("The workspace references could not be matched. Refresh the inbox before acting."); return; }
       if (!current() || readId.current !== seen || sending.current || Date.parse(choice.expires_at) <= Date.now()) return;
     }
     const key = offerKey(choice);

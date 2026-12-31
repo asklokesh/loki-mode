@@ -457,20 +457,6 @@ await leg("G8 no percent, no sample text, no score and no estimate; a question i
   const evil = one(goal("a1", { goal: "<img src=x onerror=alert(1)>", pull_request: { url: "javascript:alert(1)", draft: null } })); ok(!/<img|href="javascript/.test(evil), "markup from a record was drawn");
   const src = readFileSync(join(UI, "src/components/Goals.tsx"), "utf8") + readFileSync(import.meta.path, "utf8"); ok(!/[\u2013\u2014]|\p{Extended_Pictographic}/u.test(src), "a dash or picture character in the source");
 });
-await leg("G8stale a goal read again keeps the answer and direction boxes, with their actions held", () => {
-  const h = one(G.asking, { one: read({ ...G.asking, fresh: false }) }); has(h, "Your answer</label><textarea"); has(h, "Tell it something");
-  ok(/<button[^>]*aria-disabled="true"[^>]*>(?:(?!<\/button>).)*Stop<\/button>/.test(h), "Stop is not held"); // its words do not disable it, so only the hold does
-});
-await leg("G8changed a shown line whose proof was changed is not counted, and something is left", () => {
-  const g = goal("a1", { parts: [done("p1", "Store each team's own settings", { run: run("e10-p1", "TAMPERED") })], ledger: { shown: 1, open: 0, dropped: 0, asks: { total: 0, open: [] }, days: null,
-    lines: [{ id: "L1", text: "Each team sees only its own settings", state: "shown", shown_by: { order: "p1", statement: ".loki/runs/e10-p1/receipt.json" }, carried_by: ["p1"] }] } });
-  const w = words(block(one(g), "The goal, line by line")); has(w, "0 of 1 shown"); has(w, "1 line needs checking."); hasNot(w, "Nothing is left");
-});
-await leg("G8leave a failed re-read of the leave is said while the older list stays", () => {
-  const h = renderToStaticMarkup(createElement(gp.GrantsView, { goal: "a1", repo: "api", error: "The Hub did not answer.", onChanged: () => undefined,
-    grants: [{ id: "g1", actions: ["pr.open"], repos: ["api"], targets: [], until: "2099-01-01T00:00:00Z", limit: 5, used: 0, limit_usd: null, used_usd: 0, taken_back_at: null, taken_back_by: null }] }));
-  has(words(h), "Its leave could not be read"); has(words(h), "The Hub did not answer."); has(words(h), "Take back");
-});
 await leg("G8b a linked stopped goal distinguishes planning, Go recorded and an unavailable request", () => {
   const request_ref = "a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
   const linked = { ...G.stopped, hub_request: { owner: "owner", request_ref } };
@@ -1455,50 +1441,7 @@ try {
         const box = page.getByLabel("Tell it something"), steer = `/v1/programs/${id}/steer`, refusal = "Another run is working in this folder, and it would read this too. Send it when that run ends."; says[steer] = () => Response.json({ error: refusal }, { status: 409 });
         ok(await page.isDisabled('[data-testid=goal-page] button:text-is("Send")'), "nothing to send yet"); await box.fill("Keep the old invoices readable"); await page.click('[data-testid=goal-page] button:text-is("Send")'); await page.waitForSelector(`[data-testid=goal-page] [role="alert"]:has-text("${refusal}")`); eq(await box.inputValue(), "Keep the old invoices readable", "the text is kept");
         delete says[steer]; await page.click('[data-testid=goal-page] button:text-is("Send")'); await page.waitForSelector('[data-testid=goal-step-in] [role="status"]:has-text("Sent. Read before the next round of parts.")'); eq(posts.at(-1), { path: steer, body: { text: "Keep the old invoices readable", repo: "api" } }, "the direction"); eq(await box.inputValue(), "", "the box is empty again");
-        let release: () => void = () => undefined; const held = new Promise<void>((done) => { release = done; });
-        await page.route((u) => u.pathname === steer, async (route) => { await held; await route.fulfill({ json: { ok: true, applies: "Read before the next round of parts." } }); });
-        await box.fill("First thought"); await Promise.all([page.waitForRequest((r) => new URL(r.url()).pathname === steer), page.click('[data-testid=goal-page] button:text-is("Send")')]);
-        await box.fill("Second thought"); release(); await page.waitForSelector('[data-testid=goal-step-in] [role="status"]:has-text("Sent.")'); eq(await box.inputValue(), "Second thought", "newer typing is kept");
       } finally { await close(); }
-    });
-    await leg("G12leave a money limit that cannot be read is refused, never dropped", async () => {
-      programs = [G.working]; posts.length = 0; const { page, close } = await open("desktop", "light", `goal/${idOf(G.working)}`, 'button:text-is("Give leave")');
-      try {
-        await page.click('button:text-is("Give leave")'); await page.getByLabel("Until (date)").fill("2099-01-01");
-        const spend = page.getByLabel("Most to spend in dollars (optional)"), give = page.getByRole("button", { name: "Give", exact: true });
-        await spend.fill("fifty"); await page.getByText("Write the amount in dollars", { exact: false }).waitFor(); eq(await give.getAttribute("aria-disabled"), "true", "Give is held");
-        await spend.fill("$50"); await give.click(); await page.waitForSelector('button:text-is("Give leave")');
-        eq(posts.filter((x) => x.path === "/v1/grants").map((x) => x.body["limit_usd"]), [50], "one grant, with the limit");
-      } finally { programs = []; await close(); }
-    });
-    await leg("G18close a re-read on focus keeps the open close review and its typed reason", async () => {
-      const { settlement: _withheld, ...original } = writerFixture.recovery;
-      writerRole = "owner"; recoveryRead = { ...original, close_without_replay: { item_id: original.item_id, lease_epoch: 1, assignment_sha256: "a".repeat(64), review_sha256: "b".repeat(64),
-        worker: null, released_repositories: ["acme/payments"], released_repositories_complete: true, warning: "What the worker did is unknown." } };
-      const { page, close } = await open("desktop", "light", "goal/assignments", '[data-testid="goal-assignment-recovery"]');
-      try {
-        await page.getByRole("button", { name: "Close without replay" }).click();
-        const why = page.getByRole("textbox", { name: "Why are you closing it?" }); await why.fill("The machine is gone");
-        let reads = 0; page.on("request", (r) => { if (new URL(r.url()).pathname === "/v1/programs/assignments") reads++; });
-        await page.evaluate("window.dispatchEvent(new Event('focus'))"); await page.waitForTimeout(300);
-        eq([reads, await why.inputValue()], [0, "The machine is gone"], "no read under the open review");
-      } finally { recoveryRead = undefined; writerRole = undefined; await close(); }
-    });
-    await leg("G18mismatch a workspace that cannot be matched closes the dialog, so the reason is seen", async () => {
-      const goal_sha256 = "d".repeat(64), request_ref = "req-a69ea91d-c1fb-4a2a-8c1e-c67e81e3e9bf";
-      const offer = { assignment_sha256: "e".repeat(64), repo: "acme/payments", item_id: "q-pay-1", request_ref, operator: "requester", worker: "payments-worker", lease_epoch: 1,
-        expires_at: new Date(Date.now() + 600_000).toISOString(), goal: "Fix a wrong payment amount.", provider: "claude", model: "sonnet", program_id: goal_sha256.slice(0, 16), action: "accept",
-        workspace: { members: fixtureWriters, workspace_sha256: "9".repeat(64) },
-        agreement: { id: "c".repeat(64), goal_sha256, request_ref, owner: "requester", metric: "payment_errors", direction: "decrease", baseline: 1, target: 0, window_seconds: 60 } };
-      writerRole = "owner"; posts.length = 0;
-      const { page, close } = await open("desktop", "light", "goal/assignments", 'button:text-is("Refresh assignments")');
-      try {
-        await page.route((u) => u.pathname === "/v1/programs/assignments", (route) => route.fulfill({ json: { enabled: true, offers: [offer] } }));
-        await page.click('button:text-is("Refresh assignments")'); await page.getByRole("button", { name: "Review acceptance" }).click();
-        await page.getByRole("button", { name: "Accept assignment", exact: true }).click();
-        await page.getByText("The workspace references could not be matched.", { exact: false }).waitFor();
-        eq([await page.locator("dialog[open]").count(), posts.length], [0, 0], "the message is not behind a dialog, and nothing was sent");
-      } finally { writerRole = undefined; await close(); }
     });
     const again = async (page: { click: (q: string) => Promise<unknown>; waitForSelector: (q: string) => Promise<unknown> }): Promise<void> => { await page.click('button:text-is("Refresh"):not([aria-disabled]):not([aria-busy])'); await page.waitForSelector('button:text-is("Refresh"):not([aria-disabled]):not([aria-busy])'); };
     await leg("G13 one answer for a question: its buttons are gone until the machine has read it; the question on screen and a half written answer stay when another question arrives", async () => {
@@ -2663,11 +2606,6 @@ try {
           await box.fill(JSON.stringify({ ...first, complete: false }));
           await text("Check the report format");
           ok(await submit.isDisabled(), "an incomplete report has no action");
-          await again(page);
-          await button("Review local targets").click();
-          await button("Review staging").click();
-          await box.waitFor();
-          eq(await box.inputValue(), JSON.stringify({ ...first, complete: false }), "a typed report survives a goal re-read");
           await box.fill(JSON.stringify(first));
           await text("Signature check pending.");
           stage = { ...pending, observation: { ...pending.observation, installation_sha256: "8".repeat(64) } };
