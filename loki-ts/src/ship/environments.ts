@@ -905,12 +905,15 @@ export function changedSince(p: Place, latest: readonly ReadLine[], target: stri
   const relevant = (rows: readonly ReadLine[]) => rows.filter((l) => l.trusted && ((l.target === target && (isMove(l) || l.kind === "yes" || l.kind === "database" || l.kind === "migration_review" || l.kind === "migration_effect" || l.kind === "migration_close" || l.kind === "run_close" || l.kind === "recovery")) || l.kind === "approval"));
   return JSON.stringify(p.policy) !== JSON.stringify(productionPolicy(p.repoDir)) || JSON.stringify(relevant(p.lines)) !== JSON.stringify(relevant(latest));
 }
-/** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), and not from before the build
- *  was taken back: going there again is a new decision. */
+/** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), not from before the build
+ *  was taken back (going there again is a new decision), and not one the same person has withdrawn since. A withdrawal with no build takes back all of theirs here. */
 export function yesLine(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, commit: string | null, previewWrites = false, only?: readonly string[]): ReadLine | null {
   const here = (l: ReadLine): boolean => l.trusted && l.target === target.name && l.environment === environment && l.commit === commit;
   const setup = yesTo(target).setup;
-  const at = lines.findLastIndex((l) => l.kind === "yes" && here(l) && !!l.by?.trim() && (!only || only.includes(l.by)) && (l.data["preview_writes"] === true) === previewWrites);
+  const withdrawnAfter = (from: number, by: string): boolean => lines.slice(from + 1).some((l) => l.trusted && l.kind === "yes" && l.data["withdrawn"] === true &&
+    l.by === by && l.target === target.name && l.environment === environment && (l.commit === null || l.commit === commit));
+  const at = lines.findLastIndex((l, i) => l.kind === "yes" && here(l) && !!l.by?.trim() && (!only || only.includes(l.by)) && (l.data["preview_writes"] === true) === previewWrites &&
+    l.data["withdrawn"] !== true && !withdrawnAfter(i, l.by));
   if (at < 0 || lines[at]!.data["setup"] !== setup) return null;
   const takenBack = commit !== null && lines.slice(at + 1).some((l) => here(l) && !!(l.data["rolled_back"] as { to?: string | null } | null | undefined)?.to);
   return takenBack ? null : lines[at]!;
@@ -1375,7 +1378,7 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
     no("Review the changed build, policy or approval before rehearsal.");
   if (!got.yes && !localRehearsal && !got.refused.length) got.next = "yes";
   if (!got.yes && p.merged) no("production needs a yes for this exact release and staging result from a named approver");
-  else if (!got.yes && !localRehearsal) no(`production needs a yes for ${target.name} and this build from a named person${saidBefore ? " (the one there is was said before the build was taken back or the target was changed, or to another provider)" : ""}: loki deploy yes --target ${target.name} --environment production --commit ${a.commit.slice(0, 12)} --by "<name>"`);
+  else if (!got.yes && !localRehearsal) no(`production needs a yes for ${target.name} and this build from a named person${saidBefore ? " (the one there is was withdrawn, or was said before the build was taken back or the target was changed, or to another provider)" : ""}: loki deploy yes --target ${target.name} --environment production --commit ${a.commit.slice(0, 12)} --by "<name>"`);
   const asked = got.receipt?.asked ?? "";
   const found = holdsOf(got.change, asked);
   const more = got.refused.length || !judge ? [] : await moreHolds({ runDir: judgeDir(p.recordDir, a.commit.slice(0, 12)), repoDir: p.repoDir }, got.change, asked, found, p.env);
@@ -2170,13 +2173,13 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     } else if (!deployed.ok && deployed.unsure && target.provider === "gitops") {
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
       end = "held";
-    } else if (!deployed.ok && deployed.unsure && provider.owns) {
+    } else if (!deployed.ok && deployed.unsure && !deployed.rejected && provider.owns) {
       // Even a first installation may have reached the cluster. Future attempts must
       // check this exact installation before replacing it.
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
     } else if (!deployed.ok) {
       // A failed pre-write read does not assign the old build a new provider identity.
-      const retained = provider.owns && was?.commit && !deployed.unsure ? was.provider_id ?? was.deploy : null;
+      const retained = provider.owns && was?.commit && (!deployed.unsure || deployed.rejected) ? was.provider_id ?? was.deploy : null;
       now = { ...now, state: "unknown", healthy: false, ...(retained ? { provider_id: retained } : {}) };
     }
   }

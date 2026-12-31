@@ -1912,6 +1912,10 @@ loki deploy history
 A build that was taken back needs a new yes to go to production again, and a yes said to a rehearsal does not count once the target has a real
 provider. A database needs a yes to the target itself, said without `--commit`.
 
+To take back a yes before the build moves, the same person runs `loki deploy yes --target web --environment production --commit SHA --by Dana --withdraw`.
+Without `--commit` it takes back every yes of theirs for that target and environment. A move already being prepared stops at its next check before
+it writes. A withdrawal changes nothing that is already running; use `loki deploy rollback` for that.
+
 Set `TARGET_SHA256` to the digest of the target you reviewed. The CLI checks this optional argument against the current target before recording the
 approval. `loki deploy plan production --target web --json` includes `plans[].target_sha256`. The approval and any answers to holds are signed by this
 machine's key. They show who said it on this machine; they do not show that a second
