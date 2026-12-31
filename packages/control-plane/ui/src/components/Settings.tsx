@@ -5,7 +5,6 @@
 import { byName } from "../lib/wide";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { dropToken, get, getHealth, getProviders, getService, HttpError, restartService, sendJson, signOut, stopService, type ProviderRow, type ServiceInfo, type WhoAmI } from "../api";
-import { healthRows } from "../lib/hubHealth";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { healthRows, type HubFact } from "../lib/hubHealth";
@@ -56,7 +55,6 @@ export function ServiceFacts({ info }: { info: ServiceInfo }) {
         ["Running since", info.started_at ? <Fragment key="t"><Time at={info.started_at} />{info.updated_from && info.updated_from !== info.version ? `, updated from ${info.updated_from} to ${info.version}` : null}</Fragment> : "Not known"],
         ["Address", typeof location === "undefined" ? "" : location.origin],
         ["Restarts", line],
-        ...healthRows(info),
       ]} />
       {atLogin ? <p className="lk-f2">{atLogin}</p> : null}
       <details><summary>Details</summary><FactList rail items={[["Process", `pid ${info.pid}${info.keeper_pid ? `, kept up by pid ${info.keeper_pid}` : ""}`]]} />

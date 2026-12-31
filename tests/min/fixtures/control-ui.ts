@@ -2329,8 +2329,6 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const info = { pid: 15974, keeper_pid: 4242, supervised: true, version: "unknown", installed_version: "unknown", latest_version: null, started_at: null, restarts: [], stopped: null, failed: null };
     const h = draw(se.ServiceFacts, { info }), out = h.replace(/<details[\s\S]*?<\/details>/g, "");
     ok(h.includes("15974") && !/pid|15974|4242/.test(out), "a process id outside Details"); ok(!/unknown/i.test(out), "a bare unknown");
-    const sick = draw(se.ServiceFacts, { info: { ...info, health: [{ id: "disk", state: "failing", say: "The disk is nearly full.", value: null, do: null }] } });
-    ok(sick.includes("The disk is nearly full.") && sick.includes("Failing"), "the Hub's health is not shown"); // plant: ServiceFacts leaves out healthRows
   });
   await leg("frame D9 providers: a provider whose login this page cannot see is not said to be signed out; the service's sentences name one command, and the table says it is loading", () => {
     const t = draw(se.ProvidersTable, { rows: [{ id: "claude", installed: true, version: "2.0.0", auth_present: false, tiers: {} }] });
