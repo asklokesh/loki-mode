@@ -1,8 +1,10 @@
 // estate/index.ts: the one entry to the system readers in this folder (contract: types.ts). Reading only: nothing is run.
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { reader as abap } from "./abap.ts";
 import { reader as salesforce } from "./salesforce.ts";
 import { reader as sql } from "./sql.ts";
-import type { EstateFacts, EstateLink, EstateReader, EstateUnit } from "./types.ts";
+import { type EstateFacts, type EstateLink, type EstateReader, type EstateUnit, MAX_BYTES } from "./types.ts";
 
 const READERS: readonly EstateReader[] = [abap, salesforce, sql];
 
@@ -11,9 +13,15 @@ export interface Estate { systems: { kind: string; facts: EstateFacts }[] }
 /** What every reader that knows these files says about them. A reader that stops is named, with no facts of its own. */
 export function readEstate(root: string, files: readonly string[]): Estate {
   const systems: Estate["systems"] = [];
+  const big = new Set(files.filter((f) => {
+    try { return statSync(join(root, f)).size > MAX_BYTES; } catch { return false; }
+  }));
   for (const r of READERS) {
     try {
-      if (r.detects(files)) systems.push({ kind: r.kind, facts: r.read(root, files) });
+      if (!r.detects(files, root)) continue;
+      const facts = r.read(root, files.filter((f) => !big.has(f)));
+      for (const file of big) if (r.claims(file)) facts.unread.push({ file, line: null, why: "larger than 2 MB: not read" });
+      systems.push({ kind: r.kind, facts });
     } catch (e) {
       const why = `the ${r.kind} reader stopped: ${String(e instanceof Error ? e.message : e).split("\n")[0]}`;
       systems.push({ kind: r.kind, facts: { units: [], links: [], fields: [], unread: [{ file: ".", line: null, why }] } });

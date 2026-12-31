@@ -3,7 +3,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { listRepoFiles } from "../engine10/repomap.ts";
-import { readEstate } from "../estate/index.ts";
+import { type Estate, readEstate } from "../estate/index.ts";
+import { MAX_BYTES } from "../estate/types.ts";
 import { buildTestMap } from "../engine10/testmap.ts";
 import { importTargets } from "../features/dependents.ts";
 import { excludedPaths } from "../project_model/linguist.ts";
@@ -19,7 +20,6 @@ const LANGUAGE: Readonly<Record<string, string>> = {
   ".vb": "Visual Basic", ".bas": "Visual Basic", ".rs": "Rust", ".f": "Fortran", ".f90": "Fortran", ".sql": "SQL", ".groovy": "Groovy", ".tcl": "Tcl",
 };
 const CONFIG_RE = /\.(ya?ml|toml|ini|cfg|conf|properties|xml|json|env)$|(^|\/)(\.env[^/]*|Dockerfile[^/]*|Procfile|crontab)$/i;
-const MAX_BYTES = 2_000_000;
 
 export interface InventoryUnit { files: string[]; lines: number; uses: number[] }
 export interface EntryPoint { path: string; how: string }
@@ -253,6 +253,24 @@ function dependencies(root: string, files: readonly string[]): Dependency[] {
   });
 }
 
+/** One row per system and reason, however many places share it. */
+function unreadRows(estate: Estate["systems"]): string[] {
+  const groups = new Map<string, { kind: string; why: string; places: Set<string> }>();
+  for (const { kind, facts } of estate) {
+    for (const u of facts.unread) {
+      const key = `${kind}\0${u.why.replace(/^\d+ /, "")}`; // a reason can start with its own count
+      const group = groups.get(key) ?? { kind, why: u.why, places: new Set<string>() };
+      group.places.add(`${u.file}${u.line === null ? "" : `:${u.line}`}`);
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()].map(({ kind, why, places }) => {
+    const [first, ...rest] = places;
+    if (rest.length === 0) return `${kind}: ${first}: ${why}`;
+    return `${kind}: ${why.replace(/^\d+ /, "")}: ${places.size} places, for example ${[first, ...rest.slice(0, 2)].join(", ")}`;
+  });
+}
+
 /** Reads `root`, a clean checkout of `commit`. */
 export function takeInventory(root: string, commit: string, now: Date = new Date()): Inventory {
   const all = listRepoFiles(root, Infinity).files;
@@ -280,7 +298,7 @@ export function takeInventory(root: string, commit: string, now: Date = new Date
   const units = unitsInOrder([...sources.keys()], links).map((u) => ({ ...u, lines: u.files.reduce((n, f) => n + lines.get(f)!, 0) }));
   const { stores, tables } = dataStores(root, files.filter((f) => !isTest(f) && (language.has(f) || CONFIG_RE.test(f) || /\.(sqlite3?|db|mdb)$/i.test(f))));
   const blind = Object.keys(languages).filter((l) => l !== "SQL" && !VIA_IMPORTS.has(l) && !LINK_WORDS[l]);
-  const estate = readEstate(root, files).systems;
+  const estate = readEstate(root, files.filter((f) => !isTest(f))).systems;
   const systems: SystemSummary[] = estate.map(({ kind, facts }) => {
     // Nothing found and something not read (a reader that stopped, or could not read its files): the counts are unknown.
     const blind = facts.unread.length > 0 && facts.units.length + facts.links.length + facts.fields.length === 0;
@@ -296,7 +314,7 @@ export function takeInventory(root: string, commit: string, now: Date = new Date
       ...(skip.size > 0 ? [`${skip.size} vendored, generated or documentation file(s)`] : []),
       ...blind.map((l) => `links between ${l} files`),
       ...(languages["Java"] ? ["Java classes that use each other in one package with no import"] : []),
-      ...estate.flatMap(({ kind, facts }) => facts.unread.map((u) => withoutSecrets(`${kind}: ${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`))),
+      ...unreadRows(estate).map(withoutSecrets),
     ],
   };
 }
