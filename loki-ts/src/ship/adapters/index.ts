@@ -36,8 +36,18 @@ function whileOn(name: string, db: DatabaseProvider): DatabaseProvider {
   return guarded as unknown as DatabaseProvider;
 }
 
-export const DEPLOY_ADAPTERS: Record<string, DeployProvider> = { local: localDeploy, gitops: gitopsDeploy, kubernetes: kubernetesDeploy, command: commandDeploy, pipeline: pipelineDeploy, package: packageDeploy, cli: hostTool, rehearsal: rehearsalDeploy };
-export const DATABASE_ADAPTERS: Record<string, DatabaseProvider> = { postgres: whileOn("postgres", postgresDatabase()), neon: whileOn("neon", neonDatabase()), rehearsal: rehearsalDatabase };
+/** A table whose entries are read at first use: the adapters import files that lead back here, so a command that loads one of them first would
+ *  otherwise find it not made yet and end before it starts. An entry can still be replaced. */
+function atFirstUse<T>(made: Record<string, () => T>): Record<string, T> {
+  const table: Record<string, T> = {};
+  const hold = (name: string, value: T): void => { Object.defineProperty(table, name, { value, writable: true, enumerable: true, configurable: true }); };
+  for (const [name, make] of Object.entries(made))
+    Object.defineProperty(table, name, { enumerable: true, configurable: true, get: () => { hold(name, make()); return table[name]; }, set: (v: T) => hold(name, v) });
+  return table;
+}
+
+export const DEPLOY_ADAPTERS = atFirstUse<DeployProvider>({ local: () => localDeploy, gitops: () => gitopsDeploy, kubernetes: () => kubernetesDeploy, command: () => commandDeploy, pipeline: () => pipelineDeploy, package: () => packageDeploy, cli: () => hostTool, rehearsal: () => rehearsalDeploy });
+export const DATABASE_ADAPTERS = atFirstUse<DatabaseProvider>({ postgres: () => whileOn("postgres", postgresDatabase()), neon: () => whileOn("neon", neonDatabase()), rehearsal: () => rehearsalDatabase });
 
 /** One sentence for a name Loki has no adapter for, listing the names it has. */
 const unknownSentence = (kind: "deploy" | "database", name: string): string => `Loki has no ${kind} provider ${name} (it has ${Object.keys(kind === "deploy" ? DEPLOY_ADAPTERS : DATABASE_ADAPTERS).join(", ")})`;
