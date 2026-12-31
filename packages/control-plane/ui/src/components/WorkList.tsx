@@ -532,7 +532,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
           <StillReading what="the work list" on={loading && !complete} />
           {error}
           {checking && !failed ? <Quiet action={<Button small onClick={retry}>Refresh work</Button>}>The Hub is checking pull request status. Work actions are paused until the list refreshes.</Quiet> : null}
-          <div ref={stream} className="lk-scroll" tabIndex={0} aria-label="List of work" aria-busy={loading}>
+          <div ref={stream} className="lk-scroll" tabIndex={0} role="region" aria-label="List of work" aria-busy={loading}>
             {kept ? <div className="lk-rows"><AsOf at={asOf} /></div> : null}
             {reading && !failed ? <Loading what="the work list" rows={3} />
               : rows.length === 0 ? (failed ? null : empty)

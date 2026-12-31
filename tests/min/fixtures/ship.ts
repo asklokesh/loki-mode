@@ -636,6 +636,24 @@ await leg("E15 a configuration change cannot retarget a held acceptance or rollb
     eq([failed.end, prov.rehearsedCommit(place(dir).recordDir, "web", "preview")], ["held", next], "the automatic reversal cannot select a build from another target");
   } finally { app.status = 200; }
 });
+await leg("E15b a package build a named person accepted is a way back, and is never healthy or enough for the next environment", async () => {
+  const dir = mkRepo({ targets: [target({ provider: "package", approvers: ["Dana"], url: undefined, health_path: undefined })] });
+  const ask = { target: "web", environment: "preview", by: "Dana", reason: "return code 0" };
+  const back = () => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], "preview");
+  eq((await move(dir, "preview")).end, "held", "a package applies nothing, so it waits for a person");
+  const good = put(dir, { "app.js": "good" });
+  eq((await move(dir, "preview")).end, "held", "the second package");
+  eq(back(), null, "a package nobody accepted is no way back");
+  eq([(await envs.acceptHeld(place(dir), ask)).end, now(dir, "preview").healthy], ["accepted", false], "an acceptance measures no health");
+  has((await move(dir, "staging")).refused, "nobody saw it answer", "an acceptance does not open the next environment");
+  put(dir, { "app.js": "bad" });
+  await move(dir, "preview");
+  eq((await envs.acceptHeld(place(dir), ask)).end, "accepted", "the third package");
+  eq(back(), good, "the build accepted before this one");
+  const undone = await envs.rollBack(place(dir), ask);
+  has(undone.say, `health of ${good.slice(0, 12)} was not measured`, "the person is told what was not checked");
+  eq([undone.end, now(dir, "preview").commit, now(dir, "preview").healthy, JSON.parse(readFileSync(undone.statement, "utf8")).health_status], ["held", good, false, "unchecked"], "a take-back writes a package and waits");
+});
 await leg("E16 an upgrade keeps history, requires fresh evidence and restores rollback only after two healthy builds", async () => {
   const dir = mkRepo(), baseline = head(dir), p = place(dir);
   seal(dir);

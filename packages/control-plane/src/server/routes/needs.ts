@@ -12,7 +12,7 @@ import { awayStore } from "../actor.ts";
 import { CUT_AGAIN, CUT_GOES_ON, cutFailed, wentOn } from "../reconcile.ts";
 import { actsFromAway } from "./control.ts";
 import { statSync } from "node:fs";
-import { DISPLAY_READY, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
+import { DISPLAY_READY, isSignInStep, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { NOT_ALL_BACK, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
@@ -56,7 +56,7 @@ import { agreementOwner, standingOf, type Agreement, type Readings } from "../..
 import { closedNothing } from "./backlog.ts";
 import { incidentsNow } from "./signals.ts";
 import { wideNeeds } from "./wide.ts";
-import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, isSignIn, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
+import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
 import { events, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
@@ -168,7 +168,13 @@ const sentence = (s: string): string => {
 };
 
 /** The steps of a sign-in with the AI provider, which only a person on the machine that runs the Hub can take. */
-export const signInSteps = (then: string, command: string | null = "claude auth login"): string[] => ["On the machine that runs this Hub, open a terminal.", command ? `Run ${command} and finish the sign-in, or add credit to your AI provider account.` : "Check the API key your AI provider reads, or add credit to your AI provider account.", then];
+// claude keeps its command. Another agent's run says its own step (hold_labels.ts signInNext), so claude's command is never given for it.
+export const signInSteps = (then: string, run?: { command?: string | null; next?: string } | null): string[] => {
+  const command = run ? run.command : "claude auth login";
+  const step = command !== "claude auth login" && run?.next?.startsWith("Sign in or add credit for ") ? `${run.next}.`
+    : command ? `Run ${command} and finish the sign-in, or add credit to your AI provider account.` : "Check the API key your AI provider reads, or add credit to your AI provider account.";
+  return ["On the machine that runs this Hub, open a terminal.", step, then];
+};
 /** What one goal waits for, one card for each thing goalWaits (work.ts) names. */
 export function needsOfGoal(g: GoalView, cardOf: (runId: string) => QuestionCard | null): Need[] {
   const base = { title: g.goal, repo: g.origin ?? g.repo, at: null, link: `#goal/${encodeURIComponent(g.program_id)}`, run: null, items: [], pr_url: null, lines: null, actions: [], odd: null, steps: [], app: null, risk: null };
@@ -230,7 +236,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     else if (a.queue?.provider_reconciliation) { /* Only the local owner may reconcile a receipt. Never offer replay or cancellation. */ }
     else if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
-    else if (isSignIn(a.lines) && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
+    else if (isSignInStep(a.lines) && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
     else if (a.queue?.item) { // no item: a live run that waits for its provider, which has nothing in the queue to take out
       // a held item is a person's to put back or take out; one that is not now needs nobody, so it only offers the way out
       const at = `/v1/queue/items/${encodeURIComponent(a.queue.item)}`, off = a.noQueue ?? null;
@@ -824,8 +830,8 @@ export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state ===
 function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][number] | undefined, row: IndexRow, o: { canAct: boolean; /** stop, retry and resume: canAct, or the owner's phone (control.ts actsFromAway) */ canRun: boolean; canDistrust: boolean }): Need | null {
   if (!piece) return null;
   const x = saidOf(ctx, piece); // the same words as its page
-  const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = isSignIn(x.lines);
-  const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.", x.lines?.command ?? null) : [], app: x.app, risk: null };
+  const { db } = ctx, run = { source_id: x.latest.source_id, run_id: x.latest.run_id }, signIn = isSignInStep(x.lines);
+  const base = { id: x.id, title: row.title, repo: x.origin_repo, why: x.waiting?.why ?? "", at: x.queue?.since ?? x.latest.ended_at, link: `#work/${encodeURIComponent(x.change_id)}`, run, question: null, items: [], pr_url: x.pr?.url ?? null, goal: null, lines: x.trust === "not_trusted" && x.waiting?.on === "check" ? null /* they carry the label a person does not trust */ : x.lines, odd: x.odd, steps: signIn ? signInSteps("Come back and press Start it again.", x.lines) : [], app: x.app, risk: null };
   const seen = { work: x.id, ...run };
   const asks = x.trust === "not_trusted" ? null : hostAsk(db, x.lines, row.orgId, seen);
   if (asks) Object.assign(base, { lines: asks.lines, stand_in: asks.ask });

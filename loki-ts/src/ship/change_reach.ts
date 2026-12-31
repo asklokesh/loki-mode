@@ -1,12 +1,15 @@
 // What a change reaches in the systems Loki reads (estate/index.ts): the units in the changed files, what uses them, what was not read, and what a
 // person should agree to. It reports only: no label, hold or verdict reads it. New file: estate/ reads a tree and ship/change.ts a diff; neither joins them.
-import { claimedIn, dependentsOf, type Estate, readEstate, unitsIn, unreadIn } from "../estate/index.ts";
+import { lstatSync, readFileSync } from "node:fs";
+import { basename, extname, join } from "node:path";
+import { claimedIn, linksTo, type Estate, readEstate, unitsIn, unreadIn } from "../estate/index.ts";
 import type { EstateUnit } from "../estate/types.ts";
 import { quoteSafe } from "../engine10/hold_labels.ts";
 import type { PrBodySection } from "../engine10/pr_body.ts";
 import { type ChangedFile, isDocument } from "./change.ts";
 
-export interface Dependent { id: string; via: string; file: string; line: number; certain: boolean }
+/** `through` names the dependent this one was reached by, when it does not name the changed unit itself. */
+export interface Dependent { id: string; via: string; file: string; line: number; certain: boolean; through?: string }
 export interface ReachUnit { system: string; id: string; kind: string; file: string; line: number; change: "added" | "modified" | "deleted"; dependents: Dependent[] }
 export type Why = "shared" | "access" | "job" | "not_read" | "removed" | "other_language";
 export interface Reach {
@@ -25,6 +28,35 @@ const ACCESS_KINDS: ReadonlySet<string> = new Set(["permission-set"]);
 /** A line that starts a GRANT or REVOKE statement, in any file but a document. */
 const GRANT_LINE = /^\s*(GRANT|REVOKE)\b/im;
 
+/** Unit kinds that are only a name in the file that first says it: a use of the name is not a use of that file. */
+const NAMED_ONLY = /^(?:utility|missing-.*|supplied-copybook|dataset|temporary-dataset|queue|cics-file|transaction|map|variable)$/;
+/** A dependent is followed on through these, and through anything that names a view or a synonym. */
+const CARRIES: ReadonlySet<string> = new Set(["includes", "calls", "runs"]);
+const ALIASES = /^(?:view|materialized-view|synonym)$/;
+/** A table a DDL line creates, alters or drops. */
+const DDL_TABLE = /\b(?:CREATE|ALTER|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?((?:"[^"\n]+"|[A-Za-z_$#@][\w$#@]*)(?:\.{1,2}(?:"[^"\n]+"|[\w$#@]+))*)/gi;
+/** The ids a reader may give the name: an unquoted part is upper-cased; some dialects keep a quoted one as written and some upper-case it, so both are
+ *  looked for, and only one that something names is listed. */
+const tableIds = (name: string): string[] => {
+  const parts = name.match(/"[^"]+"|[^."]+/g) ?? [], bare = (p: string): string => (p.startsWith('"') ? p.slice(1, -1) : p.toUpperCase());
+  return [...new Set([parts.map(bare).join("."), parts.map((p) => bare(p).toUpperCase()).join(".")])];
+};
+/** Endings and text of a mainframe library member, for a file no reader opens. */
+const CARDS = /^\.(?:ctl|ctc|card|cards|parm|parms|prm|sysin|src|mbr|clist)$/i;
+const PLAIN = /^(?:\..*|LICEN[CS]E|COPYING|NOTICE|README|CHANGELOG|AUTHORS|CONTRIBUTORS|CODEOWNERS|VERSION|OWNERS|gradlew|mvnw)$/i;
+/** Makefile, Dockerfile and their like. The lower-case ending is meant: an upper-case CUSTFILE is a library member. */
+const TOOL_FILE = /^[A-Za-z]*file$/;
+const MAINFRAME = /^\/\/(?:[A-Z0-9$#@.]{1,17}\s+(?:JOB|EXEC|DD|PROC)\b|\s+(?:EXEC\s+PGM=|DD\s+\w+=))|\b(?:IDENTIFICATION|PROCEDURE)\s+DIVISION\b|\bPIC(?:TURE)?\s+S?[X9]\(|^\s*(?:SORT|MERGE)\s+FIELDS=|^\s*DSN\s+SYSTEM\(/m;
+/** Prose that may quote a member: never taken for one. */
+const PROSE = /\.(?:md|mdx|markdown|rst|adoc|html?)$/i;
+
+/** The text of a file of the tree, for a look at what it is. A link is not followed. */
+const textOf = (root: string, path: string): string => {
+  try {
+    const at = lstatSync(join(root, path));
+    return at.isFile() && at.size <= 2_000_000 ? readFileSync(join(root, path), "utf8") : "";
+  } catch { return ""; }
+};
 /** A file that belongs to a Salesforce or SAP system by its name, read by a reader or not. */
 const SYSTEM_PARTS: readonly (readonly [string, RegExp])[] = [["salesforce", /-meta\.xml$|(^|\/)(lwc|aura|staticresources|email)\//], ["abap", /\.(abap|asddls|asdcls|asddlxs|asbdef|srvdsrv)$/i]];
 
@@ -52,13 +84,55 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   const systems = [...new Set([...now.systems.map((s) => s.kind), ...found.map((f) => f.system)])];
   if (systems.length === 0) return { systems: [], units: [], unread: [], elsewhere: [], removed: [], needs_yes: [] };
 
-  // One pass over the links, then each is filed under the changed unit it names, or the one it names a part of.
-  const byId = new Map<string, (Dependent & { of: string })[]>(found.map((f) => [f.unit.id, []]));
-  for (const d of dependentsOf(now, [...byId.keys()])) {
-    for (let at = d.of.length; at > 0; at = d.of.lastIndexOf(".", at - 1)) {
-      const list = byId.get(d.of.slice(0, at));
-      if (list && d.id !== d.of.slice(0, at)) list.push({ id: d.id, via: d.via, file: d.file, line: d.line, certain: d.certain, of: d.of });
+  const usesOf = linksTo(now);
+  /** What uses a unit, then what uses that, each id followed once (again if a certain way to it turns up later). */
+  const reached = (of: string, on = true): Dependent[] => {
+    const rows = new Map<string, Dependent>(), seen = new Map<string, boolean>([[of, true]]);
+    const queue = [{ id: of, certain: true, all: true }];
+    for (const at of queue) { // grows while it is walked
+      for (const d of usesOf([at.id])) {
+        if (d.id === of || d.id.startsWith(`${of}.`) || (!at.all && !CARRIES.has(d.via))) continue;
+        const certain = at.certain && d.certain, key = `${d.id}\0${d.via}\0${d.file}\0${d.line}`, held = rows.get(key);
+        if (!held) rows.set(key, { id: d.id, via: d.via, file: d.file, line: d.line, certain, ...(at.id === of ? {} : { through: at.id }) });
+        else if (certain) held.certain = true;
+        const before = seen.get(d.id);
+        if (on && (before === undefined || (certain && !before))) {
+          seen.set(d.id, certain);
+          queue.push({ id: d.id, certain, all: ALIASES.test(d.unit?.kind ?? "") });
+        }
+      }
     }
+    return [...rows.values()];
+  };
+  // Names the change speaks of that no changed file holds as a unit: a table a DDL line alters or drops, and, with no base tree, what a deleted
+  // member or table was called. Each is listed when something in the tree still names it.
+  const spoken: { unit: EstateUnit; system: string; change: ReachUnit["change"] }[] = [];
+  const say = (system: string, id: string, kind: string, file: string, change: ReachUnit["change"]): void => {
+    if (!spoken.some((x) => x.unit.id === id)) spoken.push({ system, change, unit: { id, kind, name: id.slice(id.indexOf(":") + 1), file, line: 1 } });
+  };
+  for (const f of changed) {
+    const lost = f.status === "deleted" && was === null;
+    if (isDocument(f.path) && !lost) continue;
+    const ddl = claimedIn({ systems: [{ kind: "sql", facts: { units: [], links: [], fields: [], unread: [] } }] }, f.path) ? `${f.added}\n${f.removed}`.replace(/--.*$/gm, "") : "";
+    for (const m of ddl.matchAll(DDL_TABLE)) for (const id of tableIds(m[1]!)) say("sql", id, "table", f.path, f.status === "deleted" ? "deleted" : "modified");
+    if (!lost) continue;
+    const stem = basename(f.path, extname(f.path)).toUpperCase();
+    const programs = [stem, ...[...f.removed.matchAll(/\bPROGRAM-ID\s*\.?\s+['"]?([A-Z0-9$#@_-]+)/gi)].map((m) => m[1]!.toUpperCase())];
+    for (const name of programs) say("cobol", `program:${name}`, "program", f.path, "deleted");
+    for (const kind of ["copybook", "proc", "jcl-include"]) say("cobol", `${kind}:${stem}`, kind, f.path, "deleted");
+  }
+  // A name a file only speaks of (a dataset, `table:`) is not followed on: on a large estate that walk would list most of it for every changed program.
+  const byId = new Map(found.map((f) => [f.unit.id, reached(f.unit.id, !NAMED_ONLY.test(f.unit.kind) && !f.unit.id.startsWith("table:"))]));
+  for (const x of spoken) {
+    const held = found.findIndex((f) => f.unit.id === x.unit.id);
+    if (held >= 0 && !NAMED_ONLY.test(found[held]!.unit.kind)) continue;
+    // a member of the same name that is still in the tree answers for itself
+    if (x.system === "cobol" && now.systems.some((s) => s.facts.units.some((u) => u.id === x.unit.id && !/^(?:missing-|supplied-)/.test(u.kind)))) continue;
+    const deps = reached(x.unit.id);
+    if (!deps.length) continue;
+    if (held >= 0) found.splice(held, 1);
+    byId.set(x.unit.id, deps);
+    found.push({ ...x, from: now });
   }
   const runs = new Map<Estate, Set<string>>();
   const startsSomething = (e: Estate, id: string): boolean => {
@@ -70,16 +144,17 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
   const needs: Reach["needs_yes"] = [];
   const units = found.map(({ unit, system, change, from }): ReachUnit => {
     const deps = byId.get(unit.id) ?? [];
-    // a unit's own parts are not others
-    const shared = deps.filter((d) => d.id !== unit.id && !d.id.startsWith(`${unit.id}.`) && (d.via === "includes" || d.of !== unit.id));
+    // for a name a file only speaks of, only an include or a use of a part of it counts
+    const named = NAMED_ONLY.test(unit.kind) || unit.id.startsWith("table:");
+    const shared = named ? usesOf([unit.id]).filter((d) => d.id !== unit.id && !d.id.startsWith(`${unit.id}.`) && (d.via === "includes" || d.of !== unit.id)) : deps;
     const guessed = shared.filter((d) => !d.certain).length, uses = `${shared.length} ${shared.length === 1 ? "use" : "uses"}`;
     if (shared.length) needs.push({ why: "shared", what: unit.id, detail: guessed === 0 ? uses : `${uses}, ${guessed === shared.length ? "" : `${guessed} `}not certain` });
     if (ACCESS_KINDS.has(unit.kind)) needs.push({ why: "access", what: unit.id, detail: `${unit.kind} in ${unit.file}` });
     if (startsSomething(from, unit.id)) needs.push({ why: "job", what: unit.id, detail: `${unit.kind} in ${unit.file}` });
-    return { system, id: unit.id, kind: unit.kind, file: unit.file, line: unit.line, change, dependents: deps.map(({ of: _of, ...d }) => d) };
+    return { system, id: unit.id, kind: unit.kind, file: unit.file, line: unit.line, change, dependents: deps };
   });
   for (const f of changed) if (!isDocument(f.path) && (GRANT_LINE.test(f.added) || GRANT_LINE.test(f.removed))) needs.push({ why: "access", what: f.path, detail: "a GRANT or REVOKE line was added or removed" });
-  const unread = unreadIn(now, here.map((f) => f.path)).map((u) => ({ kind: u.kind, file: u.file, line: u.line, why: u.why }));
+  const unread: Reach["unread"] = unreadIn(now, here.map((f) => f.path)).map((u) => ({ kind: u.kind, file: u.file, line: u.line, why: u.why }));
   // a reader that stopped on the tree before leaves removed units unknown
   for (const s of was?.systems ?? []) for (const u of s.facts.unread) if (u.file === ".") unread.push({ kind: s.kind, file: u.file, line: u.line, why: `before the change: ${u.why}` });
   // a changed part of a system that no reader has a unit in or opens is not one that nothing depends on
@@ -87,6 +162,15 @@ export function reachOf(root: string, all: readonly string[], changed: readonly 
     const kind = SYSTEM_PARTS.find(([k, re]) => systems.includes(k) && re.test(f.path))?.[0];
     if (!kind || /(^|\/)__tests__\//.test(f.path) || isDocument(f.path) || claimedIn(now, f.path) || unitsIn(now, [f.path]).length) continue;
     unread.push({ kind, file: f.path, line: null, why: "no reader reads this kind of file, so what depends on it is unknown" });
+  }
+  // in a mainframe tree, a changed member no reader opens is not read: it must not pass as a change that reaches nothing
+  if (now.systems.some((s) => s.kind === "cobol")) {
+    const opened = new Set([...found.map((f) => f.unit.file), ...unread.map((u) => u.file)]);
+    for (const f of here) {
+      if (opened.has(f.path) || claimedIn(now, f.path)) continue;
+      const ext = extname(f.path), member = CARDS.test(ext) || (ext === "" && !PLAIN.test(basename(f.path)) && !TOOL_FILE.test(basename(f.path)));
+      if (!PROSE.test(ext) && ((member && !isDocument(f.path)) || MAINFRAME.test(textOf(root, f.path)))) unread.push({ kind: "cobol", file: f.path, line: null, why: "no reader opens this file" });
+    }
   }
   for (const u of unread) needs.push({ why: "not_read", what: u.file, detail: u.why });
   const removed = was === null && now.systems.length > 0 ? gone : [];
@@ -156,7 +240,7 @@ export function reachSection(r: Reach): PrBodySection | null {
   if (r.elsewhere.length) out.push(`**Not read in unchanged files (${r.elsewhere.length})**`, "These were not read, so a use in them is not shown.", ...list(r.elsewhere, 10, unreadLine), "");
   if (r.units.length) {
     out.push(...list(r.units, 30, (u) => {
-      const deps = u.dependents.slice(0, 10).map((d) => `  - used by ${say(d.id)} at ${at(d.file, d.line)}${d.certain ? "" : " (not certain)"}`);
+      const deps = u.dependents.slice(0, 10).map((d) => `  - used by ${say(d.id)} at ${at(d.file, d.line)}${d.through ? `, through ${say(d.through)}` : ""}${d.certain ? "" : " (not certain)"}`);
       if (u.dependents.length > 10) deps.push(`  - and ${u.dependents.length - 10} more`);
       return [`- ${say(u.id)} (${say(u.system)} ${say(u.kind)}, ${CHANGED[u.change]}) at ${at(u.file, u.line)}`, ...deps].join("\n");
     }), "");

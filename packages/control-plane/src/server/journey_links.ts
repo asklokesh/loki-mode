@@ -63,6 +63,8 @@ export function mount(ctx: RouteCtx): void {
     if (!mayRead(ctx, repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
     const at = slugDir(ctx, repo);
     if (!at) return c.json({ error: "No copy of this repository is on this machine, so its links are not available.", code: "repo_not_local" }, 409);
+    // Loki's own copy holds no journeys, so there every link would read as gone without having been checked
+    if (at.copy) return c.json({ error: "Only Loki's own copy of this repository is on this machine, so its links are not checked here.", code: "repo_not_local" }, 409);
     try {
       return c.json(linksFor(journeyLinks(at.dir), deliveryRole()), 200, { "Cache-Control": "private, no-store" });
     } catch {

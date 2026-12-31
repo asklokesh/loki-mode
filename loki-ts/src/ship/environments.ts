@@ -86,19 +86,22 @@ export const linesFor = (lines: readonly ReadLine[], target: TargetSpec): ReadLi
 });
 
 /** One build that is, or was, in an environment, with the deploys that put it there. */
-interface Layer { image_digest?: string; commit: string; url: string | null; live: boolean; deploys: ReadLine[] }
+interface Layer { image_digest?: string; commit: string; url: string | null; live: boolean; released: string | null; deploys: ReadLine[] }
 /** What an environment is made of, oldest first: each deploy goes on top, and a rollback takes off everything above the build it went back to, so a build
  *  that was taken back is never what a later rollback goes to. A deploy whose data could not be taken back stays with the build under it. */
 function layersOf(lines: readonly ReadLine[], target: string, environment: Environment): Layer[] {
   const layers: Layer[] = [];
   const lay = (n: Now, l: ReadLine): void => {
+    // Who accepted a package build. It says nothing of health: earlier() alone reads it, for a package target.
+    const released = l.kind === "accept" && l.data["end"] === "accepted" && l.data["provider"] === "package" && n.state === "live" ? l.by : null;
     const top = layers.at(-1);
     if (top?.commit === n.commit) {
       top!.live = n.state === "live" && n.healthy;
+      top!.released = released;
       top!.url = n.url;
       top!.image_digest = n.image_digest;
       top!.deploys.push(l);
-    } else layers.push({ image_digest: n.image_digest, commit: n.commit!, url: n.url, live: n.state === "live" && n.healthy, deploys: [l] });
+    } else layers.push({ image_digest: n.image_digest, commit: n.commit!, url: n.url, live: n.state === "live" && n.healthy, released, deploys: [l] });
   };
   for (const l of settled(lines).filter((x) => isMove(x) && x.target === target && x.environment === environment)) {
     const n = nowOf(l);
@@ -112,16 +115,17 @@ function layersOf(lines: readonly ReadLine[], target: string, environment: Envir
     }
     const to = layers.findLastIndex((x) => x.commit === back.to);
     const off = to < 0 ? [] : layers.splice(to + 1);
-    if (to >= 0) layers[to]!.live = n.state === "live" && n.healthy;
+    if (to >= 0) Object.assign(layers[to]!, { live: n.state === "live" && n.healthy, released: null });
     if (back.data?.ok === false) layers.at(-1)?.deploys.push(...off.flatMap((x) => x.deploys),
       ...(l.kind === "deploy" && !gone.includes(l.id) ? [l] : []));
   }
   return layers;
 }
-/** The newest build that was live under the current one, and the deploys that came after it, newest first: what goes back when it comes back. */
+/** The newest build that was live under the current one (for a package target, or that a named person accepted: a take-back there only writes a
+ *  package, and Loki measures no health without an address), and the deploys that came after it, newest first: what goes back when it comes back. */
 function earlier(lines: readonly ReadLine[], target: TargetSpec, environment: Environment, current: string): { to: Layer | null; since: ReadLine[] } {
   const layers = layersOf(lines, target.name, environment);
-  const at = layers.findLastIndex((x) => x.live && x.commit !== current);
+  const at = layers.findLastIndex((x) => (x.live || (target.provider === "package" && !!x.released)) && x.commit !== current);
   const to = layers[at], since = layers.slice(at + 1).flatMap((x) => x.deploys).reverse();
   const digest = yesTo(target).setup;
   // Never apply an earlier location's code or data reversal to the current location, even under the same name.
@@ -3001,7 +3005,8 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   if (!atSetup(p.lines, target, cur)) return refusedMove(["The deployment target changed or its configuration is unknown. Review the earlier target before rolling back."]);
   const issue = databaseProblem(asked, target, a.environment);
   if (issue) return refusedMove([issue]);
-  if (!earlier(p.lines, target, a.environment, cur.commit).to) return refusedMove([`There is no earlier healthy version of ${target.name} in ${a.environment} with this configuration to go back to. The current deployment was left in place.`]);
+  const found = earlier(p.lines, target, a.environment, cur.commit).to;
+  if (!found) return refusedMove([`There is no earlier healthy version of ${target.name} in ${a.environment} with this configuration to go back to. The current deployment was left in place.`]);
   const rollbackOrigin = target.provider === "gitops" ? gitopsSource(p.repoDir) : null;
   let destinationImageReceipt: string | undefined;
   if (target.provider === "gitops") {
@@ -3084,5 +3089,6 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   });
   appendShip(p.recordDir, { id, kind: "rollback", at: finished, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...act, end: back.ok ? "rolled back" : "held", now, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, ...(back.code.configuration_attempt ? { configuration_attempt: back.code.configuration_attempt } : {}), ...(back.code.configuration_commit ? { configuration_commit: back.code.configuration_commit } : {}), reason: a.reason, rolled_back: backIn(back) } });
   await onItsChange(p, statement);
-  return { ok: back.ok, ...(back.code.unsure ? { unsure: true as const } : {}), refused: [], id, end: back.ok ? "rolled back" : "held", statement, say: [wentBack(back, `${a.environment} of ${a.target}`), `data: ${back.data.note}`, ...(back.health ? [`health: ${back.health.note}`] : []), ROLLBACK_LIMITS, ...(back.code.unseen ? [`when the earlier build runs, say so: ${acceptCommand(a.target, a.environment, id)}`] : [])] };
+  const unmeasured = found.live ? [] : [`health of ${found.commit.slice(0, 12)} was not measured: it is a way back only because ${found.released} accepted it`];
+  return { ok: back.ok, ...(back.code.unsure ? { unsure: true as const } : {}), refused: [], id, end: back.ok ? "rolled back" : "held", statement, say: [wentBack(back, `${a.environment} of ${a.target}`), ...unmeasured, `data: ${back.data.note}`, ...(back.health ? [`health: ${back.health.note}`] : []), ROLLBACK_LIMITS, ...(back.code.unseen ? [`when the earlier build runs, say so: ${acceptCommand(a.target, a.environment, id)}`] : [])] };
 }

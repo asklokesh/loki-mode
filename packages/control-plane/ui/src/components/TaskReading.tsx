@@ -122,6 +122,7 @@ export function TaskReadingView({ lines, reach, busy, said, onPress }: TaskReadi
     <>
       {lines.length ? (
         <Section title="How Loki read it">
+          <p className="lk-sr" role="status">{Object.values(said).map((x) => x.t).join(" ")}</p>
           <p className="lk-f2">This is how Loki read the request before it built.{onPress ? " Say so when a line is wrong." : ""}</p>
           <ListRows label="How Loki read it">
             {lines.map((line, i) => (
