@@ -18,6 +18,7 @@ import { copyTree, parseRemote, ensureSub, withGate } from "../util/repo_record.
 import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { configuredIncidentAuthority } from "../util/incident_connector.ts";
+import { accessibilityLines } from "./accessibility.ts";
 import { checkAfter, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { OWNER_CHANGED, stagingProofCurrent, checkPromotionExamples, journeyRequest, readJourneyReport, type JourneyMonitor } from "./journeys.ts";
 import { changeOf, type Change } from "./change.ts";
@@ -1985,7 +1986,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       const live = liveUrl(target, a.environment, deployed.url);
       p.tell(`checking ${live ?? "nothing: no address is set"}${target.errors ? `, then watching errors for ${target.errors.window_s ?? 300} seconds` : ""}`);
       const proof = receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env);
-      checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env });
+      checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env, build: a.commit, environment: a.environment });
+      if (checks.accessibility) say.push(...accessibilityLines(checks.accessibility));
       if (a.environment === "preview" && target.preview_writes && checks.health.status === "healthy") {
         const approved = yesLine(p.lines, target, "preview", null, true);
         if (!approved?.by) throw new Error("The isolated preview approval is missing.");
@@ -2080,7 +2082,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: receipt ? "VERIFIED build" : a.environment === "preview" ? UNPROVEN : "unproven build",
     started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, ...templateOf(deployed),
     ...(target.provider === "gitops" && got.image_digest && deployed.ok ? { image_digest: got.image_digest } : {}), ...attemptedConfiguration, ...(deployed.configuration_commit ? { configuration_commit: deployed.configuration_commit } : {}), note: deployed.note, deployed_url: deployed.url ?? "",
-    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
+    health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null, ...(checks?.accessibility ? { accessibility: checks.accessibility } : {}),
     preview_writes: checks?.preview_writes ?? null, decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds, ...(got.hold_review_unavailable ? { hold_review_unavailable: true } : {}),
     rollback_attempted: back !== null, rollback_exit: back ? (back.ok ? 0 : 1) : null, post_rollback_health: back?.health?.status ?? "unchecked", rollback: back, end,
   });

@@ -3,6 +3,7 @@
 // rule when no model answers. New file: record.ts has the health probe only.
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { accessibilityFile, checkAccessibility, type AccessibilityResult } from "./accessibility.ts";
 import { APP_PROOF_DIR, proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
@@ -23,7 +24,7 @@ export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: 
 /** lines is missing in a record made before 13.1. */
 export interface PreviewWrites { state: WriteLine["state"]; lines: WriteLine[]; note: string; approved_by: string; target_sha256: string }
 /** numbers and availability are there only for a target that declares them. */
-export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites; numbers?: NumberResult[]; availability?: AvailabilityResult }
+export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites; numbers?: NumberResult[]; availability?: AvailabilityResult; accessibility?: AccessibilityResult }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** Asks the address until it answers 2xx, a bounded number of times (record.ts probeHealth). With no address the health is unchecked, never healthy. */
@@ -299,7 +300,7 @@ export const liveUrl = (t: TargetSpec, environment: Environment, deployed: strin
 export const healthUrl = (t: TargetSpec, live: string | null): string | null => (live ? live.replace(/\/$/, "") + (t.health_path ?? "") || live : null);
 
 /** Every check, in order. The lines, the scripts and the window run only when the app answers. logs: where what the lines print is kept. */
-export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
+export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv; build?: string; environment?: Environment }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
   const series = { file: join(dirname(a.logs), "numbers.jsonl"), site: JSON.stringify([a.target.name, a.live]) };
@@ -317,8 +318,10 @@ export async function checkAfter(a: { repoDir: string; target: TargetSpec; live:
   const lines = await runLines(a.proof, a.live, a.logs);
   const scripts = await runReadOnly(a.repoDir, a.live, a.target.read_only_checks ?? [], a.secrets, env);
   const counted = a.errors();
-  const [errors, more] = await Promise.all([counted, watched(counted)]);
-  return { health, lines, scripts, errors, ...more };
+  // The pages are opened after the error watch, so it does not count them. Accessibility reports only: no decision reads it.
+  const checked = counted.then(() => checkAccessibility({ repoDir: a.repoDir, live: a.live, proof: a.proof, build: a.build ?? a.proof?.head ?? null, keep: accessibilityFile(dirname(dirname(a.logs)), JSON.stringify([a.target.name, a.environment ?? a.live])), pageMs: SCRIPT_MS, env }));
+  const [errors, more, accessibility] = await Promise.all([counted, watched(counted), checked]);
+  return { health, lines, scripts, errors, ...more, accessibility };
 }
 
 export const ACTIONS = ["accept", "hold", "roll_back"] as const;
