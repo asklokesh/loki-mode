@@ -666,7 +666,7 @@ if python3 -I "$T/wf.py" "$ROOT/.github/actions/review/action.yml" step runs rev
 else bad "review action: no review step"; fi
 vc_body=0; for f in "$WF" "$ROOT/.github/actions/issue-to-pr/action.yml"; do grep -q 'download the loki-run artifact of this run and run \\`loki verify ${RUN_DIR##\*/}/receipt.json' "$f" && vc_body=$((vc_body + 1)); done
 [ "$vc_body" = 2 ] && ok "the pull request body names the artifact that holds the events beside the receipt, so loki verify has both" || bad "pull request body check line: $vc_body of 2"
-! grep -q 'LOKI_MAX_ITERATIONS' "$ROOT/.github/actions/issue-to-pr/action.yml" && grep -q "Accepted for compatibility; has no effect. Use budget_limit" "$ROOT/.github/actions/issue-to-pr/action.yml" \
-    && ok "action: max_iterations no longer claims to bound a run" || bad "action: max_iterations still reads as a ceiling"
+! grep -qi 'max_iterations' "$ROOT/.github/actions/issue-to-pr/action.yml" && ! grep -q '^  verbose:' "$ROOT/.github/actions/review/action.yml" \
+    && ok "actions: the inputs nothing read (max_iterations, verbose) are gone" || bad "actions: an input nothing reads is back"
 
 finish

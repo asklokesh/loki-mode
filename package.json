@@ -79,6 +79,7 @@
     "skills/",
     "references/",
     "docs/**/*.md",
+    "docs/loki.yaml.example",
     "!docs/dev/**/*",
     "schemas/",
     "!schemas/statement-conformance/**/*",

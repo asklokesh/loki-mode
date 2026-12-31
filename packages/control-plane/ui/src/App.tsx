@@ -198,7 +198,7 @@ export function App() {
       ? { scope: viewerScope, address: location.hash || href.home() } : null;
   }
   const backHref = previousList.current?.scope === viewerScope ? previousList.current.address : detailReturn ?? href.view(last);
-  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : backRoute.hub === "settings" ? "Audit log" : TITLES[backRoute.view];
+  const backRoute = parse(backHref), backLabel = backRoute.hub === "home" ? "Home" : backRoute.hub === "settings" ? "Audit log" : backRoute.state === "needs" ? TITLES.needs : backRoute.state === "done" ? "Done" : TITLES[backRoute.view];
   const lastRef = useRef(backHref); lastRef.current = backHref;
   // the palette's part is asked when it is first wanted; a press before it arrived stays in palOpen (or keysOpen) and opens it then
   const [pal, setPal] = useState<Awaited<ReturnType<typeof palette>> | null>(null), newSeen = useRef(false);

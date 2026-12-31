@@ -23,7 +23,7 @@ import { fromChat } from "../../ask/prompt.ts";
 import { runAskJob } from "../../ask/worker.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { rowTie } from "../../db/pg.ts";
-import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, type ScopedActor } from "../../db/tenancy.ts";
+import { isRole, ownerOrg, ROLE_SCOPES, standingNow, tenantOf, inOrg, type ScopedActor } from "../../db/tenancy.ts";
 import { actorLabel, actorStore, type Actor } from "../actor.ts";
 import { badAnswer, defaultAnswerDir } from "../answer.ts";
 import { answerStands, askedOf, giveAnswer, unnamedAnswer } from "../answers.ts";
@@ -84,7 +84,7 @@ export const startRepos = (sqlite: Database, db: RouteCtx["db"], org: string): s
   for (const r of sqlite.query("select distinct repo from project_repos where org_id = ?").all(org) as { repo: string }[]) out.set(r.repo.toLowerCase(), r.repo);
   for (const f of listedRepos(db)) {
     const slug = originSlug(f.realpath);
-    if (slug && !out.has(slug) && START.test(`start ${slug}`) && tenantOf(db, slug) === org) out.set(slug, slug);
+    if (slug && !out.has(slug) && START.test(`start ${slug}`) && inOrg(db, slug, org)) out.set(slug, slug);
   }
   return [...out].filter(([key]) => !only || only.includes(key)).map(([, repo]) => repo).sort();
 };

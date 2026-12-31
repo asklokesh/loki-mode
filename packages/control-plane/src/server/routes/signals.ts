@@ -35,7 +35,7 @@ import { approvedSlugOnHost } from "../../../../../loki-ts/src/util/code_host.ts
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { kidOf, repeatedName, signedRecordProblem } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { dbOf } from "../../db/migrate.ts";
-import { tenantOf, tokenScopesNow, viewNow } from "../../db/tenancy.ts";
+import { inOrg, tenantOf, tokenScopesNow, viewNow } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { incidentSteps, recoveredStep, type Fix, type Well } from "../incident_steps.ts";
@@ -104,7 +104,7 @@ export async function incidentLine(ctx: RouteCtx, a: { org: string; repo: string
     const matched = rows.filter(p => { const c = causeFrom(p); return c?.named_by === "deployment" && c.changes.length === 1 && c.changes[0]!.change === a.change; });
     if (matched.length !== 1) return matched.length ? not("several incident deployments match this change") : null;
     const p = matched[0]!, cause = causeFrom(p);
-    if (!cause?.build || !cause.target || !cause.deploy_id || cause.environment !== "production" || tenantOf(dbOf(sqlite), a.repo) !== a.org) return null;
+    if (!cause?.build || !cause.target || !cause.deploy_id || cause.environment !== "production" || !inOrg(dbOf(sqlite), a.repo, a.org)) return null;
     if (a.undo && !readRecords(shipRecordDir(a.dir, process.env)).some((x) => x.change === a.change && x.state === "taken_back")) return null;
     const row = (result: string, say: string): void => { recordAction(sqlite, { actor: a.by, kind: "incident.line", target: p.id, result, org: a.org, detail: JSON.stringify({ say, deployment: cause.deploy_id }) }); };
     const claimed = sqlite.transaction((): "mine" | "done" | "unknown" => {
@@ -283,7 +283,7 @@ export function mount(ctx: RouteCtx): void {
     const newest = sqlite.query("select kind from actions where target = ? and org_id = ? and kind in ('proposal.again', 'proposal.accept', 'proposal.withdraw', 'proposal.reject') order by id desc limit 1").get(p.id, org) as { kind: string } | null;
     const end = p.state === "accepted" && p.item_id ? workEnd(p, org) : null;
     let journeys: ReturnType<typeof journeyRecovery> = [];
-    if (p.repo && cause.deploy_id && tenantOf(db, p.repo) === org) {
+    if (p.repo && cause.deploy_id && inOrg(db, p.repo, org)) {
       try {
         const dir = folderOf(p.repo);
         if (dir) journeys = journeyRecovery(dir, cause, first_at);
@@ -293,7 +293,7 @@ export function mount(ctx: RouteCtx): void {
     const well = wellOf(p, org, gone ? (rec?.ended_at ?? null) : null, mine, firing, end, chain.fix);
     // recovery nobody measured: a person may confirm it, once the change is off or the fix is on, and only while the delivery records can be read
     const liveAt = chain.steps.some((s) => s.id === "live" && s.state === "done") && chain.fix.live.state === "yes" ? chain.fix.live.at : null;
-    if (well.state === "not measured" && p.state !== "rejected" && (gone || liveAt) && p.repo && tenantOf(db, p.repo) === org && !(records(p.repo) as { unreadable?: number }).unreadable) {
+    if (well.state === "not measured" && p.state !== "rejected" && (gone || liveAt) && p.repo && inOrg(db, p.repo, org) && !(records(p.repo) as { unreadable?: number }).unreadable) {
       choices.push({ id: "confirm_well", label: "Confirm it is well", does: "Records that you checked and it is well. A later signal reads as not well again.", path: `/v1/proposals/${p.id}/decide`, body: { act: "confirm_well" }, confirm: "This records recovery under your name.", instead: null });
       unmeasured?.([liveAt, gone ? rec!.ended_at : null].filter((t): t is string => !!t).sort().pop() ?? null);
     }
@@ -348,7 +348,7 @@ export function mount(ctx: RouteCtx): void {
     original: NonNullable<ReturnType<typeof feedbackOrigin>>) => {
     try {
       const latest = legacyFeedbackDir(repo);
-      return tenantOf(db, repo) === org && !!latest && latest.dir === found.dir && latest.key === found.key &&
+      return inOrg(db, repo, org) && !!latest && latest.dir === found.dir && latest.key === found.key &&
         isDeepStrictEqual(feedbackOrigin(readShipJournal(recordDir(found.key)), found.key, link), original);
     } catch { return false; }
   };
@@ -412,7 +412,7 @@ export function mount(ctx: RouteCtx): void {
     const blocked = (code: string) => ({ code, customer, ...(origin ? { origin } : {}), ...attachmentHistory() });
     if (!p.repo) return blocked("repository_unavailable");
     const repo = p.repo, item = p.item_id, found = legacyFeedbackDir(repo);
-    if (!found || found.copy || tenantOf(db, repo) !== org) return blocked("repository_unavailable");
+    if (!found || found.copy || !inOrg(db, repo, org)) return blocked("repository_unavailable");
     try {
       const link = JSON.parse(p.cause ?? "null");
       if (!link?.incident || !link?.release) return blocked("incident_unconfirmed");
@@ -606,7 +606,7 @@ export function mount(ctx: RouteCtx): void {
   const answer = (c: Context, org: string, say?: string, more: Record<string, unknown> = {}) => {
     const viewer = currentActor();
     const rows = (sqlite.query("select * from proposals where org_id = ?").all(org) as PRow[]).filter(p =>
-      p.kind !== "feedback" || (p.repo && tenantOf(db, p.repo) === org && viewer &&
+      p.kind !== "feedback" || (p.repo && inOrg(db, p.repo, org) && viewer &&
         (viewer.kind === "owner" || viewer.repos === null || viewer.repos.includes(p.repo.toLowerCase()))));
     const signals = sqlite.query("select * from signals where org_id = ? order by at desc").all(org) as SRow[];
     const by = new Map<string, SRow[]>();
@@ -680,7 +680,7 @@ export function mount(ctx: RouteCtx): void {
   bindFeedbackReader(sqlite, (org, id, item) => {
     const p = byId(id, org);
     if (p?.kind !== "feedback" || p.item_id !== item || !p.repo || !p.cause || !p.decided_at ||
-        !switchOn(sqlite, org, "signals") || tenantOf(db, p.repo) !== org || repeatedName(p.cause) !== null) return false;
+        !switchOn(sqlite, org, "signals") || !inOrg(db, p.repo, org) || repeatedName(p.cause) !== null) return false;
     return feedbackWork(p, org, JSON.parse(p.cause), false)?.approvalPinned === true;
   });
   /** The proposal this signal joins by the sender's key or by its words, or null when the problem is new. */
@@ -704,7 +704,7 @@ export function mount(ctx: RouteCtx): void {
     const out = new Map<Signal, Cause>(), seen = new Map<string, Cause>(), asked = new Set<string>();
     for (const s of read) {
       const repo = place.get(s) ?? null;
-      if (!repo || tenantOf(db, repo) !== org || s.state === RESOLVED || !isIncident(s) || sqlite.query("select 1 from signals where id = ?").get(idOf(org, s))) continue;
+      if (!repo || !inOrg(db, repo, org) || s.state === RESOLVED || !isIncident(s) || sqlite.query("select 1 from signals where id = ?").get(idOf(org, s))) continue;
       const problem = storedKey(s, repo);
       if (asked.has(problem) || knownBy(org, s, repo)) continue;
       asked.add(problem);
@@ -819,7 +819,7 @@ export function mount(ctx: RouteCtx): void {
         typeof release !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(release) ||
         typeof example !== "string" || !Object.hasOwn(examples, example) || typeof text !== "string" || !text.trim() || text.length > TEXT_MAX) return bad();
     const a = currentActor();
-    const canReceive = () => !!a && !browserEnded(db, a) && orgNow() === org && tenantOf(db, repo) === org &&
+    const canReceive = () => !!a && !browserEnded(db, a) && orgNow() === org && inOrg(db, repo, org) &&
       switchOn(sqlite, org || null, "signals") && (a.kind === "owner" || (a.orgId === org &&
         tokenScopesNow(db, a.tokenId)?.includes("queue:enqueue") && (a.repos === null || a.repos.includes(repo.toLowerCase()))));
     const denied = () => c.json({ error: "Repository access denied." }, 403);
@@ -1011,7 +1011,7 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor();
     const p = /^feedback-[a-f0-9]{64}$/.test(evidence) ? byId(evidence, org) : null;
     const visible = () => {
-      if (!a || !p?.repo || p.kind !== "feedback" || tenantOf(db, p.repo) !== org || browserEnded(db, a)) return false;
+      if (!a || !p?.repo || p.kind !== "feedback" || !inOrg(db, p.repo, org) || browserEnded(db, a)) return false;
       if (a.kind === "owner") return true;
       const v = viewNow(db, a.tokenId, new Date());
       return !!v && v.orgs[0] === org && (v.repos === null || v.repos.includes(p.repo.toLowerCase())) &&
@@ -1043,7 +1043,7 @@ export function mount(ctx: RouteCtx): void {
     if (deciding.has(id)) return c.json({ error: "This proposal is being decided now. Read it again in a moment.", code: "changed" }, 409);
     if (p.kind === "feedback" && repeatedName(text) !== null)
       return c.json({ error: "Use each proposal decision field only once.", code: "bad_body" }, 400);
-    if (p.kind === "feedback" && (!a || isAgentActor(a) || !deliveryRole().act || !p.repo || tenantOf(db, p.repo) !== org ||
+    if (p.kind === "feedback" && (!a || isAgentActor(a) || !deliveryRole().act || !p.repo || !inOrg(db, p.repo, org) ||
         (a.kind !== "owner" && a.repos !== null && !a.repos.includes(p.repo.toLowerCase()))))
       return c.json({ error: "A person must review the example." }, 403);
     const current = (): boolean => {
@@ -1061,7 +1061,7 @@ export function mount(ctx: RouteCtx): void {
         }
       }
       return switchOn(sqlite, org || null, "signals") && !!row && row.kind === p.kind && row.state === p.state && row.repo === p.repo && row.item_id === p.item_id &&
-        row.cause === p.cause && row.decided_at === p.decided_at && row.decided_by === p.decided_by && !!p.repo && tenantOf(db, p.repo) === org;
+        row.cause === p.cause && row.decided_at === p.decided_at && row.decided_by === p.decided_by && !!p.repo && inOrg(db, p.repo, org);
     };
     const set = (state: string, repo: string | null, item: string | null): void => {
       const now = new Date().toISOString();
@@ -1139,7 +1139,7 @@ export function mount(ctx: RouteCtx): void {
     if (b.act === "expect") {
       // the statement is a person's, about a repository they may act on
       const only = a && a.kind !== "owner" ? a.repos : null;
-      if ((a && isAgentActor(a)) || (only && !(p.repo && only.includes(p.repo.toLowerCase()))) || (p.repo && tenantOf(db, p.repo) !== org))
+      if ((a && isAgentActor(a)) || (only && !(p.repo && only.includes(p.repo.toLowerCase()))) || (p.repo && !inOrg(db, p.repo, org)))
         return c.json({ error: "A person with access to this repository can state what is expected.", code: "role_missing" }, 403);
       const no = stateExpectation({ sqlite, org }, id, b as Record<string, unknown>);
       return no ? c.json({ error: no, code: "bad_body" }, 400) : answer(c, org, "The expected benefit and its measure are recorded.");
@@ -1199,7 +1199,7 @@ export function mount(ctx: RouteCtx): void {
       const found = legacyFeedbackDir(repo);
       try {
         const link = JSON.parse(p.cause ?? "null");
-        if (!found || found.copy || tenantOf(db, repo) !== org || !link || !foundExample.includes(link.example)) throw new Error();
+        if (!found || found.copy || !inOrg(db, repo, org) || !link || !foundExample.includes(link.example)) throw new Error();
         const original = feedbackOrigin(readShipJournal(recordDir(found.key)), found.key, link);
         if (!original || link.origin_deployment !== original.origin.deployment || link.origin_environment !== original.origin.environment)
           throw new Error();
