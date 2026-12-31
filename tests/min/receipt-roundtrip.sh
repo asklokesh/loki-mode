@@ -360,6 +360,9 @@ r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/flip.dsse.json")"
 [ "$r" = "1 TAMPERED" ] && ok "passport: one changed payload character is TAMPERED" || bad "flipped passport gave: $r"
 r="$(pp "$PP/bad" "$PP/k.pem")"
 case "$r" in MISSING*"not issued"*) ok "passport: a NOT PROVEN run gets none ($r)" ;; *) bad "NOT_PROVEN passport leg gave: $r" ;; esac
+# A filesystem with no hard links (linkSync gives EPERM): the signing key is still created, private, with no temp left behind.
+r="$(cd "$ROOT/loki-ts" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/nolink/k.pem" bun -e 'const fs = require("node:fs"); fs.linkSync = () => { throw Object.assign(new Error("no hard links"), { code: "EPERM" }); }; const s = await import("./src/util/receipt_signer.ts"); const made = s.loadSigningKey() !== null; console.log([made, made && (fs.statSync(process.env.LOKI_RECEIPT_SIGNING_KEY_FILE).mode & 0o777).toString(8), fs.readdirSync(process.env.PP + "/nolink").join("+")].join(","));' 2>&1 | tail -1)"
+[ "$r" = "true,600,k.pem" ] && ok "signing key: created where the filesystem has no hard links" || bad "signing key with no hard links gave: $r"
 r="$(cd "$ROOT/loki-ts" && env RUN="$T/old-passport/.loki/runs/e10-old" bun -e 'const fs = await import("node:fs"), b = await import("./src/util/receipt_bundle.ts"); fs.mkdirSync(process.env.RUN, { recursive: true }); fs.copyFileSync("../tests/min/fixtures/receipt-without-proof/receipt.json", process.env.RUN + "/receipt.json"); const p = await b.buildPassport(process.env.RUN, process.env); console.log(p.missing ?? "issued");' 2>&1 | tail -1)"
 case "$r" in "not issued: run outcome NOT_PROVEN (its receipt holds no record of a check that fails without the change"*) ok "passport: a run sealed VERIFIED with no proof record is told why it gets none" ;; *) bad "passport reason for an older VERIFIED run: $r" ;; esac
 r="$(pp "$PP/leak" "$PP/k.pem")"
@@ -392,6 +395,10 @@ say("otherRun", rr.classifyReceiptComment(good.replace("<!-- loki-receipt-run: e
 const j = JSON.parse(pub) as { x: string };
 const flow = rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - {kty: OKP, crv: Ed25519, x: ${j.x}}\n    - {kty: OKP, crv: Ed25519, x: ${j.x}, d: secret}\n    - not a key\n`]);
 say("flowKeys", flow.keys.size); say("flowBad", flow.bad.length);
+// A double-quoted key split with a trailing backslash (what a YAML rewrite emits), and dashes at the key's own indent.
+const dq = JSON.stringify(pub), cut = dq.indexOf(",") + 1;
+say("splitKey", rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n    - ${dq.slice(0, cut)}\\\n      ${dq.slice(cut)}\n`]).keys.size);
+say("flatDash", rr.trustedKeysFrom([`receipts:\n  trusted_keys:\n  - '${pub}'\n`]).keys.size);
 const yd = `${pp}/yaml`; mkdirSync(yd, { recursive: true });
 say("defaults", `${rr.receiptCommentOn(yd)}`);
 writeFileSync(`${yd}/loki.yaml`, "receipts:\n  pr_comment: false\npr:\n  draft_early: false\n");
@@ -433,6 +440,8 @@ tampered=unverified
 otherRun=unverified
 flowKeys=1
 flowBad=2
+splitKey=1
+flatDash=1
 defaults=true
 off=false
 atBaseTreeOff=true
