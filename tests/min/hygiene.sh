@@ -697,7 +697,9 @@ def lines(p):  # logical lines: comments left out, shell continuations joined
     text = open(p, encoding="utf-8", errors="replace").read()
     if p.endswith(".sh"): text = text.replace("\\\n", " ")
     ls = [l for l in text.split("\n") if not l.lstrip().startswith(("#", "//", "/*", "* "))]
-    if p.endswith((".sh", ".yml")):  # naming a file is not running it: a message, a search, an existence test, a path filter
+    if p.endswith((".sh", ".yml")):  # naming a file is not running it: a comment, a message, a search, an existence test, a path filter
+        ls = [re.sub(r"""(^|\s)#[^'"]*$""", "", l) for l in ls]
+        ls = [re.sub(r'''(&&|\|\||;|^)\s*(ok|bad|echo|printf) "[^"$]*"''', r"\1", l) for l in ls]
         ls = [re.sub(r"\[ !?-[a-z] [^]]*\]", "", l) for l in ls if not re.match(r"\s*(echo |printf |grep |- ['\"]?[\w./*-]+['\"]?\s*$)", l)]
     return ls
 # A driver: a fixture script that imports the home guard, or a shell or Python script. context/, e2e/repo/, fn-steps-smoke/ and stacks/ are sample repositories.
@@ -753,6 +755,7 @@ mkdir -p "$T/unrun-tree/tests" "$T/unrun-tree/scripts" "$T/unrun-tree/.github"
 cp -R "$ROOT/tests/min" "$T/unrun-tree/tests/min"; cp -R "$ROOT/.github/workflows" "$T/unrun-tree/.github/workflows"; cp "$ROOT/scripts/local-ci.sh" "$T/unrun-tree/scripts/"
 stray=zz-planted-stray.ts # named through a variable: written out here, this suite would count as running it
 printf 'import "./home-guard.ts";\n' > "$T/unrun-tree/tests/min/fixtures/$stray"
+printf 'true # see tests/min/fixtures/%s\n[ 1 = 1 ] && echo "tests/min/fixtures/%s"\n' "$stray" "$stray" >> "$T/unrun-tree/tests/min/estate.sh" # named, never run
 found="$(python3 -I "$T/unrun.py" "$T/unrun-tree")"
 [ "$found" = "$stray" ] && ok "a driver nothing runs is named" || bad "planted stray driver: named '$found'"
 
