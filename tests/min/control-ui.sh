@@ -396,6 +396,15 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub live numbers driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- Journey links, customer effect, timelines and tries on the Hub's screens: driver tests/min/fixtures/hub-results-screens.ts, a real store ----
+mkdir -p "$T/results-screens/home"
+res="$(env HOME="$T/results-screens/home" bun "$ROOT/tests/min/fixtures/hub-results-screens.ts" "$ROOT" "$T/results-screens" 2>&1)"; rs_rc=$?
+[ "$rs_rc" = 0 ] || bad "results screens driver exited $rs_rc"
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "results screens: ${l#PASS }" ;; FAIL\ *) bad "results screens: ${l#FAIL }" ;; esac
+done <<< "$res"
+case "$res" in *PASS*) ;; *) bad "results screens driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"
@@ -524,7 +533,6 @@ else
         done
     done
     i=0; while [ $i -lt 150 ] && [ "$(ls "$QD"/ran-*.ready 2>/dev/null | wc -l | tr -d ' ')" != 6 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 0.3 # every worker has started its loop before the first item exists
     for r in r1 r2 r3; do
         for i in $(seq 1 20); do curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data "{\"kind\":\"start\",\"ref\":\"acme/$r#$i\",\"repo\":\"acme/$r\"}" "$QA/v1/queue/items"; done
     done
@@ -964,10 +972,10 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
 else
     bad "signals help failed"
 fi
-# signals-cli-steps.ts: list prints the steps of each incident.
+# signals-cli-steps.ts: list prints the steps of each incident; source-add replaces a source only with --yes.
 res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
-if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
-    ok "signals list prints each incident's steps"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 13 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps and source-add keeps a named source"
 else
     bad "signals list steps: $res"
 fi

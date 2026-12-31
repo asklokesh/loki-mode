@@ -284,13 +284,13 @@ function HolesForScope({ repo }: { repo?: string }) {
     { key: "pkg", label: "Package", cell: (r) => <><Button kind="plain" small className="lk-long" aria-label={`Open ${r.name} in ${r.repo}`} onClick={() => setOpen(r.key)}>{r.name}</Button>{r.versions?.length ? <span className="lk-f3 lk-long"> {r.versions.join(", ")}</span> : null}{repo ? null : <div className="lk-f3 lk-long">{r.repo}</div>}</> },
     { key: "ids", label: "Hole", from: 1280, cell: (r) => <span className="lk-f2">{r.ids.slice(0, 2).join(", ")}{r.ids.length > 2 ? ` and ${r.ids.length - 2} more` : ""}</span> },
     { key: "state", label: "Where it stands", cell: (r) => <><Tag>{r.state}</Tag><div className="lk-f3">{r.say}{r.due_at ? <> Fix by <Time at={r.due_at} ago={false} />.</> : null}</div>{r.decided_before ? <div className="lk-f3">{beforeSay(r)}</div> : null}</> },
-    { key: "act", label: "Actions", w: 210, cell: (r) => <div className="lk-acts">{(r.actions ?? []).filter((x) => DECIDES.has(x.id)).map((x) => <Button key={x.label} small disabled={!!busy} onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</div> },
+    { key: "act", label: "Actions", w: 210, cell: (r) => <div className="lk-acts">{(r.actions ?? []).filter((x) => DECIDES.has(x.id)).map((x) => <Button key={x.label} small disabled={!!busy} aria-label={`${x.label}: ${r.name} in ${r.repo}`} onClick={() => setDeciding({ row: r, kind: x })}>{x.label}</Button>)}</div> },
   ];
   const gcols: Column<HoleGroup>[] = [
     { key: "what", label: "Step", cell: (g) => <><strong>{g.steps.slice(0, 2).map((x) => `${x.name} ${x.from} to ${x.to ?? "no fix"}`).join(", ")}{g.steps.length > 2 ? ` and ${g.steps.length - 2} more` : ""}</strong>{repo ? null : <div className="lk-f3">{g.repo}</div>}</> },
     { key: "kind", label: "Kind", w: 130, cell: (g) => <Tag>{KIND[g.kind]}</Tag> },
     { key: "eff", label: "What it does", cell: (g) => <><span>{g.say ?? stepSay(g)}</span>{g.instead ? <p className="lk-f3 lk-long">{g.instead}</p> : null}</> },
-    { key: "go", label: "Fix", w: 90, cell: (g) => !g.actions?.some((x) => x.id === "fix_holes") ? null : <Button small kind="main" className="lk-tap" disabled={!!busy} busy={busy === g.key} onClick={() => fix([g.key], g.key)}>Fix</Button> },
+    { key: "go", label: "Fix", w: 90, cell: (g) => !g.actions?.some((x) => x.id === "fix_holes") ? null : <Button small kind="main" className="lk-tap" disabled={!!busy} busy={busy === g.key} aria-label={`Fix ${g.steps.map((x) => x.name).join(", ")}${repo ? "" : ` in ${g.repo}`}`} onClick={() => fix([g.key], g.key)}>Fix</Button> },
   ];
   const read = wasRead(a); // with no scan yet, "no known hole" would be a claim nobody checked
   return (

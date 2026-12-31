@@ -43,7 +43,7 @@ export function A2aDoor() {
     { key: "caller", label: "Service", cell: (r) => <span className="lk-cut">{r.caller}</span> },
     { key: "limit", label: "Limit", w: 110, cell: (r) => `$${r.limit_usd}` },
     { key: "spent", label: "Spent", w: 110, cell: (r) => `$${r.spent_usd}` },
-    { key: "act", label: "", w: 100, cell: (r) => <Button small disabled={busy} onClick={() => remove(r.caller, r.limit_usd)}>Remove</Button> },
+    { key: "act", label: "", w: 100, cell: (r) => <Button small disabled={busy} aria-label={`Remove ${r.caller}`} onClick={() => remove(r.caller, r.limit_usd)}>Remove</Button> },
   ];
   const live = a?.callers?.filter((x) => !x.removed) ?? [];
   const cancel = (id: string): void => act(() => cancelA2aTask(id), () => {});
@@ -52,7 +52,7 @@ export function A2aDoor() {
     { key: "text", label: "Task", cell: (r) => <span className="lk-cut">{r.text}</span> },
     { key: "state", label: "State", w: 160, cell: (r) => WORD[r.state] ?? r.state },
     { key: "at", label: "Sent", w: 110, cell: (r) => <Time at={r.at} /> },
-    { key: "act", label: "", w: 100, cell: (r) => (a?.can.cancel && OPEN.includes(r.state) ? <Button small disabled={busy} onClick={() => cancel(r.id)}>Cancel</Button> : null) },
+    { key: "act", label: "", w: 100, cell: (r) => (a?.can.cancel && OPEN.includes(r.state) ? <Button small disabled={busy} aria-label={`Cancel the task: ${r.text}`} onClick={() => cancel(r.id)}>Cancel</Button> : null) },
   ];
   return (
     <section className="lk-sect" aria-label="Other agents">
