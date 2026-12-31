@@ -9,7 +9,7 @@ import { useLive, useTouch } from "../lib/touch";
 import { usePhone } from "./Table";
 import { Icon } from "./Icon";
 import { Empty, Note } from "./Status";
-import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type ContractView, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
+import { authToken, base, get, getRepos, getStartReceipt, HttpError, newRequestId, previewContract, probeWhoami, readStartContract, sendJson, startContract, type DurableStartReceipt, type GoalWorkspaceOffer, type StartAck, type WhoAmI, type WorkCaps } from "../api";
 import { canDo, startQueueLine } from "../lib/model";
 import { choiceFor, readGoals, startChoices, useAfterContent, type RepoChoice } from "../lib/data";
 import { keepDraft, noteStarted, requestedGoalHref, startedFrom, takeDraft, useDraft, type Started } from "../lib/started";
@@ -19,6 +19,9 @@ import { createWide } from "../lib/wide";
 import { href } from "../lib/router";
 import { choiceOptions, ModelField, NO_CHOICE, RunChoices, ROLES, pickRoles, type RunChoice } from "./RunChoices";
 import { PriceQuote } from "./RunCost";
+import { GoalAgreement } from "./Agreement";
+import type { ContractView } from "../client/contract";
+import { agreementOwner, type Agreement } from "../lib/agreement";
 import { blankSuccess, goalAgreement, GoalMetricFields, goalMetric, matchReceiverWorkspace, matchWriterWorkspace,
   receiverWorkspace, ReceiverRepositories, writerWorkspace, WriterRepositories, type GoalReceiverOffer } from "./PlanStep";
 
@@ -34,10 +37,14 @@ export function initialRepo(choices: readonly RepoChoice[], want: string | null)
 export { pickRoles, ROLES };
 export { normalizeTarget } from "../lib/issues";
 
+/** The terms a person can state in one "Name: value" line of the words, and whether the agreement has each. */
+const TERMS: [name: string, given: (a: Agreement) => unknown][] = [["Owner", agreementOwner], ["Deadline", (a) => a.deadline ?? a.deadline_unread], ["Baseline", (a) => a.baseline],
+  ["Customers", (a) => a.customers?.length], ["Constraints", (a) => a.constraints?.length], ["Exceptions", (a) => a.exceptions?.length]];
+
 const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not merge cleanly into", unknown: "Whether the branch merges is not known yet" } as const;
 
 /** What Loki promises, from a dry run: what the run will hold itself to, before anything is spent. Pure in its props. */
-export function ContractCard({ c, busy, onStart, onChange, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; startOff?: string | null; queueLine?: string | null }) {
+export function ContractCard({ c, busy, onStart, onChange, onAdd, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; onAdd?: (term: string) => void; startOff?: string | null; queueLine?: string | null }) {
   const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
   const [more, setMore] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -53,6 +60,12 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
         {c.acceptance.length ? <ul>{c.acceptance.map((a, i) => <li key={i}>{a.line} <span className="lk-f3">from the {a.source}</span></li>)}</ul>
           : <p>No acceptance line yet. Loki writes them from the task when the run starts.</p>}
       </div>
+      {c.agreement ? <>
+        <GoalAgreement agreement={c.agreement} status="recorded" now={Date.now()} />
+        {onAdd && TERMS.some(([, given]) => !given(c.agreement!)) ? <div className="lk-sect"><ul aria-label="Terms not given">
+          {TERMS.filter(([, given]) => !given(c.agreement!)).map(([name]) => <li key={name}>{name}: not given <Button small kind="plain" disabled={busy} aria-label={`Add ${name.toLowerCase()}`} onClick={() => onAdd(name)}>Add</Button></li>)}
+        </ul></div> : null}
+      </> : c.agreement === null && c.agreement_say ? <div className="lk-sect"><h2>Agreement</h2><p>{c.agreement_say}</p></div> : null}
       <div className="lk-sect">
         <h2>Merge and cost</h2>
         <p>{m ? (st === "unknown" ? MERGE_WORD.unknown : `${MERGE_WORD[st]} ${m.target ?? "its target"}`) : MERGE_WORD.unknown}.{m?.line ? ` ${m.line}` : ""}</p>
@@ -301,7 +314,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [adding, setAdding] = useState(false);
   const [more, setMore] = useState(false);
   const [preview, setPreview] = useState<{ contract: ContractView; token: string | null; hub: string; draft: string } | null>(null);
-  const composer = useRef<HTMLFormElement>(null), returnToDraft = useRef(false);
+  const composer = useRef<HTMLFormElement>(null), returnToDraft = useRef<boolean | "end">(false);
   const clearContract = (): void => setPreview(null);
   const [err, setErr] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null), [pending, setPending] = useState<PendingStart | null>(null);
@@ -504,8 +517,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const contract = draft !== "" && preview?.draft === draft && preview.token === authToken() && preview.hub === base() ? preview.contract : null;
   useLayoutEffect(() => {
     if (!contract && returnToDraft.current) {
+      const box = composer.current?.querySelector("textarea");
+      box?.focus();
+      if (returnToDraft.current === "end") box?.setSelectionRange(box.value.length, box.value.length); // after the line a term was added on
       returnToDraft.current = false;
-      composer.current?.querySelector("textarea")?.focus();
     }
   }, [contract]);
   useEffect(() => {
@@ -768,6 +783,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     <div className="lk-startbox" data-testid="startbox">
       <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => {
         returnToDraft.current = true; clearContract(); setErr(null);
+      }} onAdd={uncertain ? undefined : (term) => {
+        if (newApp) setApp(appName); // the new line must not change the folder name read from the words
+        if (!new RegExp(`^${term}:[ \\t]*$`, "m").test(text)) setText(`${text.replace(/\s+$/, "")}\n${term}: `); // one empty line for a term
+        returnToDraft.current = "end"; clearContract(); setErr(null);
       }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
       {uncertainNote}
       {recoveryNotice}
