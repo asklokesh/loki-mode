@@ -5,7 +5,7 @@ import type { DeliveryRecord } from "../../../../loki-ts/src/ship/deliver.ts";
 import type { LinkRow } from "../../../../loki-ts/src/ship/journey_links.ts";
 import { maskForModel } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { tenantOf, inOrg } from "../db/tenancy.ts";
 import { recordAction } from "./audit.ts";
 import { runInOrg, type currentActor } from "./auth.ts";
 import { readResult } from "./integrity.ts";
@@ -45,7 +45,7 @@ const onlyRepos = (who: Reader): readonly string[] | null => (who && who.kind !=
 export function seesRepo(t: Pick<TimelineCtx, "db" | "org" | "reader">, repo: string | null): boolean {
   const only = onlyRepos(t.reader);
   if (!repo) return only === null;
-  return tenantOf(t.db, repo) === t.org && (only === null || only.includes(repo.toLowerCase()));
+  return inOrg(t.db, repo, t.org) && (only === null || only.includes(repo.toLowerCase()));
 }
 
 const causeChanges = (p: PRow): { change: string; run_id: string | null }[] =>
@@ -119,7 +119,7 @@ function scopeOf(t: TimelineCtx, id: string): Scope {
     if (!c.length && !by.length) return;
     const where = [c.length ? `change_id in (${marks(c.length)})` : "", by.length ? `started_by in (${marks(by.length)})` : ""].filter(Boolean).join(" or ");
     for (const r of q.query(`select source_id, run_id, change_id, started_by, origin_repo, org_id, started_at, ended_at, verdict, tampered, attested, sig_checked, reread from runs where ${where}`).all(...c, ...by) as Run[]) {
-      if ((r.org_id ?? owner) !== org) continue;
+      if ((r.org_id ?? owner ?? "") !== org) continue;
       if (t.reader && t.reader.kind !== "owner" && !runInOrg(t.db, r.source_id, r.run_id, t.reader)) continue;
       runs.set(`${r.source_id}\n${r.run_id}`, r);
       if (r.change_id) changes.add(r.change_id);
