@@ -224,7 +224,7 @@ export function parsePrRef(ref: string): { repo: string; num: number } | null {
 }
 
 // `gh api --paginate` prints one JSON array per page back to back.
-function parsePages(out: string): Array<Record<string, any>> {
+export function parsePages(out: string): Array<Record<string, any>> {
   const t = out.trim();
   if (t === "") return [];
   // strings are matched first and kept, so "][" inside a comment's text is not taken for a page break

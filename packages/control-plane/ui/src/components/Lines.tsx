@@ -79,7 +79,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
   const query = useRoute().query, asked = query?.["new"], ready = !!a && canAdd;
   useEffect(() => { if (asked && ready) setAdding(true); }, [asked, ready, setAdding]);
   const columns: Column<LineView>[] = [
-    { key: "name", label: "Name", w: 170, cell: (l) => <b className="lk-name lk-cut lk-long">{l.name}</b> },
+    { key: "name", label: "Name", w: 170, cell: (l) => <button type="button" className="lk-name lk-cut lk-long" onClick={() => onOpen(l.id)}>{l.name}</button> },
     { key: "what", label: "What it does", from: 1400, cell: (l) => <span className="lk-cut">{l.what.split("\n")[0]}</span> },
     { key: "repo", label: "Repository", w: 136, from: 1280, cell: (l) => l.repo.replace(/^github\.com\//, "") },
     { key: "when", label: "Schedule", w: 176, from: 1280, cell: (l) => l.when },
@@ -101,7 +101,7 @@ export function Jobs({ jobs, openId, onOpen, onClose, canAdd, adding, setAdding,
       <div className="lk-bar lk-even" data-testid="jobs-bar"><span className="lk-f2 lk-sm">Work that starts by itself</span><span className="lk-grow" />{canAdd && a && a.jobs.length > 0 ? <Button icon="plus" onClick={() => setAdding(true)}>Add a recurring job</Button> : null}</div>
       {a && !a.keeper.alive ? <Note>The Hub has not looked at the recurring jobs for a while, so nothing starts by itself until it does.{a.keeper.last_tick_at ? ` It last looked ${ageText(a.keeper.last_tick_at)}.` : ""}</Note> : null}
       {a?.bad.map((b) => <Note key={`${b.repo} ${b.file}`}>The file {b.file} in {b.repo.replace(/^github\.com\//, "")} could not be read, so it starts nothing: {b.why.replace(/\.$/, "")}.</Note>)}
-      <div className="lk-scroll" tabIndex={0} aria-label="Recurring jobs">{body}{a?.jobs.some((j) => j.pace_usd_week !== null) ? <p className="lk-f2 lk-sm">A week's cost is an estimate from the runs of each job that had a known price, not money already spent.</p> : null}</div>
+      <div className="lk-scroll" tabIndex={0} role="group" aria-label="Recurring jobs">{body}{a?.jobs.some((j) => j.pace_usd_week !== null) ? <p className="lk-f2 lk-sm">A week's cost is an estimate from the runs of each job that had a known price, not money already spent.</p> : null}</div>
       {cur ? <JobPanel l={cur} onClose={onClose} act={act} /> : null}
       {adding ? <AddJob me={me} offers={a?.offers ?? []} start={asked ? { key: asked, repo: query?.["repo"] } : null} made={() => { pulse(); load(); }} onClose={() => setAdding(false)} /> : null}
       {act.asking ? <AskDialog a={act.asking} onClose={() => act.ask(null)} then={() => { pulse(); load(); }} /> : null}
