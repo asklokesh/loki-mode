@@ -81,8 +81,9 @@ say("I11 it is sent once the channel is back and the wait is over, and then no m
 
 // What the Hub shows later is told once to the channel that took the first notice. p2 was never told, so it gets no follow-up.
 const touch = (id: string, set: string): void => { sql.query(`update proposals set ${set}, updated_at = ? where id = ?`).run(new Date().toISOString(), id); };
-touch("p3", "state = 'rejected'");
-touch("p2", "state = 'rejected'");
+const rejected = `state = 'rejected', decided_at = '${new Date().toISOString()}'`;
+touch("p3", rejected);
+touch("p2", rejected);
 await tellIncidents(db, env);
 await tellIncidents(db, env);
 say("I12 an incident set aside in the Hub is told once, and only where the first notice arrived", got.length === 5 && !!got[4]?.includes("set aside in the Hub"), got.slice(4));
@@ -90,6 +91,12 @@ touch("p5", `well_at = '2030-01-01T00:00:00.000Z', well_say = 'ada confirmed it 
 await tellIncidents(db, env);
 await tellIncidents(db, env);
 say("I13 an incident confirmed well is told once", got.length === 6 && !!got[5]?.includes("Production is reported well again") && !got.join().includes("Outside"), got.slice(5));
+
+// a decision older than a day stays untold, even when a later signal moves the row
+sql.query("delete from notice_record where question_key like 'incident-rejected:p3:%'").run();
+touch("p3", "decided_at = '2000-01-01T00:00:00.000Z'");
+await tellIncidents(db, env);
+say("I14 an old decision is not told as news after a later signal", got.length === 6, got.slice(6));
 
 const sentence = (fails: string): string => `First add a test, where this repository keeps its tests, that fails ${fails} and passes with your fix.`;
 for (const live of [true, false]) {

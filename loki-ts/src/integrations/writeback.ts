@@ -41,6 +41,7 @@ function outcomeText(i: WritebackInput): string {
   const phase = i.phase ?? "done";
   const reason = i.reason ? `Reason: ${i.reason}` : null;
   if (phase === "started") return "Loki started work on this issue.";
+  if (phase === "stopped" && i.reason === "paused at a usage limit") return ["Loki paused work on this issue at a usage limit. The run can be resumed.", i.prUrl ? `PR: ${i.prUrl}` : null].filter(Boolean).join("\n"); // a pause is not an end
   if (phase === "stopped") return ["Loki stopped work on this issue before it finished.", reason, i.prUrl ? `PR: ${i.prUrl}` : null].filter(Boolean).join("\n");
   if (phase === "blocked") return ["Loki is blocked and needs input.", reason].filter(Boolean).join("\n");
   if (phase === "failed") return [i.prUrl ? `Loki run failed; its committed work is in draft PR ${i.prUrl}.` : "Loki run failed without a PR.", reason].filter(Boolean).join("\n"); // FAILED-PR: a failed run with committed work opens a draft PR

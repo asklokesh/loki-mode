@@ -150,8 +150,10 @@ const FOLLOWUP_NEWS_MS = 86_400_000;
  *  signal text of an incident come from outside and are not sent. A stop does not hold it back. */
 export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const sqlite = db.$client;
-  const rows = sqlite.query("select id, org_id, repo, cause, at, state, well_at, well_say from proposals where kind = 'incident' and (state = 'proposed' or updated_at >= ?)")
-    .all(new Date(Date.now() - FOLLOWUP_NEWS_MS).toISOString()) as { id: string; org_id: string; repo: string | null; cause: string | null; at: string; state: string; well_at: string | null; well_say: string | null }[];
+  // the time of the change itself, not updated_at, which every later signal of an incident moves
+  const since = new Date(Date.now() - FOLLOWUP_NEWS_MS).toISOString();
+  const rows = sqlite.query("select id, org_id, repo, cause, at, state, well_at, well_say, decided_at from proposals where kind = 'incident' and (state = 'proposed' or decided_at >= ? or well_at >= ?)")
+    .all(since, since) as { id: string; org_id: string; repo: string | null; cause: string | null; at: string; state: string; well_at: string | null; well_say: string | null; decided_at: string | null }[];
   // side by side, so one silent channel does not hold up the next incident
   await Promise.all(rows.map(async (p) => {
     try {
@@ -171,6 +173,7 @@ export async function tellIncidents(db: Db, env: NodeJS.ProcessEnv = process.env
         const now = well ? p.well_say! : p.state === "accepted" ? "Work was started on it in the Hub. It is not yet reported well."
           : p.state === "rejected" ? "It was set aside in the Hub. It is not reported well." : null;
         if (now !== null) {
+          if (!(((well ? p.well_at : p.decided_at) ?? "") >= since)) return;
           const told = sqlite.query("select 1 x from notice_record where org_id = ? and substr(question_key, 1, ?) = ? and outcome = 'delivered' limit 1").get(orgKey, id.length + 1, `${id}:`);
           const next = `incident-${well ? "well" : p.state}:${p.id}:${again}`;
           if (!told || await toldOrTooSoon(db, orgKey, next)) return;
