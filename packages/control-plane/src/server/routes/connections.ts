@@ -20,6 +20,7 @@ import { childEnv } from "../spawn.ts";
 import { secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { audit } from "../audit.ts";
 import { ttlCache, type RouteCtx } from "./index.ts";
+import { noteItems } from "./tool_items.ts";
 import { originOk } from "./start.ts";
 
 const KINDS = ["code-host", "deploy", "database", "secrets", "notices", "model", "trigger"] as const;
@@ -352,6 +353,12 @@ export function mount(ctx: RouteCtx): void {
     const extra = obj(n.extra);
     const notice: Notice = { id, kind: kind as Notice["kind"], title: redactSecrets(title), lines, link, ...(extra && obj(extra.webhook) ? { extra: { webhook: webhookBody(obj(extra.webhook)!, have.repo) } } : {}) };
     const sent = await sendForQuestion(ctx.db, notice, ids, org);
+    // The note to the items this run read. A run's token writes only for the run its own work item started; a person's or a service's token writes none.
+    if ((kind === "pr_opened" || kind === "finished") && have.found && ids.source_id && ids.run_id && org
+      && (!a || a.kind === "owner" || (!!a.item && !!ctx.db.$client.query("select run_id from runs where source_id = ? and run_id = ? and started_by = ?").get(ids.source_id, ids.run_id, `queue:${a.item}`)))) {
+      const url = (extra && obj(extra.webhook)?.pr_url) ?? lines.find(([name]) => name === "Pull request")?.[1];
+      await noteItems(ctx, { org, source_id: ids.source_id, run_id: ids.run_id, text: prOf(url, have.repo) ? `${notice.title}\n${String(url)}` : notice.title });
+    }
     return "records" in sent ? c.json({ records: sent.records }) : c.json({ error: sent.error, code: sent.code }, sent.status);
   });
 
