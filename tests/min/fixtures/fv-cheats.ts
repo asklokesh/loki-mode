@@ -1518,6 +1518,8 @@ const OTHER_WORDS: Record<string, [count: number, why: string]> = {
   "engine10/label_v2.ts": [3, "a second word that is reported beside the label"], "engine10/hold_labels.ts": [1, "the table of words"], "commands/verify_pr.ts": [1, "the kind of a result that is VERIFIED already"], "commands/acp.ts": [1, "a word printed from a run's outcome"], "commands/proof.ts": [1, "a signature is good: what is said of the receipt in a comment, and its own word stands beside it"],
   "util/receipt_signer.ts": [4, "a signature is good"], "features/receipt_dsse.ts": [2, "a signature is good"], "features/pr_statement.ts": [2, "a signature is good"], "engine10/verify_cmd.ts": [2, "a signature is good"], "commands/status.ts": [1, "a signature is good"], "util/receipt_surface.ts": [1, "a signature is good"],
   "ship/deploy.ts": [1, "the site answers with the receipt that was put there"], "ship/adapters/hosted_preview.ts": [1, "the site answers with the receipt that was put there"], "features/issue_preflight.ts": [14, "a fact of an issue that was looked up"],
+  "plan/record.ts": [1, "a part landed before a kill, recorded on resume only when its own receipt reads VERIFIED and notCounted() has nothing to say"],
+  "ship/adapters/change_package.ts": [1, "names the run receipt of the commit, only after verifiedReceipt() read it through readVerdict() and verified it"],
 };
 function* sources(dir = join(ROOT, "loki-ts/src")): Generator<[path: string, code: string]> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {

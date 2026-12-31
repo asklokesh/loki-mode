@@ -18,7 +18,7 @@ BASE_COMMIT=67eaf6a71ef479e5f0de9ddf7556cf9dcd76eb5a # policy.sh reads this comm
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y git curl ca-certificates jq openssl perl ruby procps lsof unzip zip xz-utils util-linux \
-    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo rustc postgresql
+    python3 python3-pytest python3-venv python3-pip python3-packaging python3-setuptools build-essential golang-go cargo rustc postgresql shellcheck
 
 cache=/var/cache/loki-ci
 mkdir -p "$cache" /opt/loki-ci/bun /opt/loki-ci/node
