@@ -693,6 +693,9 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | Command | What it does |
 | --- | --- |
 | `loki verify-pr <pr>` | Run the checks and print the result (`--json`, `--out DIR`). |
+| `loki verify-pr --history [N] [owner/repo]` | [Replay the last merged pull requests](#before-you-rely-on-it-replay-your-own-history), in the background. |
+| `loki verify-pr --history status` | How far the replay is, and its summary so far. |
+| `loki verify-pr --history planted [N] [owner/repo]` | [Run the check on copies of merged changes made wrong on purpose](#plant-wrong-versions-of-your-own-merged-changes), in the background. `planted status` shows the counts; `planted stop` asks the run to stop. |
 | `loki verify-pr init --link [owner/repo] [--branch NAME]` | Print a link to GitHub's new-file page with the workflow filled in. |
 | `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS] [--attest]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |

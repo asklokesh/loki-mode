@@ -17,7 +17,7 @@ variable "resource_group_name" {
 # -- Networking ---------------------------------------------------------------
 
 variable "vnet_id" {
-  description = "ID of an existing VNet. Leave empty to create a new one."
+  description = "ID of an existing subnet (not the VNet) for the AKS node pool. Leave empty to create a new VNet and subnet."
   type        = string
   default     = ""
 }
@@ -49,9 +49,9 @@ variable "cluster_name" {
 }
 
 variable "kubernetes_version" {
-  description = "Kubernetes version for AKS."
+  description = "Kubernetes version for AKS. Unset: AKS chooses for a new cluster and an existing cluster keeps its version."
   type        = string
-  default     = "1.29"
+  default     = null
 }
 
 variable "node_vm_size" {

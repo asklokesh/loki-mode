@@ -275,6 +275,11 @@ const names = (want: Shape, at: string): string[] => (Array.isArray(want) ? name
 const undocumented = contract.routes.flatMap((r) => [...(page.includes(r.path) ? [] : [r.path]), ...(r.path === "/v1/runs/{id}" ? [] : names(r.answer, "").filter((f) => !page.includes(`\`${f}\``)))]);
 if (undocumented.length > 0) fail("docs/api-runs-v1.md names every frozen route and field", undocumented.join(", "));
 else pass("docs/api-runs-v1.md names every frozen route and field");
+// The result word of an audit row is not only `ok`: the page must say so, or a reader takes successes for failures.
+const resultRow = page.split("\n").find((l) => l.startsWith("| `actions[].result` |")) ?? "";
+const unnamed = ["saved", "run.answer", "chat.answer", "HTTP status", "queue.stage", "queue.checkpoint", "queue.finish_receipt"].filter((w) => !resultRow.includes(w));
+if (unnamed.length > 0) fail("docs/api-runs-v1.md says what an audit result holds", unnamed.join(", "));
+else pass("docs/api-runs-v1.md says what an audit result holds");
 
 srv.stop(true);
 process.stdout.write(`${out.join("\n")}\n`);

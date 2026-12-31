@@ -66,7 +66,7 @@ What people and programs did in the Hub, newest first. SDK: `query_audit`, `quer
 | `actions[].actor` | text or null |
 | `actions[].kind` | text, for example `session.stop` |
 | `actions[].target` | text or null |
-| `actions[].result` | text: `ok`, or what went wrong |
+| `actions[].result` | text. It depends on `kind`: a word such as `ok`, `saved` or `queued` for an action that was done, another word for one that was not; a three digit HTTP status for `run.answer` and `chat.answer`; a stage, checkpoint name or digest for `queue.stage`, `queue.checkpoint` and `queue.finish_receipt`, where the entry itself records a done action. Do not compare it with `ok` alone |
 | `next_cursor` | text or null |
 
 ## `GET /v1/stats` and `GET /health`

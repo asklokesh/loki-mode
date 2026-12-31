@@ -8,6 +8,7 @@ import { dropToken, get, getHealth, getProviders, getService, HttpError, restart
 import { healthRows } from "../lib/hubHealth";
 import { releaseLine, mayAdminister, plainScope, restartsLine, serviceText, SERVICE_HINT, type ServicePhase } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
+import { healthRows, type HubFact } from "../lib/hubHealth";
 import { href, setQuery, useRoute, withQuery, type SettingsPart, type SettingsTab } from "../lib/router";
 import { Connect, ConnectNotAllowed } from "./Connect";
 import { Button, ConfirmDialog, Fold, MenuButton, PageHead, SidePanel, Switch, Tabs, TextField, type TabItem, CopyButton } from "./Controls";
@@ -45,9 +46,11 @@ export function atLoginLine(at: ServiceInfo["at_login"]): ReactNode {
 /** The service's facts, pure: what a person wants first (version, since when), then the process ids under Details. */
 export function ServiceFacts({ info }: { info: ServiceInfo }) {
   const line = restartsLine(info.restarts), newer = releaseLine(info), atLogin = atLoginLine(info.at_login);
+  const health = healthRows(info as ServiceInfo & { health?: HubFact[] | null }); // an older Hub sends none
   return (
     <>
-      {newer ? <Note tone="warn" icon="alert">{newer}. To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
+      {newer ? <Note tone="warn" icon="alert">{newer}. Copy the database first with <code>loki control backup &lt;file&gt;</code> (a Hub on Postgres is copied with Postgres's own tools). To update, run <code>npm i -g loki-mode</code> (or <code>bun install -g loki-mode</code>), then restart this Hub.</Note> : null}
+      {health.length ? <><p className="lk-f2">Health, problems first</p><FactList rail items={health} /></> : null}
       <FactList rail items={[
         ["Version", `${info.version === "unknown" ? "Not known, because this Hub was not started by the loki command" : info.version}${info.installed_version !== "unknown" && info.installed_version !== info.version ? ` (installed: ${info.installed_version})` : ""}`],
         ["Running since", info.started_at ? <Fragment key="t"><Time at={info.started_at} />{info.updated_from && info.updated_from !== info.version ? `, updated from ${info.updated_from} to ${info.version}` : null}</Fragment> : "Not known"],
