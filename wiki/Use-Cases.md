@@ -46,13 +46,9 @@ loki start todo-app.md
 **Scenario:** You have a bug report on GitHub.
 
 ```bash
-# Use the GitHub issue as the spec and start
-loki issue https://github.com/myorg/myapp/issues/42 --start
-
-# Or step by step
-loki issue 42 --dry-run  # Preview
-loki issue 42            # Generate spec (PRD markdown)
-loki start .loki/prd/issue-42.md
+# Preview, then run the issue as the spec
+loki start myorg/myapp#42 --dry-run
+loki start myorg/myapp#42
 ```
 
 ---

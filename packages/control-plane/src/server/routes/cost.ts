@@ -167,7 +167,7 @@ export function mount(ctx: RouteCtx): void {
     const g = new Map<string, Run[]>();
     for (const r of labelVersions(ctx.db, ctx.db.select().from(runs).where(asked.view ? mine(asked.view) : undefined).all())) {
       const k = r.originRepo ?? "(unknown)";
-      g.set(k, [...(g.get(k) ?? []), r]);
+      (g.get(k) ?? g.set(k, []).get(k)!).push(r);
     }
     const rows = [...g.entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([repo, rs]) => {
       const priced = rs.filter((r) => r.costUsd !== null), usd = priced.reduce((t, r) => t + r.costUsd!, 0), cpv = costPerVerified(rs);

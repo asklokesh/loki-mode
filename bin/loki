@@ -676,7 +676,7 @@ _loki_no_bun_exit() {
     echo "loki: the Loki 10 engine cannot run on this machine: no working bun (none on PATH, and the bundled bun for ${os}-${arch} is $(_loki_bun_why))." >&2
     case "$REPO_ROOT" in
         */Cellar/loki-mode/*) echo "To fix: brew install oven-sh/bun/bun" >&2 ;;
-        *) echo "To fix: curl -fsSL https://bun.sh/install | bash   (or reinstall: npm install -g loki-mode, without --omit=optional)" >&2 ;;
+        *) echo "To fix: npm install -g bun   (or: curl -fsSL https://bun.sh/install | bash, or reinstall: npm install -g loki-mode, without --omit=optional)" >&2 ;;
     esac
     exit 2
 }
@@ -896,6 +896,8 @@ fi
 case "v10" in
     v10)
         _e10=0
+        # `export` answers with `report export`, so the new name takes --sarif too.
+        [ "${1:-} ${2:-}" != "report export" ] || case " $* " in *" --sarif "*) set -- export "${@:3}" ;; esac
         _e10_args=("$@")
         case "${1:-}" in
             keys) _e10=1 ;;

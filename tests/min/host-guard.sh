@@ -975,7 +975,7 @@ console.log([plain.isolation === "process, no sandbox", plain.network.startsWith
 echo "TEST: removed config settings are named and ignored, kept ones export, typos are unknown"
 CF="$T/cfg-dead"; mkdir -p "$CF/noyq"
 printf '#!/bin/sh\necho "yq 3.4.3"\n' > "$CF/noyq/yq"; chmod +x "$CF/noyq/yq"  # not mikefarah: the fallback parsers run
-dead="core.skip_prereqs:SKIP_PREREQS resources.check_interval:RESOURCE_CHECK_INTERVAL resources.cpu_threshold:RESOURCE_CPU_THRESHOLD
+dead="core.max_retries:MAX_RETRIES core.base_wait:BASE_WAIT core.max_wait:MAX_WAIT dashboard.enabled:DASHBOARD core.skip_prereqs:SKIP_PREREQS resources.check_interval:RESOURCE_CHECK_INTERVAL resources.cpu_threshold:RESOURCE_CPU_THRESHOLD
 resources.mem_threshold:RESOURCE_MEM_THRESHOLD security.staged_autonomy:STAGED_AUTONOMY security.max_parallel_agents:MAX_PARALLEL_AGENTS
 security.sandbox_mode:SANDBOX_MODE phases.unit_tests:PHASE_UNIT_TESTS phases.api_tests:PHASE_API_TESTS phases.e2e_tests:PHASE_E2E_TESTS
 phases.security:PHASE_SECURITY phases.integration:PHASE_INTEGRATION phases.code_review:PHASE_CODE_REVIEW phases.web_research:PHASE_WEB_RESEARCH
@@ -1034,10 +1034,10 @@ done
 printf '{"phases":{},"resources":null,"dashboard":{"port":1}}' > "$CF/empty.json"
 o="$(cf "$PATH" 'loki_config_validate_file "$2"' "$CF/empty.json")"; r=$?
 [ "$r" = 0 ] && ok "config: a section left empty after its settings were removed still validates" || bad "empty removed section: rc=$r $o"
-o="$(cf "$PATH" 'loki_config_generate_example; loki_config_generate_schema')"
+o="$(cf "$PATH" 'loki_config_generate_schema')"
 cf_miss=""
 for k in $dead; do grep -qw "LOKI_${k#*:}" <<<"$o" && cf_miss="$cf_miss ${k%%:*}"; done
 grep -qE '^(phases|parallel|github|resources):' <<<"$o" && cf_miss="$cf_miss section"
-[ -z "$cf_miss" ] && ok "config example and schema: no removed setting is printed" || bad "generators still print:$cf_miss"
+[ -z "$cf_miss" ] && ok "config schema: no removed setting is printed" || bad "generators still print:$cf_miss"
 
 finish

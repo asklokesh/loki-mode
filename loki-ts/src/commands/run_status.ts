@@ -358,7 +358,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
   let cp: string | null = null;
   try { cp = await discoverControlUrl(env); } catch { cp = null; }
   if (cp === null) cp = await probeConfiguredControl(env);
-  const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), progText = prog ? `${prog.text}\n` : "", withProg = <T extends object>(o: T): T => (prog ? { ...o, program: prog.status } : o); // a long goal run as a program; none: output unchanged
+  const prog = await (await import("./status.ts")).programStatus(repoDir, env, now), killed = (await import("../runner/attempts.ts")).stoppedAttempts(env.LOKI_DIR ?? join(repoDir, ".loki")), progText = [...(prog ? [prog.text] : []), ...killed].map((l) => `${l}\n`).join(""), withProg = <T extends object>(o: T): T => ({ ...o, ...(prog ? { program: prog.status } : {}), ...(killed.length ? { stopped_attempts: killed } : {}) }); // a long goal run as a program; none: output unchanged
   if (!hit) {
     process.stdout.write(json
       ? `${JSON.stringify(withProg({ engine: "loki10", run_id: null, run_dir: null, ref: null, state: null, stage: null, elapsed_s: null, cost_usd: null, usd_so_far: null, usd_projected: null, outcome: null, pr_url: null, receipt_path: null, control_plane_url: cp, last_event_ago_s: null, last_event_seq: null, control_plane_run_url: null, hint: NO_RUN_HINT }))}\n`
