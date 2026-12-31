@@ -4048,7 +4048,9 @@ PY
     has "Hub chart: the pod names a seccomp profile, which a restricted namespace asks for" "$(cat "$T/hub-chart.yaml")" 'type: RuntimeDefault'
     t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set persistence.retainOnUninstall=null 2>&1)"
     has "Hub chart: an unset retainOnUninstall keeps the claim" "$t" 'helm.sh/resource-policy: keep'
-    t="$(helm install rel "$HC" --dry-run=client --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
+    # helm install asks a cluster even with --dry-run=client, and helm template prints no notes: a copy of the chart includes them in a template of its own.
+    cp -R "$HC" "$T/hub-notes" && printf 'notes: {{ include (print $.Template.BasePath "/NOTES.txt") . | quote }}\n' > "$T/hub-notes/templates/zz-notes.yaml"
+    t="$(helm template rel "$T/hub-notes" --show-only templates/zz-notes.yaml --set controlToken.existingSecret=hub-token --set tls.existingSecret=cert 2>&1)"
     has "Hub chart: with TLS the printed address is https" "$t" 'LOKI_CONTROL_URL=https://127.0.0.1:'
     for nm in ANTHROPIC_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
         t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set existingSecret=keys --set "secretKeys={$nm}" 2>&1)"; rc=$?
