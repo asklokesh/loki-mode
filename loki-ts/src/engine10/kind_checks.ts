@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MIGRATION_FILE } from "../ship/change.ts";
-import { migrationFindings } from "./migration_rules.ts";
+import { migrationFindings, neverJudged } from "./migration_rules.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
 import type { RunContext } from "./types.ts";
 
@@ -219,11 +219,11 @@ function unchecked(e: Env): void {
 const NOTEBOOK = /\.ipynb$/;
 /** One row per kind of file: how a path shows it, the tools one of which runs its check (none: Loki's own rules), and the check. */
 const KINDS: readonly { kind: string; has: (f: string) => boolean; tools: readonly string[]; run: (e: Env) => void | Promise<void> }[] = [
-  { kind: "Terraform", has: (f) => TF.test(f), tools: ["terraform", "tofu"], run: async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); } },
+  { kind: "Terraform", has: (f) => TF.test(f) && !f.endsWith(".json"), tools: ["terraform", "tofu"], run: async (e) => { const f = e.changed.filter((p) => TF.test(p)); if (f.length) await terraform(e, f); } },
   { kind: "Helm charts", has: (f) => CHART.includes(basename(f)), tools: ["helm"], run: helm },
   { kind: "Kustomize", has: (f) => KUSTOMIZATION.includes(basename(f)), tools: ["kubectl"], run: kustomize },
   { kind: "notebooks", has: (f) => NOTEBOOK.test(f), tools: ["python3"], run: async (e) => { const f = e.changed.filter((p) => NOTEBOOK.test(p)); if (f.length) await notebook(e, f); } },
-  { kind: "database migrations", has: (f) => MIGRATION_FILE.test(f), tools: [], run: migrations },
+  { kind: "database migrations", has: (f) => MIGRATION_FILE.test(f) && !neverJudged(f), tools: [], run: migrations },
   { kind: "", has: () => false, tools: [], run: unchecked }, // names the kinds with no check
 ];
 

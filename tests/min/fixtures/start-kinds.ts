@@ -32,6 +32,9 @@ is("Terraform only, neither tool", after(["main.tf"], path()), ". On changed fil
 is("a chart and a notebook", after(["chart/Chart.yaml", "nb/a.ipynb"], path("helm", "python3")), ". On changed files Loki runs its checks for Helm charts, notebooks");
 is("a chart and a notebook without helm", after(["chart/Chart.yaml", "nb/a.ipynb"], path("python3")), ". On changed files Loki runs its checks for notebooks; not for Helm charts: helm is not installed");
 is("a Dockerfile only", after(["Dockerfile"], path()), ". Loki has no check for a Dockerfile");
+is("files the migration rules never judge are not named as checked", after(["db/schema.sql", "migrations/__init__.py", "migrations/env.py", "db/migrate/R__views.sql"], path()), "");
+is("a numbered migration is named", after(["migrations/0001_a.sql"], path()), ". On changed files Loki runs its checks for database migrations");
+is("JSON Terraform alone is not promised a check", after(["main.tf.json"], path("terraform")), "");
 is("a Python repository with pytest prints nothing", said(["app.py", "tests/test_app.py"], path("python3"), ["pytest"]), null);
 const java = ["pom.xml", "src/A.java", "main.tf"], env = path("terraform");
 is("a missing stack tool keeps its sentence", [said(java, env), said(java, env)!.startsWith("mvn is not installed (")], [untestableReason([], java, env), true]);

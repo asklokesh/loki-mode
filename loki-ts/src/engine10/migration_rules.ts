@@ -11,6 +11,8 @@ export interface MigrationFindings { files: string[]; problems: string[]; notChe
 const EFFECT = "not run against a database here: the effect on existing rows, locks and run time is unknown";
 /** A dump of the whole schema is rewritten by each migration: it is read for what can lose data, not held to the rules for a migration. */
 const SCHEMA_DUMP = /(^|\/)schema\.(prisma|rb|sql)$/i;
+/** A file these rules never judge: a dumped schema, a Flyway repeatable file (it runs again when it changes), a package marker or a runner's own file. */
+export const neverJudged = (path: string): boolean => SCHEMA_DUMP.test(path) || /^(R__.*|__init__\.py|env\.py|index\.[jt]s)$/.test(basename(path));
 
 const stemOf = (name: string): string => name.slice(0, name.length - extname(name).length);
 /** A name that starts with a number or timestamp and a separator: the shape that makes a folder of them a folder of migrations. */
@@ -186,9 +188,7 @@ export function migrationFindings(repoDir: string, baseSha: string, changed: rea
       if ((e as { code?: string }).code !== "ENOENT") { notChecked.push(`${path}: it could not be read, so it was not checked`); continue; }
     }
     const unit = unitOf(path), parent = parentOf(path, after ?? before ?? "");
-    // Flyway runs a repeatable file (R__) again when it changes; a package marker or a runner's own file is no migration
-    const helper = /^(R__.*|__init__\.py|env\.py|index\.[jt]s)$/.test(basename(path));
-    const migration = !SCHEMA_DUMP.test(path) && !helper && (named || unit.version !== null || /\.sql$/i.test(path) || parent !== null);
+    const migration = !neverJudged(path) && (named || unit.version !== null || /\.sql$/i.test(path) || parent !== null);
     rows.push({ path, unit, before, after, migration, parent });
   }
 
