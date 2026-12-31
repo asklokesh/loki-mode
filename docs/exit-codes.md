@@ -152,6 +152,10 @@ codes even with `LOKI_DURABLE_STATE=1`.
 
 ### Reading the result
 
+When the base holds commits the branch lacks, the build and tests also run on the
+merge of the two (the `merge_result` gate), and a merge that fails or cannot be
+checked is never VERIFIED.
+
 For a change, `--json` writes the evidence document to stdout and the human
 summary to stderr. Read `verdict` and `exit_code` together. An empty diff normally
 returns CONCERNS with exit 3. A finding takes precedence and can return 1 or 2.

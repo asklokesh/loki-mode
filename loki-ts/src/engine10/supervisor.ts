@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync,
 import { ISSUE_LABELS_ENV, issueWholeFirst } from "../features/decompose.ts"; import { blindWritersAfterRun, SPLIT_PART_ENV } from "./sizing.ts"; import { MODEL_POLICY_ENV, policyLines, resolveModelPolicy, startSettings } from "../runner/router/policy.ts";
 import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { adapterIdentity, containerAsked, HOST_REASON_ENV, parseIsolation } from "../runner/providers.ts";
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
-import { receiptNumbers, resumeModelInputs } from "../util/run_outputs.ts";
+import { checkInputs, receiptNumbers, resumeModelInputs } from "../util/run_outputs.ts";
 import { loadSpecFile, specRequest, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { eventsRelPath, githubRepoFromUrl, readOriginUrl, runOriginHost, writeEngineMarker } from "../util/engine_origin.ts";
 import { cleanHost, ghHost, loginCommand } from "../util/code_host.ts";
@@ -1075,7 +1075,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(localReason ? { no_pr: localReason } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title
       ...(isIssue && /^rq-\d{14}-[a-f0-9]{8}$/.test(env.LOKI_HUB_ISSUE_REQUEST ?? "") ? { hub_issue_request: env.LOKI_HUB_ISSUE_REQUEST } : {}),
       model_override_applied: !!process.env.LOKI_MODEL_OVERRIDE && provider === "claude", branch: `loki/${runId}`,
-      model_policy: policy, model_inputs: resumeModelInputs(provider), ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
+      model_policy: policy, model_inputs: resumeModelInputs(provider), ...((c) => (Object.keys(c).length ? { check_env: c } : {}))(checkInputs(env)), ...(downgrades.length ? { downgrades } : {}), ...runIdentity(repoDir, process.env, model),
       ...(await import("../e10ext/runner_report.ts").then((m) => m.recordedRunner(process.env, provider)).catch(() => ({}))), // RELEASE C: the runner and who started it, and how (#850), recorded in the signed log
     },
     work: from.work,
