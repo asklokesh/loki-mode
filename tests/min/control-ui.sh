@@ -856,6 +856,13 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
 else
     bad "signals help failed"
 fi
+# signals-cli-steps.ts: list prints the steps of each incident.
+res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps"
+else
+    bad "signals list steps: $res"
+fi
 if audit_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" audit export --help)" && grep -q -- '--outbound' <<<"$audit_help"; then
     ok "audit export help includes outbound reporting"
 else
