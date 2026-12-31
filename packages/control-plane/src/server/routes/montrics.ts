@@ -566,7 +566,7 @@ const rowsCsv = (rows: readonly Row[], more: Extra): string => [[...ROW_COLUMNS,
 const defused = (v: string): string => (/^[=+\-@\t\r]/.test(v) ? `'${v}` : v);
 const scopeName = (a: Asked, k: keyof Scope, v: string): string => (k === "org" ? a.f.names?.orgs[v] : k === "team" ? a.f.names?.teams[v] : undefined) ?? v;
 /** The scope and the read time as columns of a CSV. An empty scope column: not narrowed by it, everything the caller may see. */
-const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.read_at.runs]];
+const csvScope = (a: Asked, keys: readonly (keyof Scope)[]): [string, string][] => [...keys.map((k): [string, string] => [`scope_${k}`, a.scope[k] ? defused(scopeName(a, k, a.scope[k]!)) : ""]), ["read_at", a.f.now]];
 const SCOPE_WORDS: readonly (readonly [keyof Scope, string])[] = [["org", "organisation"], ["team", "team"], ["repo", "repository"], ["goal", "goal"], ["model", "model"], ["person", "person"], ["cause", "cause"], ["wait", "waiting on"]];
 /** The scope of a list of rows, in words. */
 const scopeWords = (a: Asked): string => SCOPE_WORDS.flatMap(([k, word]) => (a.scope[k] ? [`${word} ${scopeName(a, k, a.scope[k]!)}`] : [])).join(", ") || "all work you can see";
@@ -669,7 +669,7 @@ export function mount(ctx: RouteCtx): void {
       return ends.length === 1 && environment && ["preview", "staging", "production"].includes(environment)
         ? { ...r, deployment: { repo: `github.com/${r.repo}`, environment, id: r.id } } : r;
     });
-    return c.json({ measure: id, name: about.name, say: about.say, shown: { from: a.p.from, to: a.p.to, now: about.now, scope: scopeWords(a) }, read_at: a.f.read_at.runs, total: all.length, rows: page, next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
+    return c.json({ measure: id, name: about.name, say: about.say, shown: { from: a.p.from, to: a.p.to, now: about.now, scope: scopeWords(a) }, read_at: a.f.now, total: all.length, rows: page, next_cursor: from + ROWS_PAGE < all.length ? String(from + ROWS_PAGE) : null });
   });
   app.get("/v1/montrics/rows.csv", (c) => {
     const accepted = c.req.query("measure") === ACCEPTED_COST.id;
