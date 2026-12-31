@@ -20,6 +20,14 @@ bash tests/min/workspace.sh --cancellation --broker
 
 The worker commits a refund to SQLite and exits before acknowledging the cancellation. The fixture checks the pending message, kills its own Redis process and starts a new one from the same append-only log. It uses a temporary Unix socket with TCP disabled. The next worker must reclaim the original message without republishing it. The check requires one refund, no shipment for the cancelled order, one shipment for the ordinary order and an empty pending list.
 
+With Docker, run the rehearsal of checkout, billing and shipping against a real Postgres and a Redis Streams broker.
+
+```bash
+bash tests/min/workspace.sh --cancellation --containers
+```
+
+It starts its own two containers, bound to this machine only, and removes them when it ends. The three services are small stand-ins written by the example, not a real shop. Messages are duplicated, delayed and delivered out of order, workers are killed and restarted, and two requests are made to contend for one order. It ends with a table: refunds and shipments per order with all changes present, with none, with each required change left out, and with the cancel or the claim written as a read followed by a write. `REHEARSAL_RUNS` sets the runs per row (10). The orders are synthetic and no outside system is written to.
+
 For a rehearsal that includes merging two pull requests, staging and recovery, use the [local cart exercise](DEPLOYMENT.md#try-the-whole-flow-locally). It uses real Git repositories with a scripted coding session and a simulated host. This tests the handoff between services. It does not turn on multi-repository delivery for a real host.
 
 ## Choose the projects

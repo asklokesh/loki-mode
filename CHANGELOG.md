@@ -5,6 +5,47 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.128.0 - loki rollback and loki deploy start again, and labels say what was checked
+
+### Upgrade if you have 13.126.0 or 13.127.0
+
+- In those two versions `loki rollback`, and `loki deploy` when it shows or runs a host's own command, ended with an error before they began. Both start again. 13.125.0 and earlier are not affected.
+
+### What changes for you
+
+- `loki deploy outcome PROGRAM --report` ends with a non-zero exit when an agreed condition was missed or cannot be read against its window, as it already did for a guard number. It prints one line per condition.
+- When two administrators save the same company sign-in or retention setting, the second save is refused and says the setting has changed.
+
+### What a label says
+
+- The pull request, the terminal and the issue comment say whether an independent review ran, and how the change was checked.
+- They name the head and the target commit the label holds for. `loki verify RUN_ID` says when the target has moved since.
+- A result lowered after the run reads the same in `loki runs`, `loki status`, the audit export and the Hub.
+- A combined pull request from `loki issues` is checked merged with today's target. A conflict, a failure or a moved target holds it.
+- With `loki issues watch --post`, the "checks passed" label comes off a pull request whose head has moved on.
+
+### Pull requests
+
+- `loki address` works on a pull request Loki did not open, when its branch is in the same repository. Without `--post` it lists the open items and starts nothing. With `--post` each fix becomes its own pull request into that branch.
+- The planted check reads outputs named with brackets, such as `outputs['name']`.
+
+### In the Hub
+
+- A company tool call that got no answer shows in Needs you, with "It happened" and "It did not happen".
+- An opened Montrics row links to its pull request.
+- The Work list shows each pull request's state and link, and when it was last read.
+- Words typed into steer, talk, remarks and recurring job forms survive a reload. Secrets are not kept.
+- A service whose review date has come shows in Needs you for the owner.
+- A version with fewer than 10 runs shows no VERIFIED percentage.
+- A wide change whose run process ended keeps showing its pull request state.
+
+### Fixed
+
+- A knowledge search with zoekt installed no longer answers from an index that has not read every repository.
+- Work on a goal with a long name is counted in that goal's figures.
+- A metric or source whose stored name grew when a secret was taken out can be removed again.
+- `loki deploy` no longer files the accessibility check of the old pages under the new build.
+
 ## v13.127.0 - Check pull requests on more code hosts, take one over yourself, and see the Hub's health
 
 ### What changes for you

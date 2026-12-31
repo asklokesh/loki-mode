@@ -2,10 +2,6 @@
 
 Loki holds no security certification. The controls in place, their evidence and the gaps are in `docs/security-controls.md`; help for companies is in `docs/SUPPORT.md`.
 
-Comprehensive guide to Loki Mode's enterprise capabilities.
-
----
-
 ## Overview
 
 Enterprise features are **opt-in**, except organisations, which are on by default. This ensures:
@@ -41,6 +37,14 @@ answers blocked runs; operator also starts and cancels work; admin and owner als
 A team grants no role of its own; `loki enterprise scope` holds a member to a team's repositories or to single ones. The old
 `LOKI_ENTERPRISE_AUTH` token auth, `~/.loki/dashboard/tokens.json` and the admin, operator, viewer and auditor roles belonged to the classic
 dashboard server, which was removed (#677); nothing reads them now.
+
+### Access and removal
+
+- `loki onboard access` says how far the GitHub sign-in reaches for one repository. `LOKI_GITHUB_ACCESS=repo` refuses runs when it is known to reach further, or cannot be read; a fine-grained token states no reach and is not refused.
+- `loki enterprise member remove` cancels or holds the member's queued work and lists what stays. A permission given back does not revive work or approvals that rested on it.
+- The Hub owner disconnects a repository on the organisations page. `loki control tenancy org delete <org>` is a dry run until `--confirm <org>`.
+- `loki control tenancy org region <org> <region>` pins an organisation. A Hub whose `LOKI_HUB_REGION` differs or is unset starts none of its work. Stored data is not moved.
+- Only an organisation admin or the Hub owner sets a queue priority other than 0.
 
 ---
 
@@ -85,18 +89,6 @@ detail; never a token or its hash). The actor is the owner's own name, `user:<id
 
 Run removal (`run.remove`), `loki control prune` and the start-up fixture cleanup are recorded in a separate `audit` table, which
 `GET /v1/audit` does not return.
-
-### API Access
-
-```bash
-# Get audit entries
-curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
-     "http://127.0.0.1:47821/v1/audit?limit=100"
-
-# Get summary
-curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
-     "http://127.0.0.1:47821/v1/audit/summary"
-```
 
 ---
 
@@ -255,11 +247,6 @@ loki projects health
 loki projects sync
 ```
 
-### Cross-Project Tasks
-
-Not served by the Control Plane: the classic server's `/api/registry/tasks` route is retired (it answers 410). `GET /v1/tasks` answers 410 too:
-it listed the legacy loop's task files. Queued work is `GET /v1/queue/items`; runs are `GET /v1/runs`.
-
 ### Shared Learnings
 
 Access learnings from all projects:
@@ -269,7 +256,6 @@ Access learnings from all projects:
 loki memory list
 loki memory search "authentication"
 
-# API: the classic /api/registry/learnings route is retired (410); there is no cross-project learnings route
 ```
 
 ---
@@ -351,18 +337,10 @@ port 47821, token from a Secret); see `deploy/helm/README.md` and
 - [ ] Configure `LOKI_BLOCKED_COMMANDS` for `loki sandbox run` argv (does NOT
       filter agent-issued commands)
 - [ ] Set `LOKI_SANDBOX_NETWORK=none` if a `loki sandbox` container needs no network (default `bridge`)
-- [ ] Rotate tokens regularly
+- [ ] Give each integration its own scoped token with an expiry, and revoke unused ones
 - [ ] Review Hub actions (`GET /v1/audit`) periodically
 - [ ] Terminate TLS at a proxy or Ingress in front of the Control Plane
 - [ ] Scrape `/v1/metrics` (docs/metrics.md)
-
-### Token Management
-
-- Generate separate tokens for each integration
-- Use minimal scopes (principle of least privilege)
-- Set expiration dates
-- Revoke unused tokens immediately
-- Never commit tokens to version control
 
 ### Audit Compliance
 
