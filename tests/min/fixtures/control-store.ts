@@ -693,7 +693,7 @@ const connections = async (store: string): Promise<void> => {
     eq(lib.readToken(db, "acme", "s1"), { doc: { access: "b" }, version: 1, expiresAt: null }, "the first write stands");
     eq(lib.readToken(db, "beta", "s1"), null, "another organisation reads nothing");
     db.query("update tool_tokens set org_id = 'beta' where org_id = 'acme'").run();
-    eq(lib.readToken(db, "beta", "s1"), null, "a row moved to another organisation reads as none");
+    ok(refused(() => lib.readToken(db, "beta", "s1")).includes("cannot be opened"), "a row moved to another organisation is reported as one that cannot be opened, not as none");
     lib.dropToken(db, "beta", "s1"); eq(db.query("select sealed from tool_tokens").get(), { sealed: "" }, "dropped");
     ok(lib.writeToken(db, "acme", "s2", { access: "a" }, null), "connected"); lib.dropToken(db, "acme", "s2"); lib.writeToken(db, "acme", "s2", { access: "new" }, null);
     eq(lib.writeToken(db, "acme", "s2", { access: "old" }, null, 0), false, "a refresh of the dropped token does not replace the new one");
