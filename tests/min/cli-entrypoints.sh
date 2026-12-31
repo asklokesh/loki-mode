@@ -2216,4 +2216,15 @@ const { rmSync } = await import("node:fs"), home = process.env.HOME!, o = { home
 const a = autoInstall(o).status; rmSync(f); console.log(a, autoInstall(o).status, autoInstall({ ...o, force: true }).status, await Bun.file(f).exists());' 2>&1)"
 [ "$bc_ins" = "installed current installed true" ] && ok "completions asked for by name are written again when the file is gone" || bad "completion install gave: $bc_ins"
 
+
+# loki receipt chain and passport live in the bash CLI, found from the TypeScript source's own folder: a space in the path must not hide it.
+# Plant: in loki-ts/src/commands/proof.ts proofFallthroughToBash, read `new URL(".", import.meta.url).pathname` again; it says Unknown subcommand.
+# The source is a real copy (a link would resolve back to this tree); the bash CLI is a stand-in that says what it was asked.
+SP="$T/sp ace"; mkdir -p "$SP/loki-ts" "$SP/autonomy"
+cp -R "$ROOT/loki-ts/src" "$SP/loki-ts/src"
+for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig.json autonomy/lib packages VERSION; do ln -s "$ROOT/$f" "$SP/$f"; done
+printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
+sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
+[ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
+
 finish

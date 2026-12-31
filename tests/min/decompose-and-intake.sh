@@ -2024,7 +2024,7 @@ git config --global user.useConfigOnly true
 cat > "$T/one.mjs" <<'JS'
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { receiptSha256 } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
-const { mkdirSync, writeFileSync, readFileSync, appendFileSync } = await import("node:fs");
+const { mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync } = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const g = (dir, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgSign=false", ...a], { cwd: dir, encoding: "utf8" }); return r.stdout.trim(); };
 const sl = (id, dep, files) => ({ id, title: "part " + id, acceptance: ["ok " + id], depends_on: dep, files });
@@ -2086,6 +2086,8 @@ await scen("D", [sl("s1", [], []), sl("s2", [], [])], add("calc.ts"));
 await scen("E", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { env: { LOKI_SPLIT_ONE_PR: "0" } });
 await scen("F", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { env: { LOKI_SPLIT_ONE_PR_MAX_FILES: "1" } });
 await scen("G", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { red: true });
+// R: s1 edits a.ts and s2 deletes it: the conflict has no markers, so no session can show it settled and s2 keeps its own PR.
+await scen("R", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => { if (id === "s1") add("a.ts")(id, wt); else unlinkSync(wt + "/a.ts"); });
 // H, I: LOKI_SPLIT_MAX_SLICES default 8: an 8-slice split (two 3-deep chains and two roots, each slice its own file) runs and ends in one PR;
 // all 8 falling back (file cap) still fit the 8-line block.
 const eight = [sl("s1", [], []), sl("s2", ["s1"], []), sl("s3", ["s2"], []), sl("s4", [], []), sl("s5", ["s4"], []), sl("s6", ["s5"], []), sl("s7", [], []), sl("s8", [], [])];
@@ -2157,6 +2159,9 @@ oneh F | grep -q '^F rc0 prs2 lines[1-8] commits\[\] ' && oneb F | grep -Eq '^F 
     && ok "one pr: a combined diff over LOKI_SPLIT_ONE_PR_MAX_FILES falls back to one PR per slice and prints the reason" || bad "one pr: case F wrong: $(oneh F)"
 oneh G | grep -q '^G rc6 prs1 ' && oneb G | grep -Eq '^G  Reason: +combined: calc.test.ts fails on the combined tree and passes on the base$' && oneb G | grep -q '^G  receipt NOT_PROVEN s1=VERIFIED,s2=VERIFIED ' \
     && ok "one pr: a test the combined change breaks (green on the base) lowers the combined verdict to NOT PROVEN (exit 6) though every slice was VERIFIED" || bad "one pr: case G wrong: $(oneh G); $(oneb G | grep -E 'Reason|receipt')"
+oneh R | grep -q '^R rc0 prs2 lines[1-8] commits\[s1: part s1\] ' \
+    && oneb R | grep -Eq '^R  Combined: +1 slice in one PR on loki/24-combined; s2 opened its own PR: merge conflict in a.ts with an earlier slice, with no conflict markers to resolve$' \
+    && ok "one pr: an edit against a delete is not combined; the deleting slice opens its own PR and says why" || bad "one pr: case R wrong: $(oneh R); $(oneb R | grep -E 'Combined|PR')"
 oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: part s3|s4: part s4|s5: part s5|s6: part s6|s7: part s7|s8: part s8\] per11111111 markers0 ' \
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \

@@ -375,6 +375,16 @@ say("M9 apply goes through the run's own undo, for the one asked", undone.length
 const ufolks = events(rec).map((e) => e.kind);
 say("M9 undo wrote its plan and what it applied", ufolks.includes("wide.undo.planned") && ufolks.includes("wide.undo.applied"), ufolks.filter((x) => x.includes("undo")));
 
+// The command line says by its exit code that a row was not taken back. A stand-in `loki` plans a revert and then fails to do it.
+const failUndo = join(co, "loki-undo-fails");
+writeFileSync(failUndo, `#!/bin/sh\ncase "$*" in *--plan*) echo '{"commits":[{"state":"on-default"}],"actions":["revert the commit"]}' ;; *) echo 'the revert did not apply' >&2; exit 1 ;; esac\n`, { mode: 0o755 });
+Object.assign(process.env, { LOKI_WIDE_LAUNCHER: failUndo, LOKI_UNDO: "1" });
+const undoText = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply"]);
+const undoJson = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply", "--json"]);
+delete process.env.LOKI_WIDE_LAUNCHER; delete process.env.LOKI_UNDO;
+say("M9 loki wide undo --apply exits 1 when a repository was not taken back", undoText.rc === 1 && undoText.out.includes("the revert did not apply"), undoText);
+say("M9 and with --json too", undoJson.rc === 1 && undoJson.out.includes("the revert did not apply"), undoJson);
+
 // ===== R5: a second driver on a live lock =====
 const lockReady = join(co, "lock-ready");
 const holder = Bun.spawn(["bun", "-e", `const r = await import(${JSON.stringify(`${src}/wide/record.ts`)}); await r.locked({ id: ${JSON.stringify(rec.id)}, org: null }, "driver-of-another-process", async () => { await Bun.write(${JSON.stringify(lockReady)}, "1"); await Bun.sleep(30000); });`], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
