@@ -10,7 +10,7 @@ const at = (f: string) => join(ROOT!, "loki-ts/src", f);
 const vp = await import(at("commands/verify_pr.ts"));
 const vh = await import(at("commands/verify_pr_history.ts"));
 const { runPlantedJob, PLANTED_STATEMENT } = await import(at("commands/verify_pr_planted.ts"));
-const { checkStatementCmd } = await import(at("engine10/check_statement.ts"));
+const verify = await import(at("engine10/verify_cmd.ts"));
 
 const expect = (leg: string, cond: boolean, why: string) => {
   if (!cond) process.exitCode = 1;
@@ -29,7 +29,7 @@ const badKey = () => { process.env["LOKI_RECEIPT_SIGNING_KEY"] = "not a key"; };
 async function verified(path: string): Promise<number | null> {
   const write = process.stdout.write;
   process.stdout.write = (() => true) as typeof write;
-  try { return await checkStatementCmd(["--pubkey", pubFile, path], {}); } finally { process.stdout.write = write; }
+  try { return await verify.main(["--pubkey", pubFile, path]); } finally { process.stdout.write = write; }
 }
 
 const report = (fail?: string) => `<?xml version="1.0"?>\n<testsuites tests="1" failures="${fail ? 1 : 0}">\n<testsuite name="t">\n<testcase classname="tests/calc.test.ts" name="doubles">${fail ? `<failure message="${fail}">${fail}</failure>` : ""}</testcase>\n</testsuite>\n</testsuites>`;
@@ -58,6 +58,8 @@ async function check(o: { issue: boolean; sideBase?: string }, out = join(TMP!, 
       return tag ? { ...got, report: `${got.report}\n${tag}\n${Array.from({ length: 50 }, (_, i) => i + 1).join("\n")}\n` } : got;
     },
     packageSuites: vp.defaultPackageSuites,
+    // everything else realDeps would reach a service or gh for is taken out
+    findings: undefined, services: undefined, workflows: undefined, depFiles: undefined,
     image: () => ({ image: "img", kind: "node" }),
     install: (_d: string, s: string) => ({ deps: `/deps-${s}`, note: `installed ${s}` }),
     outDir: out, env: {}, out: (s: string) => { text += s; }, err: (s: string) => { said += s; },
