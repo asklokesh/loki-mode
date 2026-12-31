@@ -6320,7 +6320,10 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       const { planOutcomeState } = await import(src("plan/record.ts"));
       const stored = planOutcomeState({ path: join(home, ".loki/milestones", ask.program + ".json"), rec: JSON.parse(readFileSync(join(home, ".loki/milestones", ask.program + ".json"), "utf8")) });
       yes(stored.state === "confirmed", "the agreed outcome is readable");
-      eq((await measuredProgramOutcome(home, stored.outcome, process.env)).observation, "missed", "the collected miss is what the goal now reads");
+      const seen = await measuredProgramOutcome(home, stored.outcome, process.env);
+      eq(seen.observation, "missed", "the collected miss is what the goal now reads");
+      const { goalBucket } = await import(join(ROOT, "packages/control-plane/src/server/routes/programs.ts"));
+      eq(goalBucket({ state: "finished", outcome_required: true, ledger: { outcome: seen } }), "needs", "the collected miss moves the finished goal to Needs");
       rmSync(inbox);
       await collectedCard(miss);
       const read = await programMeasurement(home, request, process.env, miss);
@@ -6338,7 +6341,15 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       ["awaiting_observation", missRecord, repair.reference], "operator report records the claim for the exact missed window");
     await held("claim alone leaves staging held");
     await rejects(() => programMeasurement(home, request, process.env, beforeRepair), /fresh window/i);
-    const corrected = await programMeasurement(home, request, process.env, await sample());
+    // The corrected, met window reaches the record through the collector, once.
+    writeFileSync(inbox, JSON.stringify(await sample()), { mode: 0o600 });
+    const collected = await collectProgramOutcome(home, ask.program, process.env);
+    yes(collected?.state === "admitted" && /recorded: met/.test(collected.say), "a fresh signed met window is admitted: " + JSON.stringify(collected));
+    const metJournal = readFileSync(ledger.shipFile(place(home).recordDir), "utf8");
+    await collectProgramOutcome(home, ask.program, process.env);
+    eq(readFileSync(ledger.shipFile(place(home).recordDir), "utf8"), metJournal, "the same met window adds no second journal line");
+    rmSync(inbox);
+    const corrected = await programMeasurement(home, request, process.env);
     eq([corrected.observation, corrected.measurement?.value, corrected.measurement?.prior_misses], ["met", 0, 1], "fresh correction preserves the miss");
     eq([corrected.measurement?.incident?.state, corrected.measurement?.incident?.miss, corrected.measurement?.incident?.restored_by],
       ["target_restored", missRecord, corrected.measurement?.record], "the independent reading closes the same incident");

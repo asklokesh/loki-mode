@@ -1477,7 +1477,7 @@ await leg("P18s a single assigned repository needs its exact terminal receipt an
   const orders = [{ id: proof.part, title: "Order service", slice: goal }];
   rg.addProgramWave(p, orders);
   const { run_id } = childRec;
-  const builtPart = { state: "done", repo: ".", run_id, result: { verdict: "VERIFIED", head_sha: childRec.head_sha } };
+  const builtPart = { state: "done", run_id, result: { verdict: "VERIFIED", head_sha: childRec.head_sha } };
   const atTime = rg.nowIso(), product = { parts: [{ name: "Order", lines: ["L1"], must_do: [goal] }] }, technical = { orders };
   Object.assign(p.rec, { first_opened: atTime, branch, base_branch: "main", wanted: "held",
     plan: { at: atTime, product, technical, depth: { level: "light", reason: "single", by: "rule" },
@@ -3686,6 +3686,8 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
       environment: scope?.environment ?? r.environment, deploy: scope?.deploy ?? r.deploy, setup: r.setup,
       monitor: m, observations: new Map(), currentDeployment: m.current });
   };
+  yes((await journeys.checkJourneys(dir, { at: before, url: GOOD, prove: true })).may,
+    "the customer check is seen to fail without the feature before a watch of it can count");
   eq((await watchPreview(previewSender, sender, { environment: "preview", deploy: left.request.deploy })).passing, 0,
     "a preview observation cannot stand for the staging deployment");
   eq((await watchPreview(previewSender, sender, { environment: "staging", deploy: left.request.deploy })).passing, 0,

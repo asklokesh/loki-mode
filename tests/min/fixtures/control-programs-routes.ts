@@ -475,18 +475,24 @@ await leg("P6g the card of an overdue reading claims a miss only when the last v
   eq(card(1), ["A new outcome reading is due. The last one missed the target and no longer counts."], "missed: the card says so");
 });
 
+/** Records that a finished goal's last production reading, a met one, ended `ago` ms ago. */
+const saysReading = (d: string, p: Prog & { id: string }, ago: number): string => {
+  const goal_sha256 = p.rec.spec_sha256, h = (c: string) => c.repeat(64), ship = "ship-20261230T000001Z-bbbbbb", end = Date.now() - ago, at = (ms: number) => new Date(end + ms).toISOString();
+  const agreement = { goal_sha256, request_ref: "cut-errors", owner: "checkout", metric: "errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
+    observer: { public_key: h("e"), target: "web", environment: "production", min_samples: 1, max_age_s: 600 } };
+  const id = rg.outcomeId(rg.outcomeInput(agreement, goal_sha256));
+  says(d, p, { state: "finished", goal_sha256, ledger: { outcome: { ...agreement, id, observation: "stale",
+    measurement: { scope: "deployment", move: ship, target: "web", environment: "production", record: ship, value: 0, samples: 1, generation: 1, sha256: h("a"),
+      started_at: at(-60_000), ended_at: at(0), observed_at: at(0), expires_at: at(600_000), prior_misses: 0, expectation_sha256: id,
+      goal_sha256, composite_sha256: h("b"), release_sha256: h("c"), installation_sha256: h("d"), boundary_sha256: h("f") } } } });
+  return ship;
+};
+
 await leg("P6e Needs you holds one reading card for an overdue production reading and counts it; with an open miss the miss card alone", async () => {
   const W = await import(join(CP, "server/routes/work.ts"));
-  const d = folder("due/shop"), p = goalIn(d, "Cut order errors."), goal_sha256 = p.rec.spec_sha256; edit(p, { complete: true }); register([d]);
-  const agreement = { goal_sha256, request_ref: "cut-errors", owner: "checkout", metric: "errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60,
-    observer: { public_key: "e".repeat(64), target: "web", environment: "production", min_samples: 1, max_age_s: 600 } };
-  const h = (c: string) => c.repeat(64), ship = "ship-20261230T000001Z-bbbbbb";
+  const d = folder("due/shop"), p = goalIn(d, "Cut order errors."); edit(p, { complete: true }); register([d]);
   const read = async (ago: number) => {
-    const end = Date.now() - ago, at = (ms: number) => new Date(end + ms).toISOString();
-    says(d, p, { state: "finished", goal_sha256, ledger: { outcome: { ...agreement, id: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)), observation: "stale",
-      measurement: { scope: "deployment", move: ship, target: "web", environment: "production", record: ship, value: 0, samples: 1, generation: 1, sha256: h("a"),
-        started_at: at(-60_000), ended_at: at(0), observed_at: at(0), expires_at: at(600_000), prior_misses: 0, expectation_sha256: rg.outcomeId(rg.outcomeInput(agreement, goal_sha256)),
-        goal_sha256, composite_sha256: h("b"), release_sha256: h("c"), installation_sha256: h("d"), boundary_sha256: h("f") } } } });
+    const ship = saysReading(d, p, ago);
     const t = mk(), goals = await call(t, "GET", "/v1/programs"), goal = goals.json.programs.find((g: any) => g.program_id === p.id);
     const needs = await call(t, "GET", `/v1/needs?repo=${encodeURIComponent(goal.repo)}`);
     t.close();
@@ -496,7 +502,7 @@ await leg("P6e Needs you holds one reading card for an overdue production readin
   const fresh = await read(30_000), due = await read(7_200_000);
   eq(fresh.cards, [], "a reading that still counts asks nothing");
   eq([fresh.count, due.cards, due.count], [0, [`goal:${p.id}:reading`], 1], "one reading card, counted by the badge");
-  const open = { ...due.goal, outcome_breach: { miss: ship, opened_at: "2026-12-30T00:00:01.000Z", environment: "production" } };
+  const ship = "ship-20261230T000001Z-bbbbbb", open = { ...due.goal, outcome_breach: { miss: ship, opened_at: "2026-12-30T00:00:01.000Z", environment: "production" } };
   eq(W.goalWaits(open).map((w: { id: string }) => w.id), [`goal:${p.id}:outcome`], "an open miss shows the miss card only");
 });
 
@@ -512,6 +518,9 @@ await leg("P6f the outcome collector runs only on the Hub of this machine, says 
     const away = mk({ loopback: false, token: "owner-secret" });
     eq(ticks.length, 0, "an app other machines reach runs no collector");
     away.close();
+    const far = createApp({ dbPath: join(T, "far-collector.db"), repoDir: d, loopbackOnly: true, far: { names: [], public_url: null } });
+    eq(ticks.length, 0, "the second app of a process, the one for other machines, runs no collector of its own");
+    far.close();
     const t = mk();
     eq(ticks.length, 1, "the app of this machine runs one");
     process.stdout.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stdout.write;
@@ -521,6 +530,43 @@ await leg("P6f the outcome collector runs only on the Hub of this machine, says 
     t.close();
     ok(cleared.includes(timers[0]), "closing the app stops the timer");
   } finally { globalThis.setInterval = realSet; globalThis.clearInterval = realClear; process.stdout.write = write; rmSync(file, { force: true }); }
+});
+
+await leg("P6h two repositories with one goal id: a refusal stays on its own card and is logged for each, and goes with the file", async () => {
+  const { outcomeInbox } = await import(join(LK, "ship/program_deploy.ts"));
+  const two = ["twin-a/cart", "twin-b/cart"].map((path) => { const d = folder(path), p = goalIn(d, "Cut cart errors."); edit(p, { complete: true }); saysReading(d, p, 7_200_000); return { d, p, repo: path }; });
+  const [a, b] = two as [(typeof two)[0], (typeof two)[0]];
+  eq(a.p.id, b.p.id, "one goal id in both repositories");
+  register([a.d, b.d]);
+  const drop = (d: string) => { const file = outcomeInbox(d, a.p.id, process.env).path; mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 }); writeFileSync(file, "{}"); chmodSync(file, 0o620); return file; };
+  const realSet = globalThis.setInterval, write = process.stdout.write, ticks: (() => void)[] = [], said: string[] = [];
+  globalThis.setInterval = ((f: () => void, ms?: number) => { if (String(f).includes("collecting outcomes failed")) ticks.push(f); return realSet(f, ms); }) as typeof setInterval;
+  let t: App | undefined;
+  const why = async (checkout: string): Promise<string> => {
+    const goals = await call(t!, "GET", "/v1/programs"), repos = goals.json.programs.filter((g: any) => g.program_id === a.p.id).map((g: any) => g.repo as string);
+    const repo = repos.find((r: string) => r.endsWith(checkout));
+    ok(repo, `the goal of ${checkout} is listed: ${JSON.stringify(goals.json.programs.map((g: any) => [g.program_id, g.repo]))}`);
+    const needs = await call(t!, "GET", `/v1/needs?repo=${encodeURIComponent(repo)}`);
+    return JSON.stringify((needs.json.queue as { id: string }[]).filter((n) => n.id === `goal:${a.p.id}:reading`));
+  };
+  const pass = async () => { process.stdout.write = ((s: string) => { said.push(String(s)); return true; }) as typeof process.stdout.write; ticks[0]!(); await Bun.sleep(3000); process.stdout.write = write; };
+  const files: string[] = [];
+  try {
+    t = mk();
+    files.push(drop(a.d));
+    await pass();
+    const [mine, theirs] = [await why(a.repo), await why(b.repo)];
+    ok(mine.includes("The observer's last file was refused: Unsafe observation file."), `the refused repository says why: ${mine}`);
+    ok(theirs.includes("A new outcome reading is due.") && !theirs.includes("refused"), `the other repository's card has no refusal: ${theirs}`);
+    files.push(drop(b.d));
+    await pass();
+    eq(said.filter((s) => s.includes(`outcome of goal ${a.p.id}:`)).map((s) => s.slice(s.indexOf("(repository "))),
+      [`(repository ${a.repo})\n`, `(repository ${b.repo})\n`], "each repository's refused file is said once");
+    for (const file of files) rmSync(file);
+    await pass();
+    const gone = await why(a.repo);
+    ok(gone.includes("A new outcome reading is due.") && !gone.includes("refused"), `no file, no reason: ${gone}`);
+  } finally { globalThis.setInterval = realSet; process.stdout.write = write; t?.close(); for (const file of files) rmSync(file, { force: true }); }
 });
 
 await leg("P7m a production replacement needs a one-use permit digest in its boundary", async () => {
