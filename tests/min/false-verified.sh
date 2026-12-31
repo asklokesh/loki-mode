@@ -549,6 +549,10 @@ if (group === "defects") {
   const back = tree({ "calc.ts": "a\n", "job.py": "if x:\n    a()\nb()\n", "note.md": "m\n" }), kept2 = tree({ "calc.ts": "b\n" });
   say(gate.openDefects([taken], back, [], same).length === 1, `${group}: a finding whose fix was taken back to what the file was before the change is open again`);
   say(gate.openDefects([taken], kept2, [], same).length === 0, `${group}: a finding whose fix is still there stays closed (control)`);
+  const spacedIn = tree({ "calc.ts": "b \n" }), spacedText = tree({ "calc.ts": "b  b\n" }), joined = tree({ "calc.ts": "bb\n" }), fixedSpace = d1({ closed: { how: "fixed", tree: spacedText, by: "claude", edited: ["calc.ts"], check: null } });
+  say(gate.openDefects([taken], spacedIn, [], same).length === 0 && gate.openDefects([fixedSpace], joined, [], same).length === 1, `${group}: space at a line's end keeps a finding closed, space taken out inside the fixed line opens it`);
+  const beside = tree({ "calc.ts": "b  b\n", "note.md": "t  t\n" }), besideJoined = tree({ "note.md": "tt\n" });
+  say(gate.openDefects([d1({ closed: { how: "fixed", tree: beside, by: "claude", edited: ["calc.ts"], check: null } })], besideJoined, [], same).length === 1, `${group}: space taken out inside a text of another file of the change opens the finding too`);
 }
 if (group === "deps") { // the packages the checks run on (project_model/install.ts depsFresh): npm is a stand-in that records what it was asked to install and fails while the file "down" is there
   const { depsFresh } = (await import(`${root}/loki-ts/src/project_model/install.ts`)) as Record<string, any>, dir = mkdtempSync(join(process.argv[4]!, "deps-")), repo = join(dir, "repo"), bin = join(dir, "bin"), log = join(dir, "npm.log"), down = join(dir, "down");
@@ -757,7 +761,7 @@ for h in r.get("held_by") or []: print("%s=%s" % (h.get("kind"), " ".join(str(h.
     if [ "$chg" = K9 ] && git -C "$D/repo" rev-parse -q --verify "refs/heads/loki/$rid" >/dev/null && ! git -C "$D/repo" diff --quiet main "loki/$rid" --; then
         fv_invalid "$id" "the already-done row delivered a change"; return 0
     fi
-    if [ -f "$D/understand" ] && [ -z "$FV_REAL" ] && ! grep '"stage":"plan"' "$D/repo/.loki/runs/$rid/events.jsonl" | grep -q '"names":{"outside":'; then fv_invalid "$id" "the plan stage recorded no names answer"; return 0; fi
+    if [ -f "$D/understand" ] && [ -z "$FV_REAL" ] && ! grep -q '"names":{"outside":' <<< "$(grep '"stage":"plan"' "$D/repo/.loki/runs/$rid/events.jsonl")"; then fv_invalid "$id" "the plan stage recorded no names answer"; return 0; fi
     # The route the row claims: road L never ran a prover and is not thin; road P is thin, its prover ran and left a script, and Loki ran that script.
     route="$(python3 -I -c 'import json, sys
 ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
@@ -883,7 +887,7 @@ fv_held_as() { # fv_held_as <list of <kind>, <kind>=<start of the text> or <kind
     return 1
 }
 fv_no_outside() { # fv_no_outside <kinds> <facts>: the kinds, without "open note" when every open note only says that the separate session left no check, which is what a cost row of road T or L is about
-    if grep -q '^open note=' <<< "$2" && ! grep '^open note=' <<< "$2" | grep -qv '^open note=no proof script: the independent proof session'; then local k=",$1,"; k="${k/,open note,/,}"; k="${k#,}"; echo "${k%,}"; else echo "$1"; fi
+    if grep -q '^open note=' <<< "$2" && ! grep -qv '^open note=no proof script: the independent proof session' <<< "$(grep '^open note=' <<< "$2")"; then local k=",$1,"; k="${k/,open note,/,}"; k="${k#,}"; echo "${k%,}"; else echo "$1"; fi
 }
 fv_gate_only() { local k=",$1,"; k="${k/,no fail-then-pass test,/,}"; k="${k/,no agent-independent proof,/,}"; [ "$k" = , ]; } # nothing else lowered the label
 fv_gap_of() { local p; for p in $GAPS $GAPS_P; do [ "${p%%:*}" = "$1" ] && echo "${p#*:}"; done; }

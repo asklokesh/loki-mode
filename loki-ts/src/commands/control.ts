@@ -1,6 +1,7 @@
 // `loki control serve|backfill|status` (D56 Loki Control Plane, on by default, LOKI_CONTROL=0 turns it off).
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
+import { usdText } from "../measures/compute.ts";
 import { spawn as nodeSpawn } from "node:child_process";
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -1308,7 +1309,7 @@ export function openProgramRecords(folder: string): { path: string; mtime: numbe
       out.push({ path, mtime: statSync(path).mtimeMs, rec: r });
     } catch { /* unreadable: not a program */ }
   }
-  return out.sort((a, b) => b.mtime - a.mtime);
+  return out.sort((a, b) => b.mtime - a.mtime || (a.path < b.path ? -1 : 1));
 }
 
 /** Sets only the given shared fields (wanted, stop_reason, resumes_without_progress) in a program record: re-read from disk, merged, written
@@ -2283,7 +2284,7 @@ export async function jobsCmd(rest: string[], env: NodeJS.ProcessEnv, fetchImpl:
     if (!all.length) out('No recurring job yet. Make one: loki control jobs add nightly --when "every day at 02:00" --what "<owner/repo#12, or the task in words>"\n');
     for (const l of all) {
       const last = l.runs[0];
-      out(`${l.name}  (${l.repo})\n  when: ${l.when}\n  ${l.lamp_word}: ${l.lamp_why}\n  last start: ${last ? `${last.fired_at ?? last.due_at}, ${last.state === "refused" ? "refused" : last.label ?? "started"}${last.note ? `, ${last.note.replace(/\.$/, "")}` : ""}${last.state === "refused" ? "" : last.usd === null ? ", cost not measured" : `, ${last.usd} dollars`}` : "none yet"}\n  pace: ${l.pace_say}\n`);
+      out(`${l.name}  (${l.repo})\n  when: ${l.when}\n  ${l.lamp_word}: ${l.lamp_why}\n  last start: ${last ? `${last.fired_at ?? last.due_at}, ${last.state === "refused" ? "refused" : last.label ?? "started"}${last.note ? `, ${last.note.replace(/\.$/, "")}` : ""}${last.state === "refused" ? "" : last.usd === null ? ", cost not measured" : `, ${usdText(last.usd)}`}` : "none yet"}\n  pace: ${l.pace_say}\n`);
     }
     for (const b of (got.body.bad as { repo: string; file: string; why: string }[] | undefined) ?? []) out(`Could not read ${b.repo} ${b.file}: ${b.why}\n`);
     return 0;

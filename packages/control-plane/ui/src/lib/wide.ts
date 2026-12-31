@@ -2,7 +2,7 @@
 // Reads go through hubGet, posts through sendJson, so the token header and the error sentences are the ones every other page has. The words are pure.
 import { sendJson, type Need } from "../api";
 import type { AfterEnd, ItemPlace, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan, WideRecord, WideSummary } from "../../../../../loki-ts/src/wide/types";
-import { moneyText } from "./model";
+import { amountText, moneyText } from "./model";
 import { hubGet } from "./pages";
 
 export type { AfterEnd, Sign, UndoLine, WideCounts, WideEvent, WideExample, WideForecast, WideItem, WidePlan };
@@ -166,7 +166,7 @@ export function prOf(t: { pr_url: string | null; pr_state: string | null } | nul
 }
 
 /** An amount a person set (where the work stops), not a measured cost. */
-const amount = (n: number): string => `$${n.toFixed(2)}`;
+const amount = (n: number): string => amountText(n);
 const span = (lo: number, hi: number): string => {
   const f = (m: number): string => (m >= 90 ? `${Math.round(m / 6) / 10} hours` : `${Math.max(1, Math.round(m))} minutes`);
   return Math.round(lo) === Math.round(hi) ? `about ${f(lo)}` : `${f(lo)} to ${f(hi)}`;

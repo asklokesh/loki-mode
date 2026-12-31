@@ -65,7 +65,7 @@ function targetsOf(dir: string): TargetSpec[] | null {
     const held = read.get(dir);
     if (held?.mark === mark) return held.targets;
     let targets: TargetSpec[] | null;
-    try { targets = productionPolicy(dir).targets; } catch { targets = null; }
+    targets = productionPolicy(dir).targets; // a read that fails is not kept: the next one asks again
     read.set(dir, { mark, targets });
     return targets;
   } catch { return null; }

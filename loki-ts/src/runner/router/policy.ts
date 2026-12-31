@@ -2,6 +2,7 @@
 // model for the build, moves stalled work to the next allowed one, and names the checker's own models. The person writes it in loki.yaml (model_policy); without
 // one the default of providers/model_catalog.json applies. A role runs on the first model of its list; only the build moves along it.
 // The supervisor decides it once, before anything runs, and carries it to every worker in MODEL_POLICY_ENV, so an edit of loki.yaml by a build session changes nothing.
+import { usdText } from "../../measures/compute.ts";
 import { createHash } from "node:crypto";
 import { builtByLine, type Choice } from "../../measures/choose.ts";
 import { readFileSync } from "node:fs";
@@ -372,7 +373,7 @@ export function escalationCosts(events: readonly CostEvent[]): EscalationCost[] 
 /** The policy as the run's statement carries it, with every escalation. */
 export type PolicyStatement = Omit<ModelPolicy, "what_next" | "chosen"> & { chosen: Choice | null; what_next: string; escalations: EscalationCost[]; stand_ins: StandInChange[] };
 export const policyStatement = (p: ModelPolicy, judge: string | null, events: readonly CostEvent[]): PolicyStatement => ({ ...p, chosen: p.chosen ?? null, what_next: p.what_next ?? judge ?? "none: the rule decides", escalations: escalationCosts(events), stand_ins: standInsOf(events) });
-const money = (v: number | null): string => (v === null ? "not measured" : `$${v.toFixed(2)}`);
+const money = (v: number | null): string => (v === null ? "not measured" : usdText(v));
 export const escalationLine = (e: EscalationCost): string => `${e.from} (${money(e.usd_before)}) to ${e.to} (${money(e.usd_after)}): ${e.reason}`;
 /** Who built it and why. A chosen model that stopped answering did not build it all, and the line says who took over. */
 function choiceLine(s: PolicyStatement): string | null {

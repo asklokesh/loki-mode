@@ -1,4 +1,5 @@
 // loki control a2a card|tasks|cancel ID: what other platforms' agents see and sent. New file: no command speaks for the A2A door.
+import { usdText } from "../measures/compute.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubHeaders } from "../util/credential_env.ts";
 
@@ -38,7 +39,7 @@ export async function a2aCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o:
   else if (verb === "card") process.stdout.write(`${JSON.stringify(body, null, 2)}\n`);
   else if (add || remove || verb === "callers") {
     process.stdout.write(`${String(body["say"] ?? "")}\n`);
-    if (verb === "callers") for (const x of (body["callers"] as { caller: string; limit_usd: string; spent_usd: string; removed: boolean }[] | undefined) ?? []) if (!x.removed) process.stdout.write(`${x.caller}  limit $${x.limit_usd}  spent $${x.spent_usd}\n`);
+    if (verb === "callers") for (const x of (body["callers"] as { caller: string; limit_usd: string; spent_usd: string; removed: boolean }[] | undefined) ?? []) if (!x.removed) process.stdout.write(`${x.caller}  limit ${usdText(Number(x.limit_usd))}  spent ${usdText(Number(x.spent_usd))}\n`);
   }
   else {
     process.stdout.write(`${String(body["say"] ?? "")}\n`);

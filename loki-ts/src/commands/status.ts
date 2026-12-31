@@ -1,4 +1,5 @@
 // What `loki status` says beside the run itself (run_status.ts): the README badge, the machine probe, the live runs in other folders and a long goal as a program.
+import { usdText } from "../measures/compute.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, dirname, join, relative } from "node:path";
 import { hostname } from "node:os";
@@ -232,7 +233,7 @@ export async function programStatus(repoDir: string, env: NodeJS.ProcessEnv = pr
       : waiting_for!.reason === "usage_limit" ? `is waiting for the provider's usage limit to reset${waiting_for!.resets_at ? ` (at ${waiting_for!.resets_at})` : ""}`
       : waiting_for!.reason === "login" ? "is waiting for you to sign in to the provider again" : waiting_for!.reason === "an answer" ? "is waiting for your answer" : `is waiting (${waiting_for!.reason})`;
     const dollars = status.usd_so_far;
-    const amount = dollars === null ? null : dollars > 0 && dollars < 0.005 ? "less than $0.01" : `$${dollars.toFixed(2)}`;
+    const amount = dollars === null ? null : usdText(dollars);
     const cost = !costRuns ? "no part has run yet" : amount === null ? `cost not recorded (${costRuns} part run${costRuns === 1 ? "" : "s"})`
       : measured < costRuns ? `partial: ${amount} known, ${measured} of ${costRuns} part runs fully priced` : `${amount} for ${costRuns} part run${costRuns === 1 ? "" : "s"}`;
     const lines = [

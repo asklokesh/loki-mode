@@ -8,7 +8,7 @@ import { flushSync } from "react-dom";
 import { downloadMontricsCsv, get, getRunners, sendJson, getInstallationDeployments, getMontrics, getMontricsSplit, getNeeds, HttpError, type DeliveryWindow, type TeamBaseline, type Figure, type HeldKind, type InstallationDeployments, type Runner, type MeasureId, type MontricsPage, type NeedsAnswer, type Period, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
-import { ago } from "../lib/model";
+import { amountText, ago } from "../lib/model";
 import { actionFailure, outcomeUnknown } from "../lib/data";
 import { getPools, type PoolsAnswer } from "../lib/teams";
 import { decisionsCsvPath, figureSay, getStages, getTarget, improvedSay, removeTarget, ruleSay, scopeSay, setTarget, type CompareRead, type OutsideRead, type BuildPart, type Speed, type StagesAnswer, type TargetView } from "../lib/montrics";
@@ -203,7 +203,7 @@ function Target({ target, changed }: { target: TargetView; changed: () => void }
 }
 
 const measured = <T,>(v: T | null | undefined, text: (v: T) => string): string => (v === null || v === undefined ? "not measured" : text(v));
-const dollars = (usd: number | null | undefined): string => measured(usd, (n) => `$${n.toFixed(2)}`);
+const dollars = (usd: number | null | undefined): string => measured(usd, amountText);
 const PART_COLUMNS: Column<BuildPart>[] = [
   { key: "name", label: "Part of building", cell: (p) => p.name },
   { key: "usd", label: "Dollars", num: true, cell: (p) => measured(p.usd, (n) => n.toFixed(2)) },
@@ -348,8 +348,8 @@ interface AcceptedCost {
   rows?: string;
 }
 
-function AcceptedSpend({ cost }: { cost: AcceptedCost }) {
-  const usd = (n: number) => '$' + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+export function AcceptedSpend({ cost }: { cost: AcceptedCost }) {
+  const usd = (n: number): string => amountText(n);
   if (!cost.accepted) return <p>No accepted changes in this period.</p>;
   return <details className="lk-sm">
     <summary className="lk-long">{cost.accepted} accepted {cost.accepted === 1 ? "change" : "changes"} across {cost.tries} {cost.tries === 1 ? "try" : "tries"}. {cost.per_accepted_usd === null ? "Full cost unavailable" : usd(cost.per_accepted_usd) + " per accepted change"}.</summary>
@@ -452,7 +452,7 @@ interface CapsAnswer { org?: string; month: string; caps: CapRow[] }
 interface HubLimits { settings: { halted: boolean; reason: string | null; max_open: number | null }; org?: { max_open: number | null } }
 type Read<T> = T | "failed" | null | undefined; // undefined: still reading; null: this reader may not see it
 const readOf = <T,>(p: Promise<T>): Promise<Read<T>> => p.then((x) => x, (e: unknown) => (e instanceof HttpError && (e.status === 403 || e.status === 404) ? null : "failed"));
-const money = (n: number): string => `$${n.toFixed(2)}`;
+const money = (n: number): string => amountText(n);
 const spentOf = (usd: number, unpriced: number | null | undefined): string => `${unpriced ? "at least " : ""}${money(usd)}`;
 
 /** Within cost and within capacity. Every number is the one its own screen shows (spending limits, team budgets, runners): the same reads, so there is one definition
@@ -649,7 +649,7 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
   }));
   const costItems = page.weeks.map((w) => ({
     key: w.from, label: w.from.slice(0, 10), note: w.so_far ? "so far" : undefined, partial: w.so_far,
-    segments: [{ value: w.spent_usd ?? 0, text: w.spent_usd === null ? "Not measured" : `$${w.spent_usd.toFixed(2)}`, rows: rowsAt("spent", q, w.from, w.to) }],
+    segments: [{ value: w.spent_usd ?? 0, text: w.spent_usd === null ? "Not measured" : amountText(w.spent_usd), rows: rowsAt("spent", q, w.from, w.to) }],
   }));
   const options = (values: string[], names: Record<string, string> = {}, now = ""): { value: string; label: string }[] => [...(now && !values.includes(now) ? [now] : []), ...values].map((v) => ({ value: v, label: names[v] ?? v }));
   const one = (key: "org" | "team" | "repo", label: string, values: string[], names?: Record<string, string>) => ({ key, label, options: options(values, names, asked[key]), value: asked[key] ? [asked[key]] : [], onChange: (v: string[]) => onFilter(key, v[0] ?? "") });

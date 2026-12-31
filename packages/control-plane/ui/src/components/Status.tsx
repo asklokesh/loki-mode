@@ -18,7 +18,7 @@
 // AsOf {at}                    "as of 20 minutes ago" beside a list shown from a kept copy; nothing when the list is live or the copy is under ten minutes old.
 // StillReading {what, on}      after 3 seconds of on: "Still reading the work list". A sentence, never a cut off.
 // Quiet {children, action?}    one muted sentence about the Hub's own state inside the part it concerns.
-// Pure helpers for tests and tables: ageText, exactText, durText, moneyText, countText.
+// Pure helpers for tests and tables: ageText, exactText, durText, countText.
 import { Button, CopyButton } from "./Controls";
 import { useLive, useOnline } from "../lib/touch";
 import { useAfterContent } from "../lib/data";
@@ -26,7 +26,7 @@ import { Component, Fragment, useState, type ReactNode, useEffect } from "react"
 import { commandSaid, get, type WorkProof } from "../api";
 import { Icon, type IconId, type Tone } from "./Icon";
 import { Dots, Mark, type MarkLabel } from "./Mark";
-import { sigUnchecked } from "../lib/model";
+import { amountText, sigUnchecked } from "../lib/model";
 
 export type WorkState = "queued" | "running" | "waiting" | "ready" | "merged" | "closed";
 export const STATE_WORD: Record<WorkState, string> = { queued: "Queued", running: "Running", waiting: "Waiting", ready: "Ready to merge", merged: "Merged", closed: "Closed" };
@@ -104,15 +104,10 @@ export function durText(seconds: number | null | undefined): string {
   if (s < 172_800) return `${Math.floor(s / 3600)}h ${two(Math.floor((s % 3600) / 60))}m`;
   return `${(s / 86_400).toFixed(1)} d`;
 }
-/** $ and two decimals; a tile shortens above $10,000. */
-export function moneyText(usd: number, tile = false): string {
-  if (tile && Math.abs(usd) >= 10_000) return `$${(usd / 1000).toFixed(1)}k`;
-  return `${usd < 0 ? "-" : ""}$${Math.abs(usd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-}
 export function Money({ usd, missing = "not measured", tile = false }: { usd: number | null | undefined; missing?: string; tile?: boolean }) {
   if (usd === null || usd === undefined || !Number.isFinite(usd)) return <span className="lk-f3" data-testid="money" title="The provider gave no price">{missing}</span>;
-  const t = moneyText(usd, tile);
-  return <span data-testid="money" title={tile && t !== moneyText(usd) ? moneyText(usd) : undefined}>{t}</span>;
+  const t = amountText(usd, tile);
+  return <span data-testid="money" title={tile && t !== amountText(usd) ? amountText(usd) : undefined}>{t}</span>;
 }
 
 export function Person({ name }: { name: string }) {

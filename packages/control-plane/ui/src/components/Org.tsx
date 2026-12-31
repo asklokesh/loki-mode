@@ -7,7 +7,7 @@ import {
   addTenant, addTenantRepo, removeTenantRepo, downloadAudit, get, getAuditRecords, getInvites, getMontrics, getOpenGoalItems, handOverGoal, setItemPriority, type OwnGoalItem, getPeople, getRetention, getTenants, getTokens, HttpError, listGrants, makeInvite, removeMember, sendJson, setPeopleNames, setRetention, setRole, takeBackGrant, takeBackInvite,
   type AuditFilter, type AuditPage, type AuditRecord, type Grant, type InviteRow, type Person, type Retention, type Tenant, type TokenRow, type WhoAmI,
 } from "../api";
-import { accessText, goalTitle, mayAdminister, AT_HUB_STORE, ORG_CLI, safeHttpsHref } from "../lib/model";
+import { amountText, accessText, goalTitle, mayAdminister, AT_HUB_STORE, ORG_CLI, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useFrame } from "./Shell";
 import { draftFields, useDraft } from "../lib/started";
@@ -101,7 +101,7 @@ function heldCap(m: Person, caps: readonly CapRow[], each: CapRow | null): CapRo
   return all.reduce<CapRow | null>((least, c) => (!least || c.usd < least.usd ? c : least), null);
 }
 const nameOf = (m: Person): string => m.name ?? m.user_id;
-const cap$ = (v: number): string => `$${v.toFixed(2)}`;
+const cap$ = (v: number): string => amountText(v);
 
 /** What "Sign out everywhere" ends for one person (db/people.ts endSessions), from the organisation's keys answer, less the ones already past. */
 function SignInList({ user, qs }: { user: string; qs: string }) {
