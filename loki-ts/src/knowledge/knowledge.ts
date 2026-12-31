@@ -503,6 +503,18 @@ export class Knowledge {
     return dependencyEvidence(repos, traces, declared, partial, events);
   }
 
+  /** A read over the code repositories the asker may open, under the same check as map() and put on record the same way. `read` is given no other
+   *  repository, and `late` says which of them are behind or could not be read at their last reading. */
+  overCode<T>(what: string, who: Who, read: (repos: { name: string; dir: string }[], late: { repo: string; why: string }[]) => { value: T; rows: number }): T {
+    return this.recorded(what, who, undefined, (allowed) => {
+      const waiting = unread(this.store), code = allowed.map((a) => a.source).filter((s) => s.kind === "code");
+      return read(code.map((s) => ({ name: s.name, dir: s.location })), code.flatMap((s) => {
+        const why = waiting.get(s.id)?.note ?? s.note ?? (waiting.has(s.id) ? "A push has not been read yet." : null);
+        return why ? [{ repo: s.name, why }] : [];
+      }));
+    });
+  }
+
   /** What is connected, how fresh it is, who owns it, and which repository calls which. */
   map(who: Who = ME, only?: string): KnowledgeMap {
     return this.recorded("map", who, only, (allowed) => {

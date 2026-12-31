@@ -26,6 +26,7 @@ import { isAgentActor } from "../agent_actor.ts";
 import { audit } from "../audit.ts";
 import { rememberRepo } from "../repos.ts";
 import { childEnv } from "../spawn.ts";
+import { systemMap } from "../system_map.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { mutationAllowed } from "./memory.ts";
 import { repoDirsOf } from "./workspace.ts";
@@ -225,7 +226,7 @@ export function mount(ctx: RouteCtx): void {
       throw e;
     }
   };
-  ctx.app.get("/v1/knowledge", (c) => answered(c, (k, w) => k.map(w)));
+  ctx.app.get("/v1/knowledge", (c) => answered(c, (k, w) => (c.req.query("view") === "system" ? systemMap(k, w) : k.map(w)))); // view=system: the system map, under the same sign-in and permission
   // #987: the facts themselves, retired ones too, a page at a time, and the two counts `loki knowledge check` measured last on this machine (null: never, or
   // the reader is not at this machine)
   const STATES: readonly string[] = ["current", "stale", "retired"];
