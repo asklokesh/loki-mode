@@ -548,6 +548,7 @@ export async function runWide(argv: readonly string[], env: NodeJS.ProcessEnv = 
   if (p.bad) return fail(`unknown or incomplete flag '${p.bad}'\n${WIDE_USAGE}`, 2);
   const writes = sub === null || ["scope", "go", "way", "again", "stop", "undo", "run", "ready", "look"].includes(sub);
   const readsOnly = sub === "way" && !p.flags.has("--edit") && !p.flags.has("--approve");
+  if (sub !== null && writes && argv.at(-1) === "help" && p.words.at(-1) === "help") { out(WIDE_USAGE.trimEnd()); return 0; } // `loki wide go <id> help` asks; bin/loki passes it on because wide takes sentences
   if (writes && !readsOnly && agentSeated(env)) return fail("An agent cannot start, decide, stop or take back a wide change. A person does that: run it yourself, or ask the person to.", 4);
   if (sub === null && p.words.join(" ").trim() === "") return fail(`say what to change\n${WIDE_USAGE}`, 2);
 
