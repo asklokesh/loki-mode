@@ -3,12 +3,14 @@
 // New file: features/receipt_dsse.ts holds the receipt and the evidence bundle only, and features/pr_statement.ts the statement a workflow signs.
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import type { PlantedRow } from "../commands/verify_pr_planted.ts";
 import type { VerifyPrResult } from "../commands/verify_pr.ts";
 import { buildPrStatement, type RunContext } from "../features/pr_statement.ts";
-import { isEnvelope, STATEMENT_TYPE, verifyStatementSig, type DsseEnvelope } from "../features/receipt_dsse.ts";
+import { ATTEST_FILE, isEnvelope, STATEMENT_TYPE, verifyStatementSig, type DsseEnvelope } from "../features/receipt_dsse.ts";
 import { printable, type ExplainRec } from "../util/check_result.ts";
 import { canonicalJson, jsonTooDeep, kidOf, repeatedNameProblem } from "../util/receipt_signer.ts";
+import { isVerifyRunId } from "../verify/command.ts";
 import { getVersion } from "../version.ts";
 import { takePubkey } from "./keys_cmd.ts";
 import { LABEL_DEFINITION_VERSION } from "./types.ts";
@@ -97,12 +99,17 @@ function plantedLines(p: Rec, rows: readonly Rec[]): string[] {
 export async function checkStatementCmd(args: readonly string[], rec: ExplainRec): Promise<number | null> {
   let found: ReturnType<typeof ownEnvelope> = null, file = "";
   for (let i = 0; i < args.length && found === null; i++) {
-    if (args[i] === "--pubkey") i++;
-    else if (!args[i]!.startsWith("-") && (found = ownEnvelope(args[i]!)) !== null) file = args[i]!;
+    const a = args[i]!;
+    if (a === "--pubkey") { i++; continue; }
+    // A run id asks for that run, and a run's own two files are always the receipt and its bundle: neither is read as one of these.
+    if (a.startsWith("-") || isVerifyRunId(a) || basename(a) === "receipt.json" || basename(a) === ATTEST_FILE) continue;
+    if ((found = ownEnvelope(a)) !== null) file = a;
   }
   if (found === null) return null;
   const usage = "Usage: loki verify --pubkey KEY FILE";
-  const pk = takePubkey(args);
+  // Any other option asks for a check these statements cannot answer: not checked, never a verdict about the file.
+  if (process.env["LOKI_VERIFY_REQUIRE_EXOGENOUS"] === "1") return (process.stderr.write("loki verify: LOKI_VERIFY_REQUIRE_EXOGENOUS asks about a run receipt; this statement was not checked\n"), 2);
+  const pk = takePubkey(args.filter((a) => a !== "--allow-unsigned"));
   if (pk.error || !pk.pubkey) return (process.stderr.write(`loki verify: ${pk.error ?? "name the signer's public key: a statement cannot vouch for its own key"}\n${usage}\n`), 2);
   const pub = pk.pubkey, kid = kidOf(pub);
   rec.keyKid = kid;

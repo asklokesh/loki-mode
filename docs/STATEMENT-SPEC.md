@@ -449,7 +449,8 @@ A planted run then:
 9. The answer is 4: the statement is genuine, and a planted run carries no label. A count made from the rows never takes
    null as no.
 
-`loki verify --pubkey KEY FILE` does this.
+`loki verify --pubkey KEY FILE` does this for both. It never reads a file named `receipt.json` or `attestation.dsse.json` as either, and
+given another option (other than `--allow-unsigned`) it says the statement was not checked (exit 2).
 
 ## Results
 

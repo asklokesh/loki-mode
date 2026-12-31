@@ -319,6 +319,7 @@ export const RECEIPT_EXIT = {
 } as const satisfies Record<Verdict | "NOT_VERIFIED" | "NO_RUNS", number>;
 export const main = async (args: readonly string[], deps: VerifyDeps = {}): Promise<number> => !args.includes("--require-prior-test") && args.some((a) => /^--label-version(?:=|$)/.test(a)) ? (await import("./label_v2.ts")).labelV2Cmd(args) /* #939: version 2 is measured only when asked for */ : withExplain(args, (a, rec) => verifyMain(a, deps, rec)); // TEN-GATES-14: --explain / --json, read-only (util/check_result.ts)
 async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: ExplainRec): Promise<number> {
+  const given = args;
   const requirePrior = args.includes("--require-prior-test");
   if (requirePrior && args.some((a) => a.startsWith("--") && !/^--(?:(?:pubkey|max-age)(?:=|$)|(?:require-prior-test|require-exogenous|help)$)/.test(a)))
     return (process.stderr.write("loki verify: --require-prior-test is for a signed run receipt only\n"), 2);
@@ -335,8 +336,8 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   // A prior test belongs to a signed run. Other document readers may accept their own record without checking that comparison.
   const statement = requirePrior ? null : await (await import("../features/pr_statement.ts")).statementCmd(args, rec); // #993: a Sigstore bundle, pinned to a repository, its default branch and a commit
   if (statement !== null) return statement;
-  // The two key-signed statements (check_statement.ts). With a flag they cannot answer they fall through, where another predicate type is refused.
-  const keyed = requirePrior || exportDsse || requireExo || ma.raw !== null ? null : await (await import("./check_statement.ts")).checkStatementCmd(args, rec);
+  // The two key-signed statements (check_statement.ts), given the arguments as typed: an option they cannot answer is said as not checked.
+  const keyed = await (await import("./check_statement.ts")).checkStatementCmd(given, rec);
   if (keyed !== null) return keyed;
   const sc = args.indexOf("--seal-composite");
   if (ma.raw !== null && (sc >= 0 || exportDsse)) return (process.stderr.write("loki verify: --max-age is not supported with --seal-composite or --export-dsse; freshness was not checked\n"), 2);
