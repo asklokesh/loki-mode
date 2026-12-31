@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getGoalRehearsal, getLearning, getOfflineLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally, type GoalRehearsalPlan, type GoalRehearsalStage } from "../api";
 import { actOnProductionLearning, getProductionLearning, type LearningExample, type ProductionLearningRead, type ProductionRepair, authToken, base, isGoalItem, retainGoalRegressionExample, type OfflineLearningObservation, type RequestedGoal } from "../api";
 import { KEPT_MIN } from "../../../../../loki-ts/src/measures/kept";
-import type { CheckValue, ChecksAnswer, ChecksPart } from "../client/learning";
+import type { CheckValue, ChecksAnswer, ChecksPart } from "../lib/learning";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, useRoute, withQuery } from "../lib/router";

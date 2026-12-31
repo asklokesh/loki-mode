@@ -14,7 +14,7 @@ import { href, useHash, useRoute, withQuery } from "../lib/router";
 import { LocalLearningLink, ProductionLearning, protectedLearningPin, receiverLearningPin, SavedExamples } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
 import { GoalAgreement } from "./Agreement";
-import type { Agreement as StartAgreement } from "../lib/agreement";
+import type { Agreement as StartAgreement } from "../../../../../loki-ts/src/plan/agreement_standing";
 import { CloseWithoutReplay } from "./Home";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
