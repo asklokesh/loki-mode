@@ -770,7 +770,9 @@ export function Delivery({ repo }: { repo: string }) {
 type NoteCase = { id: string; state: "proposed" | "confirmed"; bug: string; shown: string; since?: string | null };
 type ScoreRow = { arm: string; model: string | null; runs: number; found: number; of: number; extra: number | null; usd: number | null };
 type Scores = { at: string; cases: number; rows: ScoreRow[] };
-type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed"; case?: NoteCase | null }[]; reviewer_scores?: Scores | null; /** notes a person dropped, their words outside text */ dropped?: { id: string; text: string; dropped_at: string }[]; /** notes a person said yes to, and whether a run reads each */ approved?: ApprovedNote[] };
+type Reviews = { read?: { say: string }; review_notes?: { id: string; text: string; pr_url: string; number: number; shown?: string; from?: "review" | "taken_back" | "closed"; case?: NoteCase | null }[]; reviewer_scores?: Scores | null; /** notes a person dropped, their words outside text */ dropped?: { id: string; text: string; dropped_at: string }[]; /** notes a person said yes to, and whether a run reads each */ approved?: ApprovedNote[]; /** bug fixes and the change that let each bug in; say when they could not be read */ misses?: { say: string } | { rows: MissRow[]; complete: boolean } };
+type MissCheck = { id: string; result: string; entered: "yes" | "no" | "not known"; why: string };
+type MissRow = { fix: string; change: string; case_id: string | null; confirmed: boolean; run_id: string | null; pr_url: string | null; verdict: string | null; checks: MissCheck[]; say: string };
 type ApprovedNote = { id: string; text: string; read: boolean; say: string };
 const brief = (s: string): string => (s.length > 120 ? `${s.slice(0, 117)}...` : s);
 
@@ -794,6 +796,44 @@ function ReviewerScore({ scores }: { scores: Scores | null }) {
         <p className="lk-f2 lk-sm">{scores.cases} confirmed {scores.cases === 1 ? "case" : "cases"}, scored on {shortDay(scores.at)}.</p>
       </> : <p className="lk-f2 lk-sm">Not measured yet. In this repository, run loki review eval run, then loki review eval report.</p>}
     </div>
+  );
+}
+
+const ENTERED: Record<MissCheck["entered"], string> = { yes: "entered the fixed lines", no: "did not enter them", "not known": "not known" };
+
+/** Read only: each bug fix, the change that let the bug in and what its checks did. Counts, never a rate. */
+function Misses({ misses }: { misses: Reviews["misses"] }) {
+  if (!misses) return null;
+  const rows = "rows" in misses ? misses.rows : [];
+  return (
+    <details data-testid="misses">
+      <summary className="lk-tap">Fixes and the change that let each bug in</summary>
+      {"say" in misses ? <p className="lk-f2 lk-sm">{misses.say}</p> : <>
+        {misses.complete ? null : <p className="lk-sm">This list may be short.</p>}
+        {rows.length ? <p className="lk-f2 lk-sm">Rows: {rows.length}. With a record: {rows.filter((r) => r.run_id !== null).length}. Unconfirmed: {rows.filter((r) => !r.confirmed).length}.</p>
+          : <p className="lk-f2 lk-sm">No row yet. In this repository, loki review eval build makes the cases.</p>}
+        {rows.map((r) => {
+          const h = safeHttpsHref(r.pr_url);
+          return (
+            <div key={`${r.fix} ${r.change}`} className="lk-sect lk-each" data-testid="miss">
+              {r.confirmed ? null : <>
+                <p className="lk-sm">Unconfirmed: no person has confirmed that this change let the bug in.</p>
+                {r.case_id ? <p className="lk-line lk-long"><code>loki review eval confirm {r.case_id}</code><CopyButton small text={`loki review eval confirm ${r.case_id}`} what="the confirm command" /></p>
+                  : <p className="lk-f2 lk-sm">It has no case yet. loki review eval build makes the cases.</p>}
+              </>}
+              <p>Fix <code>{shortSha(r.fix)}</code></p>
+              <p className="lk-sm">Let in by <code>{shortSha(r.change)}</code>{h ? <> · <a className="lk-link lk-tap" href={h} target="_blank" rel="noopener noreferrer">Pull request</a></> : " · pull request not known"}</p>
+              {r.say ? <p className="lk-f2 lk-sm">{r.say}</p> : null}
+              {r.run_id === null ? <p className="lk-f2 lk-sm">The change has no record here.</p> : <>
+                <p className="lk-sm">Label: {r.verdict ? r.verdict.replace(/_/g, " ") : "not known"}</p>
+                {r.checks.length ? r.checks.map((c, i) => <p key={`${c.id} ${i}`} className="lk-f2 lk-sm">{c.id}: {c.result}, {ENTERED[c.entered] ?? "not known"}. {c.why}</p>)
+                  : <p className="lk-f2 lk-sm">No check is listed for this change.</p>}
+              </>}
+            </div>
+          );
+        })}
+      </>}
+    </details>
   );
 }
 
@@ -864,6 +904,7 @@ export function LearningView({ data, err, busy, said, onRetry, onAct, onApprove,
           </div>
         ))}</details> : null}
         <ReviewerScore scores={data.reviewer_scores ?? null} />
+        <Misses misses={data.misses} />
         {loop ? <>
           <p>{loop.say}</p>
           {loop.candidates.length ? loop.candidates.map((c) => <NoteRow key={c.id} c={c} act={act} busy={busy} onAct={onAct} />) : notes.length ? null : <Empty small icon="book" title="No note yet" action={again}>{loop.mode_say}</Empty>}
