@@ -24,7 +24,7 @@ export const DELIVERY_ATTEMPT = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-
 export interface ProductionAttempt { target: string; attempt: string; deploy: string; commit: string }
 /** A deploy that waits for a person's yes to the build. The record stays open until the signed record says how it ended. */
 export interface HeldDeploy { environment: Environment; target: string; commit: string; deploy: string; attempt?: string; by?: string | null }
-export interface DeliveryRecord { v: 1; held?: HeldDeploy; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[]; /** who owned the changed paths at the last decision */ owners_pin?: OwnersPin }
+export interface DeliveryRecord { v: 1; held?: HeldDeploy; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the newest look at what is live that answered and still found this change; absent: none is recorded */ looked_at?: string; /** the longest stretch of the watch with no such look */ unwatched?: { from: string; to: string }; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[]; /** who owned the changed paths at the last decision */ owners_pin?: OwnersPin }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -128,7 +128,7 @@ const SENTENCE: Record<DeliverStateName, string> = {
   staging: "The change is running on staging.",
   waiting_for_yes: "The change waits for a person to say yes before it goes live.",
   live: "The change is live.",
-  watching: "The change is live and Loki is watching that it stays healthy.",
+  watching: "The change is live and Loki is watching that it stays healthy, on each pass of the Hub or `loki deliver step`.",
   stayed: "The change went live and stayed healthy.",
   taken_back: "The change was taken back.",
   stopped: "Loki stopped working on this change.",
@@ -164,10 +164,26 @@ export function stateSay(r: DeliveryRecord): string {
     const where = placedOn(r, "production").length ? "production" : "staging";
     if (rehearsal || where === "staging") {
       const what = rehearsal ? `the ${where} rehearsal` : "staging";
-      return r.state === "watching" ? `Loki is watching ${what}.` : `The watch on ${what} ended with the checks passing.`;
+      return r.state === "watching" ? `Loki is watching ${what}.` : `The watch on ${what} ended with the checks passing.${unwatchedSay(r)}`;
     }
+    // Ended: nothing moves these times any more. While the watch runs they stay out of this sentence, which is posted again each time it changes.
+    if (r.state === "stayed" && r.looked_at) return r.unwatched
+      ? `The change went live. Every look found it healthy, the last at ${clock(r.looked_at)}.${unwatchedSay(r)}`
+      : `${SENTENCE.stayed} Loki last looked at ${clock(r.looked_at)}.`;
   }
   return SENTENCE[r.state];
+}
+
+const unwatchedSay = (r: DeliveryRecord): string => r.unwatched ? ` No look is recorded between ${clock(r.unwatched.from)} and ${clock(r.unwatched.to)}.` : "";
+/** When the watch last looked, for the views. Never for the pull request: it changes with every look. */
+export const lookedSay = (r: DeliveryRecord): string => r.looked_at ? `Loki last looked at ${clock(r.looked_at)}.` : "No look is recorded yet.";
+
+/** A look at what is live answered and found this change there. A stretch longer than two intervals without one is kept, the longest only. */
+function looked(r: DeliveryRecord, at: string): void {
+  const last = r.looked_at ?? r.live_at, gap = last ? Date.parse(at) - Date.parse(last) : 0;
+  if (last && gap > 2 * JOURNEYS_EVERY * 60_000 && gap > (r.unwatched ? Date.parse(r.unwatched.to) - Date.parse(r.unwatched.from) : 0))
+    r.unwatched = { from: last, to: at };
+  if (!r.looked_at || Date.parse(at) > Date.parse(r.looked_at)) r.looked_at = at;
 }
 
 /** The code host may still merge this change by itself. */
@@ -1424,6 +1440,7 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   };
   if (!now.ok || !observed || !deps.newest(r)) delete r.live_fail;
   if (!now.ok) return say(now.reason);
+  if (observed) looked(r, now.value.looked_at ?? deps.now().toISOString());
   if (!now.value.may) {
     // a failure on what is live does not say by itself which change made it: another change, or a build a person put there, may have
     if (r.live_fail && deps.trustedLook && !deps.trustedLook(r, r.live_fail)) delete r.live_fail;

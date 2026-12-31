@@ -7,9 +7,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardParts, hubParts, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { deliveryJournal, deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, stateSay, type DeliverStep, type DeliveryRecord } from "../../../../loki-ts/src/ship/deliver.ts";
-import { confirmedFailure, pendingArms, personArms, repairClues } from "../../../../loki-ts/src/ship/deliver_local.ts";
+import { confirmedFailure, deliveryAsks, pendingArms, personArms, repairClues } from "../../../../loki-ts/src/ship/deliver_local.ts";
 import { repairTraces } from "../../../../loki-ts/src/ship/after_ship.ts";
 import { shipRecordDir } from "../../../../loki-ts/src/ship/ledger.ts";
+import { productionPolicy } from "../../../../loki-ts/src/ship/targets.ts";
 import { deliverState, lastSwitch, recoveryPause } from "../../../../loki-ts/src/ship/merge_policy.ts";
 import type { WorkerReceipt } from "../../../../loki-ts/src/ship/environments.ts";
 import { outcomeRows, outcomesOn, refreshOutcomes, type OutcomeChange } from "../../../../loki-ts/src/util/receipt_record.ts";
@@ -648,6 +649,24 @@ export function workerReceipts(db: Db, r: Pick<Delivering, "repo" | "dir" | "key
   return evidence;
 }
 
+/** Tells who waits for a yes, read from the record after each pass, so a notice that no channel took is tried again. tellDelivery sends once per change and commit. */
+function tellWaiting(db: Db, r: Delivering, env: NodeJS.ProcessEnv, notices: Promise<void>[]): void {
+  const failed = (e: unknown): void => { process.stderr.write(`loki-control: the notice that ${r.repo} waits for a yes could not be sent: ${e instanceof Error ? e.message : String(e)}\n`); };
+  try {
+    if (!readRecords(shipRecordDir(r.dir, env)).some((x) => x.state === "waiting_for_yes")) return;
+    const v = deliveryAsks(r.dir, env);
+    let approvers: string[] | undefined;
+    try { approvers = productionPolicy(r.dir).approvers.map((x) => x.name); } catch { /* told as not known */ }
+    for (const c of v.changes) {
+      // a rehearsal Loki runs by itself asks nobody, and a recorded yes is not asked for again
+      if (c.state !== "waiting_for_yes" || c.auto_rehearse || !c.merge_commit || v.batches.some((b) => b.yes_by && b.changes.includes(c.change))) continue;
+      notices.push(tellDelivery(db, r.org ?? tenantOf(db, null) ?? "", { repo: r.repo, name: noticeName(r.key, env), change: c.change, state: c.state, say: c.say, by: null, commit: c.merge_commit, approvers }, env).catch(failed));
+    }
+  } catch (e) {
+    failed(e);
+  }
+}
+
 async function stepRepos(db: Db, o: PassOptions, notices: Promise<void>[]): Promise<{ repos: number; steps: number }> {
   const run = o.run ?? runCollect, out = { repos: 0, steps: 0 };
   const env = o.env ?? process.env;
@@ -696,6 +715,7 @@ async function stepRepos(db: Db, o: PassOptions, notices: Promise<void>[]): Prom
       if (!r.on || (automatic && readRecords(record).some(x => x.change === s.change && x.recovery))) continue;
       handOff(db, r, s, env, o.queue, notices);
     }
+    if (r.on) tellWaiting(db, r, env, notices);
   }
   // outside the loop: a repository whose delivery is paused is not listed there
   try {

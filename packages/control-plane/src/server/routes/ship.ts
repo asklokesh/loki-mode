@@ -1057,7 +1057,10 @@ function mountDelivery(ctx: RouteCtx): void {
     if (view.repo !== found.key) throw new Error("The repository changed while reading delivery. Refresh to try again.");
     const may = deliveryRole(), by = may.admin && may.act && !found.copy ? signsAs() : null;
     const control = by && view.state?.on ? rehearsalFor(dir, by, tenantOf(ctx.db, repo), view) : null;
+    // the pages link a named approver to the card their yes is taken from, also one who may not start work
+    const me = may.write ? signsAs() : null;
     return { ...withRepairs(ctx.db, deliveryFor(view, may), repo, canStart(ctx.db.$client, !!ctx.queue)), requested_repo: repo,
+      batches: view.batches.map((b) => (me !== null && b.approvers.includes(me) ? { ...b, you: true } : b)),
       ...(control ? { rehearsal_control: control } : {}) };
   });
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));

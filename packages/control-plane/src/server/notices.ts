@@ -1,4 +1,4 @@
-// One notice per question, one per change taken back from production and one per new incident, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
+// One notice per question, one per change and commit that waits for a yes, one per change taken back from production and one per new incident, to where the person chose, with the record kept (13.12.0). New file: no Hub file sent anything or kept what was delivered.
 // The sending itself is loki-ts util/notify.ts (sendOnce: one channel at a time, the first that delivers ends it). Here: who is told, the unique row rule
 // (a channel that took a notice once is not asked again), every try kept, and the sentence behind an old link.
 // The notice text is data: nothing in it picks a person, a channel or an address.
@@ -89,7 +89,7 @@ export async function sendForQuestion(db: Db, notice: Notice, ids: NoticeIds, or
   });
 }
 
-export interface TakenStep { repo: string; change: string; state: string; say: string; by: string | null; /** what the notice calls the repository (noticeName); repo stays owner/name, as the Hub's records name it */ name?: string }
+export interface TakenStep { repo: string; change: string; state: string; say: string; by: string | null; /** with state waiting_for_yes: the merged commit the yes is for; without it nothing is told */ commit?: string; /** who may say yes; left out when the policy could not be read */ approvers?: readonly string[]; /** what the notice calls the repository (noticeName); repo stays owner/name, as the Hub's records name it */ name?: string }
 /** A repository on a second code host is told with its host in front, so it is never read, or counted as told, as the one with the same owner/name.
  *  A change told before under owner/name alone is told once more: that record does not say which host it meant. */
 export const noticeName = (key: string, env: NodeJS.ProcessEnv = process.env): string => {
@@ -117,19 +117,21 @@ async function toldOrTooSoon(db: Db, org: string, id: string): Promise<boolean> 
   return Number(t.done) === 1 || (t.newest !== null && Date.now() - Date.parse(t.newest) < FOLLOW_DELIVERING_MS);
 }
 
-/** Tells the chosen channels, once per change, that it was taken back from production, whether Loki or a person took it back, or that Loki could not take all of it back. The step sentence can hold what a
+/** Tells the chosen channels, once per change and commit, that it waits for a yes, and, once per change, that it was taken back from production, whether Loki or a person took it back, or that Loki could not take all of it back. The step sentence can hold what a
  *  deploy part answered, so every line is cleaned of secrets and cut at 500 characters; the title of the change is outside text and is not sent.
  *  A stop does not hold it back: telling spends nothing and changes nothing live. */
 export async function tellDelivery(db: Db, org: string, step: TakenStep, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const part = notAllBack(step);
-  if (step.state !== "taken_back" && !part) return;
-  const orgKey = org || (ownerOrg(db) ?? ""), name = step.name ?? step.repo, id = `delivery:${part ? "part" : "taken"}:${name}:${step.change}`;
+  const part = notAllBack(step), waits = step.state === "waiting_for_yes" && !!step.commit;
+  if (step.state !== "taken_back" && !part && !waits) return;
+  const orgKey = org || (ownerOrg(db) ?? ""), name = step.name ?? step.repo, id = `delivery:${waits ? "yes" : part ? "part" : "taken"}:${name}:${step.change}${waits ? `:${step.commit}` : ""}`;
   await alone(`${orgKey}|${id}`, async () => {
     if (await toldOrTooSoon(db, orgKey, id)) return;
     const clean = (t: string): string => redactSecrets(t).slice(0, 500);
-    const lines: Notice["lines"] = [["Repository", name], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", name === step.repo ? repairSaid(db, org, `${step.repo}#${step.change}`) : "Not known here: repairs are recorded without the code host."]];
+    const who = step.approvers === undefined ? "Not known: the policy could not be read." : step.approvers.join(" or ") || "Nobody is named. Add a person under production.approvers in .loki/policies.json.";
+    const lines: Notice["lines"] = waits ? [["Repository", name], ["Change", step.change], ["Commit", step.commit!], ["What happened", step.say], ["Who may say yes", who]] :
+      [["Repository", name], ["Change", step.change], ["Who", step.by ?? "Loki"], ["What happened", step.say], ["Repair", name === step.repo ? repairSaid(db, org, `${step.repo}#${step.change}`) : "Not known here: repairs are recorded without the code host."]];
     const link = cleanLink(await needsYouLink(env).catch(() => null));
-    const notice: Notice = { id, kind: "alarm", title: part ? "A change could not be taken back whole" : "A change was taken back from production", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
+    const notice: Notice = { id, kind: "alarm", title: waits ? "A change waits for a yes" : part ? "A change could not be taken back whole" : "A change was taken back from production", link, lines: lines.map(([name, text]) => [name, clean(text)]) };
     await sendForQuestion(db, notice, { source_id: null, run_id: null, goal: null, work: null, session: null, trace_id: null }, orgKey || null, env);
   });
 }

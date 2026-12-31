@@ -212,7 +212,9 @@ export class Entry {
     const [, target, environment, commit] = m, via = `${this.o.from === "chat" ? "slack" : "linear"}:${person}`;
     const r = await this.call("POST", "/v1/ship/yes", { repo, target, environment: environment!.toLowerCase(), ...(commit ? { commit } : {}), by: name, via });
     if (r?.status !== 200) { await say(`It was not recorded: ${plain(String(r?.body["error"] ?? "the Hub did not answer"))}`); return "failed"; }
-    await say(`Recorded: ${name} says yes to ${target} in ${environment!.toLowerCase()}.`);
+    // Without a build the yes covers the target only, and a production deploy stays refused: say so, as `loki deploy yes` does.
+    const short = !commit && environment!.toLowerCase() === "production" ? ` This covers the target only (for example its database), not a build. A production deploy also needs: approve deploy ${target} production <commit>` : "";
+    await say(`Recorded: ${name} says yes to ${target} in ${environment!.toLowerCase()}.${short}`);
     return "approved-deploy";
   }
   private async approve(t: Talk, person: string, text: string): Promise<string> {

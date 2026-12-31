@@ -9,7 +9,7 @@ import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote
 import { href, parse, useRoute, withQuery } from "../lib/router";
 import { withWorkReturn } from "../lib/nav";
 import { copyText, useLive } from "../lib/touch";
-import { applyUndo, deliveryHold, deliveryLine, planUndo } from "../lib/ship";
+import { applyUndo, cardRepo, deliveryHold, deliveryLine, planUndo } from "../lib/ship";
 import { BEAT, clock, downloadReceipt, extrasOf, feedLine, foldStages, getRunEvents, liveSpend, mergeEvents, prNumber, roundsOf, runningStage, shortSha, skippedSay, stageCosts, storyOf, STEP_WORDS, usd, verifyReceipt, verifySentence, watchRunEvents, engineNote, pieceTab, type RunEvent } from "../lib/detail";
 import { Decisions, DisputeHistory, HoldList, ItemSections, type FixAction } from "./CheckItems";
 import { actionFailure, keep, kept, useAct, useStartWatch, type StartWatch } from "../lib/data";
@@ -543,7 +543,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     (prNow && told?.url === prNow && (told.state === "merged" || told.state === "closed")
       ? { state: told.state, merged_at: told.at, checked_at: "" } : null);
   // Read the same pull request the page links to, including one opened after the run ended.
-  const shipping = useDelivery(repoName(r).replace(/^github\.com\//, ""), prNow, r.run_id, r.diff_stat?.head ?? null, tick);
+  const shipping = useDelivery(cardRepo(repoName(r)), prNow, r.run_id, r.diff_stat?.head ?? null, tick);
   const takenBack = takenBackOf(shipping), deliveryPending = shipping.pending || !!shipping.err, current = shipping.change;
   const trusted = !edited && !distrusted && !r.tampered && !/^(TAMPERED|UNVERIFIED|SPEC CONFLICT)/.test(label);
   const showDelivery = !!prNow && trusted && prRead?.state !== "closed";
@@ -1049,8 +1049,8 @@ export function DeliveryStepsView({ change, repo, hold, batches = [], canAct = f
         ["Merge requested", change.armed_head && change.armed_head !== change.head ? build(change.armed_head) : null],
         ["Merged", merged ? <>{build(change.merge_commit)} {change.merged_at ? <Time at={change.merged_at} /> : null}</> : null],
       ]} /> : <p>{deliveryLine(change)}</p>}
-      {!hold && batches.map((b) => <p key={b.target}>{b.rehearsal ? "Rehearsal only. " : ""}Staging for {b.target} contains this change in build {build(b.commit)}. {canAct && repo ?
-        <a className="lk-link" href={withQuery(href.home(), { open: `delivery:${repo}:${b.target}:${b.commit}` })}>{b.rehearsal ? "Review this rehearsal" : "Review this build for production"}</a> : "A named approver decides whether it goes to production."}</p>)}
+      {!hold && batches.map((b) => <p key={b.target}>{b.rehearsal ? "Rehearsal only. " : ""}Staging for {b.target} contains this change in build {build(b.commit)}. {b.yes_by ? `${b.yes_by} said yes; the next delivery pass ${b.rehearsal ? "runs the production rehearsal" : "puts it live"}. ` : ""}{(canAct || b.you) && repo ?
+        <a className="lk-link" href={withQuery(href.home(), { open: `delivery:${repo}:${b.target}:${b.commit}` })}>{b.rehearsal ? "Review this rehearsal" : "Review this build for production"}</a> : b.yes_by ? null : b.approvers.length ? `The yes to production comes from ${b.approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json."}</p>)}
       {change.steps.length ? <ul className="lk-left" data-testid="delivery-steps">{sameSteps(change.steps).map((g) => {
         const s = g[0]!, undo = [...g].reverse().find((x) => x.can_undo && x.undo);
         return (

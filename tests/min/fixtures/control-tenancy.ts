@@ -3272,6 +3272,37 @@ await leg("a person held to one repository reads no card, note or shared view of
   own.close(); other.close();
 });
 
+await leg("a named approver who may not start work gets the one card of their yes, and a person held to a repository gets no button that would be refused", async () => {
+  const { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { deliveryIo } = await import(join(CP, "server/routes/ship.ts"));
+  const u = mk({ token: OWNER, tenancy: true }), db = u.db, dir = join(T, `app-${n}`, "repo");
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/acme/api.git"]]) eq(Bun.spawnSync(["git", "-C", dir, ...a]).exitCode, 0, `git ${a[0]}`);
+  mkdirSync(join(shipRecordDir(dir), "deliver"), { recursive: true }); writeFileSync(join(shipRecordDir(dir), "deliver", "1.json"), "not a record");
+  const t = tenants(db), at = "2026-12-22T09:00:00Z";
+  const view = { repo: "github.com/acme/api", state: { on: true, targets: ["web"] }, say: "", failing: [], can: [],
+    changes: [{ change: "7", title: "Add an export", state: "waiting_for_yes", pr_url: "https://github.com/acme/api/pull/7", steps: [], waits: null }],
+    batches: [{ target: "web", commit: "3".repeat(40), target_sha256: "d".repeat(64), changes: ["7"], approvers: ["alice"], say: "" }],
+    taken_back: [{ change: "6", pr_url: "https://github.com/acme/api/pull/6", at, say: "Taken back.", revert_url: null, answered: false }] };
+  const real = deliveryIo.deliveryAsks;
+  deliveryIo.deliveryAsks = () => structuredClone(view) as never;
+  try {
+    type Card = { id: string; actions: { id: string; method: string; instead: string | null }[] };
+    const cards = async (tok: string) => ((await call(u, "GET", "/v1/needs", { tok })).json.queue as Card[]).filter((c) => c.id.startsWith("delivery:"));
+    const mine = await cards(t.alice.token);
+    eq(mine.map((c) => [c.id, c.actions.map((a) => [a.id, a.instead])]), [[`delivery:acme/api:web:${"3".repeat(40)}`, [["put_batch_live", null]]]], "a member who is named gets their card only");
+    const press = await call(u, "POST", "/v1/ship/delivery/yes", { tok: t.alice.token, body: { repo: "acme/api", target: "web", commit: "3".repeat(40), target_sha256: "d".repeat(64), digest: "0".repeat(64), confirm: "production" } });
+    eq([press.status, press.json.code], [409, "batch_changed"], "the route takes their role, and still checks what they saw");
+    eq((await cards(t.vic.token)).length, 0, "a viewer gets none");
+    view.batches[0]!.approvers = ["ada"];
+    eq(await cards(t.alice.token), [], "a member who is not named gets none");
+    ten.setMembership(db, { orgId: "acme", userId: "alice", role: "operator" });
+    holdTo(db, { org: "acme", userId: "alice", teams: [], repos: ["acme/api"], by: "ada" });
+    const held = (await cards(t.alice.token)).flatMap((c) => c.actions).filter((a) => a.method === "POST");
+    ok(held.length > 0 && held.every((a) => a.instead === "Someone who sees the whole organisation does this."), `held: ${JSON.stringify(held)}`);
+    ok((await cards(t.ada.token)).flatMap((c) => c.actions).some((a) => a.id === "wrong_call" && a.instead === null), "a person who sees the whole organisation keeps the button");
+  } finally { deliveryIo.deliveryAsks = real; u.close(); }
+});
+
 await leg("a handed goal is listed for the person who has it now, on the Hub and in loki queue list, until they start it, and never for the one who had it before", async () => {
   const u = mk({ token: OWNER, tenancy: true, queue: true }), db = u.db, sq = db.$client;
   tenants(db);
