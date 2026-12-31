@@ -94,15 +94,14 @@ has "loki --help prints the versioned title" "$help_out" "$want"
 has "loki --help lists start" "$help_out" "start"
 # #744: the help states the engine's real defaults (budget_cap.ts resolveCap: no cap; claude_model.ts DEFAULT_SESSION_MODEL: sonnet).
 has "loki --help says there is no default spend cap" "$help_out" "Default spend cap per run: none"
-start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)$(run bash autonomy/loki run --help)$(run bash autonomy/loki factory --help)"
+start_help="$(run bash autonomy/loki start --help)$(run bash autonomy/loki help all)"
 case "$help_out$start_help" in
     *"cap per run: 1"[0-9]*|*"(default 100"*|*"Cost cap in USD (default 100"*) bad "a help screen still states a 100 USD default cap for the default engine" ;;
-    *) ok "start, help all and run help name no default cap" ;;
+    *) ok "start and help all name no default cap" ;;
 esac
 case "$start_help" in
     *"Default is the provider model"*|*"keeps the provider model"*) bad "a help screen still says the default is the provider model" ;;
-    *"runs Claude on Sonnet by default"*) ok "factory help says a Claude run defaults to Sonnet" ;;
-    *) bad "factory help does not name the Sonnet default" ;;
+    *) ok "start and help all do not say the default is the provider model" ;;
 esac
 
 doc_out="$(run bin/loki doctor --json)"
@@ -294,6 +293,30 @@ done <<EOF_RM
 $rm_reg
 EOF_RM
 [ -z "$rm_bad" ] && ok "each removed command exits 2 with one stderr line naming its replacement, with no bun and a bogus provider" || bad "removed commands with a wrong exit, stdout or message:$rm_bad"
+# Old names that only forwarded or refused: exit 2 with their line, --help and arguments included, and nothing is written in the folder or HOME.
+# Planted defect (not yet seen red): drop the `serve` row of _loki_removed_suffix.
+old_bad=""; mkdir -p "$T/old-dir" "$T/old-home"
+old_case() { # <want stderr line> <args...>
+    local want_line="$1" out rc; shift
+    out="$(cd "$T/old-dir" && env HOME="$T/old-home" LOKI_PROVIDER=bogus bash "$ROOT/bin/loki" "$@" 2>"$T/old-err" </dev/null)"; rc=$?
+    [ "$rc" -eq 2 ] && [ -z "$out" ] && [ "$(cat "$T/old-err")" = "$want_line" ] || old_bad="$old_bad [$* rc $rc]"
+}
+for a in "owner/repo#12 --no-pr" "--help"; do old_case "loki: 'loki run' was removed. Use: loki start with the same arguments." run $a; done
+for a in "goal" "--help"; do old_case "loki: 'loki factory' was removed. Use: loki start -v." factory $a; done
+for a in "--port 8080" "--help"; do old_case "loki: 'loki serve' was removed. Use: loki control serve." serve $a; done
+for a in "start" "--help"; do old_case "loki: 'loki api' was removed. Use: loki control serve, loki control stop or loki control status." api $a; done
+for a in "" "--help"; do old_case "loki: 'loki share' was removed. Use: loki receipt share <run id>." share $a; done
+for a in "" "--help"; do
+    old_case "loki report share was removed in this version. Use: loki receipt share <run id>." report share $a
+    old_case "loki report metrics was removed in this version. Use: loki metrics." report metrics $a
+done
+[ -z "$(ls -A "$T/old-dir" "$T/old-home" | grep -vE ':$|^$')" ] || old_bad="$old_bad [files written]"
+[ -z "$old_bad" ] && ok "run, factory, serve, api, share, report share and report metrics exit 2 with their line and write nothing" || bad "old names:$old_bad"
+for a in "control serve" "start"; do
+    # shellcheck disable=SC2086
+    run bin/loki $a --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "loki $a --help exits 0" || bad "loki $a --help exited $rc"
+done
 # A shorter start (bin/loki; written, not run): a stub bun logs its arguments. Planted defects (not yet seen red): drop the version block of bin/loki;
 # drop the journeys|deliver case; move the version block above the removed-provider check; make _loki_reports_on return 0.
 mkdir -p "$T/launch-bin" "$T/launch-home" "$T/launch-dir"
@@ -1091,6 +1114,12 @@ printf 'x\n' > "$VC_R/src/locked.test.js"; chmod 000 "$VC_R/src/locked.test.js"
 vc_locked="$(cd "$ROOT/loki-ts" && bun -e 'const q = await import(process.cwd() + "/src/verify/fast.ts"), r = q.verifyFast(process.argv[1], "", false); console.log(r.verdict, r.files_unreadable);' "$VC_R" 2>&1 | tail -1)"
 chmod 644 "$VC_R/src/locked.test.js"; rm -f "$VC_R/src/locked.test.js"
 if [ "$(id -u)" != 0 ]; then case "$vc_locked" in *" 1") [ "${vc_locked%% *}" != PASS ] && ok "VC11f --fast never passes over a file it could not read" || bad "VC11f: $vc_locked" ;; *) bad "VC11f: $vc_locked" ;; esac; fi
+# a type or import error of a file read without its project is not called a syntax error. Plant: drop `untyped.add(rel)` in gates.ts: it says syntax error.
+mkdir -p "$VC_R/types"; printf '#!/bin/sh\necho "src/ok.ts(1,1): error TS2307: Cannot find module"\nexit 2\n' > "$VC_R/types/tsc"; chmod +x "$VC_R/types/tsc"
+vc_typed="$(cd "$ROOT/loki-ts" && PATH="$VC_R/types:$PATH" bun -e '
+const d = process.argv[1], g = await import(process.cwd() + "/src/verify/gates.ts"), f = new g.Findings();
+await g.staticGate({ tree: d, top: d, mergeBase: "", names: ["src/ok.ts"] }, f); console.log(JSON.stringify([f.rows, f.found]));' "$VC_R" 2>&1 | tail -1)"
+case "$vc_typed" in *"syntax error"*) bad "VC11e gave: $vc_typed" ;; *'"fail"'*"TypeScript type error in src/ok.ts, read without its project"*) ok "VC11e an import that does not resolve without the project's tsconfig still fails, as a type error" ;; *) bad "VC11e gave: $vc_typed" ;; esac
 git -C "$VC" checkout -q -B feat main; printf '{"scripts":{"start":"node s.js","test":"node --test"}}\n' > "$VC/package.json"
 printf 'const http = require("http");\nhttp.createServer((q, r) => r.end("ok")).listen(process.env.PORT);\n' > "$VC/s.js"; vcc held
 python3 -I -c 'import http.server, sys; s = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler); open(sys.argv[1], "w").write(str(s.server_port)); s.serve_forever()' "$T/vc-held" >/dev/null 2>&1 & vc_pid=$!
@@ -1148,7 +1177,7 @@ r.register_project(sys.argv[1])
 kept = glob.glob(str(r.REGISTRY_FILE) + ".corrupt-*")
 assert len(kept) == 1 and open(kept[0], "rb").read() == b"\xff{bad", kept
 assert len(r.list_projects()) == 1' "$T/reg-proj" 2>"$T/reg.err") && ok "an unreadable projects.json is kept as a .corrupt copy before it is rewritten" || bad "unreadable projects.json: $(tail -c 300 "$T/reg.err")"
-for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0" "api start --tls-key k.pem" "serve --host 10.0.0.1"; do
+for refusal in "dashboard start --tls-cert c.pem" "dashboard start --host 0.0.0.0"; do
     # shellcheck disable=SC2086
     r_out="$(cd "$T" && LOKI_CONTROL=0 run bash "$ROOT/bin/loki" $refusal </dev/null)"; r_rc=$?
     [ "$r_rc" = 2 ] && grep -q 'not supported' <<< "$r_out" && [ ! -e "$HOME/.loki/control/instance.json" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $refusal refuses with rc 2 and starts nothing" || bad "loki $refusal: rc $r_rc: $(head -c 300 <<< "$r_out")"
@@ -1213,8 +1242,8 @@ for c in "share --port x" "share --cert /nonexistent.pem" "share off --port 1" "
     [ "$b_rc" = 2 ] && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/control/share.json" ] && [ ! -e "$HOME/.loki/credentials/hub.json" ] && ok "loki control $c is refused with exit 2 and changes nothing" || bad "loki control $c: rc $b_rc: $(head -c 200 <<< "$b_out")"
 done
 ! grep -q 'If it asks you to sign in' <<< "$db1" && ok "loki dashboard no longer tells a person to sign in again by hand when the browser opened" || bad "loki dashboard still prints the old sign-in sentence"
-# #677: the former classic-server commands reuse the same Control Plane (same URL, same process); nothing else is started.
-for c in "api start" "serve" "dashboard start --no-open"; do
+# #677: the former classic-server command reuses the same Control Plane (same URL, same process); nothing else is started.
+for c in "dashboard start --no-open"; do
     # shellcheck disable=SC2086
     c_out="$(dash $c)"; c_rc=$?
     [ "$c_rc" = 0 ] && grep -qxF "$co_url" <<< "$c_out" && [ "$(dash_pid)" = "$co_pid" ] && [ ! -e "$HOME/.loki/dashboard/dashboard.pid" ] && ok "loki $c reuses the running Control Plane and starts no Python server" || bad "loki $c: rc $c_rc: $(head -c 300 <<< "$c_out")"
@@ -2288,6 +2317,10 @@ fd_o="$(cd "$ROOT/loki-ts" && HOME="$CF/home" bun --no-env-file -e 'const c = aw
 pb="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { runResultOf } = await import("./src/engine10/hold_labels.ts"); const ev = (type, stage, data) => ({ v: 1, seq: 0, ts: "2026-01-01T00:00:00.000Z", run: "e10-x", type, stage, data }); const r = runResultOf({ runId: "e10-x", receipt: null, events: [ev("run.started", null, {}), ev("session.ended", "implement", { exit: "error", error_line: "boom \u001b[2J\u0007\u009b\u202e\ufffd\ufffd end" }), ev("run.completed", null, { verdict: "FAILED", not_proven: [] })] }); const t = r.left.map((i) => i.what + i.raw).join(" "); console.log(t.includes("boom"), /[\u0000-\u001f\u007f-\u009f\u202e\ufffd]/.test(t));' 2>&1)"
 [ "$pb" = "true false" ] && ok "a provider's unsafe characters do not reach Left" || bad "provider bytes in Left: $pb"
 
+# Plants: engine10/hold_labels.ts signInNext answering "claude auth login" for every agent.
+sn="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { signInNext } = await import("./src/engine10/hold_labels.ts"); console.log(["claude", "opencode", "gemini"].map((p) => signInNext(p).command).join(","))' 2>&1)"
+[ "$sn" = "claude auth login,opencode auth login," ] && ok "a refused sign-in names the step of the agent the run used" || bad "sign-in step: $sn"
+
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is
 # not there still counts 0. Plant: commands/memory.ts learned() drops the damaged-file rule (Patterns reads 0).
 ML="$T/memlist"; mkdir -p "$ML/home/.loki/learnings/successes.jsonl" "$ML/work"
@@ -2479,11 +2512,14 @@ cat > "$CR/fake/bin/loki" <<'EOS'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CHAT_CALLS"
 if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RECEIPT:-}" ]; then printf '{"run_id":"e10-1","receipt_path":"%s"}\n' "$CHAT_RECEIPT"; fi
+if [ "$1 $2" = "status --json" ] && [ -n "${CHAT_RUN_DIR:-}" ]; then printf '{"run_id":"e10-1","run_dir":"%s","receipt_path":null}\n' "$CHAT_RUN_DIR"; fi
 EOS
 chmod +x "$CR/fake/bin/loki"; : > "$CRUN/receipt.json"
 chat_fn() { (cd "$1" && env -u LOKI_DIR CHAT_CALLS="$CR/calls" CHAT_RECEIPT="${2:-}" bash -c '. "$1/autonomy/lib/chat.sh"; loki="$2"; "$3"' _ "$ROOT" "$CR/fake/bin/loki" "$3" 2>&1); }
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_run_dir)"
 [ "$o" = "$CRUN" ] && ok "chat: a run kept in another folder is found through loki status --json" || bad "chat run dir: $o"
+o="$(CHAT_RUN_DIR="$CRUN" chat_fn "$CR/here" "" _chat_run_dir)"
+[ "$o" = "$CRUN" ] && ok "chat: a run with no receipt yet is found through the run_dir of loki status --json" || bad "chat run dir from run_dir: $o"
 seq 1 10000 > "$CRUN/plan.json"; printf 'token=ghp_%s\n' aaaaaaaaaaaaaaaaaaaaaaaa > "$CRUN/receipt.md"
 o="$(chat_fn "$CR/here" "$CRUN/receipt.json" _chat_attach_context)"
 case "$o" in *"=== plan.json ==="*"[cut: first 80 of 10000 lines]"*"=== receipt.md ==="*) ok "chat: a file of 10000 lines is cut, under a heading naming it" ;; *) bad "chat record cut: $o" ;; esac

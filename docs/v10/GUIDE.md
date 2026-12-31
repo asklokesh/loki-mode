@@ -573,7 +573,7 @@ exploring and small steps, and it hands off to and from `loki start`.
 - `loki chat --tui` launches the full Claude Code TUI with the Loki system
   prompt appended.
 
-## Setup, doctor and config
+## Doctor and config
 
 ```
 loki doctor --fix     # create state dirs and a default config; prints exact commands for the rest

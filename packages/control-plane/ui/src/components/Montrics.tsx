@@ -19,7 +19,7 @@ import { Button, Fold, MenuButton, Segmented, Tabs, TextField, vars } from "./Co
 import { DriftLine } from "./DriftLine";
 import { MontricsRows } from "./MontricsRows";
 import { DataTable, FilterBar, type Column, type Summary } from "./Table";
-import { Empty, ErrorNote, Loading, NotAllowed, Note, Time } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, NotAllowed, Note, Time } from "./Status";
 
 const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
@@ -324,7 +324,7 @@ function DeliveryBaseline({ report }: { report: TeamBaseline | null }) {
     {report.comparisons.map(({ cohort, target, environment, baseline, current, delta }) => (
       <section key={JSON.stringify([cohort.repo, target, environment, cohort.risk])}>
         <h3>{cohort.repo} / {target} / {environment} / {cohort.risk} risk</h3>
-        <div style={{ overflowX: "auto" }}>
+        <div style={{ overflowX: "auto" }} tabIndex={0} role="group" aria-label={`${cohort.repo} / ${target} / ${environment} table, scrolls sideways`}>
           <table>
             <thead><tr><th scope="col">Measure</th><th scope="col">Baseline</th><th scope="col">Current</th><th scope="col">Change</th></tr></thead>
             <tbody>
@@ -384,7 +384,7 @@ function ByGoal({ company, onOpen, changed }: { company: CompanyNumbers; onOpen:
       <details className="lk-sm">
         <summary className="lk-tap">How to send your numbers</summary>
         <p className="lk-long">An organisation admin's system sends PUT /v1/montrics/business to this Hub with a JSON body:</p>
-        <pre className="lk-long">{'{ "source": "billing system", "numbers": [\n  { "goal": "<goal id>", "metric": "Sign-ups per week", "value": 412, "unit": "accounts", "measured_at": "2026-01-31T00:00:00Z" }\n] }'}</pre>
+        <pre className="lk-code lk-long">{'{ "source": "billing system", "numbers": [\n  { "goal": "<goal id>", "metric": "Sign-ups per week", "value": 412, "unit": "accounts", "measured_at": "2026-01-31T00:00:00Z" }\n] }'}</pre>
         <p>The goal id is the one in the address of that goal. Sending a newer measurement under the same goal, name and source replaces what is shown. Where an audit retention period is set, a number sent longer ago than that is removed.</p>
       </details>
       {err ? <Note tone="bad">{err}</Note> : null}
@@ -564,6 +564,11 @@ export function MontricsView({ page, cost, needs, asked, q, here, onOpen, onFilt
               state={cost?.per_accepted_usd == null ? "missing" : "value"}
               href={rowsHref(cost?.rows ?? delivered.rows)} sample={cost?.accepted ? `${cost.accepted} merged changes, all retained tries` : "Counted by merge date"} /> : null}
           </Tiles>
+          {page.scorecard ? <section className="lk-sect" aria-label="Scorecard" data-testid="montrics-scorecard">
+            <h2>Scorecard</h2>
+            <FactList items={[...page.scorecard.map((g): [string, React.ReactNode] => [g.name, <><a className="lk-tap" href={rowsHref(g.rows)}>{g.text}</a>{g.note ? <span className="lk-f3 lk-sm"> {g.note}</span> : null}</>]),
+              ["Cost per lasting outcome", page.cost_per_kept]]} />
+          </section> : null}
           {byGoal}
           <section className="lk-sect">
             <h2>Are we delivering, week by week?</h2>
@@ -753,7 +758,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
   const open = asked.open ? withScope(asked.open, q) : "";
   return (
     <>
-      <div className="lk-scroll" tabIndex={0} aria-label="Metrics">
+      <div className="lk-scroll" tabIndex={0} role="group" aria-label="Metrics">
         {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
         <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} />
         <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs} names={page.names?.orgs} readAt={page.read_at.runs} />

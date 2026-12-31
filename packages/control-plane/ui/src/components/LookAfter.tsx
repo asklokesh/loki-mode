@@ -26,7 +26,7 @@ function Problem({ p }: { p: ProblemView }) {
   const deployment = deploy ? withQuery("#live/history", { repo: deploy.repo, open: `app:${deploy.repo}|${deploy.id}`, at: deploy.environment }) : null;
   return (
     <div role="listitem" className="lk-sect">
-      <div className="lk-line"><StateWord word={word} weight={weight} /><span className="lk-cut">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}.</span></div>
+      <div className="lk-line"><StateWord word={word} weight={weight} /><span className="lk-long">"{clean(p.title)}", came {p.times} time{p.times === 1 ? "" : "s"}.</span></div>
       <p className="lk-f2 lk-sm">{clean(p.say)}</p>
       {p.state === "stopped" && p.checked_at && deploy ? <p className="lk-f3 lk-sm">The monitor checked that the alert stopped <Time at={p.checked_at} />.</p>
         : p.live_at && p.state !== "still_happening" ? <p className="lk-f3 lk-sm">Recovery is unconfirmed.</p> : null}

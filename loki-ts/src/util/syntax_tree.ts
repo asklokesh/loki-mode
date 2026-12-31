@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import type { Language, Node as RawNode, Parser } from "web-tree-sitter";
 import { REPO_ROOT } from "./paths.ts";
 
@@ -10,7 +11,7 @@ import { REPO_ROOT } from "./paths.ts";
 export interface SyntaxNode { type: string; field: string | null; named: boolean; start: number; end: number; parent: SyntaxNode | null; children: SyntaxNode[]; gap?: true }
 export type Tree = { root: SyntaxNode } | { why: string };
 
-/** The npm package, its exact version and the SHA-256 of the file in it. */
+/** The npm package, its exact version and the SHA-256 of the file in it. Each is kept brotli-compressed (<name>.br) to keep the install small; the sum is of the published bytes. */
 const FILES = {
   runtime: ["web-tree-sitter.wasm", "b64cf74c14a04c90fd4fc8a343632fd25a29ef9d91ae0ada0fe3eaf80cdcd658"], // web-tree-sitter 0.27.3
   javascript: ["tree-sitter-javascript.wasm", "5fb488d0cabb4775a594bab85682de5ad6ce83c0d6ac997a9f82dd084d571240"], // tree-sitter-javascript 0.25.0
@@ -23,7 +24,8 @@ const grammarOf = (path: string): Grammar | null => (/\.tsx$/.test(path) ? "tsx"
 /** Where the grammar files are; LOKI_GRAMMARS_DIR is for tests. */
 const file = (name: keyof typeof FILES): Uint8Array => {
   const [at, sum] = FILES[name]; let bytes: Uint8Array;
-  try { bytes = readFileSync(join(process.env["LOKI_GRAMMARS_DIR"] || join(REPO_ROOT, "loki-ts", "data", "grammars"), at)); } catch { throw new Error(`the grammar file ${at} is missing from this install`); }
+  try { bytes = readFileSync(join(process.env["LOKI_GRAMMARS_DIR"] || join(REPO_ROOT, "loki-ts", "data", "grammars"), `${at}.br`)); } catch { throw new Error(`the grammar file ${at} is missing from this install`); }
+  try { bytes = brotliDecompressSync(bytes); } catch { bytes = new Uint8Array(); } // a damaged file fails the sum below
   if (createHash("sha256").update(bytes).digest("hex") !== sum) throw new Error(`the grammar file ${at} is not the one Loki was built with`);
   return bytes;
 };

@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH, SECRET_SCAN_FILES } from "../../engine10/stages/deep.ts";
 import type { Estate } from "../../estate/index.ts";
 import { safeGit, safeGitSpawn } from "../../util/safe_git.ts";
@@ -14,11 +14,13 @@ import { type DeployPlan, type DeployRequest, type DeployResult } from "../provi
 
 const SCHEMA = "loki.change_package/1";
 type Status = ChangedFile["status"];
+type Cobol = typeof import("../../estate/cobol.ts");
+type Run = "unknown" | { verdict: "VERIFIED"; run_id: string; receipt_sha256: string };
 interface Manifest {
   schema: typeof SCHEMA; commit: string; base: string | null; files: { path: string; status: Status; sha256: string | null }[];
   systems: string[] | null; touched: string[] | null; dependents: unknown[] | null; unread: unknown[] | null;
   lists: { path: string; sha256: string }[];
-  way_back: string[]; earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; not_done: string[];
+  way_back: string[]; earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; run: Run; not_done: string[];
 }
 type Released = "unknown" | { by: string; at: string };
 interface Proof {
@@ -27,7 +29,7 @@ interface Proof {
 }
 interface Unit { id: string; kind: string; name: string; file: string }
 interface Logged { environment: string; commit: string; paths: string[] }
-interface Built { dir: string; manifest: Manifest; out: Map<string, string | Buffer>; newest: string | null }
+interface Built { dir: string; manifest: Manifest; out: Map<string, string | Buffer>; newest: string | null; elsewhere: number }
 type Entry = { mode: string; sha: string };
 interface Seen { estate: Estate; reach: Reach | null; reachFailed: string; systems: string[]; units: Unit[]; touched: string[]; dependents: unknown[]; unread: unknown[] }
 
@@ -103,7 +105,7 @@ async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>,
     const seen: Seen = {
       estate: e, reach, reachFailed,
       systems: e.systems.map((s: { kind: string }) => s.kind) as string[],
-      units: e.systems.filter((s: { kind: string }) => s.kind === "salesforce").flatMap((s: { facts: { units: Unit[] } }) => s.facts.units) as Unit[],
+      units: e.systems.filter((s: { kind: string }) => s.kind === "salesforce" || s.kind === "cobol").flatMap((s: { facts: { units: Unit[] } }) => s.facts.units) as Unit[],
       touched,
       dependents: [...estate.dependentsOf(e, touched)] as unknown[],
       unread: [...estate.unreadIn(e, asked)] as unknown[],
@@ -234,19 +236,71 @@ function abap(head: Map<string, Entry>, files: ChangedFile[], had: ReadonlySet<s
 
 // ---------- mainframe ----------
 
-const MEMBERS: Record<string, string> = { cbl: "PROGRAM", cob: "PROGRAM", cpy: "COPYBOOK", jcl: "JOB", proc: "PROC" };
-const memberOf = (path: string): string | null => {
-  const m = /^(.+)\.(cbl|cob|cpy|jcl|proc)$/i.exec(path.slice(path.lastIndexOf("/") + 1));
-  return m && `${MEMBERS[m[2]!.toLowerCase()]} ${m[1]!.toUpperCase()}`;
-};
-/** members.txt. A member counts as deleted only when the commit holds no file of its type and name anywhere. */
-function mainframe(head: Map<string, Entry>, files: ChangedFile[]): [string, string][] {
-  const there = new Set([...head.keys()].map(memberOf)), gone = new Map<string, boolean>();
+/** A file's member type and name, classified as the reader classifies it. A file only a COPY makes a copybook is one when the reader found it so (`copied`). */
+function memberOf(cobol: Cobol, path: string, copied: ReadonlySet<string>, mainframeTree: boolean): string | null {
+  const kind = cobol.kindOf(path), ext = extname(path);
+  // Other systems use these endings too.
+  if (!kind || (kind === "maybe" && !copied.has(path)) || (!mainframeTree && /^\.(dcl|job|copy)$/i.test(ext))) return null;
+  const proc = /^\.(prc|proc)$/i.test(ext) || (!ext && /(^|[/.])PROCLIB\/[^/]+$/i.test(path));
+  const type = kind === "program" ? "PROGRAM" : kind !== "jcl" ? "COPYBOOK" : proc ? "PROC" : "JOB";
+  return `${type} ${path.slice(path.lastIndexOf("/") + 1, path.length - ext.length).toUpperCase()}`;
+}
+
+const DATABASE_FILE = /\.(sql|ddl|db2)$|(^|\/)ddl\/[^/.]+$/i;
+const some = (list: readonly string[]): string => `${list.slice(0, 10).join(", ")}${list.length > 10 ? `, and ${list.length - 10} more` : ""}`;
+
+/** members.txt: what changed, then the programs the reach shows to use it, however far: "recompile" for one that includes or calls, "bind check" for one that
+ *  reads or writes a changed table. With it, what no check here did for what the change holds.
+ *  A member counts as deleted only when the commit holds no file of its type and name anywhere. */
+function mainframe(repo: string, head: Map<string, Entry>, files: ChangedFile[], cobol: Cobol, seen: { units: Unit[]; reach: Reach | null | undefined }, unread: number, verb: "deploy" | "rollback"): { out: [string, string][]; not: string[] } {
+  const copied = new Set(seen.units.filter((u) => u.kind === "copybook").map((u) => u.file));
+  const tree = cobol.reader.detects([...head.keys(), ...files.map((f) => f.path)], "");
+  const member = (path: string): string | null => memberOf(cobol, path, copied, tree);
+  const there = new Set([...head.keys()].map(member)), gone = new Map<string, boolean>(), not: string[] = [];
+  const sources: { member: string; path: string; removed: string }[] = [];
   for (const f of files) {
-    const member = memberOf(f.path);
-    if (member) gone.set(member, !there.has(member));
+    const name = member(f.path), other = cobol.NOT_READ[extname(f.path).toLowerCase()];
+    if (name) {
+      gone.set(name, !there.has(name));
+      sources.push({ member: name, path: f.path, removed: f.removed });
+    } else if (other) not.push(`${f.path} is not in members.txt: ${other} is not read`);
+    else if (tree && cobol.kindOf(f.path) === "maybe") not.push(`${f.path} is not in members.txt: ${seen.reach === undefined ? "whether it is a member is unknown, because the code could not be read" : "no COPY that was read names it"}`);
   }
-  return gone.size ? [["members.txt", [...gone].map(([member, deleted]) => `${member}${deleted ? " deleted" : ""}`).sort().join("\n") + "\n"]] : [];
+  const again = new Map<string, { how: string; certain: boolean; path: string }>();
+  const programs = new Map(seen.units.filter((u) => u.kind === "program").map((u) => [u.id, u.file]));
+  for (const u of seen.reach?.units ?? []) {
+    for (const d of u.dependents) {
+      const file = programs.get(d.id);
+      // for a table only its readers and writers need a bind, not their callers; a name only spoken of (`table:`, a dataset) is not a source
+      const how = u.system === "sql" ? (d.via === "reads" || d.via === "writes" ? "bind check" : null)
+        : (d.via === "includes" || d.via === "calls") && !/^(table|dataset):/.test(u.id) ? "recompile" : null;
+      if (!how || !file || !head.has(file)) continue;
+      const name = member(file), before = name ? again.get(name) : undefined;
+      if (name && !gone.has(name)) again.set(name, { how: before?.how === "recompile" ? "recompile" : how, certain: d.certain || (before?.certain ?? false), path: file });
+    }
+  }
+  const has = (type: RegExp): boolean => [...gone.keys()].some((m) => type.test(m));
+  if (has(/^(PROGRAM|COPYBOOK) /)) {
+    not.push("no check here compiled or link-edited a COBOL program or copybook");
+    not.push(!seen.reach ? "which programs to recompile or relink is unknown: what the change reaches could not be worked out"
+      : `members.txt marks "recompile" only on programs the files here show to include or call what changed; dynamic calls and programs kept elsewhere are not seen${unread ? `, and ${unread} files here were not read, so the list may be incomplete` : ""}`);
+  }
+  if (has(/^(JOB|PROC) /)) not.push("no check here ran or validated the JCL");
+
+  const scripts = files.filter((f) => DATABASE_FILE.test(f.path));
+  if (scripts.length) not.push(`no check here ran a database script against a database, and the package applies none: ${some(scripts.map((f) => f.path))}`);
+  for (const [name, { path }] of again) sources.push({ member: name, path, removed: "" });
+  const text = blobs(repo, head, sources.map((s) => s.path));
+  const sql = unique(sources.filter((s) => /\bEXEC\s+SQL\b/i.test(`${text.get(s.path)?.toString("latin1") ?? ""}\n${s.removed}`)).map((s) => s.member));
+  if (sql.length) not.push(`no check here bound a DB2 plan or package; there is embedded SQL in ${some(sql)}`);
+  if (verb === "rollback" && scripts.length) {
+    const missing = scripts.filter((f) => f.status === "deleted").map((f) => f.path), older = scripts.filter((f) => f.status !== "deleted").map((f) => f.path);
+    not.push(`database changes are not undone by this package${missing.length ? `; only missing from it, not reversed: ${some(missing)}` : ""}${older.length ? `; the earlier text of a file, not a script that reverses the later one: ${some(older)}` : ""}`);
+  }
+
+  const lines = [...[...gone].map(([name, deleted]) => `${name}${deleted ? " deleted" : ""}`),
+    ...[...again].map(([name, a]) => `${name} ${a.how}${a.certain ? "" : " not certain"}`)].sort();
+  return { out: lines.length ? [["members.txt", lines.join("\n") + "\n"]] : [], not };
 }
 
 // ---------- what was measured and what was released ----------
@@ -346,9 +400,16 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     now = was = null;
     not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
   }
+  // A file nobody read can hold a use of what changed, whether or not the change touches it.
+  const elsewhere = [...new Set(now?.reach?.elsewhere.map((u) => u.file))];
+  if (elsewhere.length) not.push(`${elsewhere.length} unchanged files were not read, so a use in them is not shown: ${some(elsewhere)}`);
+  if (now && !now.reach) not.push("whether every unchanged file was read is unknown");
+  const unread = new Set([...(now?.reach?.unread.map((u) => u.file) ?? []), ...elsewhere]).size;
+  const cobol = await import("../../estate/cobol.ts");
+  const mine = { units: [...(now?.units ?? []), ...(was?.units ?? [])], reach: now?.reach };
   const projects = blobs(r.repoDir, head, [...head.keys()].filter((p) => p.endsWith("sfdx-project.json")));
   const sap = abap(head, files, new Set(base ? treeOf(r.repoDir, base).keys() : []));
-  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), sap, { out: mainframe(head, files), not: [] }]) {
+  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), sap, mainframe(r.repoDir, head, files, cobol, mine, unread, verb)]) {
     for (const [name, text] of part.out) out.set(name, text);
     not.push(...part.not);
   }
@@ -362,22 +423,35 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     out.set("region-proof.json", measured.body);
   }
 
+  let run: Run = "unknown";
+  try {
+    const sealed = await (await import("../environments.ts")).verifiedReceipt(r.repoDir, r.recordDir, r.commit);
+    if ("why" in sealed) not.push(`no VERIFIED run receipt for this commit: ${sealed.why}`);
+    else {
+      run = { verdict: "VERIFIED", run_id: sealed.run_id, receipt_sha256: sealed.sha256 };
+      if (base) not.push(`the run receipt covers that run's own change, which may be less than everything since ${base.slice(0, 12)} in this package`);
+    }
+  } catch (e) {
+    not.push(`the run receipt of this commit could not be checked: ${said(e)}`);
+  }
   // With no system read nothing was looked at, so an empty list would not be an answer.
   const reach = now?.reach ?? null, needs = reach?.systems?.length ? reach.needs_yes : null;
   if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || (reach?.systems ? "no system Loki reads was found in the change" : "the systems the change reaches are not known")}`);
-  if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
+  if (reach) {
+    try { out.set("reach.json", JSON.stringify(reach, null, 2) + "\n"); }
+    catch (e) { not.push(`reach.json could not be written: ${said(e)}`); }
+  }
 
   // The package runs nothing in a system, and holds no result of a check that did.
   if (projects.size && files.some((f) => /\.(cls|trigger|js|html|cmp)$|-meta\.xml$/.test(f.path))) not.push("no Apex test and no validation deploy ran in a Salesforce org for this package");
   if (sap.out.length || files.some((f) => /\.(abap|asddls)$/i.test(f.path))) not.push("no ABAP Unit test, ATC check or activation ran in an SAP system for this package");
   if (!base) not.push("there is no earlier package for this environment, so this one holds every file of the repository at this commit, not only the change");
-  if (reach?.elsewhere.length) not.push(`${reach.elsewhere.length} thing${reach.elsewhere.length === 1 ? " was" : "s were"} not read in files the change does not touch, so a use of it there is not shown (reach.json)`);
   const links = [...head].filter(([, e]) => !e.mode.startsWith("100")).length;
   if (now?.systems.length && links) not.push(`${links} link${links === 1 ? "" : "s"} or submodule${links === 1 ? " was" : "s were"} not read, so a use of this change from there is not shown`);
   const last = released.last(r.environment, r.commit);
   const way_back = verb === "rollback" ? [`this package takes ${base ? base.slice(0, 12) : "the earlier release"} back to ${r.commit.slice(0, 12)}`] : [
     "save what the system holds now before you import this",
-    `loki deploy rollback --target ${r.target.name} --environment ${r.environment} --by NAME --reason TEXT --expected-deploy ID writes a package back only to an earlier release that Loki recorded as live and healthy, and refuses otherwise; ${last ? `the newest release recorded before this one is ${last.slice(0, 12)}` : "no earlier release is recorded"}`];
+    `loki deploy rollback --target ${r.target.name} --environment ${r.environment} --by NAME --reason TEXT --expected-deploy ID writes a package back only to an earlier release that a named person accepted or that Loki recorded as live and healthy, and refuses otherwise; ${last ? `the newest release recorded before this one is ${last.slice(0, 12)}` : "no earlier release is recorded"}`];
   if (sap.added.length) way_back.push(`objects.txt cannot say what to delete: to take this back, delete by hand what it added: ${sap.added.join(", ")}`);
 
   const manifest: Manifest = {
@@ -389,12 +463,12 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     unread: now && unique([...now.unread, ...(was?.unread ?? []), ...(reach?.unread ?? [])]),
     // Every other file of the package; those under files/ have theirs above.
     lists: [...out].filter(([name]) => !name.startsWith("files/")).map(([path, body]) => ({ path, sha256: sha256(body) })),
-    way_back, earlier, release_by: r.target.approvers, needs_yes: needs, proof, not_done: not,
+    way_back, earlier, release_by: r.target.approvers, needs_yes: needs, proof, run, not_done: not,
   };
   out.set("README.txt", readme(manifest, r, verb));
   manifest.lists.push({ path: "README.txt", sha256: sha256(out.get("README.txt")!) });
   out.set("manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-  return { dir, manifest, out, newest };
+  return { dir, manifest, out, newest, elsewhere: elsewhere.length };
 }
 
 /** The package in words, for the person who carries it. Names come from the repository: one line each, no control characters. */
@@ -409,7 +483,10 @@ function readme(m: Manifest, r: DeployRequest, verb: "deploy" | "rollback"): str
     ...part("Lists to import from", m.lists.map((l) => l.path).filter((x) => /\.(xml|txt)$/.test(x) && x !== "README.txt"), "none was written"),
     ...part("Needs a person's yes", (m.needs_yes ?? []).map((n) => `${n.what}: ${n.why}, ${n.detail}`), m.needs_yes ? "nothing the readers found" : "unknown"),
     ...part("Not read", unread.map((u) => `${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`), m.unread ? "nothing the readers reported" : "unknown: the code could not be read"),
-    ...part("Checks", p ? [`behaviour compared in ${p.region}${p.stand_in ? " (stand-in)" : ""}: ${p.unchanged ? "unchanged" : "not shown unchanged"}`] : [], "none is recorded in this package"),
+    ...part("Checks", [
+      ...(p ? [`behaviour compared in ${p.region}${p.stand_in ? " (stand-in)" : ""}: ${p.unchanged ? "unchanged" : "not shown unchanged"}`] : []),
+      ...(m.run === "unknown" ? [] : [`run receipt of this commit: VERIFIED, run ${m.run.run_id}`]),
+    ], "none is recorded in this package"),
     ...part("Not checked or not done", m.not_done, "nothing further is recorded"),
     ...part("Way back", m.way_back, "unknown"),
     `Released by: ${m.release_by?.map(one).join(" or ")}. After the release, record it with loki deploy accept (the deploy printed the full command).`, "",
@@ -424,7 +501,7 @@ function noteOf(r: DeployRequest, got: Built): string {
     ? `behaviour unchanged in ${proof.region}, ${caught} of ${proof.planted.length} planted versions caught${proof.stand_in ? " (stand-in)" : ""}`
     : "behaviour not shown unchanged";
   const open = got.manifest.not_done.length;
-  return `ready at ${got.dir}; read README.txt there${open ? ` (${open} not checked or not done)` : ""}; ${needs ? `${needs.length} need a person's yes` : "what needs a yes: unknown"}; ${proven}; ${release_by!.join(" or ")} releases it; ` +
+  return `ready at ${got.dir}; read README.txt there${open ? ` (${open} not checked or not done)` : ""}; ${needs ? `${needs.length} need a person's yes` : "what needs a yes: unknown"}${got.elsewhere ? ` (${got.elsewhere} unchanged files not read)` : ""}; ${proven}; ${release_by!.join(" or ")} releases it; ` +
     `then record it: loki deploy accept --target ${r.target.name} --environment ${r.environment} --expected-deploy ${r.id} --by NAME --reason "<change number, return codes>"`;
 }
 

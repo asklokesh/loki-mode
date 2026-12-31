@@ -84,7 +84,9 @@ const { listParts } = await import(`${ROOT}/loki-ts/src/util/parts.ts`);
 const screen = listParts({ HOME: home, LOKI_PARTS_ROOT: ROOT } as NodeJS.ProcessEnv).find((x: { id: string }) => x.id === "notices/desktop");
 say("the notice on your own screen is a part a person can remove", screen?.removable === true && screen?.default === false);
 const sn = s.noticeFor("blocked", { result: { run_id: "r9", label: "BLOCKED", left: [], who: "you", next: { say: "answer it", command: null }, ended: "finished", cost_usd: null, pr_url: null }, needs: "http://127.0.0.1:47821/needs" } as never);
-say("a link keeps the page of the Hub it opens and drops any other fragment", n.cleanLink("http://127.0.0.1:47821/?token=abc#needs/answer") === "http://127.0.0.1:47821/#needs/answer" && n.cleanLink("http://127.0.0.1:47821/#open=abc123") === "http://127.0.0.1:47821/");
+say("a link keeps the page of the Hub it opens and drops any other fragment", n.cleanLink("http://127.0.0.1:47821/?token=abc#needs/answer") === "http://127.0.0.1:47821/#needs/answer" && n.cleanLink("http://127.0.0.1:47821/#open=abc123") === "http://127.0.0.1:47821/"
+  && n.cleanLink("http://127.0.0.1:47821/#needs?proposal=a1-B_2") === "http://127.0.0.1:47821/#needs?proposal=a1-B_2"
+  && ["#needs?proposal=", "#needs?proposal=a&token=b", "#needs?proposal=a%2Fb", "#needs?proposal=a.b", "#needs?token=abc"].every((h) => n.cleanLink(`http://127.0.0.1:47821/${h}`) === "http://127.0.0.1:47821/"));
 say("slack_events builds a notice with the label as its title and the Hub page as its link", /NEEDS ANSWER/.test(sn.title) && sn.link === "http://127.0.0.1:47821/needs" && sn.lines.length === 4);
 
 // a Hub stand-in: a finished notice the Hub sends is not sent a second time from the run; a Hub with no channel leaves the direct sends

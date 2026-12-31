@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
-import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
+import { approved, MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX, STANDS } from "../../../../../loki-ts/src/measures/defs.ts";
 import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
 import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
@@ -278,8 +278,6 @@ function compared(db: Db, pieces: readonly Piece[], tried: ReadonlySet<string>, 
 }
 
 /** The labels that let a change through. */
-const approved = (label: string): boolean => label === "VERIFIED" || label === "ALREADY_SATISFIED";
-
 const unclassifiedReason = "Legacy Change reports lack independently confirmed deployment scope or identity.";
 function deploymentCoverage(db: Db, { f, scope: s, p }: Asked) {
   const teamScope = s.team ? db.select().from(teamRepos).where(eq(teamRepos.teamId, s.team)).all() : null;
@@ -362,6 +360,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
+    scorecard: [fig("first_useful"), fig("approved_waiting"), shipFigure("unattended"), shipFigure("recovery_in_policy")],
     versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p, figures), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
@@ -696,7 +695,7 @@ export function mount(ctx: RouteCtx): void {
     const coverage = deploymentCoverage(db, a);
     const figures = (Object.keys(MEASURES) as MeasureId[]).map(id => {
       const fig = figure(id, a.f, a.scope, a.p, addr);
-      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts"].includes(id)
+      return ["deploys", "rollbacks", "deploys_held", "opened_to_live", "person_acts", "unattended", "recovery_in_policy"].includes(id)
         ? deploymentFigure(fig, coverage) : fig;
     });
     const held = coverage?.unclassified;
