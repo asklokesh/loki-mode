@@ -537,7 +537,7 @@ export function RequestedLearning({ row, evidence }: { row: RequestedGoal; evide
 }
 
 /** What a person allows, said before the Allow button. */
-export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself and your branch rule merges it; the first revert, rollback or incident ends this permission.";
+export const ALLOW_MEANS = "If you allow a kind, Loki answers yes on such a change by itself; it merges one only once a GitHub App ID is signed for the kind. The first revert, rollback or incident ends this permission.";
 
 /** The one question asked before a kind is allowed: what it allows and how to take it back. */
 export const allowSay = (kind: string): string => `From now on a ${kind} change that is VERIFIED and not held may merge without a reviewer once a GitHub App ID is signed for it (loki merge policy allow ${kind} --by NAME --github-app-id N); until then a person merges. To take this back, press Take back on the ${kind} row here; the first revert, rollback or incident also ends it.`;

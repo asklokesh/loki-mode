@@ -973,6 +973,20 @@ for (const gate of ["head", "look", "rules", "status", "disabled"]) {
   row("a cancellation cut off while delivery is on is asked again and the change stays watched",
     ["opened", null, false, 2], [r.state, r.armed_head, w.look.armed, w.acts.filter((a) => a === "disarm").length]);
 }
+{ // plant: a repeated cancellation trusted without a second look
+  const w = world();
+  let r = await armed(w);
+  w.may = false;
+  w.die = "disarm";
+  try { r = await line.step(r, w.deps); } catch { r = w.saved; }
+  w.die = false;
+  const disarm = w.deps.disarm, look = w.deps.look;
+  let merged = false;
+  w.deps.disarm = async (x: any) => { const done = await disarm(x); merged = true; return done; };
+  w.deps.look = async (x: any) => { const seen = await look(x); return merged && seen.ok ? { ok: true, value: { ...seen.value, state: "merged", armed: false, merge_commit: "ccc" } } : seen; };
+  r = await line.step(r, w.deps);
+  row("a host that merged while the cancellation was asked again stops the deploy", ["stopped", "ccc"], [r.state, r.merge_commit]);
+}
 {
   const w = world();
   const r = await walk(w, fresh(), "answered");

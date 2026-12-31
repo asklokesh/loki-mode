@@ -785,7 +785,17 @@ async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, i
       // delivery is on: the cancellation did not take, so it is asked again and the change stays watched
       r.intent = null;
       r.armed_head ??= r.head;
-      return await disarmed(r, deps, before) ?? move(r, deps, before, "opened", { act: "disarm" });
+      const held = await disarmed(r, deps, before);
+      if (held) return held;
+      // as when delivery is off: a cancellation that answered well can also mean the host had already merged
+      const again = await hostRead(() => deps.look(r));
+      if (again.ok && again.value.state === "merged") return merged(r, deps, before, again.value, "The host merged during cancellation. Deployment stopped for review.");
+      if (!again.ok || (again.value.state === "open" && again.value.armed)) {
+        r.armed_head = r.head;
+        r.intent = { ...intent };
+        return hold(r, deps, before, again.ok ? "The host has not confirmed cancellation of the merge." : again.reason);
+      }
+      return move(r, deps, before, "opened", { act: "disarm" });
     }
     r.intent = null;
     if (!r.done.includes(intent.key)) r.done.push(intent.key);
