@@ -265,7 +265,7 @@ export function byOwner(rec: WideRecord): OwnerRow[] {
       const row = by.get(o) ?? { owner: o, repos: 0, open: 0, merged: 0, said_no: 0, not_started: 0 };
       row.repos++;
       if (pr === "open") row.open++; else if (pr === "merged") row.merged++; else if (pr === "closed") row.said_no++;
-      if (i.state === "none" || i.state === "waiting") row.not_started++;
+      if ((i.state === "none" || i.state === "waiting") && !changeTry(i)) row.not_started++; // one waiting for another try has started
       by.set(o, row);
     }
   }

@@ -1104,12 +1104,14 @@ phone in as the owner of this Hub. Then paste the chat keys on the phone under M
 
 ## Things that will bite you
 
-**Stopping a worker stops its build.** On SIGTERM `loki queue work` and
-`loki runner start` stop the running item in order: its work so far is on its
-branch. Give a container at least a minute to stop (`--stop-timeout 60`). A
-runner whose folder and `~/.loki` are on volumes goes on with that item when it
-starts again; otherwise its Hub lease hands the item to another worker when it
-expires.
+**One SIGTERM does not stop a worker's build.** On the first SIGTERM `loki queue
+work` and `loki runner start` finish the item they hold, lease nothing more and
+exit. An idle worker exits at once. A second SIGTERM (`docker kill --signal TERM`
+a second time) or SIGINT stops the run in order: its work so far is on its
+branch. `docker stop` sends one SIGTERM, so an item that outlasts the stop timeout
+(`--stop-timeout`) ends in SIGKILL with no ordered stop. A runner whose folder and
+`~/.loki` are on volumes goes on with that item when it starts again; otherwise
+its Hub lease hands the item to another worker when it expires.
 
 **No credentials in the image.** Every credential is injected at pod start from
 a Secret or `.env`. A credential baked into a shared image is readable by every
@@ -1221,7 +1223,7 @@ The question is whether two screens agree about stock after a customer reserves 
 5. A read-only production plan waits for a fresh review. No production deployment is requested. Staging returns to the original display.
 6. The example makes the preview shelf return two consecutive server errors. Watch the monitor automatically restore the previous builds in reverse order and check both views again.
 
-Use `loki tour --delivery --json` for the ordered events and build identities. Look for exit 0, `"ok":true` and a final
+Use `loki tour --delivery --json` for the ordered events and build identities. Each event's `since_previous_ms` shows how long passed since the event before it. Look for exit 0, `"ok":true` and a final
 `complete` event with 45 health checks, including six during setup and two deliberate failures. Save the output before closing the terminal.
 To stop, press Ctrl+C once and let cleanup finish. The example removes its temporary projects on normal exit or a handled stop.
 A forced kill can leave files behind. For an incomplete run, check the last event, local tools, loopback and temporary directory
@@ -2458,7 +2460,8 @@ For an existing service, enroll a new target and separate Deployment. Review the
 obtain fresh approvals and establish a verified preview and staging baseline before switching
 traffic. Keep the old Deployment available during the transition. Changing the target setup
 invalidates prior approvals and image statements. A tag-only history cannot establish a signed
-rollback digest.
+rollback digest. A rollback of a signed target is refused when the earlier build's image statement
+or VERIFIED receipt is missing.
 
 In trusted CI, build and push from the exact Git revision. Use Buildx `--metadata-file metadata.json`
 with provenance enabled. Loki requires a regular JSON object file up to 4 MiB with unique

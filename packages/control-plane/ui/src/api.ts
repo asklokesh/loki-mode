@@ -1668,6 +1668,7 @@ export interface TeamBaseline {
 export interface MontricsPage {
   delivery_baseline?: TeamBaseline | null;
   /** absent on an older server */ rule?: LabelRule;
+  /** absent on an older server */ scorecard?: Figure[];
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;
   activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };
   weeks: Week[]; causes: { cause: string; whose: Whose; n: number; rows: string }[]; waits: { on: string; n: number; oldest: string | null; rows: string }[];
