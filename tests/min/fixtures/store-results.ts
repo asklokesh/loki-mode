@@ -1,7 +1,8 @@
 import "./home-guard.ts";
-// Driver for the store, the commands and the figures of the three pieces of work kept by migration 0065. Every leg fails when the guard it names is taken out.
-//   S1 SQLite, S2 Postgres (only with LOKI_TEST_PG, else SKIP): a store made up to 0063 and one that also has 0064
-//      open with their old rows unchanged, owner, review_by and expires_on null, the four tables present, and a second open changes nothing
+// Driver for the store, the commands and the figures of the three pieces of work kept by migration 0067. Every leg fails when the guard it names is taken out.
+//   S1 SQLite, S2 Postgres (only with LOKI_TEST_PG, else SKIP): a store made up to 0063, one that also has 0064, and one that also has 0066
+//      open with their old rows unchanged, owner and review_by null, expires_on set only for a fact already noted as expired, the four tables present,
+//      and a second open changes nothing
 //   N1 a store without the new tables still answers "not available" (server/drift_facts.ts, server/routes/targets.ts)
 //   F1 no sample is "not known"; a server without upper_95 draws the counts alone
 //   F2 "improved" is never said while a list of missing, shrunk or unknown checks has a row, and each row (missing work first) is drawn
@@ -36,19 +37,21 @@ type Migration = { tag: string; when: number; sql: string };
 const entries: Migration[] = (JSON.parse(readFileSync(join(folder, "meta/_journal.json"), "utf8")) as { entries: { tag: string; when: number }[] }).entries
   .map((e) => ({ ...e, sql: readFileSync(join(folder, `${e.tag}.sql`), "utf8") }));
 const upTo63 = entries.filter((e) => Number(e.tag.slice(0, 4)) <= 63);
-const m65 = entries.find((e) => e.tag.startsWith("0065_"));
-const m64 = entries.find((e) => e.tag === "0064_tool_effects")!;
+const added = entries.find((e) => e.tag === "0067_store_results");
+const m64 = entries.find((e) => e.tag === "0064_tool_effects")!, m66 = entries.find((e) => e.tag === "0066_knowledge_terms")!;
 
 const NEW_TABLES = ["hole_packages", "cost_limits", "tool_results", "tool_status_reads"];
 const VARIANTS: { name: string; applied: () => Migration[] }[] = [
   { name: "made up to 0063", applied: () => upTo63 },
-  { name: "0064 then 0065", applied: () => [...upTo63, m64] },
+  { name: "made up to 0064", applied: () => [...upTo63, m64] },
+  { name: "made up to 0066", applied: () => [...upTo63, m64, m66] },
 ];
 
 const INSERT_ITEM = "insert into knowledge_items (tenant, id, source_id, kind, title, body, url, at, state, access_key) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 function plant(sqlite: any, applied: Migration[]): { items: Record<string, unknown>[]; result: unknown } {
   sqlite.query(INSERT_ITEM).run("", "k1", "s1", "fact", "Deploys", "Deploys go out on Tuesdays.", null, "2026-10-01T00:00:00Z", "current", "all");
   sqlite.query(INSERT_ITEM).run("org-2", "k2", "s2", "fact", "Owners", "The ledger has two owners.", "https://example.invalid/2", "2026-11-01T00:00:00Z", "stale", "all");
+  sqlite.query("update knowledge_items set state_note = ? where id = ?").run("expired on 2026-01-02", "k2");
   const had = applied.some((e) => e === m64);
   if (had) sqlite.query("insert into tool_results (call_id, org_id, text, at) values (?, ?, ?, ?)").run("c1", "o", "done", "2026-12-01T00:00:00Z");
   return { items: sqlite.query("select * from knowledge_items order by id").all(), result: had ? sqlite.query("select * from tool_results").all() : null };
@@ -62,9 +65,10 @@ function upgraded(url: string, before: ReturnType<typeof plant>, shape: (sqlite:
   const items = q("select * from knowledge_items order by id");
   same(items.length, before.items.length, "the old rows are all there");
   items.forEach((row, i) => {
-    for (const k of ["owner", "review_by", "expires_on"]) ok(k in row && row[k] === null, `${row.id}: ${k} is ${JSON.stringify(row[k])}, not null`);
-    const old = Object.fromEntries(Object.keys(before.items[i]!).map((k) => [k, row[k]]));
-    same(old, before.items[i], `${row.id} changed`);
+    for (const k of ["owner", "review_by"]) ok(k in row && row[k] === null, `${row.id}: ${k} is ${JSON.stringify(row[k])}, not null`);
+    same(row.expires_on, row.id === "k2" ? "2026-01-02" : null, `${row.id}: its last day`);
+    const kept = Object.keys(before.items[i]!).filter((k) => k !== "expires_on");
+    same(kept.map((k) => row[k]), kept.map((k) => before.items[i]![k]), `${row.id} changed`);
   });
   if (before.result) same(q("select * from tool_results"), before.result, "a kept tool answer changed");
   // the tables of db/schema.ts are the ones the migration made
@@ -88,10 +92,11 @@ function upgraded(url: string, before: ReturnType<typeof plant>, shape: (sqlite:
   } finally { second.sqlite.close(); }
 }
 
-await leg("S0: 0065 is in the journal after 0063", () => ok(!!m65 && m65.when > m64.when && upTo63.length > 60, "no 0065 entry, or its time is not after 0064's"));
+// a migration older than one a store has already run is skipped there
+await leg("S0: 0067 is the newest entry of the journal", () => ok(!!added && entries.every((e) => e === added || e.when < added.when) && upTo63.length > 60, "no 0067 entry, or one is newer"));
 
 for (const [i, v] of VARIANTS.entries()) await leg(`S1: SQLite, ${v.name}`, () => {
-  ok(m65, "no 0065 migration");
+  ok(added, "no 0067 migration");
   const path = join(TMP, `older-${i}.db`), old = new Database(path, { create: true }), applied = v.applied();
   // as db/migrate.ts migrateFile writes it: one statement per part, the hash and the journal time
   old.exec("CREATE TABLE __drizzle_migrations (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)");
@@ -109,7 +114,7 @@ if (!server) console.log("SKIP S2: Postgres: LOKI_TEST_PG is not set");
 else {
   const { PgDatabase } = await import(cp("db/pg.ts"));
   for (const v of VARIANTS) await leg(`S2: Postgres, ${v.name}`, () => {
-    ok(m65, "no 0065 migration");
+    ok(added, "no 0067 migration");
     const name = `t_${randomBytes(10).toString("hex")}`, admin = new PgDatabase(`${server}/postgres`);
     try { admin.exec(`create database ${name}`); } finally { admin.close(); }
     const url = `${server}/${name}`, old = new PgDatabase(url), applied = v.applied();

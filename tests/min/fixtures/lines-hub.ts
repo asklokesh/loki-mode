@@ -48,7 +48,7 @@ const { createApp } = await import(`${cp}/server/app.ts`);
 const { openDb } = await import(`${cp}/db/migrate.ts`);
 const wk = await import(`${cp}/server/lines_keeper.ts`), { startKeeper } = wk;
 const tn = await import(`${cp}/db/tenancy.ts`);
-const { lineId } = await import(`${cp}/db/lines.ts`);
+const { lineId, startValuesOf } = await import(`${cp}/db/lines.ts`);
 const { cardDir } = await import(`${cp}/../../../loki-ts/src/e10ext/repomemory.ts`);
 const { writeLineNew } = await import(`${root}/loki-ts/src/lines/line_file.ts`);
 
@@ -232,6 +232,11 @@ const traceOf = (id: string, cause: string) => (sqlite.query("select trace_id t 
 ins("r3", traceOf(hourly, "once"), null, "VERIFIED", { started_by: "job:hourly", actor: "me" });
 const f3 = await shown("hourly");
 say("L10 only runs with a price are counted in the cost, and refused starts are no runs", f3.usd_total === 6 && f3.usd_runs === 2 && f3.runs_total === count(hourly) && f3.runs.find((r: any) => r.run?.run_id === "r3").usd === null && (await shown("old-nightly")).runs_total === 0, [f3.usd_total, f3.usd_runs, f3.runs_total]);
+// a second firing that joined the same queued work shares its trace: the run and its cost still count once
+sqlite.query("insert into line_firings (id, line_id, org_id, due_at, cause, state, trace_id) values ('joined', ?, 'main', '2000-01-01T00:00:00.000Z', 'schedule', 'fired', ?)").run(hourly, tr[1]!);
+const f3j = await shown("hourly");
+say("L10 two starts of one run count its cost once", f3j.usd_total === 6 && f3j.usd_runs === 2 && startValuesOf(sqlite, hourly, "main").filter((r: any) => r.cost_usd === 4).length === 1, [f3j.usd_total, f3j.usd_runs]);
+sqlite.query("delete from line_firings where id = 'joined'").run();
 ins("r4", traceOf(hook, "webhook"), null, "FAILED", { started_by: "job:hook", actor: "me" });
 const f4 = await shown("hook");
 say("L5 a failed last run turns the job red, with a link to that run", f4.lamp === "red" && f4.lamp_word === "Needs a look" && f4.actions[0].path === "#run/s/r4" && !(await cards()).some((n) => n.id === `job:${hook}`), [f4.lamp, f4.lamp_why, f4.actions]);

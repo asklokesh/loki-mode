@@ -81,6 +81,7 @@ Done:       all 3 things asked for passed their checks
 Left:       nothing
 Who:        you
 Next:       Review and merge the pull request
+Checked:    not reviewed; proved by a test the change did not touch, which fails on the base commit and passes on the change: t
 PR:         https://github.com/you/repo/pull/12
 Cost:       $0.42
 Details:    .loki/review/HANDOFF.md

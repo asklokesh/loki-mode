@@ -248,6 +248,8 @@ await row("H9 the routes each have a scope row", async () => {
     ["POST", "/v1/learning/reviews/:id/case", "work:start"],
     ["POST", "/v1/learning/alone/allow", "org:admin"],
     ["POST", "/v1/learning/alone/take-back", "work:start"],
+    ["POST", "/v1/learning/lessons/:id/replay", "machine"],
+    ["POST", "/v1/learning/lessons/:id/keep", "machine"],
   ], "rows");
 });
 // delivery and journeys (routes/ship.ts, 13.23.0): the command and the two views are stood in for, so nothing runs
@@ -460,7 +462,7 @@ await row("H16 a delivery card names its changes and when they came to wait, ope
   const [local] = needsOfDelivery("acme/api", rehearsal, "ana");
   eq([local.title, local.why, local.actions[0].label], ["Staging rehearsal passed for web", "Rehearse production locally? Add an export. Target web, build aaaaaaaaaaaa.", "Rehearse production"], "rehearsal");
   const other = needsOfDelivery("acme/api", view(true), "bo");
-  eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana."], "for anybody else");
+  eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana. You are signed in as bo."], "for anybody else");
 });
 await row("H16b a repair tracks its own queue item and run, never a worker's unconfirmed claim of a fix", async () => {
   const q = await import(join(CP, "server/routes/queue.ts")), { startRepair } = await import(join(CP, "server/follow.ts"));

@@ -10,6 +10,7 @@ import { NOT_MEASURED, costSnapshot, lokiDirExists, lokiDirOf, readJson, session
 import { pidAlive } from "./fleet.ts";
 import { currentLabel } from "../../../../../loki-ts/src/engine10/types.ts";
 import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
+import { resultOfRun } from "../../../../../loki-ts/src/util/run_outputs.ts";
 import { hubNow, type HubGauge } from "../hub_health.ts";
 
 type Rec = Record<string, unknown>;
@@ -46,7 +47,9 @@ export function buildMetricsText(repoDir: string, hub: readonly HubGauge[] = [])
     const d = readJson(join(r.dir, "receipt.json"));
     if (!isObj(d)) continue;
     total++;
-    const v = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(outcomeOf(d)).toLowerCase() : "unknown";
+    let said = typeof d.verdict === "string" && /^[A-Z_]{1,40}$/.test(d.verdict) ? currentLabel(outcomeOf(d)) : "unknown";
+    if (said === "VERIFIED" || said === "ALREADY_SATISFIED") said = resultOfRun(r.dir, r.id)?.label ?? said; // a proven word the run lowered later is not counted as proven
+    const v = said.toLowerCase();
     byVerdict.set(v, (byVerdict.get(v) ?? 0) + 1);
   }
   gauge("loki_runs_total", "Runs of this repository with a sealed receipt", "gauge", [`loki_runs_total ${total}`]);

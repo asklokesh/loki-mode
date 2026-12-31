@@ -104,7 +104,7 @@ export function keyGate(ctx: RouteCtx, c: Context): Response | null {
 }
 
 /** The operations this process is sending now: no status read and no person settles one of these as not done. */
-const sending = new Set<string>();
+export const sending = new Set<string>();
 // The key_ref of a server whose key or client was pasted on a page: a mark, not an environment variable.
 const MADE = /^env:TOOL_[0-9A-F]{12}_KEY$/;
 const rowOf = (id: string | null) => (id ? catalog().find((r) => r.id === id) : undefined);
@@ -528,6 +528,8 @@ export function mount(ctx: RouteCtx): void {
     const org = orgNow(), id = c.req.param("id"), e = isOperation(id) ? effectOf(sqlite(), org, id) : null;
     if (!e) return no(c, "no such call", "not_found", 404);
     if (e.outcome !== "unsure") return no(c, "This call is not waiting for a decision.", "not_unsure", 409);
+    // a card names the send it was drawn for: the same id is used again after "did not happen", and an old press never decides a newer send
+    if (b?.["at"] !== undefined && b["at"] !== e.at) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     if (sending.has(id)) return no(c, "This call is still being sent.", "still_sending", 409);
     // no end of the send is recorded: it may still be on its way from another Hub, so freeing the call takes a second yes
     if (verdict === "not_done" && e.ms === null && b?.["confirm_unfinished"] !== true)
