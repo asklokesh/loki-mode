@@ -11,6 +11,7 @@ import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
 import { audit, recordAction } from "./audit.ts";
 import { agentActorOf, isAgentActor } from "./agent_actor.ts";
+import { leaseRunActor } from "./lease_credential.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, hubBrowsers, identities, queueItems, runs, users } from "../db/schema.ts";
 import { digestEqual, ownerOrg, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
@@ -313,6 +314,9 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["POST", "/v1/queue/lease-pinned", "queue:work"],
   ["POST", "/v1/queue/lease", "queue:work"],
   ["POST", "/v1/queue/items/:id/heartbeat", "queue:work"],
+  ["POST", "/v1/queue/items/:id/credential", "queue:work"],
+  // the level of a repository (repo_level.ts): a reader of runs reads it; lowering it is a person's, and the route refuses any other credential
+  ["GET", "/v1/repo-level", "runs:read"], ["POST", "/v1/repo-level/lower", "work:start"],
   ["POST", "/v1/queue/items/:id/goal", "queue:work"],
   ["POST", "/v1/queue/items/:id/goal/status", "queue:work"],
   ["POST", "/v1/queue/items/:id/goal/continue", "queue:work"],
@@ -435,7 +439,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/montrics/levels", "runs:read"],
   ["GET", "/v1/playbooks", "runs:read"], ["PUT", "/v1/playbooks", "runs:write"], ["DELETE", "/v1/playbooks/:id", "runs:write"], ["POST", "/v1/playbooks/:id/restore", "runs:write"], ["POST", "/v1/playbooks/:id/run", "work:start"],
   ["PUT", "/v1/holes/imports", "runs:write"], ["GET", "/v1/holes/imported", "runs:read"], ["POST", "/v1/holes/imported/fix", "work:start"], ["POST", "/v1/holes/imported/state", "runs:write"],
-  ["GET", "/v1/tools", "org:read"], ["PUT", "/v1/tools", "org:admin"], ["DELETE", "/v1/tools/:id", "org:admin"], ["POST", "/v1/tools/:id/restore", "org:admin"], ["PUT", "/v1/tools/:id/rules", "org:admin"], ["POST", "/v1/tools/:id/test", "org:admin"], ["POST", "/v1/tools/:id/call", "runs:ingest"], ["GET", "/v1/tools/calls", "runs:read"],
+  ["GET", "/v1/tools", "org:read"], ["PUT", "/v1/tools", "org:admin"], ["DELETE", "/v1/tools/:id", "org:admin"], ["POST", "/v1/tools/:id/restore", "org:admin"], ["PUT", "/v1/tools/:id/rules", "org:admin"], ["POST", "/v1/tools/:id/test", "org:admin"], ["POST", "/v1/tools/:id/call", "runs:ingest"], ["GET", "/v1/tools/calls", "runs:read"], ["POST", "/v1/tools/calls/:id/decide", "org:admin"],
   // a sender proves itself by its signature, never by a token (CHAT_CALL, SIGNAL_CALL and STATION_CALL below): no API token opens these
   ["POST", "/v1/chat/in/:adapter", "machine"], ["POST", "/v1/signals/in/:kind/:id", "machine"], ["POST", "/v1/stations/answer/:ask", "machine"],
   ["POST", "/v1/signals", "queue:enqueue"], ["GET", "/v1/proposals", "runs:read"], ["POST", "/v1/proposals/:id/decide", "work:start"],
@@ -581,7 +585,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     const bearer = /^Bearer (.+)$/i.exec(header ?? "")?.[1] ?? "", at = o.now?.() ?? new Date();
     if (bearer.startsWith(BROWSER_PREFIX)) return (!o.ownerOff || o.secure?.(c)) && browserLive(o.db, bearer, !o.ownerOff && peerIsLoopback(c), at) ? { ...owner, browser: BROWSER_RE.exec(bearer)![1]! } : null;
     const identityRead = ["GET", "HEAD"].includes(c.req.method) && /^\/v1\/queue\/worker-identity\/?$/.test(c.req.path);
-    return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at, o.db.$client) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at, undefined, !identityRead) : null);
+    return runActorOf(bearer, ownerSha, at) ?? leaseRunActor(bearer, ownerSha, at, o.db.$client) ?? agentActorOf(bearer, ownerSha, at, o.db.$client) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at, undefined, !identityRead) : null);
   };
   const authorize = async (c: Context, next: Next, actor: Actor | null) => {
     // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
