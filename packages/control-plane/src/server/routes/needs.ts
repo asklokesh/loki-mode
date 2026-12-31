@@ -52,7 +52,7 @@ import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
 import { endpointRefusal, setPolicy } from "../../../../../loki-ts/src/util/company_endpoints.ts";
 import { policyFor } from "../../db/endpoints.ts";
 import { stoppedFor } from "../stopper.ts";
-import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../ui/src/lib/agreement.ts";
+import { agreementOwner, standingOf, type Agreement, type Readings } from "../../../../../loki-ts/src/plan/agreement_standing.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, uniqueAckRun, type AppRef, type Odd, type PrChecks } from "./work.ts";
