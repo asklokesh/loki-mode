@@ -1636,13 +1636,13 @@ await leg("hands check stop: one signal to the recorded process, none to another
   const d = new Database(":memory:"), heard = join(T, "hands-stop.txt");
   for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
   writeFileSync(heard, "");
-  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "ignore", stderr: "ignore" });
+  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; echo ready; exec >/dev/null; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "pipe", stderr: "ignore" });
   const add = (id: string, org: string, run: string, pid: number) => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid) values (?, ?, 's', ?, 'running', 'here', 'sam', '2026-12-24T00:00:00.000Z', ?)`).run(id, org, run, pid);
   const at = (id: string) => (d.query("select state, note from proof_asks where id = ?").get(id) as { state: string; note: string | null });
   try {
     add("a", "acme", "e10-stop", child.pid);
     add("b", "acme", "e10-other", process.pid);
-    await Bun.sleep(300);
+    await child.stdout.getReader().read(); // its trap is set; a child that exits first ends this wait too
     eq(endChecks(d, "beta"), [], "another organisation");
     eq(at("a").state, "running", "another organisation's check goes on");
     eq([endChecks(d, "acme"), endChecks(d, null)], [[], []], "reached");
