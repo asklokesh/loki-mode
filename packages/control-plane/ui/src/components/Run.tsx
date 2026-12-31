@@ -58,6 +58,8 @@ export function PromiseList({ items }: { items: { text: string; state: PromiseSt
   );
 }
 
+const DIFF_LAYOUT = "loki-control-diff-layout";
+
 /* ---------- log ---------- */
 export interface LogLine { text: string; time?: string; tone?: "bad" | "ok" | "warn" }
 export interface LogGroup { id: string; step: string; state: StepState; seconds?: number | null; lines: LogLine[] }
@@ -211,7 +213,8 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
   const [boxHost] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
   const boxSlot = (el: HTMLDivElement | null): void => { if (el && boxHost && boxHost.parentNode !== el) el.appendChild(boxHost); };
   const [open, setOpen] = useState<Record<string, Opened>>({});
-  const [mode, setMode] = useState("unified");
+  const [mode, setLayout] = useState(() => { try { return localStorage.getItem(DIFF_LAYOUT) === "side" ? "side" : "unified"; } catch { return "unified"; } });
+  const setMode = (v: string): void => { setLayout(v); try { localStorage.setItem(DIFF_LAYOUT, v); } catch { /* storage blocked: kept until the page closes */ } };
   const [onlySince, setOnlySince] = useState(false);
   const [showFold, setShowFold] = useState<Record<"generated" | "moved", boolean>>({ generated: false, moved: false });
   const [pick, setPick] = useState<Pick | null>(null);
@@ -356,7 +359,7 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
             <Icon id={o ? "down" : "right"} /><span className="lk-long lk-grow">{f.path}</span>{counted(f.added, "+")}{counted(f.removed, "-")}
           </button>
         </div>
-        <div className="lk-line lk-under">
+        <div className="lk-line lk-under" role="group" aria-label={f.path}>
           <span className="lk-sm lk-f2 lk-long lk-grow">{[f.why, f.promise].filter(Boolean).join(". ")}</span>
           {f.read === "changed" ? <span className="lk-sm">Changed since you read it</span> : null}
           {road.can_mark !== undefined ? <Checkbox label="Read" checked={f.read === "read"} disabled={!canReview || road.can_mark !== true} onChange={(v) => mark(f.path, { file: f.path, read: v }, [f.path])} /> : null}
@@ -395,8 +398,8 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
             <li>
               <p className="lk-sm">{x.say}</p>
               <div className="lk-line">
-                <Button small aria-expanded={showFold[x.kind]} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
-                {road.can_mark !== undefined ? <Button small disabled={!canReview || road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
+                <Button small aria-expanded={showFold[x.kind]} aria-label={`${showFold[x.kind] ? "Hide these files" : "Show these files"}: ${x.say}`} onClick={() => setShowFold((s) => ({ ...s, [x.kind]: !s[x.kind] }))}>{showFold[x.kind] ? "Hide these files" : "Show these files"}</Button>
+                {road.can_mark !== undefined ? <Button small aria-label={`Mark all as read: ${x.say}`} disabled={!canReview || road.can_mark !== true} onClick={() => mark(x.kind, { all: x.kind, read: true }, road.files.filter((f) => f.kind === x.kind).map((f) => f.path))}>Mark all as read</Button> : null}
               </div>
               {rowErr[x.kind] ? <p className="lk-sm lk-name" role="alert">{rowErr[x.kind]}</p> : null}
             </li>

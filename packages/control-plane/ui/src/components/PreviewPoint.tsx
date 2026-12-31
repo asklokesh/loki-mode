@@ -77,7 +77,7 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
   const answers = seen.answers ?? [];
   const same = answers.filter((a) => !a.changed);
   const one = (a: (typeof answers)[number], i: number) => (
-    <div key={`${a.request}-${i}`} className="lk-block">
+    <div key={`${a.request}-${i}`} className="lk-block" role="group" aria-label={a.request}>
       <p className="lk-name lk-long">{a.request}</p>
       <div className="lk-facts" style={PAIR}>
         <Answer side="Before" reply={a.before} />
@@ -89,7 +89,7 @@ function Changes({ workId, source, run, seen, canRemark, done }: { workId: strin
   return (
     <>
       {(seen.pictures ?? []).map((p) => (
-        <div key={p.route} className="lk-block">
+        <div key={p.route} className="lk-block" role="group" aria-label={p.route}>
           <p className="lk-name lk-long">{p.route}</p>
           <div className="lk-facts" style={PAIR}>
             <Shot source={source} run={run} route={p.route} side="Before" name={p.before} />

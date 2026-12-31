@@ -511,12 +511,17 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   const on = { sources, facts, err: null, loading: false, busy: null, msg: null, filtered: false, onSync: () => undefined, onRetry: () => undefined, onMore: () => undefined };
   const html = draw(KnowledgeView, on);
   const t = text(html);
+  const none = draw(KnowledgeView, { ...on, facts: { ...facts, facts: [], total: 0 }, filtered: true });
+  ok(none.includes("Clear the filters") && !none.includes('href="#knowledge"'), "clearing the filters leaves the page the list is drawn on");
   for (const w of ["Stale facts given as true 0 of 9 planted cases", "Facts shown to someone who may not read them 2 of 12 planted cases", "Where it comes from 1", "Fact one acme/shop 2026-12-01 abcdef1 Fresh", "Fact two src/a.ts changed acme/shop 2026-12-01 abcdef1 Stale", "Fact three its check failed acme/shop 2026-12-01 abcdef1 Retired"]) ok(t.includes(w), `missing: ${w} in ${t}`);
   // the sources are folded away until asked for: their rows are drawn here as the unfolded table draws them
   const rows = text(draw(DataTable, { label: "Sources", columns: sourceColumns(() => undefined, null), rows: sources, rowId: (x: any) => x.id }));
   ok(rows.includes("acme/shop It has changed since it was read. Repository on this computer never 1 1 1"), `the source row: ${rows}`);
   ok(!html.includes("javascript:"), "a link that is not https");
   const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o }));
+  // Plant: draw facts.total for a search, which the server counts no further than one page.
+  const full = say({ facts: { ...facts, facts: Array.from({ length: 50 }, (_, i) => fact(`m${i}`, "current")), total: 50 }, words: true, filtered: true });
+  ok(full.includes("50 or more facts match.") && !full.includes("50 facts.") && say({ words: true, filtered: true }).includes("3 facts."), "a full page of a search is told as the total");
   const named = [{ kind: "code", name: "price/api" }, { kind: "code_host", name: "github:stock/api" }, { kind: "code", name: "stock/api" }];
   eq(mineOf("github.com/stock/api", named).map((x: any) => x.name), ["stock/api", "github:stock/api"], "the owner and complete repository name decide which facts appear");
   eq(mineOf("other/api", named), [], "a shared last name is insufficient");
@@ -548,6 +553,8 @@ await leg("an unknown move reads as unknown and a withdrawn one as not started",
     ok(h.includes('data-mark="Unknown"') && !h.includes('data-mark="Failed"') && !/>(Failed|Taken back|Take-back failed|Take-back on hold)</.test(h) && text(h).includes("Check what is serving before another move."), `an unknown move reads as settled: ${text(h)}`);
   }
   const withdrawn = draw(DeploysView, { ...on, tab: "history", open: "app:r|ship-w", at: "production", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn", reason: "the data step was blocked" })] }] });
+  const past = { ...on, tab: "history", repos: [{ repo: "r", environments: [], history: [line("ship-w", "deploy", { end: "withdrawn" })] }] };
+  ok(text(draw(DeploysView, { ...past, query: { q: "no-such-app" } })).includes("Nothing in the record matches") && !text(draw(DeploysView, past)).includes("Nothing in the record matches"), "History does not read its search from the address");
   ok(text(withdrawn).includes("Not started") && text(withdrawn).includes("The new build was not put there.") && !withdrawn.includes('data-mark="Failed"'), "a withdrawn move reads as failed");
 });
 await leg("1016 history: a deploy and a rollback are listed under their environment with their checks, statement and what is there now; an unsigned line says nothing relies on it", async () => {
@@ -614,6 +621,13 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
 await leg("first place: Deploys offers the set-up to who decides, and a local address is a link only on this computer", async () => {
   const { DeploysView, PlacePanel, placeLinesFor } = await view("Deploys.tsx"), { appHref } = await view("AppDoor.tsx");
   const on = { repos: [], err: null, onRetry: () => undefined, noPlace: [{ repo: "github.com/acme/notes", kind: "node" }] };
+  // Plant: leave Hold enabled, or drop the line about a failed read.
+  const again = { ...on, canDecide: true, noPlace: [{ repo: "r", name: "r" }] };
+  const reading = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: null } }), missed = draw(DeploysView, { ...again, earlier: { turn: 1, off: true, failed: "The Hub did not answer." } });
+  ok(/<fieldset disabled=""[^>]*><section[^>]*data-testid="no-place"/.test(reading) && !/<fieldset disabled/.test(draw(DeploysView, again)), "a decision stays on while the page is read again");
+  ok(text(missed).includes("Could not read again: The Hub did not answer. What is shown was read earlier and may be old") && !text(reading).includes("may be old"), "a failed read is not said to leave old figures");
+  // Plant: draw the warning above the tabs while a panel is open too.
+  eq(text(draw(DeploysView, { ...again, open: "app:none", earlier: { turn: 1, off: true, failed: "The Hub did not answer." } })).split("Could not read again").length - 1, 1, "one warning with a panel open");
   const mine = text(draw(DeploysView, { ...on, canDecide: true })), theirs = text(draw(DeploysView, on));
   for (const t of [mine, theirs]) ok(t.includes("Apps with no place yet") && t.includes("acme/notes needs a place to run."), `the part: ${t}`);
   ok(mine.includes("Set up a place on this computer") && !theirs.includes("Set up a place on this computer"), "the press is for who decides");
@@ -1344,6 +1358,13 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
   const refused = { verdict: "FAILED", pr: null, hasPr: false, outcome: { command: "claude auth login", ended: "finished", next: "Sign in", label: "FAILED" } };
   ok(waitingOf(refused).waiting.why.startsWith("Your AI provider did not take the sign-in."), "a refused sign-in");
   eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
+  // Plants: routes/work.ts waitingOf or routes/needs.ts signInSteps knowing a refused sign-in by claude's command alone.
+  const { signInNext } = await import("../../../loki-ts/src/engine10/hold_labels.ts"), { signInSteps } = await import(join(CP, "server/routes/needs.ts"));
+  for (const agent of ["opencode", "codex", "gemini"]) {
+    const n = signInNext(agent), run = { who: "you", command: n.command, ended: "finished", next: n.say, label: "FAILED" };
+    ok(waitingOf({ ...refused, outcome: run }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of ${agent}`);
+    ok(!signInSteps("then", run).join(" ").includes("claude"), `the steps for ${agent} never name claude's command`);
+  }
   for (const command of ["opencode auth login", null]) ok(waitingOf({ ...refused, outcome: { ...refused.outcome, command, next: "Sign in or add credit, then start it again" } }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of another provider (${command})`);
   // a person of the organisation is told the app's name and never a path of this machine
   h.db.$client.query("update runs set org_id = ? where run_id = 'e10-app'").run(tenancy.ownerOrg(h.db));
@@ -1629,13 +1650,13 @@ await leg("hands check stop: one signal to the recorded process, none to another
   const d = new Database(":memory:"), heard = join(T, "hands-stop.txt");
   for (const s of readFileSync(join(CP, "../drizzle/0055_proof_asks.sql"), "utf8").split("--> statement-breakpoint")) d.run(s);
   writeFileSync(heard, "");
-  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "ignore", stderr: "ignore" });
+  const child = Bun.spawn(["bash", "-c", `trap 'echo x >> "${heard}"' INT; echo ready; exec >/dev/null; while :; do sleep 0.1; done`, "loki", "app-proof", "run", "e10-stop"], { stdout: "pipe", stderr: "ignore" });
   const add = (id: string, org: string, run: string, pid: number) => d.query(`insert into proof_asks (id, org_id, source_id, run_id, state, where_at, "by", asked_at, pid) values (?, ?, 's', ?, 'running', 'here', 'sam', '2026-12-24T00:00:00.000Z', ?)`).run(id, org, run, pid);
   const at = (id: string) => (d.query("select state, note from proof_asks where id = ?").get(id) as { state: string; note: string | null });
   try {
     add("a", "acme", "e10-stop", child.pid);
     add("b", "acme", "e10-other", process.pid);
-    await Bun.sleep(300);
+    await child.stdout.getReader().read(); // its trap is set; a child that exits first ends this wait too
     eq(endChecks(d, "beta"), [], "another organisation");
     eq(at("a").state, "running", "another organisation's check goes on");
     eq([endChecks(d, "acme"), endChecks(d, null)], [[], []], "reached");
@@ -1658,6 +1679,33 @@ await leg("hands check card: no button when nothing can be started, and no word 
   ok(text(card(["start"])).includes("Check it in the running app"), "the button");
   ok(!readFileSync(join(CP, "server/routes/proof_page.ts"), "utf8").includes("in its folder"), "no road to a terminal");
 });
+await leg("left hub screens: the added person, the handed goal, the plan's limit, a Hub without the links route, and the endpoints heading", async () => {
+  const { InviteDialog, PersonGoal } = await view("Org.tsx"), { PlanText } = await view("AppDoor.tsx"), { notServed } = await view("JourneyLinks.tsx") as { notServed: (s: number, c?: string) => boolean }, { Endpoints } = await view("Admin.tsx");
+  const none = (): undefined => undefined;
+  // plant: InviteDialog promises the company sign-in with no condition
+  ok(text(draw(InviteDialog, { org: undefined, company: true, onClose: none, onDone: none })).includes("Where your identity provider adds people here, they are refused until it gives them access too."), "a provisioned sign-in is promised");
+  // plant: PersonGoal names a goal by its repository alone
+  const goal = draw(PersonGoal, { item: { id: "i1", repo: "github.com/acme/shop", state: "queued", updated_at: "2026-12-22T10:00:00Z", request: { by: "user:mia@acme", brief: "Add a Save button\nand more" } }, name: "Mia", others: [], busy: false, onPriority: none, onHandOver: none });
+  ok(goal.includes("Add a Save button") && goal.includes("Hand acme/shop: Add a Save button to") && !goal.includes("and more"), "two goals of one repository look alike");
+  // plant: PlanText drops the exposure sentence
+  const plan = { target: "web", environment: "production", provider: "x", commit: "4f1c2ab9d0e8", keys_from: "", ok: true, changes: [], note: "", tried: { adapter: "x", mark: "not run", words: "", against: null, checked_at: null }, exposure: "A limited stage of 5 percent, which this provider cannot enforce." };
+  ok(text(draw(PlanText, { plans: [plan] })).includes(plan.exposure), "the exposure limit is not shown");
+  // plant: JourneyLinks says "not allowed" for every 404
+  eq([notServed(404), notServed(404, "route_not_served"), notServed(404, "repo_not_found"), notServed(403)], [true, true, false, false], "which answers draw nothing");
+  // plant: Endpoints heads its part with h2
+  ok(draw(Endpoints, { endpoints: [], onSet: none }).includes("<h3>Places Loki may reach</h3>"), "the heading level");
+});
+await leg("left hub screens: one press for the signer's key reads the route once and saves that reply", async () => {
+  const { signerKey } = await view("WorkDetail.tsx") as { signerKey: (s: string, r: string) => Promise<{ t: string; bad: boolean }> };
+  const g = globalThis as unknown as Record<string, unknown>, was = { fetch: g.fetch, document: g.document };
+  let reads = 0;
+  const saved: string[] = [];
+  g.fetch = async () => { reads++; return new Response(JSON.stringify({ state: "trusted", say: `reply ${reads}`, kid: "k" }), { headers: { "content-type": "application/json" } }); };
+  g.document = { createElement: () => ({ set download(n: string) { saved.push(n); }, click: () => undefined, remove: () => undefined }), body: { appendChild: () => undefined } };
+  try {
+    eq([await signerKey("s", "r1"), reads, saved], [{ t: "reply 1", bad: false }, 1, ["signer-key-r1.jwk"]], "one read, one save"); // plant: signerKey downloads the path a second time
+  } finally { g.fetch = was.fetch; g.document = was.document; }
+});
 
 await leg("a handed goal shows its words and who had it before, and a team's spend links to its runs", async () => {
   const { HandedGoalRow } = await view("Home.tsx"), { teamRuns } = await view("TeamPools.tsx");
@@ -1666,6 +1714,22 @@ await leg("a handed goal shows its words and who had it before, and a team's spe
   ok(shown.includes("Ship the export") && shown.includes("Before that: from al to bo") && !shown.includes("from bo to cy") && !shown.includes("from dee to eve"), shown);
   ok(text(draw(HandedGoalRow, { goal, passed: "unread" })).includes("Earlier handovers could not be read."), "an unread history says so");
   eq((teamRuns as (...a: string[]) => string)("core", "2026-12", "2026-12-30", "acme"), "#montrics?period=dates&from=2026-12-01&to=2026-12-30&team=core&org=acme", "the rows of the team's month");
+});
+
+await leg("925: the public page says what the change reaches in counts, with no name or path, and unknown as unknown", async () => {
+  const { publicProof, proofHtml } = await import(join(CP, "server/routes/proof_page.ts"));
+  const proof: any = { run_id: "e10-r1", head_sha: null, url_live: null, lines: [], safety: null, label: "NOT_PROVEN", made_at: "2026-12-20T12:00:00Z" };
+  const reach: any = { systems: null, counts: { units: 3, dependents: null, unread: 1, elsewhere: 2 }, needs_yes: [], unread: [{ kind: "abap", file: "src/secret_name.abap", line: 1, why: "not parsed" }], elsewhere: [], removed: [], units: [], left_out: 0 };
+  const view = publicProof(proof, { label: null, label_version: null }, { app: "acme/shop", folders: [], videos: false, transcript: () => null, reach });
+  const t = text(proofHtml(view, () => null));
+  for (const w of ["Systems: unknown.", "Units the change touches: 3.", "Dependents: unknown.", "Needs a person's yes: unknown.", "Not read", "In what the change reaches: 1."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  ok(!t.includes("secret_name"), "no path of the repository");
+});
+await leg("versions page: a repository with no version says so, and a person's Start that failed is said", async () => {
+  const { readSay, startSay } = (await view("Estate.tsx")) as any;
+  eq(readSay({ repo: "a/b", facts: [], at: "", failed: true, not_read: "x" }), ["no version read", "The last reading of this repository failed.", "Not read: x"], "the row");
+  eq(startSay({ started: { state: "failed", by: "ada", note: "no room." }, alone: null }), "The last start, by ada, failed: no room.", "a failed start");
+  eq(startSay({ started: { state: "started", by: "ada", note: null } }), null, "a start that opened says nothing");
 });
 
 console.log(out.join("\n"));

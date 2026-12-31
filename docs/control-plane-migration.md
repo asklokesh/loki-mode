@@ -2,7 +2,7 @@
 
 Loki Mode 10.8 removes the classic dashboard UI (`dashboard-ui/`, `dashboard/static/`, and the UI served on port 57374). The Control Plane (`packages/control-plane`, UI in `packages/control-plane/ui`) is the only UI. Deploy files (Helm, compose, ECS) and the clients (SDKs, VS Code) already point at it.
 
-The classic API server that remained (FastAPI on port 57374, `server.py` in `dashboard/`) is removed too (#677). The Control Plane is the only dashboard and API server. `loki dashboard`, `loki api start`, `loki serve` and `loki docker start` start or reuse it; none of them starts a Python server. `dashboard/` keeps only library modules the CLI imports (project registry, and `dashboard.audit.verify_log_integrity` for audit logs written by older installs).
+The classic API server that remained (FastAPI on port 57374, `server.py` in `dashboard/`) is removed too (#677). The Control Plane is the only dashboard and API server. `loki dashboard`, `loki control serve` and `loki docker start` start or reuse it; none of them starts a Python server. `dashboard/` keeps only library modules the CLI imports (project registry, and `dashboard.audit.verify_log_integrity` for audit logs written by older installs).
 
 ## What changed
 
@@ -37,8 +37,8 @@ Notes:
 - Remove runs: `loki control prune --repo OWNER/NAME` or `--before ISO_DATE`, with `--dry-run` to preview.
 - `loki dashboard` and `loki control open` open a private sign-in page, so the browser is signed in without a token in the address. `LOKI_HEADLESS=1`, `LOKI_NO_BROWSER=1` or `--no-open` print the URL and a one-time sign-in link instead of opening a browser.
 - `LOKI_CONTROL=0` turns the Control Plane off.
-- `loki dashboard start --port N`, `loki api start --port N` and `loki serve --port N` start it on port N (the same as `LOKI_CONTROL_PORT`). `--host` with a non-loopback address, `--tls-cert`, `--tls-key` and `LOKI_LEGACY_DASHBOARD=1` belonged to the classic server and now exit 2. To serve other machines use `LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve`; for TLS set `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on that bind, or put a proxy in front.
-- `loki dashboard stop` and `loki api stop` also stop a classic server an older install recorded in `~/.loki/dashboard/dashboard.pid`.
+- `loki dashboard start --port N` starts it on port N (the same as `LOKI_CONTROL_PORT`). `--host` with a non-loopback address, `--tls-cert`, `--tls-key` and `LOKI_LEGACY_DASHBOARD=1` belonged to the classic server and now exit 2. To serve other machines use `LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN` with `loki control serve`; for TLS set `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on that bind, or put a proxy in front.
+- `loki dashboard stop` also stops a classic server an older install recorded in `~/.loki/dashboard/dashboard.pid`.
 
 Environment variables:
 

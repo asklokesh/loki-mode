@@ -14,6 +14,7 @@ export interface AssessAnswer {
     in_the_way: string[];
     order: { part: string; why: string }[];
     not_read: string[];
+    systems?: string[];
   } | null;
   say: string;
   can: { make: boolean; forget: boolean };

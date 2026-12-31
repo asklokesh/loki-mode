@@ -1,7 +1,7 @@
 {
   "name": "loki-mode",
   "mcpName": "io.github.asklokesh/loki-mode",
-  "version": "13.126.0",
+  "version": "13.128.0",
   "description": "Issue in, pull request out. Give it an issue, get back a pull request with a signed record of what was checked.",
   "keywords": [
     "agent",
@@ -79,7 +79,10 @@
     "skills/",
     "references/",
     "docs/**/*.md",
+    "docs/loki.yaml.example",
+    "!docs/dev/**/*",
     "schemas/",
+    "!schemas/statement-conformance/**/*",
     "bin/",
     "bin/loki",
     "scripts/vpr-pytest-boot/",

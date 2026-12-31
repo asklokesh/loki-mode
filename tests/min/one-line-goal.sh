@@ -418,6 +418,30 @@ console.log([go({}), go({ heads: { "loki/e10-b": [pr("OPEN", "main")] } }), go({
     && ok "stacked base: the watch sends a pull request Loki stacked into the target of its merged parent, once, and leaves one whose parent has not merged, whose base GitHub or a person changed, that a person force-pushed or that is not Loki's own" \
     || bad "stacked base gave: $SB"
 
+# GREEN LABEL after a push (issues_watch.ts dropStaleGreen): the label speaks for the commit the receipt sealed. Rows: the head moved past the receipt; the head has
+# a successful loki/receipt status; the comment names the head; no receipt comment; the head is this run's Wall commit on the sealed one. Only the first edits.
+SG="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+import { followUpTargets, dropStaleGreen } from "./src/commands/issues_watch.ts";
+const O = "a".repeat(40), P = "b".repeat(40), GREEN = "loki: checks passed, please review";
+const comment = (head) => JSON.stringify(["<!-- loki-receipt -->", "<!-- loki-receipt-run: e10-kid -->", "<!-- loki-passport:dsse -->", "```json", JSON.stringify({ payloadType: "application/vnd.in-toto+json", payload: Buffer.from(JSON.stringify({ predicate: { run_id: "e10-kid", head_sha: head, verdict: "VERIFIED" } })).toString("base64"), signatures: [{ keyid: "k", sig: "s" }] }), "```"].join("\n"));
+const go = (status, comments, commit = { commit: { message: "more" }, parents: [{ sha: P }] }) => {
+  const edits = [];
+  const gh = (_c, argv) => {
+    const a = argv.join(" ");
+    if (a.startsWith("pr list")) return { code: 0, out: JSON.stringify([{ number: 7, headRefName: "loki/e10-kid", baseRefName: "main", headRefOid: O, labels: [{ name: GREEN }, { name: "mine" }], isCrossRepository: false, statusCheckRollup: status }]) };
+    if (a.includes("/comments")) return { code: 0, out: comments.join("\n") };
+    if (a.includes("/commits/")) return { code: 0, out: JSON.stringify(commit) };
+    if (a.startsWith("pr edit")) edits.push(argv.slice(2).join(" "));
+    return { code: 0, out: "" };
+  };
+  for (const p of followUpTargets({ slug: "acme/calc" }, gh).work) dropStaleGreen("acme/calc", p, () => {}, gh);
+  return edits.join("+") || "-";
+};
+console.log([go([], [comment(P)]), go([{ context: "loki/receipt", state: "SUCCESS" }], [comment(P)]), go([], [comment(O)]), go([], []), go([], [comment(P)], { commit: { message: "t\n\nLoki-Wall-Publish: e10-kid" }, parents: [{ sha: P }] })].join(","));' 2>&1)"
+[ "$SG" = '7 --repo acme/calc --remove-label "loki: checks passed, please review",-,-,-,-' ] && grep -qF 'if (post) dropStaleGreen(a.slug, p, say);' "$ROOT/loki-ts/src/commands/issues_watch.ts" \
+    && ok "green label: a head the receipt is not for loses Loki's green label and no other; a head with its own receipt, or none to compare with, keeps it" \
+    || bad "stale green label gave: $SG"
+
 # --- ONE-PR WATCH: `loki address owner/repo#N --watch` follows one pull request from fresh clones until it is merged or closed ------------------
 # Behaviour, through runPrWatch with the pull request read, the pass, the wait and the clock injected. Fields: 1 parse (--watch alone does not post,
 # --post does, --interval 5 is refused, a pull URL parses); 2 prWatchView (merged and closed end, a Loki head is work, a feature head is refused, PR

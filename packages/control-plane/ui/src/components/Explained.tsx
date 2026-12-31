@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import type { RunEvent } from "../lib/detail";
 import { safeHttpsHref } from "../lib/model";
 import { dropRemark, keepRemark, sendRemarks, sendVerdict, type Remark, type Remarks, type Road } from "../lib/review";
+import { useDraft } from "../lib/started";
 import { Button, TextArea } from "./Controls";
 
 export interface ExplainPart { says: string; at: string }
@@ -50,8 +51,8 @@ function answerOf(v: unknown): { text: string; sent: boolean } {
   return own ? { text: own, sent: o?.phase === "queued" } : { text: SENT, sent: true };
 }
 
-function Part({ part, send, instead }: { part: ExplainPart; send: (note: string) => Promise<unknown>; instead: string | null }) {
-  const [words, setWords] = useState("");
+function Part({ of, part, send, instead }: { of: string; part: ExplainPart; send: (note: string) => Promise<unknown>; instead: string | null }) {
+  const [words, setWords] = useDraft(`explained.${JSON.stringify([of, part.at, part.says])}`);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [answer, setAnswer] = useState<string | null>(null);
@@ -90,7 +91,7 @@ function Part({ part, send, instead }: { part: ExplainPart; send: (note: string)
   );
 }
 
-export function Explained({ events, send, instead }: { events: readonly RunEvent[]; send: (note: string) => Promise<unknown>; instead: string | null }) {
+export function Explained({ of, events, send, instead }: { /** the run these parts are of: an unsent remark is kept under it */ of: string; events: readonly RunEvent[]; send: (note: string) => Promise<unknown>; instead: string | null }) {
   const x = explainedOf(events);
   const parts = x?.parts ?? [], ran = x?.ran ?? [];
   if (parts.length === 0 && ran.length === 0) return null;
@@ -100,7 +101,7 @@ export function Explained({ events, send, instead }: { events: readonly RunEvent
       {parts.length > 0 ? (
         <>
           <p className="lk-f2 lk-sm">A model named these parts from the diff. Open the run’s proof to review its verification evidence.</p>
-          <ul>{parts.map((p, i) => <Part key={`${i} ${p.at} ${p.says}`} part={p} send={send} instead={instead} />)}</ul>
+          <ul>{parts.map((p, i) => <Part key={`${i} ${p.at} ${p.says}`} of={of} part={p} send={send} instead={instead} />)}</ul>
         </>
       ) : null}
       {ran.length > 0 ? (
@@ -144,7 +145,8 @@ function usePress(onDone: () => void): { busy: boolean; say: string | null; pres
 }
 
 export function RemarkBox({ workId, path, side, from, to, quote, hostId, head, onDone }: { workId: string; path: string; side: "+" | "-"; from: number; to: number; quote: string[]; hostId?: string; head?: string | null; onDone: () => void }) {
-  const [words, setWords] = useState("");
+  // not keyed by from and to: choosing another line stretches the range, and the words already typed stay
+  const [words, setWords] = useDraft(`line.${JSON.stringify([workId, path, side, hostId ?? null, head ?? null])}`);
   const { busy, say, press } = usePress(onDone);
   const keep = async (): Promise<string | null> => {
     await keepRemark(workId, { file: path, side, from, to, words: words.trim(), ...(hostId ? { host_id: hostId } : {}), ...(head ? { head } : {}) });
@@ -214,7 +216,7 @@ export function ReviewEnd({ workId, road, remarks, onDone }: { workId: string; r
 }
 
 function CurrentReviewEnd({ workId, road, remarks, onDone }: { workId: string; road: Road; remarks: Remarks; onDone: () => void }) {
-  const [words, setWords] = useState("");
+  const [words, setWords] = useDraft(`verdict.${JSON.stringify([workId, remarks.verdict?.head ?? null])}`);
   const { busy, say, press } = usePress(onDone);
   const v = remarks.verdict ?? { can: "This Hub did not say whether you can answer from here.", as: null, on: null, head: null, last: null, url: null };
   const n = remarks.kept, unread = road.read ? road.read.of - road.read.n : 0;

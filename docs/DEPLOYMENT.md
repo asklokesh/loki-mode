@@ -707,7 +707,7 @@ The deploy prints the folder. Read `README.txt` in it first: the changed files, 
 - The first package of an environment holds every file of the repository, not only one change.
 - No Apex test, validation deploy, ABAP Unit test or ATC check is run by the package. Run them in your own system before the import.
 - After the release, record it with `loki deploy accept`, using the command the deploy printed.
-- Save what the system holds before you import. `loki deploy rollback` writes a package back only to an earlier release that Loki recorded as live and healthy. Loki judges health from the target's `url`; a target without one has no such release, so rollback refuses.
+- Save what the system holds before you import. `loki deploy rollback` writes a package back only to an earlier release that a named person accepted or that Loki recorded as live and healthy. Loki judges health from the target's `url`; for a target without one the health stays recorded as not measured, and only the person's acceptance makes that release a way back.
 
 ## Single node (Docker Compose)
 
@@ -1104,12 +1104,14 @@ phone in as the owner of this Hub. Then paste the chat keys on the phone under M
 
 ## Things that will bite you
 
-**Stopping a worker stops its build.** On SIGTERM `loki queue work` and
-`loki runner start` stop the running item in order: its work so far is on its
-branch. Give a container at least a minute to stop (`--stop-timeout 60`). A
-runner whose folder and `~/.loki` are on volumes goes on with that item when it
-starts again; otherwise its Hub lease hands the item to another worker when it
-expires.
+**One SIGTERM does not stop a worker's build.** On the first SIGTERM `loki queue
+work` and `loki runner start` finish the item they hold, lease nothing more and
+exit. An idle worker exits at once. A second SIGTERM (`docker kill --signal TERM`
+a second time) or SIGINT stops the run in order: its work so far is on its
+branch. `docker stop` sends one SIGTERM, so an item that outlasts the stop timeout
+(`--stop-timeout`) ends in SIGKILL with no ordered stop. A runner whose folder and
+`~/.loki` are on volumes goes on with that item when it starts again; otherwise
+its Hub lease hands the item to another worker when it expires.
 
 **No credentials in the image.** Every credential is injected at pod start from
 a Secret or `.env`. A credential baked into a shared image is readable by every
@@ -1221,7 +1223,7 @@ The question is whether two screens agree about stock after a customer reserves 
 5. A read-only production plan waits for a fresh review. No production deployment is requested. Staging returns to the original display.
 6. The example makes the preview shelf return two consecutive server errors. Watch the monitor automatically restore the previous builds in reverse order and check both views again.
 
-Use `loki tour --delivery --json` for the ordered events and build identities. Look for exit 0, `"ok":true` and a final
+Use `loki tour --delivery --json` for the ordered events and build identities. Each event's `since_previous_ms` shows how long passed since the event before it. Look for exit 0, `"ok":true` and a final
 `complete` event with 45 health checks, including six during setup and two deliberate failures. Save the output before closing the terminal.
 To stop, press Ctrl+C once and let cleanup finish. The example removes its temporary projects on normal exit or a handled stop.
 A forced kill can leave files behind. For an incomplete run, check the last event, local tools, loopback and temporary directory
@@ -2458,7 +2460,8 @@ For an existing service, enroll a new target and separate Deployment. Review the
 obtain fresh approvals and establish a verified preview and staging baseline before switching
 traffic. Keep the old Deployment available during the transition. Changing the target setup
 invalidates prior approvals and image statements. A tag-only history cannot establish a signed
-rollback digest.
+rollback digest. A rollback of a signed target is refused when the earlier build's image statement
+or VERIFIED receipt is missing.
 
 In trusted CI, build and push from the exact Git revision. Use Buildx `--metadata-file metadata.json`
 with provenance enabled. Loki requires a regular JSON object file up to 4 MiB with unique
@@ -2705,9 +2708,23 @@ These fields of a `production.targets[]` entry are optional. A value that cannot
 | `service` | `owner`; `budget` (`amount`, `currency`, optionally `period`, `url`, `field`); `recovery` (`plan`, optionally `exercised_at`); `review_at` (a date) | The Hub lists what is missing and raises a card when the review date has come. |
 | `traces` | One of `url`, or `file` (a path inside the repository) | Failing request traces of an incident window go into the incident record and the repair brief. |
 
+##### Settings for a limited release
+
+`LOKI_CANARY_COHORT` is the JSON shown under "Compare customer outcomes before promotion" below. For a target with `exposure`:
+
+- `target` is the target's name and `url` is your HTTPS trial monitor.
+- `prior` is the full commit live in production now, so change it for each release.
+- `max_exposure_bps` is at most `limit_percent` times 100.
+- The monitor returns the target's `url.production` as `preview`.
+
+A production build recorded before the target's configuration changed (adding `exposure` or editing `limit_percent` changes it) cannot be returned to by Loki.
+The plan and the deploy warn about this before a limited run. When a limited run stops part way, `loki deploy environments` and `loki deploy history`
+say that a share of users may still be on the build and how to take it back. When its result was never recorded, check the share in your pipeline.
+
 After a deploy whose health check passed, Loki also opens the live pages in a browser on this machine and reports accessibility findings,
 compared with the build before. It reads the pages the journeys and the build's app proof name. It is a report only and holds nothing. Without a browser or
-a live address it says that accessibility was not checked.
+a live address it says that accessibility was not checked. A deploy or preview with no target gets the same report; where its address did not serve this commit's
+build record, the reading says that the build answering is not confirmed and is filed under no commit.
 
 #### Optional isolated preview writes
 

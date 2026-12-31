@@ -117,4 +117,13 @@ await leg("GET /v1/service carries the health list", async () => {
   const got = (await r.json()) as { health?: { id: string }[] };
   eq((got.health ?? []).map((f) => f.id), ["store", "disk", "queue", "workers", "background", "copy", "version"], "seven facts");
 });
+await leg("a receipt's VERIFIED that the run lowered later is not counted as verified", async () => {
+  const repo = join(T, "lowered"), id = "e10-20261201T000000Z-aaaa", run = join(repo, ".loki", "runs", id);
+  mkdirSync(run, { recursive: true });
+  const { PROOF } = await import(join(ROOT, "tests/min/fixtures/proof.ts"));
+  writeFileSync(join(run, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", proof: PROOF }));
+  writeFileSync(join(run, "events.jsonl"), [["run.started", {}], ["run.completed", { verdict: "FAILED" }]].map(([type, data], seq) => JSON.stringify({ v: 1, seq, ts: ago(60 - seq), run: id, type, stage: null, data })).join("\n") + "\n");
+  const text = buildMetricsText(repo);
+  eq([/loki_runs_by_verdict\{verdict="verified"\}/.test(text), /^loki_runs_by_verdict\{verdict="failed"\} 1$/m.test(text)], [false, true], "lowered");
+});
 process.exit(failed ? 1 : 0);

@@ -5,6 +5,8 @@
 import type { AdapterResult, SourceControlAdapter } from "./adapter.ts";
 import { hostText, restHost, sameSecret } from "./git_plain.ts";
 import type { RestChange, RestDialect, RestThreads, Wire } from "./git_plain.ts";
+import { remoteAddress } from "./host_names.ts";
+import type { PullFacts, PullReads } from "./pull_reader.ts";
 
 type J = Record<string, unknown>;
 const obj = (v: unknown): J => (v && typeof v === "object" && !Array.isArray(v) ? (v as J) : {});
@@ -135,8 +137,27 @@ const ENTITIES: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&quot;": '
 const plain = (v: unknown): string => hostText(v, 400_000).replace(/<(?:br|\/p|\/div|\/li|\/h\d|\/tr)\b[^>]*>/gi, "\n").replace(/<[^<>]*>/g, "").replace(/&(?:lt|gt|quot|#39|nbsp|amp);/g, (e) => ENTITIES[e]!).trim();
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s); } catch { return s; } };
 
+/** What verify-pr reads about one pull request (pull_reader.ts). Only GETs. */
+async function pullFacts(w: Wire, id: string): Promise<AdapterResult<PullFacts>> {
+  const r = await pull(w, id); if (!r.ok) return r;
+  const j = obj(r.json), s = j["status"], head = commit(j["lastMergeSourceCommit"]), target = branchOf(j["targetRefName"]);
+  if ((s !== "active" && s !== "completed" && s !== "abandoned") || !head || !target) return unreadable();
+  const web = webBase(w.base), from = hostText(obj(obj(j["forkSource"])["repository"])["remoteUrl"], 2000);
+  if (from) {
+    const there = remoteAddress(from)?.host, here = new URL(web).host; // Microsoft's own host names are one service
+    if (!there || (there !== here && !(CLOUD.test(there) && CLOUD.test(here)))) return { ok: false, reason: "the pull request comes from a repository on another host, so it was not judged", retryable: false };
+  }
+  // the branch itself: the commit the pull request recorded for its target may be old. The filter matches by prefix, so the name is compared.
+  const refs = await values(w, `/refs?filter=${encodeURIComponent(`heads/${target}`)}`); if (!refs.ok) return refs;
+  const targetSha = refs.value.find((x) => x["name"] === `refs/heads/${target}`)?.["objectId"];
+  if (typeof targetSha !== "string" || !/^[0-9a-f]{40}$/.test(targetSha)) return { ok: false, reason: "Azure DevOps did not give the commit of the target branch", retryable: true };
+  const repo = await w.get(""), main = repo.ok ? branchOf(obj(repo.json)["defaultBranch"]) : "";
+  const at = parts(w.slug, w.base);
+  return { ok: true, value: { state: s === "active" ? "open" : s === "completed" ? "merged" : "closed", headSha: head, targetBranch: target, targetSha, defaultBranch: main || null, author: person(j["createdBy"]) || null, cloneUrl: `${web}${under(at.collection, at.project)}/_git/${at.repo}` } };
+}
+
 const azure: RestDialect = {
-  threads,
+  threads, pull: pullFacts,
   system: "azure-devops", title: "Azure DevOps", tokenName: "LOKI_AZURE_DEVOPS_TOKEN", pushUser: "loki", draftPrefix: DRAFT_MARK, slugOk: SLUG,
   ownsHost: (host) => CLOUD.test(host),
   headers: (token) => ({ authorization: `Basic ${Buffer.from(`:${token}`).toString("base64")}`, "x-tfs-fedauthredirect": "Suppress" }),
@@ -247,6 +268,6 @@ const azure: RestDialect = {
   },
 };
 
-export function azureDevopsAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter {
+export function azureDevopsAdapter(o: { fetchImpl?: typeof fetch } = {}): SourceControlAdapter & PullReads {
   return restHost(azure, { fetchImpl: wire(o.fetchImpl ?? (((u: string | URL | Request, i?: RequestInit) => fetch(u, i)) as typeof fetch)) });
 }
