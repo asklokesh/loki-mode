@@ -889,14 +889,13 @@ fi
 case "v10" in
     v10)
         _e10=0
-        _e10_hard=0
         _e10_args=("$@")
         case "${1:-}" in
-            keys) _e10=1; _e10_hard=1 ;;
+            keys) _e10=1 ;;
             # SARIF-2: `export --sarif` has no bash implementation; it runs on bun only.
             export)
                 for _sa in "$@"; do
-                    case "$_sa" in --sarif) _e10=1; _e10_hard=1; _e10_args=(export-sarif "${@:2}") ;; esac
+                    case "$_sa" in --sarif) _e10=1; _e10_args=(export-sarif "${@:2}") ;; esac
                 done
                 unset _sa
                 ;;
@@ -910,7 +909,7 @@ case "v10" in
             # SPEC-FIRST-INTENT: only `plan ... --spec` is a v10 command; every other plan call stays on the legacy CLI.
             plan)
                 for _pa in "$@"; do
-                    [ "$_pa" = "--spec" ] && { _e10=1; _e10_hard=1; }
+                    [ "$_pa" = "--spec" ] && { _e10=1; }
                 done
                 unset _pa
                 ;;
@@ -927,7 +926,7 @@ case "v10" in
             *) _e10=0 ;;
         esac
         if [ "$_R_APPLIED" = "1" ]; then
-            _e10="$R_E10"; _e10_hard="$R_HARD"
+            _e10="$R_E10"
             if [ "$R_E10" = "1" ]; then _e10_args=(${R_E10_ARGS[@]+"${R_E10_ARGS[@]}"}); fi
         fi
         # L009: a run never falls back to the legacy loop. A provider engine10 cannot invoke, or a host with
@@ -986,7 +985,7 @@ case "v10" in
             esac
             exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" engine10 ${_e10_args[@]+"${_e10_args[@]}"}
         fi
-        unset _e10 _e10_args _e10_hard
+        unset _e10 _e10_args
         ;;
 esac
 
