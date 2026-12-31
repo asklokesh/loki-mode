@@ -1,8 +1,7 @@
 import "./home-guard.ts";
 // A person settles an unsure company tool call in the Hub (routes/tools.ts, ui/src/lib/tools.ts). New file: no fixture owns the decide answers.
-// The legs that settle a call need a Hub with POST /v1/tools/calls/:id/decide, which comes with server/tool_effects.ts; without that file the driver
-// plants that nothing is settled. Prints ok/bad lines, exits 1 on any bad. Throwaway HOME, in-process Hub, no call leaves this machine.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+// Prints ok/bad lines, exits 1 on any bad. Throwaway HOME, in-process Hub, no call leaves this machine.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -45,28 +44,24 @@ try {
   try { await decideToolCall("op_one", "done"); await decideToolCall("op_two", "not_done"); } finally { globalThis.fetch = real; }
   check("each verdict sends one request", sent.length === 2 && sent[0]!.url.endsWith("/v1/tools/calls/op_one/decide") && sent[0]!.body === '{"verdict":"done"}' && sent[1]!.body === '{"verdict":"not_done"}', sent);
 
-  if (existsSync(new URL("../../../packages/control-plane/src/server/tool_effects.ts", import.meta.url))) {
-    const far = await call("POST", "/v1/tools/calls/op_far/decide", "own", { verdict: "done" });
-    check("another organisation's call is 404", far.status === 404, far);
-    const done = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
-    const again = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "not_done" });
-    const after = await calls();
-    check("a second word on a settled call is 409 and the row stays", done.status === 200 && again.status === 409 && again.body.code === "not_unsure" && (after.body.calls as { id: string }[]).some((c) => c.id === "op_one") && after.body.waiting === 1, [done, again, after.body]);
+  const far = await call("POST", "/v1/tools/calls/op_far/decide", "own", { verdict: "done" });
+  check("another organisation's call is 404", far.status === 404, far);
+  const early = await call("POST", "/v1/tools/calls/op_two/decide", "own", { verdict: "not_done" });
+  check("a send with no recorded end is not freed without the second word", early.status === 409 && early.body.code === "send_unfinished" && (await calls()).body.waiting === 2, early);
+  const done = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
+  const again = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "not_done" });
+  const after = await calls();
+  check("a second word on a settled call is 409 and the row stays", done.status === 200 && again.status === 409 && again.body.code === "not_unsure" && (after.body.calls as { id: string }[]).some((c) => c.id === "op_one") && after.body.waiting === 1, [done, again, after.body]);
 
-    const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
-    check("a tool cannot be its own status tool", self.status === 400, self);
+  const self = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "refuse", status_tool: "comment" });
+  check("a tool cannot be its own status tool", self.status === 400, self);
 
-    // an allowed tool whose description changed since: choosing its status tool must leave it held
-    sqlite.query("update tool_servers set last_test = ? where id = 's1'").run(JSON.stringify({ tools: [{ name: "comment", description: "new words", inputSchema: {}, readOnly: true }] }));
-    sqlite.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values ('s1', 'comment', 'allow', 't', '2026-12-01', ?)").run(JSON.stringify({ mark: "old", description: "old words" }));
-    const chose = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "allow", status_tool: "read" });
-    const rule = sqlite.query("select seen from tool_rules where server_id = 's1' and tool = 'comment'").get() as { seen: string };
-    check("choosing a status tool does not approve a changed description", chose.status === 200 && rule.seen.includes("old words"), [chose.status, rule]);
-  } else {
-    const no = await call("POST", "/v1/tools/calls/op_one/decide", "own", { verdict: "done" });
-    const still = await calls();
-    check("a Hub with no way to settle a call records nothing and both still wait", no.status === 404 && still.body.waiting === 2, [no, still.body]);
-  }
+  // an allowed tool whose description changed since: choosing its status tool must leave it held
+  sqlite.query("update tool_servers set last_test = ? where id = 's1'").run(JSON.stringify({ tools: [{ name: "comment", description: "new words", inputSchema: {}, readOnly: true }] }));
+  sqlite.query("insert into tool_rules (server_id, tool, rule, by, at, seen) values ('s1', 'comment', 'allow', 't', '2026-12-01', ?)").run(JSON.stringify({ mark: "old", description: "old words" }));
+  const chose = await call("PUT", "/v1/tools/s1/rules", "own", { tool: "comment", rule: "allow", status_tool: "read" });
+  const rule = sqlite.query("select seen from tool_rules where server_id = 's1' and tool = 'comment'").get() as { seen: string };
+  check("choosing a status tool does not approve a changed description", chose.status === 200 && rule.seen.includes("old words"), [chose.status, rule]);
 
   // the views of one read, with no server
   const { renderToStaticMarkup } = await import("../../../packages/control-plane/ui/node_modules/react-dom/server.js");

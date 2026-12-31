@@ -11,7 +11,8 @@
 //   POST   /v1/tools/:id/test      list the server's tools and keep the result
 //   DELETE /v1/tools/:id           remove (with ?forget=1 only the kept key is forgotten); POST /v1/tools/:id/restore brings it back
 //   POST   /v1/tools/:id/call      a run token only (:id is the id or the name): the rule decides; a writing call is sent once (../tool_effects.ts)
-//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }
+//   POST   /v1/tools/calls/:id/decide  a person says whether an unsure call happened: { verdict: "done" | "not_done" }, and confirm_unfinished: true
+//                                      with "not_done" when no end of the send is recorded
 //   GET    /v1/tools/calls?run=    the calls
 import { createHash, randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -539,6 +540,9 @@ export function mount(ctx: RouteCtx): void {
     if (!e) return no(c, "no such call", "not_found", 404);
     if (e.outcome !== "unsure") return no(c, "This call is not waiting for a decision.", "not_unsure", 409);
     if (sending.has(id)) return no(c, "This call is still being sent.", "still_sending", 409);
+    // no end of the send is recorded: it may still arrive from another Hub, so freeing it takes a second word
+    if (verdict === "not_done" && e.ms === null && b?.["confirm_unfinished"] !== true)
+      return no(c, "No end of this send is recorded, so it may still arrive. Check the service, then confirm.", "send_unfinished", 409);
     if (verdict === "done") settle(sqlite(), e, "allowed", e.ms);
     else if (!release(sqlite(), e, e.ms)) return no(c, "This call changed while you decided. Read it again.", "not_unsure", 409);
     record("tool.decide", id, verdict, org);
