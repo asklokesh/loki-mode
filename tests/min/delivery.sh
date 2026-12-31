@@ -601,10 +601,15 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
 # Each driver must finish successfully as well as report its individual results.
 # Postgres conformance uses a private loopback cluster and is mandatory for the enterprise rehearsal.
+# Three parts side by side; each driver has its own HOME and folder. Results are read back in the order below.
+delivery_leg() {
+    mkdir -p "$T/$1/home"
+    HOME="$T/$1/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" "$T/$1"
+}
+_min_parts delivery_leg "ship" "ship-program" "ship-adapters ship-open-targets deliver-line"
 for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
-    mkdir -p "$T/$f/home"
-    res="$(HOME="$T/$f/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$f.ts" "$ROOT" "$T/$f" 2>&1)"
-    rc=$?
+    _min_part_out "$f"
+    res="$part_out" rc="$part_rc"
     while IFS= read -r l; do
         case "$l" in PASS\ *) ok "$f ${l#PASS }" ;; SKIP\ *) printf '%s\n' "$l" ;; FAIL\ *) bad "$f ${l#FAIL }" ;; esac
     done <<< "$res"
