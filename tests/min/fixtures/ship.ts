@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { rejects, throws } from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { OutcomeExpectation } from "../../../loki-ts/src/plan/record.ts";
 import type { OutcomeBoundary, OutcomeReport } from "../../../loki-ts/src/ship/business_outcome.ts";
 
@@ -5630,6 +5630,10 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
       eq(services.map(s => now(s.dir, "staging").deploy), stageBefore, "held promotion does not change staging");
     };
     eq((await programMeasurement(home, request, process.env)).observation, "pending", "preview has no observer report yet");
+    // The Hub's collector takes the observer's file through the same admission as a submitted report.
+    const { collectProgramOutcome, measuredProgramOutcome, outcomeInbox } = await import(src("ship/program_deploy.ts"));
+    const inbox = outcomeInbox(home, ask.program, process.env).path;
+    eq(await collectProgramOutcome(home, ask.program, process.env), null, "no observer file does nothing");
     await held("missing preview report holds staging");
     const standalone = await envs.moveTo(place(services[0]!.dir), { ...staging, commit: services[0]!.commit });
     yes(!standalone.ok && standalone.refused.some((r: string) => /signed program expectation/i.test(r)), "standalone child cannot bypass the program gate");
@@ -5654,6 +5658,43 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
     let missRecord = "";
     try {
       const miss = await sample();
+      yes(!home.startsWith(HOME + "/"), "the repository being collected is outside HOME");
+      const journal = () => readFileSync(ledger.shipFile(place(home).recordDir), "utf8");
+      const drop = (text: string) => { mkdirSync(dirname(inbox), { recursive: true, mode: 0o700 }); rmSync(inbox, { force: true }); writeFileSync(inbox, text, { mode: 0o600 }); };
+      const signed = (change: Record<string, unknown>, key = observer.privateKey) => {
+        const { signature: _signature, ...fields } = { ...miss, ...change } as typeof miss;
+        return { ...fields, signature: sign(null, Buffer.from(outcomeMessage(fields)), key).toString("hex") };
+      };
+      const before = journal();
+      const refused = async (what: string, why: RegExp) => {
+        const got = await collectProgramOutcome(home, ask.program, process.env);
+        yes(got?.state === "refused" && why.test(got.say), what + ": " + JSON.stringify(got));
+        eq(journal(), before, what + " adds no journal line");
+      };
+      drop(JSON.stringify(signed({}, generateKeyPairSync("ed25519").privateKey))); await refused("a window signed with another key", /did not sign/);
+      drop(JSON.stringify(signed({ boundary_sha256: "0".repeat(64) }))); await refused("a window for another installation", /different outcome/);
+      drop(JSON.stringify(signed({ generation: miss.generation + 1 }))); await refused("a skipped generation", /consecutive generations/);
+      drop(JSON.stringify(miss).replace("{", '{"value":0,')); await refused("a repeated JSON field", /duplicate fields/);
+      drop(JSON.stringify(miss)); chmodSync(inbox, 0o620); await refused("a group-writable file", /unsafe observation file/);
+      drop(JSON.stringify(miss)); renameSync(inbox, inbox + ".real"); symlinkSync(inbox + ".real", inbox); await refused("a symlink", /unsafe observation file/);
+      rmSync(inbox + ".real");
+      const aged = Date.now() - 121_000;
+      drop(JSON.stringify(signed({ started_at: new Date(aged - 1000).toISOString(), ended_at: new Date(aged).toISOString(), observed_at: new Date(aged).toISOString() })));
+      eq(await collectProgramOutcome(home, ask.program, process.env), null, "a window past max_age_s is left alone");
+      eq(journal(), before, "the expired window adds no journal line");
+      drop(JSON.stringify(miss));
+      const taken = await collectProgramOutcome(home, ask.program, process.env);
+      yes(taken?.state === "admitted" && /recorded: missed/.test(taken.say), "a fresh signed window is admitted: " + JSON.stringify(taken));
+      const after = journal();
+      eq(after.trimEnd().split("\n").length, before.trimEnd().split("\n").length + 1, "admitted as one journal line");
+      eq(await collectProgramOutcome(home, ask.program, process.env, (digest: string) => digest === taken!.digest), null, "the same file on the next tick is not taken again");
+      await collectProgramOutcome(home, ask.program, process.env); // a restarted Hub remembers nothing
+      eq(journal(), after, "the same file after a restart adds no journal line");
+      const { planOutcomeState } = await import(src("plan/record.ts"));
+      const stored = planOutcomeState({ path: join(home, ".loki/milestones", ask.program + ".json"), rec: JSON.parse(readFileSync(join(home, ".loki/milestones", ask.program + ".json"), "utf8")) });
+      yes(stored.state === "confirmed", "the agreed outcome is readable");
+      eq((await measuredProgramOutcome(home, stored.outcome, process.env)).observation, "missed", "the collected miss is what the goal now reads");
+      rmSync(inbox);
       const read = await programMeasurement(home, request, process.env, miss);
       eq([read.observation, read.measurement?.value], ["missed", 1], "valid signed observation records a real fixture cart error");
       missRecord = read.measurement!.record;
@@ -8708,13 +8749,15 @@ await leg("J30 outcome windows require exact scope and independent evidence and 
   };
   const beforeRepair = await liveWindow();
   refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "a passing window before a repair claim cannot clear the incident");
-  const claim = { miss: miss.record, reference: "amount-policy-v2", by: "Dana" };
+  const claim = { miss: miss.record, reference: "amount-policy-v2", by: "Dana", allowed_by: "Sam" };
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, miss: "other-record" }, current), /miss|incident/i, "repair must cite the latest miss");
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "https://example.invalid/repair" }, current), /reference|repair/i, "repair reference cannot contain a URL");
   reportOutcomeRepair(root, boundary, claim, current);
   const claimed = readFileSync(file, "utf8");
   reportOutcomeRepair(root, boundary, claim, current);
   eq(readFileSync(file, "utf8"), claimed, "repeating a repair claim is idempotent");
+  eq(measurementView(root, boundary).measurement?.incident?.repair?.allowed_by, "Sam", "who allowed the repair is recorded and read back");
+  refused(() => reportOutcomeRepair(root, boundary, { ...claim, allowed_by: "Kim" }, current), /different repair/i, "a different allower cannot replace the record");
   refused(() => reportOutcomeRepair(root, boundary, { ...claim, reference: "another-repair" }, current), /reference|repair/i, "conflicting repair claim");
   refused(() => admitOutcome(root, boundary, beforeRepair, current), /fresh window/i, "recording a repair cannot qualify a prior good window");
   const second = await liveWindow();
