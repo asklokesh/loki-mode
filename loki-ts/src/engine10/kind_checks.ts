@@ -108,7 +108,7 @@ function holdsUrl(text: string): boolean {
     if (typeof v === "string") return v.includes("://");
     if (v === null || typeof v !== "object" || seen.has(v)) return false;
     seen.add(v);
-    return Object.values(v).some(has);
+    return Object.entries(v).some(([k, x]) => k.includes("://") || has(x));
   };
   try { return has(Bun.YAML.parse(text)); } catch { return false; }
 }

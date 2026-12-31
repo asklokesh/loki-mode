@@ -99,6 +99,12 @@ try {
   is("a values schema that refers elsewhere: helm is not run", [r.names, r.ran.filter((l) => !l.startsWith("helm version"))], [[], []]);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "\uFEFF{\"$dynamicRef\": \"https://example.invalid/s\"}" }, ["helm"]);
   is("a schema behind a byte order mark is read: helm is not run", r.names, []);
+  for (const [what, schema] of [["an unknown meta-schema", "{\"$schema\": \"https://json-schema.org/nope\"}"], ["a schema that cannot be read", "{ not json"]] as const) {
+    r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": schema }, ["helm"]);
+    is(`${what}: helm is not run`, r.names, []);
+  }
+  r = await verify({ "gen/kustomization.yaml": "patches:\n- patch: |-\n    files: [\"k=https://example.invalid/x\"]\n" }, { "kustomization.yaml": "generators:\n- gen\n" }, ["kubectl"]);
+  is("an inline patch in generator configuration that names an address: not run", r.names, []);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/charts/d-1.0.0.tgz": "x" }, ["helm"]);
   is("a packaged subchart: helm is not run", r.names, []);
   r = await verify({}, { "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 1.0.0\n", "c/values.schema.json": "{\"properties\": {\"a\": {\"$ref\": \"#/definitions/a\"}}}" }, ["helm"]);
