@@ -1104,12 +1104,14 @@ phone in as the owner of this Hub. Then paste the chat keys on the phone under M
 
 ## Things that will bite you
 
-**Stopping a worker stops its build.** On SIGTERM `loki queue work` and
-`loki runner start` stop the running item in order: its work so far is on its
-branch. Give a container at least a minute to stop (`--stop-timeout 60`). A
-runner whose folder and `~/.loki` are on volumes goes on with that item when it
-starts again; otherwise its Hub lease hands the item to another worker when it
-expires.
+**One SIGTERM does not stop a worker's build.** On the first SIGTERM `loki queue
+work` and `loki runner start` finish the item they hold, lease nothing more and
+exit. An idle worker exits at once. A second SIGTERM (`docker kill --signal TERM`
+a second time) or SIGINT stops the run in order: its work so far is on its
+branch. `docker stop` sends one SIGTERM, so an item that outlasts the stop timeout
+(`--stop-timeout`) ends in SIGKILL with no ordered stop. A runner whose folder and
+`~/.loki` are on volumes goes on with that item when it starts again; otherwise
+its Hub lease hands the item to another worker when it expires.
 
 **No credentials in the image.** Every credential is injected at pod start from
 a Secret or `.env`. A credential baked into a shared image is readable by every

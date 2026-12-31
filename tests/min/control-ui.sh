@@ -435,6 +435,13 @@ done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fails="$(grep -c '^FAIL ' <<< "$res")"
 { [ "$fails" = 0 ] && [ "$qrc" = 0 ]; } || { [ "$fails" != 0 ] && [ "$qrc" != 0 ]; } && ok "queue driver exit code agrees with its legs (rc $qrc, $fails failed)" || bad "queue driver exited $qrc with $fails failed legs"
+# A worker asked to leave finishes its item: driver tests/min/fixtures/worker-leaving.ts, in-process, stub runner.
+mkdir -p "$T/leaving"
+lres="$(bun "$ROOT/tests/min/fixtures/worker-leaving.ts" "$ROOT" "$T/leaving" 2>&1)"; lrc=$?
+while IFS= read -r l; do
+    case "$l" in PASS\ *) ok "queue leaving: ${l#PASS }" ;; FAIL\ *) bad "queue leaving: ${l#FAIL }" ;; esac
+done <<< "$lres"
+[ "$lrc" = 0 ] && grep -q '^PASS ' <<< "$lres" || bad "queue leaving driver exited $lrc: $(tail -3 <<< "$lres" | tr '\n' ' ')"
 if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     goal_queue_fails="$fails"
     goal_restart=false
