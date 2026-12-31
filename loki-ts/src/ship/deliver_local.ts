@@ -25,9 +25,11 @@ import { outcomeRows, prRefOf } from "../util/receipt_record.ts";
 import { createExclusive, ensureSub, holderLive, keepHostId, listRuns, recordDir, recordedHostId, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { ownersSince, pinOwners, recoveryHold } from "./last_moment.ts";
+import { ownersIn } from "../knowledge/edges.ts";
 import { declaredNames } from "../util/check_result.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
+import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, canGuardRollback, type Place } from "./environments.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
 import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
@@ -1467,6 +1469,28 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     },
     now: () => new Date(),
     state: () => deliverState(repoDir, env),
+    ownersPin: (r, head) => {
+      const tip = currentBase(repoDir, r.base);
+      if (!tip) return null;
+      fetched(repoDir, head);
+      return pinOwners(repoDir, tip, head, ownersIn);
+    },
+    ownersMoved: (r) => {
+      const tip = r.owners_pin && currentBase(repoDir, r.base);
+      if (!r.owners_pin || !tip) return "unread";
+      fetched(repoDir, r.owners_pin.head);
+      return ownersSince(repoDir, tip, r.owners_pin, r.merge_commit !== null, ownersIn);
+    },
+    recovery: (_r, environment, target, commit) => {
+      if (environment !== "production") return null;
+      try {
+        const p = placeOf(repoDir, env), t = p.policy.targets.find((x) => x.name === target);
+        if (!t || !t.environments.includes(environment)) return null; // the deploy itself says what is missing
+        return recoveryHold(p, t, environment, thereIn(p, t, environment), commit, canGuardRollback(t));
+      } catch (e) {
+        return `The way back from ${environment} of ${target} could not be read: ${said(e)}`;
+      }
+    },
     save: (r) => {
       const rows = readRecords(record), kept = rows.find((x) => x.change === r.change);
       if (rows.unreadable && !kept) throw new Error(UNREADABLE_DELIVERIES);

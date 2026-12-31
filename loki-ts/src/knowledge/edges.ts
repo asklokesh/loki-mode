@@ -837,19 +837,22 @@ const ownerRe = (pattern: string): RegExp => {
   const body = pattern.replace(/^\//, "").replace(/\/$/, "/**").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\0/g, ".*");
   return new RegExp(`${anchored ? "^" : "(^|/)"}${body}${pattern.endsWith("/*") ? "" : "(/.*)?"}$`); // docs/* is the files in docs, not those in its folders
 };
-/** Who owns a path (or the whole repository): the last CODEOWNERS line that matches, as the code host reads it, else the catalogue's owner. */
+/** The owners one CODEOWNERS file gives a path (null: the whole repository): the last line that matches, as the code host reads it. */
+export function ownersIn(content: string, f: string, path: string | null): Owner[] {
+  let hit: Owner[] = [];
+  content.split("\n").forEach((raw, i) => {
+    const [pattern, ...owners] = raw.replace(/(^|\s)#.*/, "").trim().split(/\s+/);
+    if (!pattern) return;
+    const matches = path === null ? /^\/?\*{1,2}$/.test(pattern) : pattern === "*" || ownerRe(pattern).test(path);
+    if (matches) hit = owners.filter((o) => o.includes("@") && OWNER.test(o)).map((owner) => ({ owner, source: `${f}:${i + 1}`, scope: pattern }));
+  });
+  return hit;
+}
+/** Who owns a path (or the whole repository): the CODEOWNERS file of the checkout, else the catalogue's owner. */
 export function ownersOf(dir: string, path: string | null = null, catalogueOwner: string | null = null): Owner[] {
   for (const f of OWNER_FILES) {
     const content = read(dir, f);
-    if (content === null) continue;
-    let hit: Owner[] = [];
-    content.split("\n").forEach((raw, i) => {
-      const [pattern, ...owners] = raw.replace(/(^|\s)#.*/, "").trim().split(/\s+/);
-      if (!pattern) return;
-      const matches = path === null ? /^\/?\*{1,2}$/.test(pattern) : pattern === "*" || ownerRe(pattern).test(path);
-      if (matches) hit = owners.filter((o) => o.includes("@") && OWNER.test(o)).map((owner) => ({ owner, source: `${f}:${i + 1}`, scope: pattern }));
-    });
-    return hit;
+    if (content !== null) return ownersIn(content, f, path);
   }
   return catalogueOwner ? [{ owner: catalogueOwner, source: "catalog-info.yaml", scope: "*" }] : [];
 }

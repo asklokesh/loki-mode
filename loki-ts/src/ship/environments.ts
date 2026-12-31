@@ -43,7 +43,7 @@ import { inspectDeployPolicy, loopbackRehearsal, movePolicy, policyRefusal, pref
 const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
 export const canObserveOwner = (target: TargetSpec): boolean => !!PROVIDERS[target.provider]?.owns;
-const canGuardRollback = (target: TargetSpec): boolean =>
+export const canGuardRollback = (target: TargetSpec): boolean =>
   target.provider === "rehearsal" || PROVIDERS[target.provider]?.guardedRollback?.(target) === true;
 const unguarded = (target: TargetSpec) => `${target.name} cannot guard automatic rollback. Review the active installation and roll back manually.`;
 
