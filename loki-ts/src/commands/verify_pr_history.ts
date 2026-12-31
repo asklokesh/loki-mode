@@ -691,6 +691,7 @@ function plantedRun(rest: string[], cwd: string, host: string, deps: HistoryDeps
     out(`Time for each version: ${per === null ? "not measured here yet" : `about ${words(per)}, the mean of the versions tried here before`}. How many versions there will be is not known yet.\n`);
     mkdirSync(dir, { recursive: true });
     rmSync(stopFile, { force: true });
+    rmSync(join(dir, PLANTED_STATEMENT), { force: true }); // the last run's signed record does not stand for this one, however it ends
     const next: PlantedJob = { schema: PLANTED_SCHEMA, repo, ...(ref?.host ? { host: ref.host } : {}), pid: 0, started_at: new Date().toISOString(), ended_at: null, prs: picked.prs, reverted: picked.reverted, not_judged: picked.not_judged, versions: null, expected_s: null };
     writeWhole(join(dir, "job.json"), `${JSON.stringify(next, null, 2)}\n`);
     const pid = deps.start(dir);

@@ -2,7 +2,7 @@ import "./home-guard.ts";
 // Driver for tests/min/verify-pr.sh: the signed statements of verify-pr and of a planted run, written, checked and compared, with fake deps: no docker,
 // no gh, no container. New file: the other verify-pr fixtures are owned elsewhere. Usage: bun verify-pr-statement.ts <repo root> <tmp dir>
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [, , ROOT, TMP] = process.argv;
@@ -38,7 +38,7 @@ const BASE = { "package.json": JSON.stringify({ name: "calc", scripts: { test: "
 
 let n = 0;
 /** One plain check. `issue`: a trusted linked issue names the check, and the pull request changes the source only; else it brings its own test. */
-async function check(o: { issue: boolean; sideBase?: string }, out = join(TMP!, `out${n}`), argv: string[] = []) {
+async function check(o: { issue: boolean; sideBase?: string; blocked?: boolean }, out = join(TMP!, `out${n}`), argv: string[] = []) {
   const d = join(TMP!, `t${n++}`), baseDir = join(d, "base"), headDir = join(d, "head");
   const head = { "src/calc.ts": "export function double(x: number) { return x + x }\n", ...(o.issue ? {} : { "tests/calc.test.ts": "new test\n" }) };
   put(baseDir, BASE);
@@ -61,7 +61,7 @@ async function check(o: { issue: boolean; sideBase?: string }, out = join(TMP!, 
     // everything else realDeps would reach a service or gh for is taken out
     findings: undefined, services: undefined, workflows: undefined, depFiles: undefined,
     image: () => ({ image: "img", kind: "node" }),
-    install: (_d: string, s: string) => ({ deps: `/deps-${s}`, note: `installed ${s}` }),
+    install: (_d: string, s: string) => (o.blocked ? { blocked: "no dependencies" } : { deps: `/deps-${s}`, note: `installed ${s}` }),
     outDir: out, env: {}, out: (s: string) => { text += s; }, err: (s: string) => { said += s; },
   });
   const path = join(out, vp.PR_STATEMENT);
@@ -77,8 +77,21 @@ try {
   for (const [name, o, want, verdict] of [["VERIFIED", { issue: true }, 0, "VERIFIED"], ["TESTED", { issue: false }, 4, "TESTED"], ["a limit", { issue: true, sideBase: "release" }, 4, "VERIFIED"]] as const) {
     const r = await check(o);
     const got = existsSync(r.path) ? await verified(r.path) : null;
+    if (name === "VERIFIED" && existsSync(r.path)) copyFileSync(r.path, "verified.dsse.json");
     expect(`the statement of ${name} checks with exit ${want}`, got === want && r.result.verdict === verdict && (name !== "a limit" || !!r.result.limit) && r.text.includes(`Signed record: ${r.path} (key `) && r.text.includes(`loki verify --pubkey KEY ${r.path}`), `exit ${got}, ${r.result.verdict}, limit ${r.result.limit}: ${r.text}${r.said}`);
   }
+  const stopped = await check({ issue: true, blocked: true });
+  expect("a check that could not run signs nothing and says that is why", !existsSync(stopped.path) && stopped.said.includes("no signed record was written: the check could not run"), stopped.said);
+  // a name loki verify already reads another way is never answered by a statement put there
+  mkdirSync("named", { recursive: true });
+  for (const at of ["e10-planted", "named/receipt.json", "named/attestation.dsse.json"]) {
+    copyFileSync("verified.dsse.json", at);
+    expect(`a statement named ${at} is not passed as one`, (await verified(at)) !== 0, at);
+  }
+  const quiet = process.stderr.write; process.stderr.write = (() => true) as typeof process.stderr.write;
+  let aged: number;
+  try { aged = await verify.main(["--pubkey", pubFile, "--max-age", "1d", "verified.dsse.json"]); } finally { process.stderr.write = quiet; }
+  expect("an option a statement cannot answer says nothing was checked", aged === 2, String(aged));
   const json = await check({ issue: true }, undefined, ["--json"]);
   expect("--json prints the result alone and still writes the statement", JSON.stringify(JSON.parse(json.text)) === JSON.stringify(json.result) && existsSync(json.path), json.text);
 
@@ -105,6 +118,9 @@ try {
 
   writeFileSync(join(dir, "stop"), "");
   expect("a stopped planted run is not complete", (await job()) === 0 && predicate().complete === false, lines);
+
+  vh.runHistory(["--history", "planted", "o/r"], TMP!, "github.com", { docker: () => true, start: () => 0, list: () => [{ number: 7, title: "t", body: "", mergedAt: "2026-01-01T00:00:00Z", others: 1 }] }, () => {}, () => {});
+  expect("a new planted job removes the last run's signed record before anything runs", !existsSync(path), path);
 
   badKey();
   expect("a planted run that cannot sign keeps its exit code, says one line and leaves no older statement", (await job()) === 0 && !existsSync(path) && lines.split("\n").filter((l) => l.includes("no signed record")).length === 1, lines);
