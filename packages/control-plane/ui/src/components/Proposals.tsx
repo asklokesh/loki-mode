@@ -231,23 +231,27 @@ function Outcome({ p, can = false }: { p: Proposal; can?: boolean }): ReactNode 
 const stateName = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const STEP_NAME: Record<IncidentStep["id"], string> = { reported: "Reported", cause: "Cause", fix: "Fix", case: "Test that catches it", review: "Reviewed", live: "On production", recovered: "Recovered" };
 const STEP_WORD: Record<IncidentStep["state"], string> = { done: "Done", waiting: "Waiting", failed: "Failed", unknown: "Unknown" };
+/** The seven steps in their fixed order; one the server left out is unknown, never skipped. */
+const allSteps = (got: IncidentStep[]): IncidentStep[] => (Object.keys(STEP_NAME) as IncidentStep["id"][])
+  .map((id) => got.find((s) => s.id === id) ?? { id, state: "unknown", say: "This Hub sent nothing for this step.", at: null, by: null, link: null });
 
 /** One incident. Every sentence and every choice is the server's; text from outside is drawn as text. */
 export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdraw }: { p: Proposal; can: boolean; /** a press of this card is in flight */ busy?: IncidentChoice["id"] | null; said?: { say: string; bad: boolean } | null; onChoice: (c: IncidentChoice) => void; onReject: () => void; onWithdraw?: () => void }): ReactNode {
   const i = p.incident;
   if (!i) return null;
-  const steps = i.steps ?? [], current = steps.findIndex((s) => s.state !== "done");
+  const steps = i.steps?.length ? allSteps(i.steps) : [], current = steps.findIndex((s) => s.state !== "done");
   return (
     <li className="lk-block" style={{ overflowWrap: "anywhere" }}>
       <strong>{p.title}</strong> <Tag>{stateName(p.state)}</Tag> {i.again ? <Tag>Came back</Tag> : null}
       <p>{i.story}</p>
       {steps.length ? <ol>{steps.map((s, n) => (
         <li key={s.id} aria-current={n === current ? "step" : undefined}>
-          <strong>{STEP_NAME[s.id] ?? s.id}</strong> <Tag>{STEP_WORD[s.state] ?? "Unknown"}</Tag>{" "}
+          <strong>{STEP_NAME[s.id]}</strong> <Tag>{STEP_WORD[s.state] ?? "Unknown"}</Tag>{" "}
           {s.link?.startsWith("https://") ? <a className="lk-link" href={s.link} target="_blank" rel="noreferrer">{s.say}</a> : s.say}
           {s.at ? <> <Time at={s.at} /></> : null}{s.by ? <> by {s.by}</> : null}
         </li>
       ))}</ol> : <p>This Hub does not send the steps of an incident. Update it.</p>}
+      <Outcome p={p} can={can} />
       {can && i.choices?.length ? <div className="lk-choices">{i.choices.map((c) => (
         <div key={c.id} className="lk-field">
           {c.path?.startsWith("/v1/") && !c.instead ? <div><Button className="lk-tap" busy={busy === c.id} disabled={!!busy} onClick={() => onChoice(c)}>{c.label}</Button></div> : <div>{c.label}</div>}

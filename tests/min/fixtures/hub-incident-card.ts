@@ -18,17 +18,20 @@ const card = (steps: unknown, can = true): string => {
   return renderToStaticMarkup(createElement(IncidentCard, { p, can, onChoice: () => {}, onReject: () => {} }));
 };
 
-// seven steps, in the server's order (reversed here, so a page that sorts them by id would fail), and one current step: the first not done
+// seven steps, in the fixed order (sent reversed here, so a page that keeps the order received would fail), and one current step: the first not done
 const seven = card([...ids].reverse().map((id) => step(id, id === "fix" || id === "cause" ? { state: "waiting" } : {})));
-const at = [...ids].reverse().map((id) => seven.indexOf(`say-${id}`));
+const at = ids.map((id) => seven.indexOf(`say-${id}`));
 ok((seven.match(/<li[ >]/g) ?? []).length === 8 && at.every((v, n) => v > 0 && (n === 0 || v > at[n - 1]!)), `seven rows in order: ${seven}`);
-ok((seven.match(/aria-current="step"/g) ?? []).length === 1 && /aria-current="step"><strong>Fix</.test(seven), `the current step: ${seven}`);
+ok((seven.match(/aria-current="step"/g) ?? []).length === 1 && /aria-current="step"><strong>Cause</.test(seven), `the current step: ${seven}`);
 const full = card([step("review", { link: "https://example.com/pr/1", by: "ana", at: "2026-12-23T00:00:00Z" })]);
 ok(/<a [^>]*href="https:\/\/example.com\/pr\/1"[^>]*>say-review<\/a>/.test(full) && full.includes("<time") && full.includes("by ana"), `link, time and name: ${full}`);
 const bad = card([step("fix", { link: "javascript:alert(1)" })]);
 ok(bad.includes("say-fix") && !bad.includes("<a ") && !bad.includes("javascript:"), `a javascript link: ${bad}`);
 const unknown = card([step("live", { state: "unknown" })]);
 ok(unknown.includes(">Unknown<") && !unknown.includes(">Waiting<") && unknown.includes("say-live"), `unknown: ${unknown}`);
+// a step the server left out is drawn as unknown and is the current one, not skipped
+const partial = card(["reported", "cause", "fix", "live", "recovered"].map((id) => step(id)));
+ok((partial.match(/<li[ >]/g) ?? []).length === 8 && (partial.match(/>Unknown</g) ?? []).length === 2 && /aria-current="step"><strong>Test that catches it</.test(partial), `a partial list: ${partial}`);
 for (const none of [undefined, []]) {
   const html = card(none);
   ok(html.includes("This Hub does not send the steps of an incident. Update it.") && !html.includes("<ol") && html.includes(">Repair it</button>"), `no steps: ${html}`);
