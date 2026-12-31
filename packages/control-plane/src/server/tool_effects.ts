@@ -17,9 +17,9 @@ const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
 
 /** The same work item, server, tool and arguments give the same id, whatever the order of the keys. The item stands for the run: it is what the run
  *  token names, and it stays the same when the item is tried again. */
-export function operationId(org: string, serverId: string, tool: string, item: string, args: unknown): string {
+export function operationId(org: string, serverId: string, address: string, tool: string, item: string, args: unknown): string {
   const a = args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
-  return `op_${createHash("sha256").update(JSON.stringify([org, serverId, tool, item, sorted(a)])).digest("hex").slice(0, 32)}`;
+  return `op_${createHash("sha256").update(JSON.stringify([org, serverId, address, tool, item, sorted(a)])).digest("hex").slice(0, 32)}`;
 }
 export const isOperation = (id: string): boolean => id.startsWith("op_");
 

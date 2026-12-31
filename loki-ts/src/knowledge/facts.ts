@@ -57,16 +57,38 @@ export function lapsed(i: Pick<ItemRow, "state_note">, now: Date): boolean {
 function writeTerms(store: KnowledgeStore, id: string, t: Terms): void {
   store.db.query("update knowledge_items set owner = ?, review_by = ?, expires_on = ? where tenant = ? and id = ?").run(t.owner ?? null, t.review_by ?? null, t.expires ?? null, store.tenant, id);
 }
+export const KEPT_IN_REPOSITORY = "this fact is kept in the repository: change it there in a pull request";
+export const committed = (i: Pick<ItemRow, "id" | "source_id">): boolean => i.id.startsWith(`${i.source_id}/${COMMITTED}`);
+/** Marks a fact whose last day has passed, and gives back one that was out only because it had: its cited code is read again first, and a rule
+ *  whose check has not run at this commit waits for the next sync, as any rule does. */
+function followLastDay(store: KnowledgeStore, item: ItemRow, expires: string | null): void {
+  const was = item.state === "stale" && (item.state_note ?? "").startsWith(EXPIRED);
+  if (expired(expires, store.now())) {
+    if (item.state === "current" || was) store.setState(item.id, "stale", `${EXPIRED}${expires}`);
+    return;
+  }
+  if (!was) return;
+  if (item.path === null) return store.setState(item.id, "current", null);
+  const dir = store.source(item.source_id)?.location;
+  const commit = dir === undefined ? null : headOf(dir);
+  const anchor = commit === null ? null : anchorAt(dir!, item.path, item.symbol);
+  if (anchor === null) return store.setState(item.id, "stale", "the cited code could not be read after its last day was moved; run loki knowledge sync");
+  if (item.symbol === null ? blobOf(anchor) !== blobOf(item.anchor_sha) : blockOf(anchor) !== blockOf(item.anchor_sha)) return store.setState(item.id, "stale", "the cited code changed while it was expired");
+  if (item.check_cmd !== null && item.commit_sha !== commit) return store.setState(item.id, "stale", `its check has not run at ${commit!.slice(0, 12)}; run loki knowledge sync`);
+  store.setState(item.id, "current", null, { commit: commit!, at: dateOf(dir!, commit!), anchor });
+}
 /** Changes the values given (null clears one) of a fact written down here. Returns why not, or null. */
 export function setTerms(store: KnowledgeStore, id: string, t: Terms): string | null {
   const problem = termsProblem(t);
   if (problem) return problem;
   const item = store.item(id);
   if (!item) return "no such fact";
-  if (id.startsWith(`${item.source_id}/${COMMITTED}`)) return "this fact is kept in the repository: change it there in a pull request";
+  if (committed(item)) return KEPT_IN_REPOSITORY;
   if (!hasTerms(store)) return TERMS_UNAVAILABLE;
   const was = termsOf(item)!;
-  writeTerms(store, id, { owner: t.owner === undefined ? was.owner : t.owner, review_by: t.review_by === undefined ? was.review_by : t.review_by, expires: t.expires === undefined ? was.expires : t.expires });
+  const expires = t.expires === undefined ? was.expires ?? null : t.expires;
+  writeTerms(store, id, { owner: t.owner === undefined ? was.owner : t.owner, review_by: t.review_by === undefined ? was.review_by : t.review_by, expires });
+  if (t.expires !== undefined) followLastDay(store, item, expires);
   return null;
 }
 
@@ -228,7 +250,7 @@ export function addCodeFact(store: KnowledgeStore, source: SourceRow, f: { text:
 export function confirmFact(store: KnowledgeStore, source: SourceRow, item: ItemRow, check: CheckRunner = runCheck): string | null {
   const session = sessionProblem();
   if (session) return session;
-  if (lapsed(item, store.now())) return `it ${EXPIRED}${termsOf(item)?.expires ?? "an earlier day"}; give it a later date first, or write a new fact`;
+  if (lapsed(item, store.now())) return `it ${EXPIRED}${termsOf(item)?.expires ?? "an earlier day"}; change its last day ${committed(item) ? "in the repository file that holds it" : "on the Knowledge screen"} first, or write a new fact`;
   const commit = headOf(source.location);
   const anchor = item.path === null ? null : anchorAt(source.location, item.path, item.symbol);
   if (commit === null || anchor === null) return `${item.symbol ?? "the cited text"} is no longer in ${item.path ?? "the repository"}; write a new fact instead`;

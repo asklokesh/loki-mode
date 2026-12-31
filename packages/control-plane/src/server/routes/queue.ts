@@ -4442,7 +4442,13 @@ export function handOver(sqlite: Database, id: string, b: { to?: unknown; reason
     // An open request is closed here. A closed one is left byte for byte: its record (a plan closed without replay) is checked exactly, so only the audit grows.
     if (r.state === "queued" || r.state === "leased") sqlite.query("update queue_items set state = 'cancelled', lease_token_sha256 = null, lease_expires_at = null, finished_at = ?, updated_at = ?, result = ? where id = ?")
       .run(now, now, JSON.stringify({ handover }), id);
-    record(sqlite, now, "handover", id, "ok", { ...handover, was: r.state });
+    // The audit row keeps 2000 characters (14 of them for the away mark) and a cut row no longer reads as a handover: the list is shortened and
+    // says how many there were, then the reason.
+    const kept: Record<string, unknown> = { ...handover, was: r.state };
+    const long = () => redactSecrets(JSON.stringify(kept)).length > 1986;
+    for (let n = repos.length - 1; n >= 0 && long(); n--) Object.assign(kept, { repositories: repos.slice(0, n), repositories_total: repos.length });
+    for (let n = reason.length >> 1; n > 0 && long(); n >>= 1) kept.reason = reason.slice(0, n);
+    record(sqlite, now, "handover", id, "ok", kept);
     out = { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row), handover, next: "The new person starts the goal from the Hub and approves it again." } };
   }).immediate();
   return out;
