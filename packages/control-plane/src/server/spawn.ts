@@ -126,7 +126,7 @@ export function planStart(body: unknown, known: string[], bin = "loki", env: Nod
   if (bad) return { ok: false, error: bad };
   // an issue or a workspace target names a place; in a description ".." is only what a person wrote ("import it from ../utils"), one argument that is never a path
   if ((issue || (b.workspace !== undefined && b.workspace !== "")) && hasDotDot(target)) return { ok: false, error: "target must not contain a .. path segment" };
-  let cwd = process.cwd();
+  let cwd = known[0] ?? process.cwd(); // with no repo named: the Hub's own folder, which every caller lists first
   const newApp = typeof b.new_app === "string" && b.new_app !== "" ? b.new_app : undefined;
   if (b.new_app !== undefined && b.new_app !== "" && newApp === undefined) return { ok: false, error: "The new app's name must be text. Change the name and press Start again." };
   if (newApp !== undefined) {

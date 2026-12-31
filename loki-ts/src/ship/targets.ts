@@ -144,6 +144,12 @@ export function productionPolicy(repoDir: string): ProductionPolicy {
   return got;
 }
 
+/** The checkout whose policy file governs this folder: the main one for a linked worktree. It asks git. */
+export function policyRoot(repoDir: string): string {
+  const { PolicyEngine } = createRequire(ENGINE)(ENGINE) as { PolicyEngine: { policyRoot(dir: string): string } };
+  return PolicyEngine.policyRoot(repoDir);
+}
+
 export type AddedTarget = { ok: true } | { ok: false; code: "agent_refused" | "policy_unreadable" | "policy_not_json" | "has_target" | "bad_target"; error: string };
 /** Writes one target under production.targets through the engine, which judges it first. */
 export function addTarget(repoDir: string, spec: TargetSpec): AddedTarget {
