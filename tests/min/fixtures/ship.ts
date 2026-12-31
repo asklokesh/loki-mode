@@ -550,6 +550,16 @@ await leg("E12 a yes said to a rehearsal, or to a build, is no yes to a real pro
   has((await db.createDatabase(place(dir), { target: "web", environment: "production", by: "Dana" })).refused, "needs a yes from a named person", "a yes to a build is not one to a database");
   yes(!(await move(dir, "production")).refused.some((x: string) => x.includes("needs a yes")), "the build has its yes now");
 });
+await leg("E12b a Postgres rehearsal with no usable admin address records no database, so it can be created once the address is right", async () => {
+  const drain = { schema: "v1", compatible_schemas: ["v2"], partitions: ["p0"], table: "orders", column: "legacy" };
+  const dir = mkRepo({ targets: [target({ provider: "rehearsal", environments: ["preview"], database: { provider: "rehearsal", engine: "postgres", drain } })] });
+  seal(dir);
+  sayYes(dir, null, "preview");
+  for (const time of ["first", "second"]) {
+    const r = await db.createDatabase(place(dir), { target: "web", environment: "preview", by: "Dana" }) as { refused?: string[] };
+    has(r.refused ?? [], "POSTGRES_ADMIN_URL", `the ${time} try`);
+  }
+});
 await leg("E13 a yes is to the commands the target had then: when they change, production asks again", async () => {
   const cmd = (word: string) => ({ targets: [target({ provider: "command", command: { deploy: ["echo", word], rollback: ["echo", "back"] } })] });
   const dir = mkRepo(cmd("one"));
@@ -644,13 +654,17 @@ await leg("E15b a package build a named person accepted is a way back, and is ne
   const dir = mkRepo({ targets: [target({ provider: "package", approvers: ["Dana"], url: undefined, health_path: undefined })] });
   const ask = { target: "web", environment: "preview", by: "Dana", reason: "return code 0" };
   const back = () => envs.goesBackTo(place(dir).lines, place(dir).policy.targets[0], "preview");
+  const yes1 = () => sayYes(dir, head(dir), "preview"); // the target lists approvers, so each build needs a named yes first
+  yes1();
   eq((await move(dir, "preview")).end, "held", "a package applies nothing, so it waits for a person");
   const good = put(dir, { "app.js": "good" });
+  yes1();
   eq((await move(dir, "preview")).end, "held", "the second package");
   eq(back(), null, "a package nobody accepted is no way back");
   eq([(await envs.acceptHeld(place(dir), ask)).end, now(dir, "preview").healthy], ["accepted", false], "an acceptance measures no health");
   has((await move(dir, "staging")).refused, "nobody saw it answer", "an acceptance does not open the next environment");
   put(dir, { "app.js": "bad" });
+  yes1();
   await move(dir, "preview");
   eq((await envs.acceptHeld(place(dir), ask)).end, "accepted", "the third package");
   eq(back(), good, "the build accepted before this one");
@@ -2560,7 +2574,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
     const originalCalls = readFileSync(log, "utf8");
     const p = place(dir);
     ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-      target: "web", environment: "preview", commit, by: "Dana", data: { ...envs.yesTo(p.policy.targets[0]), setup: "0".repeat(64) } });
+      target: "web", environment: "preview", commit, by: "Dana", data: { withdrawn: true } });
     has((await move(dir, "preview")).refused, "service owner", "a replacement decision blocks resume");
     sayYes(dir, commit, "preview");
     const clock = Date.now;
@@ -2593,7 +2607,7 @@ await leg("P2r a signed pipeline resumes one interrupted dispatch and carries it
       sayYes(dir, commit, "production");
       const p = place(dir);
       ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
-        target: "web", environment: "production", commit, by: "Dana", data: { ...envs.yesTo(p.policy.targets[0]), setup: "0".repeat(64) } });
+        target: "web", environment: "production", commit, by: "Dana", data: { withdrawn: true } });
       has((await move(dir, "production")).refused, "service owner", "withdrawal blocks production dispatch");
       eq(starts().length, before + 2, "production has not dispatched");
       sayYes(dir, commit, "production");

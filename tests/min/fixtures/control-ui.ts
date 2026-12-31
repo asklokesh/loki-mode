@@ -434,7 +434,7 @@ await leg("signed payment incidents route to their team, group distinct orders a
     const pinnedMove = ownerHistory[0].history.find((r: { id: string }) => r.id === deployed);
     eq([pinnedMove.incident_repo, pinnedMove.data.incident_scope], [enterprise, undefined],
       "owner history returns only the signed host-qualified locator, including the port");
-    eq((await (await history(alice)).json()).repos, [], "the generic history cannot bypass host authorization");
+    eq((await history(alice)).status, 403, "the generic history cannot bypass host authorization");
     ten.revokeToken(hub.db, { orgId, ref: "alice" });
     eq((await read(alice, "", "", publicKey)).status, 401, "revoked viewer cannot reopen the signed incident");
     eq((await read(alice, "", "", enterprise)).status, 401, "revoked viewer cannot reopen enrolled enterprise evidence");
@@ -537,7 +537,10 @@ await leg("check: the same plan runs with --dry-run appended and starts nothing"
   const n = calls.length, m = checks.length;
   const r = await postTo("/v1/start/check", { target: "fix the typo in the readme", repo: ROOT, roles: { plan: "opus" } });
   eq(r.status, 200, "status");
-  eq(await r.json(), { ok: true, exit: 0, output: "dry-run: stub" }, "body");
+  // a goal given in words is shown with the agreement it would be made under, and nothing it does not state is filled in
+  const terms = ["requester: owner", "owner: owner", "affected customers: not given", "baseline: not given", "deadline: not given", "constraints: not given", "exceptions: not given", "safe reversal: none known", "conditions: not given"];
+  const { programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  eq(await r.json(), { ok: true, exit: 0, output: ["dry-run: stub", "", "Agreement", ...terms.map((t) => "  " + t)].join("\n"), agreement: { requester: "owner", reversal: "none known", goal_sha256: programKey("fix the typo in the readme") } }, "body");
   eq(checks.at(-1)?.argv, ["loki", "start", "--brief", "fix the typo in the readme", "--plan-model", "opus", "--dry-run"], "argv");
   eq(checks.length, m + 1, "one check");
   eq(calls.length, n, "no run spawned");
@@ -1473,7 +1476,7 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
     eq([away([{ path: "a.ts", added: 1, removed: 0 }]), away([])], [true, false], "only a run with a change speaks of its branch");
     // One sentence in all when nothing can be done about it here, and not the one that stands above the tabs.
     const card = (next: string): string => { const h = read("overview", { pr_url: null }, { caps: { act: true, queue: false, repo_local: false, start: true, start_who: null }, result: { ...result, actions: [], lines: { ...result.lines, next, command: null, can_rerun: false } } }), at = h.indexOf('data-testid="card-change"'); return text(h.slice(at, h.indexOf('data-testid="card-see"', at))).replace(/^[^>]*>/, "").replace(/<[^>]*$/, "").replace("See what changed", "").trim(); };
-    eq([card(goneSaid), card("Review it")], ["The change No pull request was opened.", "The change The branch is not on this computer, so start the work again from New work."], "a run whose work is gone");
+    eq([card(goneSaid), card("Review it")], ["The change No pull request was opened. Compare the tries Show the timeline", "The change The branch is not on this computer, so start the work again from New work. Compare the tries Show the timeline"], "a run whose work is gone");
     const failed = read("overview", { verdict: "FAILED", effective_verdict: "FAILED", display_label: "FAILED" });
     if (/>Open the pull request<\/button>/.test(failed) || !failed.includes("so there is nothing to publish")) throw new Error("a FAILED run offers to open a pull request, or does not say why it cannot");
     // One story (2026-12-23): the page reads the server's one answer. Red if the to check button comes back when nothing is left to do, or if an unmeasured run counts zero proven.
@@ -2022,9 +2025,14 @@ await leg("Needs you: a refresh reads again every page Show more brought in, and
       eq(li.startBody("acme/api", form({ selected: [11, 12], cap: "5" }), true, "The issue list did not load"), null, "no body while the list blocks it");
       for (const x of [m, c]) { const r = checkMany(x); if (!r.ok) throw new Error(`the server refuses the UI's body: ${r.error}`); }
       sent = []; answer = (s) => json(s.method === "GET" ? data : { ok: true, pid: 4242, command: "start acme/api#11 acme/api#15 --parallel 2 --max-cost 10", batch: "hub-1", issues: [{ number: 11, status: "started", reason: null, code: null }, { number: 15, status: "started", reason: null, code: null }] });
-      await api.getRepoIssues("Acme/API");
-      await api.startIssues(m);
-      eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/whoami", null, null], ["GET", "/v1/repos/issues?repo=Acme%2FAPI", null, null], ["POST", "/v1/repos/start-issues", m, "application/json"]], "calls");
+      // The page asks who is signed in once per sign-in and keeps the answer, so this leg signs in with one of its own: which leg ran before it changes nothing.
+      const g = globalThis as { localStorage?: unknown }, kept = g.localStorage;
+      g.localStorage = { getItem: () => "repo-issues-sign-in" };
+      try {
+        await api.getRepoIssues("Acme/API");
+        await api.startIssues(m);
+        eq(sent.map((x) => [x.method, x.path, x.body, x.ct]), [["GET", "/v1/whoami", null, null], ["GET", "/v1/repos/issues?repo=Acme%2FAPI", null, null], ["POST", "/v1/repos/start-issues", m, "application/json"]], "calls");
+      } finally { g.localStorage = kept; }
     });
     await leg("repo issues: each result state reads in plain words: started, skipped with its reason, refused with its reason, nothing started, and a refusal", async () => {
       const mixed = [{ number: 11, status: "started", reason: null, code: null }, { number: 13, status: "skipped", reason: "an open Loki pull request already covers this issue", code: "covered_by_pr" }, { number: 14, status: "refused", reason: "run e10-run14 holds this issue (until 2026-12-10T12:10:00Z)", code: "leased", run_id: "e10-run14", until: "2026-12-10T12:10:00Z" }];
@@ -2876,7 +2884,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           };
           const a = await composer(first), b = await composer(other);
           await a.locator("textarea").fill("Restore the original order.");
-          await a.getByRole("button", { name: "Start", exact: true }).click();
+          await a.locator('button[type="submit"]', { hasText: /^Start$/ }) /* the dialog's Start tab has the same word */.click();
           const check = b.getByRole("button", { name: "Check request status", exact: true });
           await check.waitFor();
           await check.click();
@@ -3372,6 +3380,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               label: "VERIFIED", done: "The totals are rounded.", left: "", left_items: [], left_raw: null, left_count: 0, ended: "finished", can_rerun: false,
               command: null, who: "you", next: "Review and merge the pull request", delivery: { state: change.merged_at ? "merged" : "open", url: pr, at: change.merged_at ?? null, can_open: false, say: "Pull request #7." },
             } } });
+            // approval is offered only when the run measured the very revision delivery holds
+            if (u.pathname === "/v1/runs/s/rounds") return r.fetch().then(async (got: any) => r.fulfill({ json: { ...await got.json(), diff_stat: { base: "a".repeat(40), head, files: [{ path: "a.ts", added: 1, removed: 0 }], added: 1, removed: 0 } } }));
+            // the page links a sealed run's pull request only for the attempt its piece of work shows, once that attempt's publication status is read
+            if (u.pathname === "/v1/work/run%3As%2Frounds") return r.fulfill({ json: newer.PIECE()["/v1/work/rounds"] });
+            if (u.pathname === "/v1/runs/s/rounds/publish") return r.fulfill({ json: { source_id: "s", run_id: "rounds", receipt_sha256: "a".repeat(64), state: "ready" } });
             if (u.pathname === "/v1/ship/delivery" && u.searchParams.get("repo") === "acme/shop") return r.fulfill(unavailable ? { status: 503, json: { error: "Delivery read failed.", code: "unreadable" } } : { json: view });
             if (u.pathname === "/v1/needs" && view.batches[0]) {
               if (denied) return r.fulfill({ status: 403, json: { error: "Approval access ended." } });
@@ -3432,7 +3445,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(await box.count(), 0, "a changed sign-in cannot submit a previous approval");
           denied = true;
           await refresh();
-          await page.getByText("Could not refresh:", { exact: false }).first().waitFor();
+          await page.getByText("This sign-in may not read these decisions.", { exact: false }).first().waitFor();
           eq([await panel.count(), (await body()).includes("Staging rehearsal passed for shop")], [0, false], "a refused read drops the old inbox");
           eq([errors, sent], [[], []], "no browser errors, mutations or external requests");
         } finally { await page.close(); }
@@ -4053,9 +4066,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.waitForFunction(() => location.hash.includes("flow=needs"));
           await p.goto(`${F}#home`);
           eq(await focus.first().innerText(), first, "the summary is the same on the way back");
-          await p.getByLabel("Overview layout").getByText("Metrics", { exact: true }).click(); // the nav has a Metrics link too
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Metrics", exact: true }).click(); // the layout is chosen in the page's own menu; the nav has a Metrics link too
           await p.waitForSelector("[data-focus]", { state: "detached" });
-          await p.getByLabel("Overview layout").getByText("Focus", { exact: true }).click();
+          await p.getByRole("button", { name: "More on Home" }).click();
+          await p.getByRole("menuitemradio", { name: "Focus", exact: true }).click();
           await p.waitForSelector("[data-focus] h2");
           await p.goto(`${F}#goal/${gid}`);
           await p.waitForSelector("[data-workstream]");
@@ -4310,7 +4325,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await place.getByRole("button", { name: "Take back", exact: true }).press("Enter");
           await place.getByRole("textbox", { name: "Reason" }).fill("Review staged order");
           await place.getByRole("button", { name: "Take back in staging", exact: true }).press("Enter");
-          await place.getByText("Review current deployment.", { exact: true }).waitFor();
+          await place.getByText("Review current deployment. Reload the page to see where it stands.", { exact: true }).waitFor();
           eq(rollback, { repo, target, environment, expected_deploy: final, reason: "Review staged order" },
             "the held take-back carries the original deployment pin");
           await accept.press("Enter");
@@ -4320,11 +4335,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(await submit.isEnabled(), false, "a shortened commit cannot confirm this configuration");
           await reason.fill(`Checked applied configuration ${confirmed} and the serving image`);
           await submit.press("Enter");
-          await place.getByText("Refresh the original GitOps move.", { exact: true }).waitFor();
+          await place.getByText("Refresh the original GitOps move. Reload the page to see where it stands.", { exact: true }).waitFor();
           eq(posted, { repo, target, environment, expected_deploy: final,
             reason: `Checked applied configuration ${confirmed} and the serving image`, gitops_move: final }, "the owner action carries the exact original move");
           await submit.press("Enter");
-          await place.getByText("The reversal stopped before writing.", { exact: true }).waitFor();
+          await place.getByText("The reversal stopped before writing. Reload the page to see where it stands.", { exact: true }).waitFor();
           await submit.click({ trial: true }); // off until the read that follows the refusal is answered
           await submit.press("Enter");
           await place.getByText("The pending migrations were reversed.", { exact: false }).waitFor();
@@ -4362,7 +4377,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
             eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(),
               await place.getByText("had a VERIFIED receipt", { exact: false }).count(), submissions],
-              ["Unknown", 0, 0, 3], "operator report stays distinct from controller observation and cannot resend a request");
+              ["Unknown", 0, 0, 4], "operator report stays distinct from controller observation and cannot resend a request");
             await link.press("Enter");
             await p.getByRole("region", { name: "Selected history record" }).getByText("Operator report", { exact: true }).waitFor();
             await p.goBack();
@@ -4380,7 +4395,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.clock.fastForward(301_000);
           await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
           eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(), submissions],
-            ["Unknown", 0, 3], "the open panel drops expired evidence without sending a decision");
+            ["Unknown", 0, 4], "the open panel drops expired evidence without sending a decision");
           await hold.waitFor();
           report = null;
           replaced = true;
@@ -4391,13 +4406,13 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           for (const link of [reviewUrl(final), reviewUrl(replacement) + "&expected_deploy=" + replacement]) {
             await p.goto(link);
             await p.getByText("Deployment review unavailable", { exact: true }).waitFor();
-            eq([await door.count(), await accept.count(), submissions], [0, 0, 3], "a stale or ambiguous link cannot act on the replacement");
+            eq([await door.count(), await accept.count(), submissions], [0, 0, 4], "a stale or ambiguous link cannot act on the replacement");
           }
           await p.goto(reviewUrl(replacement));
           await door.getByRole("button", { name: "Take back staging" }).press("Enter");
           await door.getByRole("textbox", { name: "Reason" }).fill("Review replacement");
           await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
-          await door.getByText("Review current deployment.", { exact: true }).waitFor();
+          await door.getByText("Review current deployment. Reload the page to see where it stands.", { exact: true }).waitFor();
           eq(rollback, { repo, target, environment, expected_deploy: replacement, reason: "Review replacement" },
             "the app door carries the currently displayed deployment pin");
           await p.reload();
@@ -4921,7 +4936,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         if (wrong.length) throw new Error(wrong.join(" ;; "));
       });
       await leg("a remark box keeps its typed words when the range widens, the layout changes and the remarks are read again", async () => {
-        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        // the Unified and Side by side choice is offered from 1440 (styles/parts.css .lk-wideonly)
+        const p = await b.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
         p.setDefaultTimeout(10_000);
         let free = (): void => undefined;
         try {
@@ -5415,7 +5431,7 @@ await leg("local writer learning uses the exact retained receipt and distinguish
       base_sha: "c".repeat(40), start_sha: "c".repeat(40), head: head!.repeat(40), tree: "d".repeat(40), archive_sha256: sha,
     })),
     observation: { ...scope, observer_sha256: sha, deployed_at: ts("00"), next_generation: 3,
-      observation: "missed" as const, promotion_hold: "missed" as const, measurement: { ...report, incident } } };
+      observation: "missed" as const, promotion_hold: "missed" as const, request_history: { state: "confirmed" as const }, measurement: { ...report, incident } } };
   const read = (p: Parameters<typeof L.localEvidence>[0], n = now) => L.localEvidence(p, repo, program, target, stage, n);
   const missing = read({ ...plan, writer_evidence: undefined }), wrong = read({ ...plan, writer_evidence: { ...plan.writer_evidence, repo: "acme/worker" } });
   const moved = read({ ...plan, receipt: { ...receipt, move_id: id("e") } });
@@ -5443,7 +5459,7 @@ await leg("local writer learning uses the exact retained receipt and distinguish
   ok0(oldMiss.includes("missed the target") && oldMiss.includes("promotion check is held") && !oldMiss.includes("observation expired"),
     "a miss past its expiry is still summarized as missed");
   const pending = draw(read({ ...plan, observation: { ...plan.observation,
-    observation: "pending", next_generation: 1, promotion_hold: "missing", measurement: undefined } }));
+    observation: "pending", next_generation: 1, promotion_hold: "missing", measurement: undefined, request_history: undefined } }));
   const heldStale = draw(read({ ...restored, observation: { ...restored.observation,
     observation: "stale", promotion_hold: "stale" } }, Date.parse(ts("45"))));
   ok0(miss.includes("missed the target") && miss.includes("Operator-reported repair") && miss.includes("promotion check is held") &&
@@ -5459,6 +5475,8 @@ await leg("local writer learning uses the exact retained receipt and distinguish
   ok0(!read({ ...restored, observation: { ...restored.observation, measurement: { ...report, scope: "deployment" } } }) &&
     !read({ ...restored, observation: { ...restored.observation, measurement: undefined } }),
     "strong wording requires a locally scoped signed observation");
+  ok0(!read({ ...plan, observation: { ...plan.observation, request_history: undefined } }),
+    "a measurement whose request history is not confirmed pins no learning");
 });
 await leg("learning U1 to U4 and U7: the kept number leads with its sentence and the cost line; the three sections; no button that the server did not offer; loading, empty, error and no checkout", async () => {
   const L = await import(join(ui, "components/Learning.tsx")), m = await import(join(ui, "components/Montrics.tsx"));
@@ -5469,7 +5487,7 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
     ok0(html.includes(`class="lk-note${complete ? " lk-ok" : ""}" data-testid="note" role="status"><span>${line.t}</span></div>`), "show incomplete cancellation as a warning");
   }
   const h = view(learnAnswer());
-  for (const t of ["What Loki learned here", "What Loki may do alone here", "What people&#x27;s own changes show", "Run the linter first (c1)", "Loki never applies it", "taken back", "People, not Loki", ">Try it<", ">Allow<", "your branch rule merges it", "https://github.com/acme/api/pull/4"]) ok0(h.includes(t), `the tab lacks: ${t}`);
+  for (const t of ["What Loki learned here", "What Loki may do alone here", "What people&#x27;s own changes show", "Run the linter first (c1)", "Loki never applies it", "taken back", "People, not Loki", ">Try it<", ">Allow<", "it merges one only once a GitHub App ID is signed for the kind", "https://github.com/acme/api/pull/4"]) ok0(h.includes(t), `the tab lacks: ${t}`);
   for (const [why, a] of [["can is empty", learnAnswer([])], ["can_act is false", learnAnswer(null, false)]] as const) ok0(!/>(Try it|Take it back|Allow|Take back)</.test(view(a)), `a button while ${why}`);
   const noted = view({ ...learnAnswer(), review_notes: [{ id: "tb-1", text: "Look again", pr_url: "https://github.com/acme/api/pull/405", number: 405, shown: "x", from: "taken_back" }] });
   ok0(noted.includes(">From #405, which was merged and then taken back</a>") && !noted.includes("From the review of #405"), "a note from a change that was taken back says so"); // plant: ReviewNoteRow ignores n.from
@@ -5642,8 +5660,9 @@ await leg("Live recovery uses the exact signed move, separates unconfirmed rollb
   ok0(draw([{ ...rollback, data: { end: "started" } }], { state: "unknown" }).includes("Check the rollback"), "interrupted rollback");
   ok0(draw([restored], { state: "live" }).includes("Confirm recovery"), "follow up after restoration");
   eq(draw([restored], { state: "live", commit: "b" }), "", "different running revision");
-  const retry = { ...row, kind: "accept", id: "third", data: { end: "held", data_back: { note: "Migration stopped" } } };
+  const retry = { ...row, kind: "accept", id: "third", data: { end: "held", accepts: "second", data_back: { note: "Migration stopped" } } };
   ok0(draw([retry, rollback]).includes("Migration stopped") && !draw([rollback, retry]).includes("Migration stopped"), "only later acceptance failure matters");
+  ok0(!draw([{ ...retry, data: { ...retry.data, accepts: "first" } }, row]).includes("Migration stopped"), "another move's acceptance failure is not borrowed");
   ok0(draw([{ ...row, data: { checks: check } }]).includes("Restore the error measurement"), "missing error counts");
   ok0(draw([{ ...row, data: { checks: { ...check, errors: { state: "watched", new_errors: 5, allowed: 2 } } } }]).includes("Compare new errors"), "excess errors");
 });

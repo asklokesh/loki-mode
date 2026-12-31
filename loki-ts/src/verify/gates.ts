@@ -7,8 +7,10 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node
 import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
-import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
-import { installHint } from "../util/stack_tools.ts";
+import { classifyCheck, fullSuiteCmd, javaSummary, packageTestEntry } from "../util/check_result.ts";
+import { dotnetSummary } from "../util/dotnet_test.ts";
+import { buildTestMap, NO_RUNNER_SETUP } from "../engine10/testmap.ts";
+import { dependencyNote, installHint, missingDependency, missingStackTool, repoTestCommand, stackRunner } from "../util/stack_tools.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -72,6 +74,8 @@ const isFile = (path: string): boolean => {
 const at = (dir: string, rel: string): string => `${dir}/${rel}`;
 const quiet = (cmd: string, args: readonly string[], cwd?: string): boolean => spawnSync(cmd, args, { cwd, stdio: "ignore" }).status === 0;
 
+const notFound = (out: string): string => { const name = missingDependency(out); return name ? `; ${dependencyNote(name)}` : ""; };
+
 // ---- build ----
 export async function buildGate(c: Change, f: Findings): Promise<void> {
   const has = (n: string): boolean => existsSync(join(c.tree, n));
@@ -86,7 +90,7 @@ export async function buildGate(c: Change, f: Findings): Promise<void> {
   if (r.code === 0) return f.gate("build", "pass", b.runner, `${b.said} succeeded`);
   // a build stopped by the time limit still holds the change, but it is not called a failed build
   const how = r.timedOut ? `Build did not finish: ${b.short} ran past ${gateTimeoutS()}s` : `Build failed: ${b.short} exited ${r.code}`;
-  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})`);
+  f.gate("build", "fail", b.runner, r.timedOut ? `${b.said} did not finish (timed out)` : `${b.said} failed (rc=${r.code})${notFound(r.out)}`);
   f.finding("Critical", "build", `deterministic:${b.runner}-build`, b.file, `${how}. ${lastLines(r.out)}`);
 }
 
@@ -179,13 +183,26 @@ function suiteOf(tree: string): Suite | null {
   if (existsSync(join(tree, "go.mod"))) return onPath("go") ? { runner: "go-test", argv: ["go", "test", "./..."] } : { runner: "go-test", missing: "go project detected but go not on PATH" };
   if (existsSync(join(tree, "Cargo.toml"))) return onPath("cargo") ? { runner: "cargo-test", argv: ["cargo", "test"] } : { runner: "cargo-test", missing: `rust project detected but cargo not on PATH${installHint("cargo")}` };
   const files = [...filesNamed(tree, 1, NODE_TEST), ...["test", "tests"].flatMap((d) => filesNamed(join(tree, d), 3, NODE_TEST, NOT_SOURCE))];
-  return files.length > 0 && onPath("node") ? { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] } : null;
+  if (files.length > 0 && onPath("node")) return { runner: "node-test", argv: ["node", "--test", "--test-reporter=tap", ...files] };
+  // Java and .NET: the engine's own full-suite command for the stack. javac only for the layout its runner can run (testmap.ts).
+  const names = readdirSync(tree), named = stackRunner(names);
+  const stack = named && named !== "javac" ? named : existsSync(join(tree, "src/test/java")) && buildTestMap(tree).runners.includes("javac") ? "javac" as const : null;
+  if (stack) {
+    const miss = missingStackTool(names.length && named ? names : ["T.java"], process.env, tree);
+    if (miss) return { runner: stack, missing: `${miss.tool} is not installed (${miss.install})` };
+    const c = fullSuiteCmd(stack, tree);
+    return { runner: stack, argv: [c.cmd, ...c.args] };
+  }
+  return null;
 }
 
 export async function testsGate(c: Change, f: Findings): Promise<void> {
   const s = suiteOf(c.tree);
-  if (!s) return f.gate("tests", "skipped", "", "no test framework detected");
+  if (!s) return f.gate("tests", "skipped", "", `no test framework detected: loki verify runs npm test, pytest, unittest, go, cargo, node --test, maven, gradle, dotnet and javac tests. ${NO_RUNNER_SETUP}`);
   if (!s.argv) return f.gate("tests", "inconclusive", s.runner, s.missing ?? "");
+  const jvm = ["maven", "gradle", "javac", "dotnet"].includes(s.runner);
+  // A change may not hand in the command that judges it.
+  if (jvm && repoTestCommand(c.tree) && c.names.some((n) => /(?:^|\/)loki\.ya?ml$/.test(n))) return f.gate("tests", "inconclusive", s.runner, "this change edits loki.yaml, which names the test command");
   const limitS = gateTimeoutS();
   const r: GateRun = await runGate(s.argv, c.tree, limitS);
   if (r.timedOut || r.code === 124) return f.gate("tests", "inconclusive", s.runner, `test run timed out after ${limitS}s`);
@@ -199,10 +216,14 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
     const measured = classifyCheck({ kind: "test", ok: true, out: r.out });
     if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
   }
+  if (r.code === 0 && jvm) {
+    const counted = javaSummary(r.out) ?? dotnetSummary(r.out);
+    if (!counted || counted.executed === 0 || counted.failed > 0) return f.gate("tests", "inconclusive", s.runner, "No passing test result could be confirmed");
+  }
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");
   // 126 and 127 are the shell's words for a command it could not start: no test ran, and the change stays held
   const unstarted = r.code === 126 || r.code === 127;
-  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})`);
+  f.gate("tests", "fail", s.runner, unstarted ? `a command of the test run could not be started (rc=${r.code})` : `tests failed (rc=${r.code})${notFound(r.out)}`);
   f.finding("High", "tests", `deterministic:${s.runner}`, "", `${unstarted ? `A command of the test run under ${s.runner} could not be started` : `Tests failed under ${s.runner}`} (exit ${r.code}). ${lastLines(r.out)}`);
 }
 
@@ -221,6 +242,9 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
     const r = spawnSync("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], { cwd: c.top, encoding: "utf8" });
     const out = r.stdout ?? "";
     if (r.status === 0 || (/\bTS5112\b/.test(out) && parses(rel))) return true;
+    // TS7026 says only that no JSX types are loaded, which without the project's tsconfig is every JSX file (tsc 6 is strict by default)
+    const codes = out.match(/\berror TS\d+/g) ?? [];
+    if (codes.length > 0 && codes.every((c) => c === "error TS7026") && parses(rel)) return true;
     if (/\berror TS\d+/.test(out) && !/\berror TS1\d{3}\b/.test(out) && parses(rel)) untyped.add(rel);
     return false;
   };

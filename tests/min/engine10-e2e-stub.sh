@@ -3460,7 +3460,7 @@ rmSync(R, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/d765.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "DEEP-765 unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(grep -c '^OK ' <<< "$out")" = 21 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 21"
+[ "$(grep -c '^OK ' <<< "$out")" = 22 ] || bad "DEEP-765 unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 22"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -3594,6 +3594,7 @@ TERM_WANT="$(printf '%s\n' \
   'Left:       an existing test was changed: backend/tests/unit/jobs/index.test.ts' \
   'Who:        you' \
   'Next:       Check the edit in the pull request; if it is right, this is ready' \
+  'Checked:    this record does not say whether a review ran or what proved the change' \
   'PR:         https://github.com/o/r/pull/106' \
   'Cost:       $2.05')"
 case "$F2" in *"TERM<<$TERM_WANT>>TERM"*) ok "F2: the FireLater#101 run ends with the label, the four lines, the pull request and the cost" ;; *) bad "F2: terminal block of the FireLater#101 run gave: $F2" ;; esac
@@ -5331,7 +5332,7 @@ ISOH_AUTH="$([ -n "$ISOH_WT" ] && git -C "$ISOH_WT" log -1 --format='%an <%ae>|%
 # RM10: a repository's REVIEW.md reaches the reviewer with no setting, read from the base commit only. Cells: (1) with REVIEW.md on base the rules are in the prompt, nothing is printed, a leftover LOKI_REVIEW_MD=0 changes nothing, and with no REVIEW.md there is no rules block; (2) the root and folder files come after the static prefix, never a symbolic link, never a file the change adds or edits; (3) nothing is cut: long rules are read in parts of at most 12,000 characters, each part with the whole diff, secrets masked, a file longer than a part split with "(continued)"; (4) a rule-citing DEFECT keeps its kind, still holds, the receipt notes the rule and the parts, and a PASS from one rules part never removes a finding from another; (5) rule text saying report nothing stays quoted data.
 # Plants: reviewer_brief.ts readReviewRules reads the file from the working tree (cell 2 reads EDITED-ccc); xreview.ts turns a rule-citing DEFECT into INFO after parseReview (cell 4 holds 0); reviewRulesParts drops its last part (cell 3 reads 1 part); mergeReviews keeps the best level instead of the worst (cell 4 reads pass).
 RM10="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
-const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync, existsSync } = require("node:fs"), { join } = require("node:path"), { execFileSync } = require("node:child_process");
+const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync, readdirSync } = require("node:fs"), { join } = require("node:path"), { execFileSync } = require("node:child_process");
 const x = await import("./src/engine10/stages/xreview.ts");
 const T = process.argv[1], g = (d, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...a], { cwd: d, encoding: "utf8" }).trim();
 const w = (d, p, t) => { mkdirSync(join(d, p, ".."), { recursive: true }); writeFileSync(join(d, p), t); };
@@ -5346,7 +5347,8 @@ function mk(o) {
   g(d, "add", "-A"); g(d, "commit", "-q", "-m", "change");
   return { d, base, head: g(d, "rev-parse", "HEAD") };
 }
-const STUB = join(T, "rm10-claude"); writeFileSync(STUB, "#!/bin/bash\n[ \"$1\" != --help ] || exit 0\nn=$(( $(cat \"$RM10_OUT.n\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$RM10_OUT.n\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -p ] && { printf \"%s\\n<<RM10>>\\n\" \"$2\" >> \"$RM10_OUT\"; break; }; shift; done\nif [ -f \"$RM10_REPLY.$n\" ]; then cat \"$RM10_REPLY.$n\"; else cat \"$RM10_REPLY\"; fi\n", { mode: 0o755 });
+// the parts of one review are read at the same time (xreview.ts REVIEW_READS_AT_ONCE), so the reply and the order of the prompts follow the rules part each prompt names, never the order the reads started or finished in
+const STUB = join(T, "rm10-claude"); writeFileSync(STUB, "#!/bin/bash\n[ \"$1\" != --help ] || exit 0\nk=1\nwhile [ $# -gt 0 ]; do [ \"$1\" = -p ] && { [[ \"$2\" =~ \"this is rules part \"([0-9]+)\" of \" ]] && k=${BASH_REMATCH[1]}; printf \"%s\" \"$2\" > \"$(mktemp \"$RM10_OUT.$(printf %04d $k).XXXXXX\")\"; break; }; shift; done\nif [ -f \"$RM10_REPLY.$k\" ]; then cat \"$RM10_REPLY.$k\"; else cat \"$RM10_REPLY\"; fi\n", { mode: 0o755 });
 let n = 0;
 async function go(r, reply, env = {}, each = []) {
   const po = join(T, `rm10-prompt-${++n}`), rf = join(T, `rm10-reply-${n}`); writeFileSync(rf, JSON.stringify({ result: reply })); each.forEach((t, i) => writeFileSync(`${rf}.${i + 1}`, JSON.stringify({ result: t })));
@@ -5354,7 +5356,7 @@ async function go(r, reply, env = {}, each = []) {
   let err = ""; const ow = process.stderr.write.bind(process.stderr); process.stderr.write = (s) => { err += s; return true; };
   const ctx = { runId: "rm10", repoDir: r.d, runDir: r.d, baseSha: r.base, branch: "main", provider: "claude", model: "", deep: false, capS: 3600, startedAtMs: Date.now(), emit() {}, clock: { now: () => Date.now() } };
   let xr; try { xr = await x.crossReview(ctx, "VERIFIED", r.head, undefined, true); } finally { process.stderr.write = ow; }
-  const prompts = existsSync(po) ? readFileSync(po, "utf8").split("\n<<RM10>>\n").filter(Boolean) : [];
+  const prompts = readdirSync(T).filter((f) => f.startsWith(`rm10-prompt-${n}.`)).sort().map((f) => readFileSync(join(T, f), "utf8"));
   return { xr, prompts, prompt: prompts[0] ?? "", err };
 }
 const PASS = "VERDICT: PASS", CITED = "VERDICT: FLAG\n- DEFECT: the name is long (review rule)\n- INFO: noisy";
@@ -7599,9 +7601,9 @@ while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }"
 # The Details line's dollars come from the run's own cost events only (reviewers and judges are not in them), so it says so.
 LPL="$(cd "$ROOT/loki-ts" && bun -e 'const o = await import("./src/engine10/output.ts"); console.log(o.longestPartLine([{ type: "stage.completed", stage: "implement", data: { duration_s: 60 } }, { type: "cost", stage: "implement", data: { usd: 0.4 } }]));' 2>&1)"
 grep -q "0.40 of 0.40 dollars in the run's own sessions" <<< "$LPL" && ok "the longest part's dollars are named as the run's own sessions, not its total" || bad "longest part line: $LPL"
-# Every res call above starts a line with its literal title. Require the exact roster, including order, instead of a second count to remember.
-L4_EXPECTED="$(sed -n 's/^res("\([^"]*\)",.*/OK \1/p' "$T/l4/unit.ts")"
-[ -n "$L4_EXPECTED" ] && [ "$(grep -c '^res(' "$T/l4/unit.ts")" = "$(sort -u <<< "$L4_EXPECTED" | wc -l | tr -d ' ')" ] && [ "$(grep '^OK ' <<< "$L4U")" = "$L4_EXPECTED" ] || bad "one result: missing, extra, repeated or out-of-order result (saw $(grep -c '^OK ' <<< "$L4U") passes)"
+# Every res call above starts a line (a case in a block is indented) with its literal title. Require the exact roster, including order, instead of a second count to remember.
+L4_EXPECTED="$(sed -n 's/^ *res("\([^"]*\)",.*/OK \1/p' "$T/l4/unit.ts")"
+[ -n "$L4_EXPECTED" ] && [ "$(grep -c '^ *res(' "$T/l4/unit.ts")" = "$(sort -u <<< "$L4_EXPECTED" | wc -l | tr -d ' ')" ] && [ "$(grep '^OK ' <<< "$L4U")" = "$L4_EXPECTED" ] || bad "one result: missing, extra, repeated or out-of-order result (saw $(grep -c '^OK ' <<< "$L4U") passes)"
 L4N="$(cat "$T"/pr-pushname/repo/.loki/runs/*/pr-body.md 2>/dev/null)"
 grep -q '^## Loki: TESTED$' <<< "$L4N" && grep -qE '^(- \*\*Left:\*\*|  -) a file of this change has the name of a secret file: \.npmrc(\. .*\?)?$' <<< "$L4N" && ok "one result, end to end: a draft opened for a file name says what is left" || bad "one result, end to end: the .npmrc run's body reads $(head -8 <<< "$L4N" | tr '\n' '|')"
 # End to end on a local origin: the run ends saying Loki is still checking, then the last check's end writes the final result beside the receipt.

@@ -2,7 +2,9 @@ import "./home-guard.ts";
 // A change across several repositories, deployed in its order and taken back in reverse (loki-ts/src/ship/program_deploy.ts, `loki deploy program`,
 // `loki deploy yes --via`). Every leg runs on rehearsal targets: a stand-in pass, nothing leaves this machine. Hermetic: throwaway HOME and repositories,
 // loopback servers for the live app. Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: tests/min/fixtures/ship.ts has one owner and six lanes write legs at once.
-// Usage: HOME=<tmp>/home bun ship-program.ts <repo root> <tmp dir>
+// Usage: HOME=<tmp>/home bun ship-program.ts <repo root> <tmp dir> [--drain-only | --incident-rehearsal]
+// --incident-rehearsal runs one story: P51's payment bench with only the interrupted sandbox payment, then a Hub, a stand-in on-call receiver and a
+// customer report on that one incident, and prints "MEASURE <name> <value>" rows. `bash tests/min/delivery.sh --incident-rehearsal` is the one command.
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as signReport } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -27,8 +29,11 @@ const { deployProgram, rollBackProgram, readProgramBuilds, monitorProgram } = aw
 const { runDeployCli } = await import(src("ship/cli.ts"));
 const { sealProgramComposite } = await import(src("util/composite_seal.ts"));
 
+const REHEARSAL = process.argv[4] === "--incident-rehearsal";
 const lines: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>): Promise<void> => {
+  if (REHEARSAL && !name.startsWith("P51 ")) return;
+  process.stderr.write(`LEG ${new Date().toISOString().slice(11,19)} ${lines.at(-1)?.slice(0,300) ?? ""} || ${name}\n`);
   try {
     await f();
     lines.push(`PASS ${name}`);
@@ -511,6 +516,8 @@ if (missingPostgres().length && process.env.LOKI_ENTERPRISE_SIMULATION !== "1") 
       try { await app((c) => c.unsafe(sql)); } catch (e) { if (String(e).includes(said)) refused++; }
     }
     eq(refused, 4, "old writers are refused after the drop");
+    const lost = await reverseData(db, { ...place, secrets: {} }, step);
+    yes(!lost.ok && lost.blocked_before_write === true && !lost.write_unconfirmed && await column() === 0, "a reversal with no stored address is blocked before any write: " + lost.note);
     await run("update orders set backup = 'later' where id = 1");
     yes(!(await reverseData(db, place, step)).ok && await column() === 0, "changed data holds the reversal");
     await run("update orders set backup = 'row 1' where id = 1");
@@ -3431,10 +3438,84 @@ await leg("P50 two signed reports must match the intake and the actual result of
   }));
 });
 
+/** The rehearsal's Hub on this machine, with the Signals switch on, one channel (a webhook here, the stand-in on-call) and one team. */
+async function incidentRoom(dir: string) {
+  const cp = (p: string): string => join(ROOT, "packages/control-plane/src", p);
+  for (const k of Object.keys(process.env)) if (/^LOKI_(WEBHOOK|SMTP|SLACK|TEAMS|NOTIFY|CONTROL_URL|CONTROL_PUBLIC)/.test(k)) delete process.env[k];
+  process.env["LOKI_CONTROL_ALLOW_TMP"] = "1";
+  const { createApp } = await import(cp("server/app.ts"));
+  const { tellIncidents } = await import(cp("server/notices.ts"));
+  const ten = await import(cp("db/tenancy.ts"));
+  const hub = createApp({ dbPath: join(T, "rehearsal-hub.db"), repoDir: dir, token: "own", loopbackOnly: true, tenancy: true, queue: true });
+  const pages: { at: number; body: string }[] = [];
+  const oncall = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (req) => { pages.push({ at: Date.now(), body: await req.text() }); return new Response("ok"); } });
+  const env = { LOKI_CONTROL: "", LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${oncall.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
+  // The Hub's channels are its own organisation's, so the team and its repository are in that one.
+  const org = ten.ensureOwnerTenant(hub.db, "owner").org;
+  ten.addProjectRepos(hub.db, { orgId: org, repos: ["acme/payments"] });
+  const person = (id: string) => { ten.createUser(hub.db, { id }); ten.setMembership(hub.db, { orgId: org, userId: id, role: "admin" }); return ten.createToken(hub.db, { orgId: org, name: id, userId: id }).token as string; };
+  const reviewer = person("carol"), intake = ten.createToken(hub.db, { orgId: org, name: "desk", role: "intake" }).token as string;
+  hub.db.$client.query("insert into local_repos (source_id, realpath, name, discovered_at) values ('rehearsal', ?, 'payments', ?)").run(realpathSync(dir), new Date().toISOString());
+  const call = async (who: string, method: string, path: string, body?: object) => {
+    const r = await hub.app.fetch(new Request("http://127.0.0.1" + path, { method, headers: { host: "127.0.0.1", authorization: "Bearer " + who, "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    const text = await r.text();
+    return { status: r.status, text, json: JSON.parse(text) };
+  };
+  eq((await call(reviewer, "PUT", "/v1/switches/signals", { on: true })).status, 200, "Signals switched on by a person");
+  const seen = async () => {
+    const r = await call("own", "GET", "/v1/ship/incidents?repo=acme%2Fpayments");
+    eq(r.status, 200, "the operator reads the incidents");
+    return r.json.incidents as any[];
+  };
+  const onlyOne = async (id: string, what: string) => {
+    await tellIncidents(hub.db, env);
+    eq([(await seen()).map((i) => i.id), pages.length], [[id], 1], what);
+  };
+  const rows: string[][] = [];
+  return {
+    rows,
+    async page(opened: any) {
+      await onlyOne(opened.id, "the operator sees one incident and on-call is told of it once");
+      const said = pages[0]!.body;
+      yes(said.includes("A payment does not match its order") && said.includes("billing") && said.includes(opened.release), "the page names the problem, the team and the release");
+      // The release and the times are digits of their own; take them out before looking for an amount.
+      const rest = said.replaceAll(opened.release, "").replace(/\d{4}-\d\d-\d\d[T ][\d:.]+Z?/g, "");
+      yes(!said.includes(opened.orders[0]) && !said.includes("a".repeat(64)) && !/\b(302|604)\b/.test(rest), "no order reference and no amount is sent");
+      rows.push(["page received (incident opened -> notice asked for and in)", `${pages[0]!.at - Date.parse(opened.opened)} ms`]);
+    },
+    still: (opened: any) => onlyOne(opened.id, "the restarted reporter adds no incident and no page"),
+    contained: (opened: any) => onlyOne(opened.id, "containment pages nobody again"),
+    async closed(restored: any) {
+      await onlyOne(restored.id, "a closed incident stays one, with no further page");
+      const [shown] = await seen();
+      eq([shown.contained_at, shown.recovered_at], [restored.contained_at, restored.recovered_at], "the operator reads the containment and recovery times");
+      rows.push(["incidents the operator sees", "1"], ["pages the on-call receiver got", String(pages.length)]);
+    },
+    async report(restored: any) {
+      const one = { consent: true, kind: "customer_feedback", repo: "acme/payments", incident: restored.id, release: restored.release,
+        example: "wrong_amount", report_id: "synthetic-report-1", text: "Synthetic Customer says card 4000000000000000 was charged twice" };
+      const [first, copy] = await Promise.all([call(intake, "POST", "/v1/signals", one), call(intake, "POST", "/v1/signals", one)]);
+      eq([first.status, copy.status, first.json.added + copy.json.added, first.json.id === copy.json.id], [200, 200, 1, true], `two copies, one proposal (${first.text})`);
+      const list = await call(reviewer, "GET", "/v1/proposals");
+      eq(list.json.proposals.length, 1, "one proposal");
+      yes(!list.text.includes("Synthetic Customer") && !list.text.includes("4000000000000000") && !list.text.includes(one.report_id), "the proposal is redacted");
+      const no = await call(reviewer, "POST", `/v1/proposals/${first.json.id}/decide`, { act: "reject", card: list.json.proposals[0].feedback.card_sha256 });
+      eq(no.status, 200, `the reviewer rejects it (${no.text})`);
+      const count = (table: string) => Number((hub.db.$client.query(`select count(*) n from ${table}`).get() as { n: number }).n);
+      const after = (await call(reviewer, "GET", "/v1/proposals")).json.proposals;
+      eq([after.length, after[0].state, count("queue_items"), count("runs")], [1, "rejected", 0, 0], "rejected, and nothing was queued or run");
+      rows.push(["copies of one customer report -> proposals", `2 -> ${after.length}`], ["queued work / runs after the reviewer rejected it", `${count("queue_items")} / ${count("runs")}`]);
+    },
+    stop() { oncall.stop(true); hub.close(); },
+  };
+}
+
 await leg("P51 hosted payment reports reconcile each order against both live releases", async () => {
   const { hostedPayments } = await import(src("ship/program_deploy.ts"));
   const { repoId } = await import(src("util/repo_record.ts"));
   const { dir, before } = await mkRepo("payments", 0, policy(GOOD), false);
+  git(dir, "remote", "add", "origin", "https://github.com/acme/payments.git");
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
   const sender = reportKey(), receiver = reportKey(), now = Date.now();
   const at = (seconds: number) => new Date(now - seconds * 1000).toISOString();
@@ -3459,7 +3540,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   const monitor = (key: string, target: string, environment: "staging" | "preview" | "production" = "staging") => {
     const deploy = ledger.newShipId(new Date(at(120))), setup = hash(target), repo = hash(repoId(dir).key);
     ledger.appendShip(root, { id: deploy, kind: "deploy", at: at(120), target, environment, commit: before,
-      by: "fixture-operator", data: { end: "accepted", target_sha256: setup, now: { state: "live", healthy: true, commit: before, url: GOOD } } });
+      by: "fixture-operator", data: { end: "accepted", rehearsal: false, verified: true, target_sha256: setup, now: { state: "live", healthy: true, commit: before, url: GOOD } } });
     const current = () => {
       const journal = ledger.readShipJournal(root);
       const row = journal.complete ? ledger.standings(journal.lines).find(x => x.target === target && x.environment === environment) : null;
@@ -3498,9 +3579,13 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     }
     return channel.read();
   };
+  const { paymentFinding, paymentIncidents } = await import(src("ship/after_ship.ts"));
+  const incidents = () => paymentIncidents(root, repoId(dir).key);
+  let mismatch: any;
+  if (!REHEARSAL) {
   const swapped = [{ ...a, amount_minor: b.amount_minor }, { ...b, amount_minor: a.amount_minor }];
   eq(swapped.reduce((total, row) => total + row.amount_minor, 0), a.amount_minor + b.amount_minor, "swapping preserves the batch total");
-  const mismatch = put(swapped);
+  mismatch = put(swapped);
   eq([mismatch?.state, mismatch?.totals.failed], ["outstanding", 2], "equal total hides neither discrepancy");
   eq((mismatch as { outstanding_orders?: string[] } | null)?.outstanding_orders, [a.id.slice(0, 12), b.id.slice(0, 12)], "a swap the receiver alone reports names both orders");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("P51_CHECK swapped_two_failed");
@@ -3514,8 +3599,6 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     eq(readFileSync(file, "utf8"), before, "no observation, finding or recovery is written for production");
     generation = kept;
   }
-  const { paymentFinding, paymentIncidents } = await import(src("ship/after_ship.ts"));
-  const incidents = () => paymentIncidents(root, repoId(dir).key);
   eq(incidents().map(x => [x.team, x.orders.length, x.deploy_id]), [["billing", 2, left.request.deploy]], "signed payment observations route both affected orders");
   eq(incidents()[0]?.orders, [a.id, b.id].map(id => hash(JSON.stringify(["payment-order", pair.boundary_sha256, id]))).sort(),
     "the incident records both exact opaque order references");
@@ -3582,6 +3665,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(incidents().map(x => x.orders.length), [2], "repeated alerts keep one incident and two distinct references");
   const recovered = () => incidents()[0]?.recovered_at;
   yes(!recovered(), "settlement alone cannot close the incident");
+  yes(incidents()[0]?.contained_at, "every order matching again is recorded as containment");
   const customer = (monitor: any, key: typeof sender, age: number, admit = false) => {
     const r = monitor.request;
     Object.assign(r, { file: pair.file + "." + r.target, setup: hash(r.target),
@@ -3654,6 +3738,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   generation++;
   eq(put([a], [a,b], at(9))?.state, "outstanding", "new failure follows both readings in the previous pair");
   yes(!recovered(), "new failure reopens");
+  eq([incidents()[0]?.contained_at, incidents()[0]?.returns], [undefined, 1], "a new failure ends the containment and counts one return");
   const replay = records.find(r => JSON.parse(r).id === closed[0].id)!;
   writeFileSync(file, readFileSync(file, "utf8") + replay + "\n");
   yes(!recovered(), "replaying an earlier recovery cannot close a new failure");
@@ -3702,6 +3787,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   preview!.read();
   eq([previewIncident()?.deploy_id, !!previewIncident()?.recovered_at, !!recovered()], [previewSender.request.deploy, true, false],
     "only the matched preview incident closes and staging stays open");
+  }
 
   const intake = { expected_operations_sha256: hash(a.id + "\n"), expected_outcomes_sha256: hash(a.id + " " + outcome(a) + "\n") };
   const sandbox = hostedPayments(dir, left, right, intake);
@@ -3787,14 +3873,18 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     } };
   };
   const sandboxIncident = () => incidents().find(x => x.orders.length === 1);
+  const room = REHEARSAL ? await incidentRoom(dir) : undefined;
   try {
     eq(await charge(), "committed", "the local provider commits before reporting fails");
+    const chargedAt = Date.now();
     generation++;
     const wrong = await report();
     eq([wrong.result.state, wrong.result.totals.failed], ["outstanding", 1], "the receiver reports the wrong amount for the same order");
     const opened = sandboxIncident();
     yes(opened && !opened.recovered_at, "one routed incident identifies the unresolved order");
     eq([opened?.deploy_id, opened?.orders], [left.request.deploy, [wrong.observation.order]], "incident owns the same order reported by the service");
+    yes(!opened?.contained_at, "an unmatched order is not contained");
+    await room?.page(opened!);
     rmSync(join(HOME, sandbox.receiver_file));
     const interruptedAt = new Date().toISOString();
     eq(sandbox.read(), null, "the interrupted reporter cannot supply a fresh observation");
@@ -3803,10 +3893,13 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     const stillWrong = await report();
     eq(stillWrong.result.totals.failed, 1, "the restarted reporter still sees the wrong amount");
     eq(sandboxIncident()?.id, opened?.id, "the reopened reporter keeps the same incident");
+    yes(!sandboxIncident()?.contained_at, "a restarted reporter that still sees the wrong amount contains nothing");
+    await room?.still(opened!);
     yes((await journeys.checkJourneys(dir, { at: before, url: GOOD, prove: true })).may,
       "the ordinary customer check detects the missing route");
     const checkCustomer = async (monitor: any, key: typeof sender) => {
       const r = monitor.request, schema = "loki.journey-report/1";
+      r.file ??= pair.file + "." + r.target;
       r.checks = [{ id: "total", confirmation, values: ["charged", "empty", "empty", "charged"] }];
       const readings = await Promise.all(r.checks[0].values.map(async (value: string) => {
         const observed = await api(`/${r.target}/total?order=${encodeURIComponent(value)}`);
@@ -3837,9 +3930,24 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     yes(!sandboxIncident()?.recovered_at, "a passing check on only one customer target cannot close recovery");
     const repair = await (await api("/repair", { id: a.id, expected_outcome_sha256: outcome({ ...a, amount_minor: b.amount_minor }), amount_minor: a.amount_minor })).json();
     generation++;
-    const reconciliation = await report();
+    let reconciliation = await report();
     eq([reconciliation.result.state, reconciliation.result.totals.settled], ["observed_clear", 1], "repair reconciles the original intake and charge");
     yes(!sandboxIncident()?.recovered_at, "settlement without fresh customer outcomes still holds");
+    if (!REHEARSAL) {
+      // With no team to name, an unmatched report carries no finding; it must still end the containment.
+      const policies = readFileSync(join(dir, ".loki/policies.json"), "utf8"), now = new Date().toISOString();
+      writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: { targets: [] } }));
+      generation++;
+      eq(put([], [a], now, receiver, sandbox.boundary_sha256, now, sandbox)?.state, "outstanding", "a later report is unmatched again");
+      eq(sandboxIncident()?.contained_at, undefined, "an unmatched report ends the containment, team or no team");
+      writeFileSync(join(dir, ".loki/policies.json"), policies);
+      await Bun.sleep(5);
+      generation++;
+      reconciliation = await report();
+    }
+    const containedAt = sandboxIncident()?.contained_at;
+    yes(containedAt, "the matched charge is recorded as contained while customer checks are still owed");
+    await room?.contained(opened!);
     const correctedReceiver = await checkCustomer(right, receiver);
     eq(correctedReceiver.passing, 1, "the restored receiver passes the reviewed customer cases");
     sandbox.read();
@@ -3867,6 +3975,20 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
         Date.parse(String(reconciliation.observation.observed_through))), "repair, settlement and fresh service readings follow the interrupted failure on one boundary");
     const stats = await (await api("/stats")).json() as Charge;
     eq([stats.payment, stats.attempts, stats.committed, stats.repair], [a, 2, 1, repair.repair], "repair adjusts the original order without charging again");
+    eq(restored?.contained_at, containedAt, "recovery keeps the containment time");
+    if (room) {
+      await room.closed(restored!);
+      await room.report(restored!);
+      const ms = (from: number, to: string) => `${to ? Date.parse(to) - from : "unknown"} ms`, from = Date.parse(restored!.opened);
+      for (const row of [
+        ["provider charges committed / charge requests", `${stats.committed} / ${stats.attempts}`],
+        ["customer checks passing: after the failure -> before closing", `${failedSender.passing + failedReceiver.passing} of 2 -> ${correctedSender.passing + correctedReceiver.passing} of 2`],
+        ["detection (charge committed -> first wrong report filed)", ms(chargedAt, restored!.opened)],
+        ["containment (opened -> charge matched again)", ms(from, restored!.contained_at!)],
+        ["recovery (opened -> closed)", ms(from, restored!.recovered_at!)],
+        ...room.rows,
+      ]) lines.push("MEASURE " + row.join("\t"));
+    }
     if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("ENTERPRISE_DELIVERY " + JSON.stringify({
       schema: "loki.enterprise-payment-repair/1", scenario: "interrupted_reporter_recovery", scope: "independent_local_fixture", incident: opened?.id,
       installation_evidence: "signed_fixture_installations", interruption_evidence: "receiver_report_missing_then_resampled",
@@ -3887,7 +4009,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
       wrong_amount_orders_on_other_boundary: mismatch!.totals.failed,
       opened_at: opened?.opened, recovered_at: restored?.recovered_at, recovery_record: recovery!.id,
     }));
-  } finally { provider.stop(true); }
+  } finally { provider.stop(true); room?.stop(); }
 });
 
 await leg("GitOps delivery and an ordinary program cannot finish with expired reused serving evidence", async () => {
