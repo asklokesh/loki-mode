@@ -416,7 +416,7 @@ const USAGE = `Usage:
       Also writes scores.json, which counts confirmed cases only.
   loki review eval misses [--repo DIR] [--json]
       For each bug fix: the change that let the bug in and, for each check that change passed, whether it entered the lines
-      the fix later changed. Reads the cases and the run record; calls no model and no network, and writes nothing.
+      the fix later changed. Later commits not known to be fixes are listed and counted apart. Reads the cases and the run record; calls no model and no network, and writes nothing.
 A folder not named is under this repository's own record on this machine: review-eval/cases and review-eval/results.
 Exit: 0 done, 1 nothing to do or a run failed, 2 usage error.
 `;

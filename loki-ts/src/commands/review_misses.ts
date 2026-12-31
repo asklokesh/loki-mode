@@ -1,10 +1,10 @@
 // `loki review eval misses`: for each bug fix, the change that let the bug in and, for each check that change passed, whether it entered the lines
-// the fix later changed. Reads the bug cases (review_eval.ts) and this repository's run record; calls no model and no network, and writes nothing.
+// the fix later changed. A run fixed later with no bug case is listed apart: that later commit is not known to be a fix. Reads the bug cases (review_eval.ts) and this repository's run record; calls no model and no network, and writes nothing.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { evalHomeRead, readCases, type EvalCase } from "./review_eval.ts";
 import { outcomeRows } from "../util/receipt_record.ts";
-import { readProof, readVerdict, type Candidate, type ProofBlock } from "../util/label_gate.ts";
+import { readProof, type Candidate, type ProofBlock } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
 
 export interface MissCheck { id: string; result: string; entered: "yes" | "no" | "not known"; why: string }
@@ -12,7 +12,7 @@ export interface MissRow { fix: string; change: string; case_id: string | null; 
 
 type Receipt = { head_sha?: unknown; checks?: unknown };
 type Record_ = NonNullable<Awaited<ReturnType<typeof outcomeRows>>>;
-interface Ran { run_id: string; pr_url: string | null; receipt: Receipt | null; commits: string[]; merge: string | null; delivered: string | null; asDelivered: boolean; laterFix: string | null }
+interface Ran { run_id: string; pr_url: string | null; verdict: string | null; receipt: Receipt | null; commits: string[]; merge: string | null; delivered: string | null; asDelivered: boolean; laterFix: string | null }
 type Fix = NonNullable<EvalCase["fix"]>["files"];
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -33,7 +33,7 @@ function ranOf(rec: Record_): Ran[] {
     const run = byId.get(row.run_id), o = row.outcome, receipt = run ? receiptOf(rec.dir, run) : null;
     const merge = sha(o?.merge_sha), delivered = sha(receipt?.head_sha) ?? sha(o?.delivered_head);
     const commits = [sha(receipt?.head_sha), merge, sha(o?.delivered_head), sha(o?.final_head)].filter((x): x is string => x !== null);
-    return { run_id: row.run_id, pr_url: run?.end?.pr_url ?? o?.pr_url ?? null, receipt, commits, merge, delivered, asDelivered: delivered !== null && (o?.final_head === delivered || o?.edit?.kind === "as-delivered"), laterFix: (o?.later_fix && sha(o.later_fix.sha)) || null };
+    return { run_id: row.run_id, pr_url: run?.end?.pr_url ?? o?.pr_url ?? null, verdict: o?.verdict ?? run?.end?.verdict ?? null, receipt, commits, merge, delivered, asDelivered: delivered !== null && (o?.final_head === delivered || o?.edit?.kind === "as-delivered"), laterFix: (o?.later_fix && sha(o.later_fix.sha)) || null };
   });
 }
 
@@ -82,7 +82,7 @@ function blockedBy(repoDir: string, ran: Ran, change: string, fix: Fix): string 
 
 function rowOf(base: { fix: string; change: string; case_id: string | null; confirmed: boolean }, ran: Ran | null, fix: Fix | null, blocked: string | null): MissRow {
   const checks = ran?.receipt ? checksOf(ran.receipt, fix, blocked) : [];
-  let verdict: string | null = null; try { verdict = ran?.receipt ? plain(readVerdict(ran.receipt).verdict) || null : null; } catch { /* unreadable: not known */ }
+  const verdict = plain(ran?.verdict) || null; // as the run record holds it: no result is worked out here
   // The checks ran on the delivered commit. A match through another commit of the pull request does not show they passed this change.
   const onChange = !ran || ran.delivered === base.change || (base.change === ran.merge && (fix ? blocked === null : ran.asDelivered));
   const count = `${checks.length} recorded check${checks.length === 1 ? "" : "s"}`;
@@ -92,13 +92,13 @@ function rowOf(base: { fix: string; change: string; case_id: string | null; conf
       : !checks.length ? "The receipt of this run records no passed check."
       : onChange ? `The change passed ${count}.`
       : `This run passed ${count}, but ${ran.delivered ? "they ran on another commit of this pull request" : "the commit they ran on is not known"}, so they are not shown to have passed this change.`,
-    fix ? "" : "Unconfirmed guess from line history: a later commit changed this file after lines of this change were changed. It is not confirmed as a fix, and the commit named may not be the one that changed those lines.",
+    fix ? "" : "A later commit was made on a file where lines of this change were changed; whether it fixed a bug is not known.",
     base.case_id !== null && !base.confirmed ? `This case is unconfirmed: read it, then run loki review eval confirm ${base.case_id}` : "",
   ].filter(Boolean).join(" ");
   return { ...base, run_id: ran?.run_id ?? null, pr_url: ran?.pr_url ? plain(ran.pr_url) : null, verdict, checks, say };
 }
 
-/** One row per bug fix: each bug case with a fix, then each recorded run that was fixed later and has no case. */
+/** One row per bug case with a fix, then one per recorded run with a later commit (not known to be a fix) and no case. */
 export async function missRows(repoDir: string): Promise<{ rows: MissRow[]; complete: boolean } | { error: string }> {
   try { safeGit(repoDir, ["rev-parse", "--git-dir"]); } catch { return { error: `${repoDir} is not a git repository` }; }
   try {
@@ -125,13 +125,13 @@ export function renderMisses(rows: readonly MissRow[], complete: boolean): strin
   const blocks = rows.map((r) => [
     `${r.case_id ? "fix" : "later commit"} ${r.fix.slice(0, 12)}  change ${r.change.slice(0, 12)}${r.case_id ? `  case ${r.case_id}` : ""}`,
     ...(r.run_id ? [`  run ${plain(r.run_id)}  label ${r.verdict ?? "not known"}${r.pr_url ? `  ${r.pr_url}` : ""}`] : []),
-    ...r.checks.map((c) => `  ${c.id}: ${c.result}, entered the fixed lines: ${c.entered} (${c.why})`),
+    ...r.checks.map((c) => `  ${c.id}: ${c.result}${r.case_id ? `, entered the fixed lines: ${c.entered} (${c.why})` : ""}`),
     `  ${r.say}`,
   ].join("\n"));
-  const withRun = rows.filter((r) => r.run_id !== null).length, open = rows.filter((r) => !r.confirmed).length;
+  const fixes = rows.filter((r) => r.case_id !== null), withRun = rows.filter((r) => r.run_id !== null).length, open = fixes.filter((r) => !r.confirmed).length;
   return [
     ...blocks,
-    rows.length ? `With a record: ${withRun}. Without: ${rows.length - withRun}. Unconfirmed: ${open}.` : "No bug fix to trace: no bug case and no recorded run that was fixed later.",
+    rows.length ? `Bug fixes: ${fixes.length}. Later commits not known to be fixes: ${rows.length - fixes.length}. Rows with a record: ${withRun}. Without: ${rows.length - withRun}. Unconfirmed bug fixes: ${open}.` : "Nothing to trace: no bug case and no recorded run with a later commit.",
     ...(complete ? [] : ["There is no run record, or it or a case file was not read whole, so a row or a run may be missing."]),
   ].join("\n\n") + "\n";
 }
