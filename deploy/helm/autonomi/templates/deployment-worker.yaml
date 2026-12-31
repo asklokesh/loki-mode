@@ -46,9 +46,10 @@ spec:
       {{- if include "autonomi.workerOnly" . }}
       automountServiceAccountToken: false
       {{- end }}
-      # On SIGTERM `loki queue work` stops the running item's run and leaves
-      # the item leased; its Hub lease expires and another worker leases it
-      # again (loki-ts/src/commands/queue.ts controlWork).
+      # On the first SIGTERM `loki queue work` leases nothing more and
+      # finishes the item it holds, then exits. An item longer than this grace
+      # period is still stopped, and leased again when its Hub lease expires
+      # (loki-ts/src/commands/queue.ts controlWork).
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       {{- with .Values.worker.runtimeClassName }}
       runtimeClassName: {{ . | quote }}
