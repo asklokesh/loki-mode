@@ -70,7 +70,7 @@ loki verify <file>.files/runs/SOURCE/RUN/receipt.json --pubkey <file>.files/rece
 ```
 
 `--check` exits 0 when everything it holds verifies, 1 on a damaged or changed copy or receipt, and 3 when a receipt could not be verified
-(unsigned, signed by a key that is not in the copy, or the receipt, its log or a picture or recording it names left out). The keys are not signed, so a receipt that verifies agrees with a key
+(unsigned, signed by a key that is not in the copy, or the receipt, its log, a picture or recording it names, or the part receipts of a combined receipt left out). The keys are not signed, so a receipt that verifies agrees with a key
 in the copy; compare the key id with one you were given another way to know who signed it.
 
 To make one organisation's copy into a new installation: start the new Hub once, stop it, copy its store file, then

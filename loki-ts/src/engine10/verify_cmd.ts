@@ -217,13 +217,17 @@ export async function checkReceipts(folder: string, keysFolder: string, paths: r
   for (const p of paths.filter((x) => x === "receipt.json" || x.endsWith("/receipt.json"))) {
     const r = await verifyReceipt(join(folder, p), { trustedKids: keys });
     // a log this copy left out is missing from the folder without anybody having changed the record
-    const log = `${p.slice(0, -"receipt.json".length)}events.jsonl`;
+    const dir = p.slice(0, -"receipt.json".length), log = `${dir}events.jsonl`, reason = r.reasons[0] ?? "";
     // a screenshot or recording the receipt names may never have been copied or sent here
-    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(r.reasons[0] ?? "")?.[1];
-    const absent = named && !paths.includes(`${p.slice(0, -"receipt.json".length)}${named}`) ? named : null;
+    const named = /^evidence [a-z]+ is missing: (.+)$/.exec(reason)?.[1];
+    const absent = named && !paths.includes(`${dir}${named}`) ? named : null;
+    // a copy takes no group/ folder, so the parts of a combined receipt are not here to check
+    const parts = reason.startsWith("group: ") && !paths.some((x) => x.startsWith(`${dir}group/`));
+    const noLog = leftOut.includes(log);
     if (r.verdict === "VERIFIED") good++;
-    else if (r.verdict === "TAMPERED" && !leftOut.includes(log) && !absent) tampered.push(`${p}: ${r.reasons[0] ?? "TAMPERED"}`);
-    else other.push(`  ${p}: ${leftOut.includes(log) ? "its events.jsonl was left out of this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${r.reasons[0] ?? ""}`}`);
+    // only the finding that the missing part itself causes is excused: any other one still says the record was changed
+    else if (r.verdict === "TAMPERED" && !(noLog && reason === "events.jsonl is missing") && !absent && !parts) tampered.push(`${p}: ${reason || "TAMPERED"}`);
+    else other.push(`  ${p}: ${noLog ? "its events.jsonl was left out of this copy" : parts ? "the receipts of its parts are not in this copy" : absent ? `${absent} is not in this copy` : `${r.verdict}: ${reason}`}`);
   }
   // a receipt that could not be copied is not one that verified
   other.push(...leftOut.filter((x) => x.endsWith("/receipt.json") && !paths.includes(x)).map((x) => `  ${x}: left out of this copy`));

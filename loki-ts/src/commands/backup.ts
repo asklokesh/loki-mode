@@ -168,7 +168,8 @@ function orgCopy(what: "backup" | "restore", args: readonly string[], env: NodeJ
         out(JSON.stringify(copy.counts));
         orgFiles(db, store, file, org, sha256Of(data), env);
         const behind = orgRowCounts(db, org).filter((t) => t.rows !== 0 && !(t.table in selection));
-        if (behind.length) out(`Not carried in the records of this copy, so a restore does not bring them: ${behind.map((t) => `${t.table} (${t.rows ?? "not counted"})`).join(", ")}. Of these, ${ORG_SETTINGS.join(", ")} are written to ${file}.files/settings to read. A copy of the whole Hub (loki control backup <file>) has all of them.`);
+        const written = ORG_SETTINGS.filter((t) => existsSync(`${file}.files/settings/${t}.json`));
+        if (behind.length) out(`Not carried in the records of this copy, so a restore does not bring them: ${behind.map((t) => `${t.table} (${t.rows ?? "not counted"})`).join(", ")}.${written.length ? ` Of these, ${written.join(", ")} are written to ${file}.files/settings to read.` : ""} A copy of the whole Hub (loki control backup <file>) has all of them.`);
         process.stderr.write("This organisation copy carries its queue items with their requests and results, its grants and its knowledge. It does not carry campaigns: a copy of the whole Hub (loki control backup <file>) does.\n");
       } else {
         const data = readFileSync(file);
