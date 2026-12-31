@@ -560,6 +560,12 @@ await leg("a store a newer version changed is refused by the commands that read 
     ok(rc !== 0 && wrote === "" && said.includes("changed by a newer version of Loki"), `${args.slice(0, 3).join(" ")}: rc ${rc}, out ${wrote.slice(0, 80)}, err ${said.slice(0, 160)}`);
   }
   const where = map ? { LOKI_CONTROL_DB_URL: store } : { LOKI_CONTROL_DB: store };
+  let copied = "";
+  const write = process.stderr.write;
+  process.stderr.write = ((x: unknown) => { copied += String(x); return true; }) as typeof write;
+  let code: number;
+  try { code = await runControl(["backup", join(t.dir, "files-only"), "--org", "acme", "--files-only"], { HOME: t.dir, LOKI_CONTROL_DB: store }); } finally { process.stderr.write = write; }
+  ok(code !== 0 && copied.includes("changed by a newer version of Loki"), `backup --files-only: rc ${code}, ${copied.slice(0, 160)}`);
   const tools = Bun.spawnSync(["bun", join(CP, "ask/tools_server.ts")], { env: { PATH: process.env.PATH!, HOME: t.dir, ...where }, stdin: "ignore", timeout: 30_000 });
   const told = tools.stderr.toString();
   ok(tools.exitCode !== 0 && told.startsWith("The record could not be opened read only:") && told.includes("changed by a newer version of Loki"), `ask tools: rc ${tools.exitCode}, ${told.slice(0, 200)}`);
