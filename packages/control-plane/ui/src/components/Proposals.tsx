@@ -7,6 +7,7 @@ import { Field, Button, ConfirmDialog, CopyButton, Dialog, Select, TextField, to
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
 import { href, useRoute, withQuery } from "../lib/router";
 import { useLive } from "../lib/touch";
+import { Timeline } from "./Timeline";
 
 const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 /** A switch that is off answers 404 with code "off": the part then shows nothing on the work list. */
@@ -203,6 +204,12 @@ function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, c
   </div>;
 }
 
+/** Read only when opened. */
+function RequestTimeline({ id, can }: { id: string; can: boolean }): ReactNode {
+  const [open, setOpen] = useState(false);
+  return <div><Button small onClick={() => setOpen(!open)}>{open ? "Hide the timeline" : "Show the timeline"}</Button>{open ? <Timeline request={id} canState={can} /> : null}</div>;
+}
+
 /** How the accepted work stands: the link to it and how it ended. */
 function Outcome({ p, can = false }: { p: Proposal; can?: boolean }): ReactNode {
   const first = p.feedback?.first_decision;
@@ -225,6 +232,7 @@ function Outcome({ p, can = false }: { p: Proposal; can?: boolean }): ReactNode 
           repo={p.repo} incident={p.feedback.incident} release={p.feedback.release} accepted={p.state === "accepted"} can={can} /> : null}
       </div> : p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
       {p.end ? <div style={{ overflowWrap: "anywhere" }}>{p.end}</div> : null}
+      <RequestTimeline id={p.id} can={can} />
     </>
   );
 }

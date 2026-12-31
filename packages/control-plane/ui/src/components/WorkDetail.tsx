@@ -42,6 +42,9 @@ import { SavePlaybook } from "./Playbooks";
 import { BuiltBy } from "./ModelLevels";
 import { TaskReading } from "./TaskReading";
 import { ToolCalls } from "./ToolDoor";
+import { Tries } from "./Tries";
+import { Timeline } from "./Timeline";
+import { CustomerEffect } from "./CustomerEffect";
 
 /** RELEASE B2: the sentence for a promise list before its lines are checked (Loki's own run proves them in the Check step and the label is computed from them) and the words for what can check each line. */
 const PROMISE_NOT_PROVED = "Loki's own run checks each line in the Check step, and the label is computed from them; a line marked not checkable holds the run.";
@@ -424,6 +427,19 @@ function Folded({ label, count, open: start = false, children }: { label: string
 
 /** A pre block of raw text, with the words for a screen reader before it. */
 const Raw = ({ children }: { children: string }) => <pre className="lk-code lk-pad lk-mono" tabIndex={0}>{children}</pre>;
+
+/** Below the tries: who the change affects (only for work that has a change), and the request's timeline, read only when opened. */
+/* ended: the effect is read again when the run ends, not on every tick: the answer reads many changes */
+function WorkEffect({ workId, ended, run }: { workId: string; ended: string; run: { source_id: string; run_id: string } | null }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    {run ? <CustomerEffect tick={ended} run={run} /> : null}
+    <div>
+      <Button kind="plain" small onClick={() => setOpen(!open)}>{open ? "Hide the timeline" : "Show the timeline"}</Button>
+      {open ? <Timeline request={workId} /> : null}
+    </div>
+  </>;
+}
 
 /** The page for one run, pure in its props so it can be drawn in a test. Every fetched input is optional: without it the page draws from d alone. */
 /** caps: what this Hub can do (canDo draws a control that cannot succeed as disabled, with the reason). base: tab addresses (the work page keeps
@@ -857,6 +873,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
             {!edited && !distrusted && !app && !merged ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
             {shipped}
           </div> : null}
+          {workId ? <><Tries workId={workId} /><WorkEffect key={workId} workId={workId} ended={r.ended_at ?? ""} run={r.change_id ? { source_id: r.source_id, run_id: r.run_id } : null} /></> : null}
           {r.diff_stat || fold === "change" ? <div ref={changes} tabIndex={-1} role="group" aria-label="Changes"><Folded label="See what changed" open={fold === "change"}>
             {r.diff_stat ? <ChangeView workId={workId} expectedHead={r.diff_stat.head} mayReview={canActHere} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "See the pull request", short: "Pull request" } : undefined} />
               : <p className="lk-f2">The files this run changed are not measured on this Hub.</p>}
