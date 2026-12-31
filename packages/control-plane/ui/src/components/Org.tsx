@@ -569,7 +569,7 @@ export function CompanyView({ read, form, dirty, busy, saved = false, confirm, o
         <>
           <TextField kind="url" label="Issuer address" value={form.issuer} autoComplete="off" spellCheck={false} onChange={(e) => set({ issuer: e.target.value })} placeholder="https://login.example.com" />
           <TextField kind="code" label="Client id" value={form.client_id} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_id: e.target.value })} />
-          <TextField kind="code" label="Client secret place" value={form.client_secret} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_secret: e.target.value })} placeholder="env:LOKI_SSO_SECRET" help="Where this Hub reads the secret from: env:NAME or file:/path. The secret itself is never typed here." />
+          <TextField kind="code" label="Client secret place" value={form.client_secret} autoComplete="off" spellCheck={false} onChange={(e) => set({ client_secret: e.target.value })} placeholder="file:/run/secrets/sso" help="Where this Hub reads the secret from: env:NAME or file:/path. The secret itself is never typed here." />
         </>
       ) : (
         <>

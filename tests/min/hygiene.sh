@@ -184,6 +184,69 @@ case "$srcpaths_out" in
     *) bad "${srcpaths_out#NO }" ;;
 esac
 
+# Every link inside the repository opens: a relative target, a GitHub address of this repository's main, a wiki [[page]] and the
+# heading an anchor names. Planted defects: point the #loki-verify-pr-and-loki-start-pr-url link of docs/exit-codes.md at #loki-verify-prs, and add [[No Such Page]] to wiki/Home.md.
+links_out="$(python3 -I - <<'PY'
+import os, re, subprocess, urllib.parse
+tracked = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).decode().split("\0") if f]
+tset = set(tracked)
+dirs = {"."} | {"/".join(t.split("/")[:i]) for t in tracked for i in range(1, len(t.split("/")))}
+SKIP = re.compile(r"^(vendor/|benchmarks/|tests/|CHANGELOG\.md)|node_modules/")
+HERE = re.compile(r"https?://(?:github\.com/asklokesh/loki-mode/(?:blob|tree)/main/|raw\.githubusercontent\.com/asklokesh/loki-mode/main/)([^?]*)$")
+def prose(f):
+    fence = False
+    for n, line in enumerate(open(f, encoding="utf-8", errors="replace").read().split("\n"), 1):
+        if line.lstrip().startswith(("```", "~~~")):
+            fence = not fence
+        elif not fence:
+            yield n, line
+def slug(h):
+    h = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", h)
+    h = "".join(x if i % 2 else re.sub(r"<[^>]+>", "", x) for i, x in enumerate(h.split("`")))  # <x> in a code span is text
+    return re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-")
+def anchors(f):
+    seen, out = {}, set()
+    for _, line in prose(f):
+        m = re.match(r"\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$", line)
+        if m:
+            a = slug(m.group(1)); k = seen.get(a, 0); seen[a] = k + 1; out.add(a if not k else "%s-%d" % (a, k))
+        out.update(x.lower() for x in re.findall(r'(?:id|name)="([^"]+)"', line))
+    return out
+bad, count = [], 0
+for f in tracked:
+    if not f.endswith(".md") or SKIP.search(f) or not os.path.isfile(f):
+        continue
+    for n, line in prose(f):
+        line = re.sub(r"`[^`]*`", "``", line)
+        links = re.findall(r"\]\(\s*<?([^)\s>]+)", line) + re.findall(r'(?:href|src|srcset)="([^"]+)"', line) + re.findall(r"^\s*\[[^\]^]+\]:\s*(\S+)", line)
+        if f.startswith("wiki/"):
+            for w in re.findall(r"\[\[([^\]]+)\]\]", line):
+                count += 1
+                if "wiki/%s.md" % w.split("|")[-1].split("#")[0].strip().replace(" ", "-") not in tset:
+                    bad.append("%s:%d [[%s]]" % (f, n, w))
+        for u in links:
+            here = HERE.match(u)
+            if not here and (re.match(r"[A-Za-z][A-Za-z0-9+.-]*:|//|\{|\$", u) or re.fullmatch(r"[A-Z]+_[A-Z_]+", u)):
+                continue
+            count += 1
+            path, _, frag = (here.group(1) if here else u).partition("#")
+            path = urllib.parse.unquote(path.split("?")[0])
+            q = f if not path else path.lstrip("/") if here or path.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(f), path))
+            q = q.rstrip("/") or "."
+            if f.startswith("wiki/") and q not in tset and q + ".md" in tset:
+                q += ".md"
+            if q not in tset and q not in dirs:
+                bad.append("%s:%d %s" % (f, n, u))
+            elif frag and q.endswith(".md") and not re.match(r"L\d", frag) and urllib.parse.unquote(frag).lower() not in anchors(q):
+                bad.append("%s:%d %s (no such heading)" % (f, n, u))
+print(("OK %d links inside the repository open" % count) if not bad else "NO %d broken link(s): %s" % (len(bad), " ".join(bad[:15])))
+PY
+)"
+case "$links_out" in
+    "OK "*) ok "${links_out#OK }" ;;
+    *) bad "${links_out#NO }" ;;
+esac
+
 internal_out="$(python3 -I - <<'PY'
 import re, subprocess
 files = [f for f in subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]).decode().split("\0") if f]

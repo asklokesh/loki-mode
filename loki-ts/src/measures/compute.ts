@@ -22,26 +22,40 @@ const teamIs = (p: Piece, want: string | undefined): boolean => want === undefin
 export function scoped(f: Facts, s: Scope): Facts {
   const key = JSON.stringify([s.org, s.team, s.repo, s.model, s.person, s.goal]), have = lastScope.get(f);
   if (have?.key === key) return have.facts;
-  let pieces: Piece[] = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo) && same(p.goal_id, s.goal));
+  // a split asks once for each repository: look only at that one's work and deploys, never the whole set again
+  const low = loweredOf(f), one = s.repo && s.repo !== NONE ? s.repo.toLowerCase() : null;
+  let pieces: Piece[] = (one === null ? low.pieces : low.piecesOf.get(one) ?? []).filter((p) => same(p.org, s.org) && teamIs(p, s.team) && same(p.repo, s.repo) && same(p.goal_id, s.goal));
   if (s.model || s.person) {
     pieces = pieces.filter((p) => !p.run || (same(p.run.model, s.model) && same(p.run.person, s.person))).map((p) => { const tries = p.tries.filter((t) => same(t.model, s.model) && same(t.person, s.person)); return { ...p, tries, ...(tries[tries.length - 1] === p.tries[p.tries.length - 1] ? {} : { elsewhere: true }) }; }).filter((p) => p.tries.length > 0 || !!p.run);
   }
   const ids = new Set(pieces.map((p) => p.id)), repos = new Set(pieces.map((p) => p.repo));
   const keep = (d: Deploy): boolean => {
-    if (!same(d.org, s.org) || !same(d.repo?.toLowerCase() ?? null, s.repo)) return false;
+    if (!same(d.org, s.org) || !same(d.repo, s.repo)) return false;
     if (s.model || s.person || s.goal) return d.piece_id !== null && ids.has(d.piece_id);
-    if (s.team) return repos.has(d.repo?.toLowerCase() ?? null);
+    if (s.team) return repos.has(d.repo);
     return true;
   };
   const delivered = f.delivered?.filter((d) => same(d.org, s.org) && same(d.repo?.toLowerCase() ?? null, s.repo) && (!(s.model || s.person || s.goal) || (d.piece_id !== null && ids.has(d.piece_id))) && (!s.team || repos.has(d.repo?.toLowerCase() ?? null)));
   // a link belongs to a repository, not to a model, a person or a goal: under those scopes its counts are not known
   const linked = (x: { org: string | null; repo: string }): boolean => same(x.org, s.org) && same(x.repo.toLowerCase(), s.repo) && (!s.team || repos.has(x.repo.toLowerCase()));
   const journey = s.model || s.person || s.goal || !f.journey_repos?.some(linked) ? undefined : f.journey?.filter(linked).map((x) => ({ ...x, repo: x.repo.toLowerCase() }));
-  const facts = { ...f, journey, pieces, deploys: f.deploys.filter(keep).map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
+  const facts = { ...f, journey, pieces, deploys: (one === null ? low.deploys : low.deploysOf.get(one) ?? []).filter(keep), ...(delivered ? { delivered: delivered.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null })) } : {}) };
   lastScope.set(f, { key, facts });
   return facts;
 }
 const lastScope = new WeakMap<Facts, { key: string; facts: Facts }>();
+/** The work and deploys of one set of facts with their repository lower-cased, and each by repository: made once, however many scopes are asked. */
+interface Lowered { pieces: Piece[]; piecesOf: Map<string, Piece[]>; deploys: Deploy[]; deploysOf: Map<string, Deploy[]> }
+const lowered = new WeakMap<Facts, Lowered>();
+function loweredOf(f: Facts): Lowered {
+  const have = lowered.get(f);
+  if (have) return have;
+  const byRepo = <T extends { repo: string | null }>(xs: T[]): Map<string, T[]> => { const out = new Map<string, T[]>(); for (const x of xs) { if (x.repo === null) continue; const l = out.get(x.repo); if (l) l.push(x); else out.set(x.repo, [x]); } return out; };
+  const pieces = f.pieces.map((p) => ({ ...p, repo: p.repo === null ? null : p.repo.toLowerCase() })), deploys = f.deploys.map((d) => ({ ...d, repo: d.repo?.toLowerCase() ?? null }));
+  const made = { pieces, piecesOf: byRepo(pieces), deploys, deploysOf: byRepo(deploys) };
+  lowered.set(f, made);
+  return made;
+}
 
 export function rowsOf(id: MeasureId, f: Facts, s: Scope, p: Period): Row[] {
   return MEASURES[id].rows(scoped(f, s), s, p);

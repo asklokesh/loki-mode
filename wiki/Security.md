@@ -26,7 +26,7 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 | **Python Code Injection** | Input validation | Server-side endpoints that accept user input validate against injection patterns before processing |
 | **Memory Leak** | Resource cleanup | Fixed a memory leak in the SSE (Server-Sent Events) endpoint where client disconnections were not properly releasing resources |
 | **Signal Blocking** | Signal handler hardening | Signal handlers (SIGTERM, SIGINT) are now properly configured to prevent signal blocking during critical shutdown operations |
-| **Unrestricted CORS** | Configurable origins | CORS is now configurable via the `LOKI_DASHBOARD_CORS` environment variable. Default is localhost-only (`http://localhost:57374,http://127.0.0.1:57374`) |
+| **Unrestricted CORS** | Configurable origins | CORS was made configurable in the removed classic server; `LOKI_DASHBOARD_CORS` is no longer read (see below) |
 | **WebSocket Auth Gap** | Token query param | WS /ws endpoint requires auth token when enterprise/OIDC enabled |
 | **SETUID/SETGID Caps** | Capability removal | Docker sandbox no longer grants SETUID/SETGID capabilities |
 | **CORS Wildcard** | Runtime warning | Warning logged when LOKI_DASHBOARD_CORS=* (overly permissive) |
@@ -92,6 +92,7 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" http://localhost:47821/v1/ru
 Organisations have members with a role (`owner`, `admin`, `operator`, `member`, `viewer`) who sign in through your identity provider, and scoped API tokens:
 
 ```bash
+loki enterprise org create acme --name "Acme"   # once
 loki enterprise token create dash-bot --org acme --role viewer
 ```
 

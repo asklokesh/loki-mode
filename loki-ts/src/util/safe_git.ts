@@ -247,7 +247,8 @@ export async function safeGitRun(repoDir: string, args: readonly string[], opts:
     proc = Bun.spawn({ cmd: ["git", ...argv], cwd: repoDir, env: safeGitEnv(opts.env ?? process.env, opts.allowToken) as Record<string, string>, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: opts.signal });
   } catch (e) { return { stdout: "", stderr: String(e), exitCode: 127 }; }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  if (opts.timeoutMs && opts.timeoutMs > 0) timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch { /* exited */ } }, opts.timeoutMs);
+  // loaded only when the time runs out: worker_proc reaches far more of the tree than this file should at load
+  if (opts.timeoutMs && opts.timeoutMs > 0) timer = setTimeout(() => void import("../runner/worker_proc.ts").then((w) => w.killWithChildren(proc), () => proc.kill("SIGKILL")), opts.timeoutMs);
   try {
     const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), new Response(proc.stderr as ReadableStream).text(), proc.exited]);
     return { stdout, stderr, exitCode };

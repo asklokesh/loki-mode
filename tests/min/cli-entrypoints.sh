@@ -218,12 +218,13 @@ set_count="$(cd "$ROOT/loki-ts" && bun scripts/gen-command-lists.ts settings-cou
 # LOKI_VPR_QUEUE_HOST and LOKI_QUEUE_AUTO_RECONCILE. The next fourteen names
 # are six supported settings and eight internal request or offline handoffs.
 # Keep the original budget for every other name even if a handoff is removed.
+# LOKI_PR_PROPOSES is an internal handoff: loki address tells the run it starts that its pull request is a proposal.
 SET_CEILING=1254 # LOKI_CONTROL_EVIDENCE_HOLDS and LOKI_MERGE_QUEUE_EVIDENCE_DIR locate operator evidence. LOKI_CONTROL_REQUIRE_POSTGRES makes the Hub refuse a local database when the operator requires PostgreSQL. LOKI_USAGE_REPORTED prevents double counting when run and quick delegate to start. 1240 is what is left after the routes no run took, the cheap-first start and six quiet switches were deleted; before that 1285 adds, on purpose, LOKI_CHAT_SLACK_APP_TOKEN (the listening chat connection) and LOKI_TOOL_DOOR_URL (where a building session finds the company tools); 1283 adds, on purpose, the four names of the chat door (LOKI_CHAT_ADAPTER, LOKI_CHAT_SLACK_SIGNING_SECRET, LOKI_CHAT_SLACK_TOKEN, LOKI_CHAT_STAND_IN_URL); 1279 adds, on purpose, LOKI_CONTROL_DB_CHECK_MS (how often the Hub looks whether its database file is still there); 1278 adds, on purpose, LOKI_DEBUG (the details behind a plain "something stopped" line); 1277 adds, on purpose, the names of known holes (LOKI_HOLE_SCANNER, _COMMAND, _STANDIN, LOKI_OSV_URL, LOKI_EXPLOITED_LIST, _STANDIN, _URL), of code hosts and pushing (LOKI_CODE_HOSTS, LOKI_FORGEJO_TOKEN, LOKI_GITLAB_TOKEN, LOKI_PUSH_TOKEN), of the served Hub (LOKI_CONTROL_TLS_CERT, _KEY, LOKI_CONTROL_SHARE_FILE, LOKI_CONTROL_FROM_SOURCE, LOKI_SSO_SECRET), of one change in many repositories (LOKI_WIDE_ID, _ITEM, _LAUNCHER, _WAY_SHA256), of the hang watch (LOKI_E10_HANG_SAMPLE_S, _WATCH_S), LOKI_E10_ASKED_READER and LOKI_JOURNEYS_EVERY, less the three LOKI_EARNED_MERGE names; before that 1241, the names 13.11.0 and 13.12.0 came with (jobs that repeat: LOKI_JOB, LOKI_JOB_FIRING, LOKI_JOBS_TICK_MS, LOKI_LINE, LOKI_WORK_ID; notices by mail and Teams: LOKI_SMTP_URL, LOKI_TEAMS_WEBHOOK_URL, LOKI_NOTIFY_*; LOKI_PARTS_ROOT), less the three label settings 13.13.0 took out, the name of a followed run (LOKI_FOLLOWED_FROM) and the names of the plan wait (LOKI_PLAN_WAIT) and of the secret stores (LOKI_SECRET_ and its five endings); scripts/ is counted too (the verify limits live there); lowered when names are deleted (the legacy shim went in 12.0.0); a new name raises the count and fails here until it is registered or the ceiling is raised on purpose
 for n in LOKI_VPR_QUEUE_HOST LOKI_QUEUE_AUTO_RECONCILE LOKI_HUB_GOALS LOKI_HUB_GOAL_OBSERVER \
     LOKI_HUB_GOAL_RECEIVER LOKI_LOCAL_HUB_RUN_ORIGIN \
     LOKI_HUB_GOAL_WRITERS LOKI_INCIDENT_DIR LOKI_INCIDENT_KEY_SHA256 LOKI_CONTROL_SCAN_GENERATION \
     LOKI_HUB_GOAL_REQUEST LOKI_HUB_GOAL_RESUME LOKI_HUB_ISSUE_REQUEST LOKI_ENTERPRISE_SIMULATION \
-    LOKI_ENTERPRISE_GROUP_REPORT LOKI_OFFLINE_DEPENDENCIES_ROOT; do
+    LOKI_ENTERPRISE_GROUP_REPORT LOKI_OFFLINE_DEPENDENCIES_ROOT LOKI_PR_PROPOSES; do
     if (cd "$ROOT" && git grep -qwF "$n" -- autonomy bin scripts loki-ts/src providers packages/control-plane/src ':!loki-ts/src/cli/registry.ts'); then
         SET_CEILING=$((SET_CEILING + 1))
     fi
@@ -237,6 +238,11 @@ done
 # An agent's session cannot give a service the right to spend. Plant: a2a.ts without the agentSeated line (it then asks the Hub, and says it did not answer).
 a2a_seat="$(rb 'const { a2aCmd } = await import("./src/commands/a2a.ts"); console.log("rc=" + await a2aCmd(["caller-add", "svc", "5"], { LOKI_AGENT_ROLE: "builder" }, { url: "http://127.0.0.1:9" }));')"
 case "$a2a_seat" in *"Only a person names"*"rc=1"*) ok "an agent's session cannot name a service that may start work" ;; *) bad "caller-add in an agent's session gave: $a2a_seat" ;; esac
+# Offline, and an address that is not a Hub, are errors that name the address. Plant: a2a.ts reading an unreadable answer as an empty one (card prints {} and exits 0).
+a2a_off="$(rb 'const { a2aCmd } = await import("./src/commands/a2a.ts"), s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<html>") });
+console.log("rc=" + await a2aCmd(["card"], {}, { url: `http://127.0.0.1:${s.port}` })); s.stop(true); console.log("rc=" + await a2aCmd(["tasks"], {}, { url: "http://127.0.0.1:1" }));')"
+[ "$(grep -c '^rc=1$' <<< "$a2a_off")" = 2 ] && case "$a2a_off" in *"is not a Loki Hub (HTTP 200)"*"nothing answered at http://127.0.0.1:1"*) true ;; *) false ;; esac \
+    && ok "control a2a: offline and a wrong address are errors that name the address" || bad "control a2a on no Hub gave: $a2a_off"
 # Nor copy the Hub or its keys, bring a copy back, open the Hub to the outside, or keep environments by itself. Plant: any of the four without its agentSeated line.
 hub_seat="$(rb 'const e = { LOKI_AGENT_ROLE: "builder" }, u = { url: "http://127.0.0.1:9" }; const b = await import("./src/commands/backup.ts"), a = await import("./src/commands/away.ts"), n = await import("./src/commands/env.ts"); console.log("rc=" + [await b.backupCmd(["/nonexistent/x"], e, u), await b.restoreCmd(["/nonexistent/x"], e), await a.awayCmd(["--away", "off"], e, u), await n.envCmd(["keep", "on"], e, u)].join(""));' 2>&1)"
 [ "$(grep -c "an agent's session cannot" <<< "$hub_seat")" = 4 ] && case "$hub_seat" in *rc=1111*) true ;; *) false ;; esac \
@@ -268,7 +274,7 @@ st_exp="$(printf '%s\n' "$st_help" | sed -n '/^Experimental (not yet proven on a
 st_co="$(rb 'import { findCommand, evidenceOf } from "./src/cli/registry.ts"; console.log(findCommand("start").flags.filter((f) => evidenceOf(f).cls === "code-only").map((f) => f.name).join(" "))' | words)"
 st_bad=""; for f in $st_exp; do case " $st_co " in *" $f "*) ;; *) st_bad="$st_bad $f" ;; esac; done
 [ -n "$st_exp" ] && [ -z "$st_bad" ] && ok "loki start --help Experimental flags are all code-only in the registry" || bad "start help Experimental flags '$st_exp' not code-only:$st_bad"
-for c in chat undo deploy config claim knowledge; do
+for c in chat undo deploy config claim knowledge rollback; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "experimental loki $c --help still runs" || bad "experimental loki $c --help exited $rc"
 done
@@ -281,6 +287,24 @@ done
 for c in quick plan proof resume steer review trigger merge workspace magic cost provider backlog; do
     run bin/loki "$c" --help >/dev/null; rc=$?
     [ "$rc" -eq 0 ] && ok "hidden loki $c --help still runs" || bad "hidden loki $c --help exited $rc"
+done
+# Every registered command and subcommand answers `--help` and `loki help <path>`: exit 0, some text, nothing written in the folder or HOME.
+help_paths="$(rb 'import { REGISTRY } from "./src/cli/registry.ts"; const walk = (c, p) => { const n = p ? p + " " + c.name : c.name; console.log(n); for (const s of c.subcommands ?? []) walk(s, n); }; for (const c of REGISTRY) if (c.cls !== "REMOVED" && !["help", "internal", "__complete"].includes(c.name)) walk(c, "");')"
+cat >"$T/help-one.sh" <<'EOF'
+d="$(mktemp -d "$2/h.XXXXXX")" && mkdir "$d/home" "$d/cwd" && cd "$d/cwd" || exit 1
+for form in "$3 --help" "help $3"; do
+    out="$(env -u CI HOME="$d/home" LOKI_TELEMETRY_DISABLED=true BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bash "$1/bin/loki" $form </dev/null 2>&1)"; rc=$?
+    [ "$rc" -eq 0 ] && [ -n "$out" ] || echo "[$form: exit $rc]"
+done
+left="$(find "$d/home" "$d/cwd" -mindepth 1 | head -3)"; [ -z "$left" ] || echo "[$3: wrote ${left##*/}]"
+EOF
+mkdir -p "$T/help-all"
+help_bad="$(printf '%s\n' "$help_paths" | xargs -P 8 -I{} bash "$T/help-one.sh" "$ROOT" "$T/help-all" {} 2>&1 | tr '\n' ' ')"
+[ "$(printf '%s\n' "$help_paths" | wc -l)" -gt 100 ] && [ -z "$help_bad" ] && ok "every registry path answers --help and loki help without doing work" || bad "help that failed or did work: ${help_bad:0:600}"
+# From source (a clone with a stale dist): two commands died on a circular import before reading their arguments.
+for c in deploy rollback; do
+    LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" run bin/loki "$c" --help >/dev/null; rc=$?
+    [ "$rc" -eq 0 ] && ok "loki $c --help loads from source" || bad "loki $c --help from source exited $rc"
 done
 
 # ---- Removed commands (registry class REMOVED) exit 2 with their migration line ----
@@ -1560,6 +1584,7 @@ ht_flag() { # FLAG PLACEHOLDER
         --split|--program) ht_probe "$1" "\"\$L\" start $1 $G --explain-route" "engine10" ;;
         --workspace) ht_probe "$1" "\"\$L\" start --workspace ws $G --explain-route" "engine10" ;;
         --repo) ht_probe "$1" "\"\$L\" start --program --repo . $G --explain-route" "engine10" ;;
+        --source) ht_probe "$1" "\"\$L\" start --program --source note.md $G --explain-route" "engine10" ;;
         --hub) ht_probe "$1" "\"\$L\" start --program --hub $G --explain-route" "engine10" ;;
         *) ht_n=$((ht_n + 1)); ht_bad="$ht_bad
     start flag with no probe in this test: $1" ;;
@@ -1715,12 +1740,17 @@ sg_bins=(); sg_on_path="$(command -v claude 2>/dev/null || true)"
 case "$sg_on_path" in '' | "$ROOT"/tests/*) ;; *) sg_bins+=("$sg_on_path") ;; esac
 for b in "$ROOT"/loki-ts/node_modules/@anthropic-ai/claude-agent-sdk-*/claude; do [ -x "$b" ] && sg_bins+=("$b"); done
 sg_bad=""; sg_to=(); command -v timeout >/dev/null 2>&1 && sg_to=(timeout 30)
+sg_ran=0
 for b in ${sg_bins[@]+"${sg_bins[@]}"}; do
-    sg_out="$(${sg_to[@]+"${sg_to[@]}"} "$b" auth status 2>&1 </dev/null)"
+    sg_out="$(${sg_to[@]+"${sg_to[@]}"} "$b" auth status 2>&1 </dev/null)"; sg_rc=$?
+    # 126 or 127: built for another C library (the musl package on a glibc machine), so no session can start from it either.
+    case "$sg_rc:$b" in 126:*/claude-agent-sdk-*/claude|127:*/claude-agent-sdk-*/claude) continue ;; esac
+    sg_ran=$((sg_ran + 1))
     printf '%s' "$sg_out" | tr -d ' \n' | grep -q '"loggedIn":false' || sg_bad="$sg_bad $b"
 done
+[ ${#sg_bins[@]} -eq 0 ] || [ "$sg_ran" -gt 0 ] || sg_bad=" no real binary could be started"
 [ "$sg_cfg" = throwaway ] && [ -z "$sg_keys" ] && [ -z "$sg_bad" ] \
-    && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and ${#sg_bins[@]} real Claude Code binary(ies) report loggedIn false under the suite environment" \
+    && ok "sign-in guard: no caller key or token, a throwaway CLAUDE_CONFIG_DIR, and $sg_ran real Claude Code binary(ies) report loggedIn false under the suite environment" \
     || bad "sign-in guard: config dir $sg_cfg, keys set:${sg_keys:- none}, signed in:${sg_bad:- none}"
 
 
@@ -2398,12 +2428,16 @@ ml="$(cd "$ML/work" && HOME="$ML/home" LOKI_CONTROL=0 "$ROOT/bin/loki" memory li
 [ "$mlrc" = 1 ] && [ "$(jq -c '[.patterns, .mistakes, .successes]' <<< "$ml" 2>/dev/null)" = "[null,0,null]" ] \
     && ok "memory list: a damaged or unreadable learnings file has no count, a missing one counts 0" || bad "memory list: rc $mlrc: $(head -c 300 <<< "$ml")"
 
+# The documented way to save a provider is the one a run reads. Plant: config set writing only .loki/config/settings.json.
+mkdir -p "$ML/cfg" "$ML/home"; (cd "$ML/cfg" && git init -q . && HOME="$ML/home" "$ROOT/bin/loki" config set provider opencode >/dev/null 2>&1)
+[ "$(cat "$ML/cfg/.loki/state/provider" 2>/dev/null)" = opencode ] && ok "loki config set provider saves the choice a run reads" || bad "config set provider did not reach .loki/state/provider: $(cat "$ML/cfg/.loki/state/provider" 2>/dev/null)"
 # One list of agents: the guide hands the two capability rows to loki doctor, opencode claims no subagents, and no setting names the removed sound key.
 # Plant: set subagents back to true in runner/provider_opencode.ts.
 [ "$(grep -cE '^\| \*\*(Task Tool \(Subagents\)|Parallel Agents)\*\* \| run `loki doctor` \| run `loki doctor` \|$' "$ROOT/skills/providers.md")" = 2 ] && ok "guide: agent capability rows point at loki doctor" || bad "guide: agent capability rows"
 al="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { agentRows } = await import("./src/commands/doctor.ts"); console.log((await agentRows(async () => null)).find((r) => r.name === "opencode").cannot.includes("start subagents"));' 2>&1)"
 [ "$al" = "true" ] && ok "doctor: opencode cannot start subagents" || bad "doctor opencode cannot: $al"
-if grep -rqE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers"; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
+# config-map.sh may say why an old sound key does nothing; any other line naming one fails.
+if grep -rnE 'LOKI_NOTIFICATION_SOUND|notifications\.sound' "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/skills" "$ROOT/providers" | grep -qvE '/autonomy/lib/config-map\.sh:[0-9]+:.*; no sound setting is read"$'; then bad "the removed sound setting is still named"; else ok "no file names the removed sound setting"; fi
 
 # One answer per command: the bash second copies are gone and bin/loki and autonomy/loki say the same.
 bc_left="$(grep -nE '^(cmd_status|list_running_sessions|cmd_control|cmd_estimate|_wiki_show|cmd_completions|cmd_state|_loki_new_session_exec|loki_trim_banner|maybe_show_auto_plan|synthesize_brief_prd|synthesize_repo_prd|log_debug)\(\)' "$ROOT/autonomy/loki")"
@@ -2669,6 +2703,29 @@ for f in loki-ts/data loki-ts/node_modules loki-ts/package.json loki-ts/tsconfig
 printf '#!/usr/bin/env bash\necho "STAND-IN $*"\nexit 7\n' > "$SP/autonomy/loki"
 sp_o="$(cd "$T" && LOKI_CONTROL=0 timeout 60 bun --no-env-file "$SP/loki-ts/src/cli.ts" receipt chain </dev/null 2>&1)"; sp_c=$?
 [ "$sp_c" = 7 ] && [[ "$sp_o" == *"STAND-IN proof chain"* ]] && ok "receipt chain reaches the bash CLI from an install path with a space" || bad "receipt chain from a path with a space: rc=$sp_c $sp_o"
+
+# A help page offers no setting the config map says nothing reads (config-map.sh is the record of removed settings).
+gh_help="$(run bin/loki github help)"
+dead="$(sed -n 's/.*|\(LOKI_GITHUB_[A-Z_]*\)|.*nothing reads it.*/\1/p' "$ROOT/autonomy/lib/config-map.sh")"
+named=""; for v in $dead; do [[ "$gh_help" =~ (^|[^A-Z_])$v([^A-Z_]|$) ]] && named="$named $v"; done
+[ -n "$dead" ] && [[ "$gh_help" == *"loki github"* ]] && [ -z "$named" ] && ok "github help offers no setting that nothing reads" || bad "github help offers removed settings:$named"
+# The worktree sandbox needs jq: without it the command says so (planted: drop need_jq from start_worktree_sandbox).
+jq_out="$(PATH=/nonexistent /bin/bash -c 'log_error() { echo "$*"; }; eval "$(/usr/bin/sed -n "/^need_jq() {/,/^}/p" "$1")"; need_jq' _ "$ROOT/autonomy/sandbox.sh" 2>&1)"; jq_rc=$?
+[ "$jq_rc" = 1 ] && [[ "$jq_out" == *"needs jq"* ]] && /usr/bin/sed -n '/^start_worktree_sandbox() {/,/^}/p' "$ROOT/autonomy/sandbox.sh" | /usr/bin/grep -q 'need_jq || return 1' && ok "the worktree sandbox says when jq is missing" || bad "sandbox without jq: rc=$jq_rc $jq_out"
+
+# "help" and "-h" that are a value or literal text reach the command; arguments before --help still get a help page.
+# Planted: drop the flag scan in bin/loki (stop prints help and stops nothing); renderCommandHelp without the prefix walk.
+for args in "stop --all --reason help" "steer -- help" "steer -- -h"; do
+    out="$(cd "$T" && LOKI_CONTROL=0 bash "$ROOT/bin/loki" $args </dev/null 2>&1)"
+    [[ "$out" != *"Usage: loki ${args%% *} "*"[options]"* && "$out" != "loki ${args%% *} - "* ]] && ok "loki $args is not read as a request for help" || bad "loki $args printed help: ${out:0:120}"
+done
+# Planted: `help <command> <more>` rewritten to `<command> <more> --help` runs memory forget, which reads no --help.
+out="$(cd "$T" && bash "$ROOT/bin/loki" help memory forget prl-1 </dev/null 2>&1)"; rc=$?
+[ "$rc" = 0 ] && [[ "$out" == "loki memory forget - "* ]] && ok "loki help with an argument prints a page and runs nothing" || bad "loki help memory forget prl-1: rc=$rc ${out:0:120}"
+for args in "rollback to cp-1 --help" "lessons approve prl-1 --help"; do
+    out="$(cd "$T" && bash "$ROOT/bin/loki" $args </dev/null 2>&1)"; rc=$?
+    [ "$rc" = 0 ] && [[ "$out" == *"${args%% *}"* ]] && ok "loki $args prints help" || bad "loki $args: rc=$rc ${out:0:120}"
+done
 
 echo "TEST: one way to each setting: config set answers with what a run reads"
 # Plant: in autonomy/loki let cmd_config_set save provider or budget to settings.json again; the first two legs fail.

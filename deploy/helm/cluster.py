@@ -483,7 +483,7 @@ def cmd_check(a):
         old = check_upgrade(r, a, helm, current, release, new, objects_of) if current else None
 
         if not ns_absent and not unknown:
-            try_objects(r, a, kube, new, old, tmp)
+            try_objects(r, a, kube, new, old, tmp, helm)
         else:
             r.unchecked("whether the cluster accepts the objects: the namespace or a kind is not there yet")
 
@@ -493,7 +493,19 @@ def cmd_check(a):
     return finish(r, a, verb)
 
 
-def try_objects(r, a, kube, new, old, tmp):
+def refused_server_side(r, a, helm, what):
+    """The running objects carry rolling settings the cluster filled in, which the release never set. A client-side upgrade removes
+    them; a server-side one cannot, and helm 4 applies on the server side every release it installed that way."""
+    got = run(helm + ["get", "metadata", a.release, "-o", "json"])
+    method = json.loads(got.stdout).get("applyMethod") if not got.returncode else None
+    if method == "ssa" and version_tuple(run(["helm", "version", "--short"]).stdout.strip())[:1] >= (4,):
+        r.missing(f"{what}, which helm refuses on a release it applies on the server side: upgrade to this chart with the values the "
+                  "release runs now, then with these")
+    else:
+        r.warn(f"{what}: a helm that applies on the server side may refuse this")
+
+
+def try_objects(r, a, kube, new, old, tmp, helm):
     """Asks the cluster to take every change without saving it: immutable fields, admission rules and quotas answer here. old is the
     running release's objects, or None for an install. An object the release already has is tried as the change from old to new, as
     helm sends it; the rest are tried as new ones."""
@@ -509,7 +521,7 @@ def try_objects(r, a, kube, new, old, tmp):
             strategy = (was.get("spec") or {}).get("strategy") or {}
             patch["spec"]["strategy"]["rollingUpdate"] = None
             if strategy.get("type") != "Recreate" and not strategy.get("rollingUpdate"):
-                r.warn(f"Deployment {key_of(o)[1]} moves to Recreate: a helm that applies on the server side may refuse this")
+                refused_server_side(r, a, helm, f"Deployment {key_of(o)[1]} moves to Recreate")
         path = os.path.join(tmp, f"change-{at}.json")
         with open(path, "w") as f:
             json.dump(patch, f)

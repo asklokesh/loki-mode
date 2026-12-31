@@ -823,7 +823,7 @@ for (const [who, token] of askers) {
   const offers = (h: string): number => h.match(/>Remove<\/button>/g)?.length ?? 0;
   const mine = draw({ kind: "user", org: "mine" }), owner = draw({ kind: "owner" }), one = offers(mine), all = offers(owner);
   say("Remove is offered to an organisation's admin for its own numbers only", one > 0 && all === one * 2 && offers(draw({ kind: "user", org: "else" })) === 0, [one, all]);
-  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", goal g-1.") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
+  say("the printed copy names the goal filter and the newest run data", m.printLine(page).includes(", one goal or wide change") && mine.includes("Newest run data 2026-12-20 08:30 UTC."), m.printLine(page));
   const none = renderToStaticMarkup(createElement(m.MontricsView, { page: { ...page, read_at: { ...page.read_at, runs: page.read_at.now } }, needs: null, asked: m.askedOf({}), q: m.questionOf(m.askedOf({})), here: {}, onOpen() {}, onFilter() {}, said: null, share() {}, csv() {} }));
   say("with no run data the time of the read is not called the newest run data", !none.includes("Newest run data"));
   say("five causes of seven are called the top five", mine.includes("Top 5 of 7 causes."));
@@ -846,6 +846,10 @@ for (const [who, token] of askers) {
   say("with no account the first answer is Worked on, from the sessions", rows.length === 5 && rows[0].q === "Worked on" && text.startsWith("Worked on 7 sessions. Started on 6 pieces of work."), text);
   say("a null spend reads Not measured, never a zero", text.includes("What did it cost? Not measured.") && !text.includes("$0.00"), text);
   say("a week in progress prints no change", m.weekText(rows).includes("2 more") && !m.weekText(m.weekRows(page, { needs: null, filtered: false, soFar: true })).includes("2 more"));
+  const part = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, value: 4, text: "$4.00", note: "failed work included; 2 without a full price", unmeasured: "What these sessions cost beyond their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with sessions left out reads as at least that much, with how many", part.includes("What did it cost? at least $4.00. Failed work included; 2 without a full price."), part);
+  const none = m.weekText(m.weekRows({ ...page, six: page.six.map((f: any) => (f.id === "spent" ? { ...f, unmeasured: "Sessions with no price are in it only for their known part." } : f)) }, { needs: null, filtered: false, soFar: false }));
+  say("a spend with no total at all keeps the server's sentence as it is", none.includes("What did it cost? Not measured. Sessions with no price are in it only for their known part."), none);
   const failedRead = m.weekText(m.weekRows(page, { cost: null, needs: null, filtered: false, soFar: false }));
   say("an accepted cost that could not be read is not said as not measured", failedRead.includes("Cost per accepted change could not be read"), failedRead);
   const waits = m.weekText(m.weekRows({ ...page, waits: [{ on: "answer", n: 1, oldest: "2026-12-29T00:00:00Z", rows: "" }, { on: "decide", n: 1, oldest: null, rows: "" }] }, { needs: null, filtered: false, soFar: false, now: Date.parse("2026-12-30T00:00:00Z") }));
@@ -1064,4 +1068,36 @@ for (const [who, token] of askers) {
   }
   say("numbers 4: delivered and spent per goal equal their rows, for a long goal and a wide change, and an unknown goal has none",
     same && rows.find((r) => r.goal === "0000000000000000")?.loki === null, [got, rows]);
+}
+
+// Load (tests/night/load.ts times it at 10,000 runs): the facts behind every Montrics page are read in as many statements for 40 more
+// runs as for none, and events by run and type, and actions by kind and target, are read through their own index.
+{
+  const mf = await import(`${cp}/server/montrics_facts.ts`);
+  const { a } = hub(), client = a.db.$client as any;
+  const add = async (from: number, to: number) => { for (let i = from; i < to; i++) await ingest(a, "src-load", `load-${i}`, eventsOf(`load-${i}`, "red/api", "merged_new", 2)); };
+  const reads = (): number => {
+    mf.factsOf(a.db, undefined); // whatever the first read after a write brings up to date is not counted
+    mf.forgetFacts(a.db);
+    let n = 0;
+    const seen: { s: any; own: Record<string, unknown> }[] = [], real = { query: client.query, prepare: client.prepare };
+    for (const how of ["query", "prepare"] as const) client[how] = function (...args: unknown[]) {
+      const s = (real[how] as any).apply(client, args);
+      if (seen.some((x) => x.s === s)) return s;
+      const own: Record<string, unknown> = {};
+      for (const run of ["all", "get", "values"]) { const f = s[run]; own[run] = f; s[run] = (...p: unknown[]) => { n++; return f.apply(s, p); }; }
+      seen.push({ s, own });
+      return s;
+    };
+    try { mf.factsOf(a.db, undefined); } finally { Object.assign(client, real); for (const x of seen) Object.assign(x.s, x.own); }
+    return n;
+  };
+  await add(0, 5);
+  const few = reads();
+  await add(5, 45);
+  const many = reads();
+  say("load: the Montrics facts take no more statements for 45 runs than for 5", few > 0 && many <= few + 2, { few, many });
+  const plan = (sql: string): string => JSON.stringify(client.query(`explain query plan ${sql}`).all());
+  const byRun = plan("select data from events where run_id in ('a', 'b') and type = 'cost'"), byTarget = plan("select id from actions where kind = 'x' and target = 'y'");
+  say("load: events by run and type, and actions by kind and target, use their index", byRun.includes("events_run_type") && byTarget.includes("actions_kind_target"), { byRun, byTarget });
 }

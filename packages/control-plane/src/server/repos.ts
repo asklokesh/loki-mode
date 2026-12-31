@@ -158,7 +158,8 @@ export async function addRepo(db: Db, gh: GhRunner, repo: string, env: NodeJS.Pr
     try {
       if (onlyDisconnected && !layer.k.disconnected(real)) return null;
       layer.k.allowAgain(real);
-      return (await knownToKnowledge(db, layer.k, { only: [real] })).unread.length === 0;
+      const got = await knownToKnowledge(db, layer.k, { only: [real] });
+      return got.known > 0 && got.unread.length === 0; // nothing read (a clone with no commit) is not searchable
     } catch { return false; } finally { layer.close(); }
   };
   const busy = cloning.get(dest);

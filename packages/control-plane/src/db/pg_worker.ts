@@ -3,6 +3,7 @@
 import { workerData } from "node:worker_threads";
 import type { MessagePort } from "node:worker_threads";
 import pg from "pg";
+import { createHash } from "node:crypto";
 
 export interface PgAsk { id: number; sql: string; args: unknown[]; inTx: boolean }
 export type PgAnswer = { id: number } & ({ rows: unknown[][]; names: string[]; n: number } | { error: string; code: string | null; lost: boolean });
@@ -39,18 +40,25 @@ async function connected(): Promise<pg.Client> {
   }
 }
 
+// A named statement is planned once per connection and not on every call, where planning cost several times what running it did. Only the short
+// parameter lists are named: an IN list of hundreds makes a new text for every length, and the server keeps each named one for the session.
+const PLANNED_ONCE = 40;
+const planned = (sql: string, n: number): { name?: string } => (n > 0 && n <= PLANNED_ONCE ? { name: `q${createHash("sha1").update(sql).digest("hex")}` } : {});
+// a kept plan that no longer fits (a column changed under this session) or a statement the server does not hold: only a fresh session answers again
+const STALE_PLAN = new Set(["0A000", "26000", "42P05"]);
+
 port.on("message", (m: PgAsk) => {
   void (async () => {
     let answer: PgAnswer;
     try {
       if (m.inTx && !client) throw new Error("the connection to the database was lost inside a transaction");
-      const r = await (await connected()).query({ text: m.sql, values: m.args, rowMode: "array" });
+      const r = await (await connected()).query({ ...planned(m.sql, m.args.length), text: m.sql, values: m.args, rowMode: "array" });
       answer = { id: m.id, rows: r.rows as unknown[][], names: (r.fields ?? []).map((f) => f.name), n: r.rowCount ?? 0 };
     } catch (e) {
       const err = e as Error & { code?: string };
       // Ordinary SQL errors can be rolled back to a savepoint. A transport
       // failure, client timeout or read-only writer needs a fresh session.
-      const recoverable = e instanceof pg.DatabaseError && e.severity === "ERROR" && !e.code?.startsWith("08") && e.code !== "25006";
+      const recoverable = e instanceof pg.DatabaseError && e.severity === "ERROR" && !e.code?.startsWith("08") && e.code !== "25006" && !STALE_PLAN.has(e.code ?? "");
       if (client && !recoverable) discard(client);
       answer = { id: m.id, error: err.message || err.code || "no answer", code: err.code ?? null, lost: !client };
     }
