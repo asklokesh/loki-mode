@@ -576,4 +576,74 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   say("W8 a refusal that only names the repository ends that try and holds nothing for the machine", item(r, name).tries[0]?.ended_at != null && r.held?.kind !== "machine", [r.stage, r.held, item(r, name).tries]);
 }
 
+// ===== G: a stopped change goes on =====
+failFirst.clear();
+async function atScope(): Promise<[Rec, Deps]> {
+  const r = create(), d = makeDeps(withModel);
+  await settle(r, d);
+  for (const n of ["note-01", "note-02", "note-03"]) await machine.act(r, { act: "scope", set: [{ repo: n, to: "out", reason: "prose only" }] }, ana, d, null);
+  return [r, d];
+}
+async function stopThenGo(at: string, r: Rec, d: Deps, back: string): Promise<void> {
+  const finished = r.items.filter((i) => i.tries.some((t) => t.ended_at !== null && t.label !== null)).map((i) => i.repo);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  const from = r.stage;
+  const halted = await machine.act(r, { act: "stop", reason: "wait" }, ana, d, null);
+  const other = await machine.act(r, { act: "stop", reason: "again" }, ana, d, null);
+  const member = await machine.act(r, { act: "go" }, ana, d, ["svc-01"]);
+  const before = attempts.length;
+  const went = await machine.act(r, { act: "go" }, ana, d, null);
+  say(`G1 ${at}: stop keeps the stage and go returns to it, starting nothing`, halted.ok && went.ok && r.stopped === null && r.stage === back && attempts.length === before && events(r).some((e) => e.kind === "wide.resumed" && e.data["from"] === from), [from, r.stage, halted, went]);
+  say(`G2 ${at}: another act on a stopped change is refused`, !other.ok && other.status === 409 && other.code === "not_waiting", other);
+  say(`G3 ${at}: a member held to some repositories cannot let it go on`, !member.ok && member.status === 403 && member.code === "not_yours", member);
+  if (cut.length === 0) return;
+  await settle(r, makeDeps(withModel));
+  say(`G4 ${at}: what the stop ended gets a new try, a finished one no second`, cut.every((n) => item(r, n).tries.length === 2) && finished.every((n) => item(r, n).tries.length === 1), [cut.map((n) => item(r, n).tries.length), finished.map((n) => item(r, n).tries.length)]);
+}
+{
+  await stopThenGo("scoping", create(), makeDeps(withModel), "scoping");
+  const [a, ad] = await atScope();
+  await stopThenGo("scope_waiting", a, ad, "scope_waiting");
+  const [b] = await atScope(), bd = makeDeps(withModel, { keepRunning: true });
+  await machine.act(b, { act: "scope", go: true }, ana, bd, null);
+  await settle(b, bd);
+  await stopThenGo("pilot", b, bd, "pilot");
+  const [c, cd] = await atScope();
+  await machine.act(c, { act: "scope", go: true }, ana, cd, null);
+  await settle(c, cd);
+  await stopThenGo("way_waiting", c, cd, "way_waiting");
+  const e = await readyForWave(), ed = makeDeps(withModel, { keepRunning: true });
+  await settle(e, ed);
+  await stopThenGo("rolling", e, ed, "rolling");
+  const f = await readyForWave(), fd = makeDeps(withModel);
+  failFirst.add(f.items.find((i) => i.wave === 1)!.repo);
+  await settle(f, fd);
+  await stopThenGo("held", f, fd, "rolling");
+  failFirst.clear();
+}
+
+// ===== O: an owner's no is asked about once =====
+{
+  const r = await readyForWave(), d = makeDeps(withModel);
+  const five = r.items.filter((i) => i.place === "in" && i.tries.length === 0).slice(0, 5);
+  for (const i of r.items) i.owners = five.includes(i) ? ["team-a"] : [];
+  const closeOne = (i: Item): void => {
+    i.state = "ended";
+    i.tries.push({ n: 1, request_id: "x", source_id: "src", run_id: `closed-${i.repo}`, started_at: r.asked_at, ended_at: r.asked_at, label: "VERIFIED", pr_url: `https://example.invalid/${i.repo}/pull/1`, pr_state: "closed", cost_usd: null, way_sha256: null, note: null, said: null });
+  };
+  closeOne(five[0]!);
+  await settle(r, d);
+  say("O1 an owner who closed one of five is asked once about the other four", r.stage === "held" && r.held?.kind === "owner_no" && r.held.repos.length === 4 && r.held.why.startsWith(`team-a closed the pull request in ${five[0]!.repo}. 4 more`), r.held);
+  const names = five.slice(1).map((i) => i.repo);
+  const stand = await machine.act(r, { act: "go", all: "stand" }, ana, d, null);
+  say("O2 nothing that never ran can be let stand", !stand.ok && stand.status === 400 && stand.code === "undecided", stand);
+  const decided = await machine.act(r, { act: "go", items: names.map((repo, n) => ({ repo, do: n < 2 ? "leave_out" as const : "again" as const })) }, ana, d, null);
+  say("O3 two are left out and two are sent, and the owner is kept as asked", decided.ok && r.owner_no?.join() === "team-a" && names.slice(0, 2).every((n) => item(r, n).state === "left_out") && names.slice(2).every((n) => item(r, n).state !== "left_out"), [decided, r.owner_no]);
+  closeOne(item(r, names[2]!));
+  await settle(r, d);
+  say("O4 the same owner closing another holds nothing", r.held?.kind !== "owner_no" && item(r, names[3]!).tries.length === 1, [r.stage, r.held]);
+  const row = cnt.byOwner(r).find((x) => x.owner === "team-a");
+  say("O5 the owner's row counts merged, said no and not started", row?.said_no === 2 && row.not_started === 0 && row.merged === 0, row);
+}
+
 process.exit(0);
