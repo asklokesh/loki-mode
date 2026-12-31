@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.138.0 - Traffic commands name the build that runs now
+
+### Delivery
+
+- `loki deploy program ID --isolate` and `--restore` give your command the build that is running now, also after a take-back or a later deploy. Before, they named the build the move had put in.
+- After a named approver closes a reversal of a database step that did not run in full, the steps still in the database are not run a second time.
+
+### In the Hub
+
+- `loki control tenancy` refuses an option it does not know and changes nothing. Before, a mistyped option was ignored and the command went on.
+- The reason a reading was refused goes away once that file is gone and the reading was recorded another way.
+- Live updates go on when a Hub answers the list of what needs you without saying what you may do. Before, the page stopped updating itself.
+
+### Checks
+
+- A change to a Python notebook whose cells compile is reported as checked again. Before, the check was listed as not run.
+- On a Linux machine without `ss` or `netstat`, a proof that starts a server can run. Loki reads the listening ports from the system itself. A port held by a process that is not yours is still refused.
+
 ## v13.137.0 - The delivery tour runs to its end, and onboarding names your test command
 
 ### First use
