@@ -20,7 +20,8 @@ import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
 import type { Promised, WorkflowCall } from "./workflows.ts";
 import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner } from "./edges.ts";
-import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
+import { termsWords } from "../e10ext/knowledge_facts.ts";
+import { CLOSE_TAG, expiredCommitted, factsBlock, headOf, importCommitted, importDecisions, lapsed, markStale, OPEN_TAG, reread, runCheck, sourceWords, termsOf, type CheckRunner, type Reread } from "./facts.ts";
 import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, keptFolder, keptName, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
 import { DEFAULT_TTL_S, INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, queryTimes, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
@@ -56,6 +57,8 @@ export interface FactRow {
   url: string | null;
   state: ItemRow["state"];
   why_stale?: string;
+  /** Owner, review date and last day of a fact or rule; absent for other items. */
+  terms_words?: string;
 }
 export interface Answer {
   notice: string;
@@ -462,7 +465,7 @@ export class Knowledge {
     const waiting = unread(this.store);
     const rows = this.store.search(allowed.map((a) => ({ source: a.source.id, keys: a.keys })), words, all ? ["current", "stale", "retired"] : ["current", "stale"], limit, [...waiting.keys()]);
     return rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
-      id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
+      id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }), ...termsSaid(r),
     }));
   }
 
@@ -479,7 +482,7 @@ export class Knowledge {
       const found = words.length ? this.store.search(keys, words, states, limit, aged) : null;
       const page = found ? { rows: found, total: found.length } : this.store.page(keys, states, limit, Math.max(Math.trunc(o.offset ?? 0), 0), aged);
       const facts = page.rows.map((r) => agedBy(r, waiting.get(r.source_id))).map((r) => ({
-        id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, path: r.path, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }),
+        id: r.id, source: names.get(r.source_id)!, kind: r.kind, title: r.title, text: r.body, date: r.at, commit: r.commit_sha, url: r.url, path: r.path, state: r.state, ...(r.state === "current" ? {} : { why_stale: r.state_note ?? r.state }), ...termsSaid(r),
       }));
       return { value: { facts, total: page.total }, rows: facts.length };
     });
@@ -575,7 +578,8 @@ export class Knowledge {
       const evidence = this.edges(code.filter((a) => a.source.id === here.id || !unread(this.store).has(a.source.id)));
       const edges = evidence.filter((e) => e.kind !== "unresolved");
       const waiting = unread(this.store); // a repository that was pushed to and not read since tells a run nothing
-      const rows = this.store.search(allowed.filter((a) => !waiting.has(a.source.id)).map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], 20);
+      const past = new Set(code.filter((a) => !waiting.has(a.source.id)).flatMap((a) => [...expiredCommitted(this.store, a.source)]));
+      const rows = this.store.search(allowed.filter((a) => !waiting.has(a.source.id)).map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], MAX_HOLDERS).filter((r) => !lapsed(r, this.store.now()) && !past.has(r.id)).slice(0, 20); // an expired fact stays readable and joins no brief
       const out = [
         ...evidence.filter((e) => e.kind === "unresolved" && (e.to === here.name || e.from === here.name)).map((e) => `- dependency needs review: ${e.http || e.python ? `${e.from} may call ${e.to}. ` : ""}${e.name} [${basename(e.path)}${e.line ? `:${e.line}` : ""}]`),
         ...edges.filter((e) => e.to === here.name).map((e) => `- caller: ${e.from} uses ${e.name} of this repository [${e.from} ${e.path}:${e.line}]`),
@@ -609,6 +613,12 @@ function branchOf(dir: string): string | null {
     } catch { /* not a branch */ }
   }
   return null;
+}
+
+function termsSaid(r: ItemRow): { terms_words?: string } {
+  if (r.kind !== "fact" && r.kind !== "rule" && r.kind !== "decision") return {};
+  const t = termsOf(r);
+  return { terms_words: t ? termsWords(t) : "owner and dates not available" };
 }
 
 /** Enough hits to know which repositories hold a name that no symbol index has. */
