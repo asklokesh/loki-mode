@@ -83,6 +83,11 @@ export function readAnswerFile(answerDir: string, runId: string, ownSource?: str
   }
   return null;
 }
+/** True when an answer given on the Hub waits for `loki answer <run>` to go on with it: the same files that command reads. */
+export function answerWaits(env: NodeJS.ProcessEnv, repoDir: string, runId: string): boolean {
+  const dir = env.LOKI_CONTROL_ANSWER_DIR || join(env.HOME || homedir(), ".loki", "control", "answers"), own = answerOwnSource(env, repoDir);
+  try { return (readAnswerFile(dir, runId, own ?? sourceId(repoDir)) ?? (own === undefined ? readAnswerFile(dir, runId) : null)) !== null; } catch { return false; }
+}
 /** After a resume ran, the answer files are set aside as *.used so a later block never resumes on this answer. */
 export function consumeAnswerFiles(files: readonly string[]): void {
   for (const f of files) { try { renameSync(f, `${f}.used`); } catch { /* already gone */ } }
@@ -146,6 +151,12 @@ export async function withAnswers<T extends LeftItem & { run_id: string }>(items
   if (existsSync(db)) { try { const { Database } = await import("bun:sqlite"), d = new Database(db, { readonly: true }); try { for (const r of d.query("select item_id, decision from run_decisions where run_id = ? order by id").all(run) as { item_id: string; decision: string }[]) if (r.decision === "fair") fair.add(r.item_id); else fair.delete(r.item_id); } finally { d.close(); } } catch { /* no decisions to read */ } }
   const text = typeof said === "string" ? said.trim() : "", open = items.filter((i) => !asksPerson(i) || (!text && !fair.has(i.id))), raw = `the person answered the review question: ${text}`;
   return text ? [{ ...asked[0]!, id: holdItemId(raw), kind: "answer", cause: "change" as const, what: `you answered: ${text}`, raw }, ...open] : open;
+}
+/** What a finished run's review questions already got from a person (`loki answer`, or "It is fair" on the Hub); null while one is still open, or when none was asked. */
+export async function reviewAnswered(runId: string, runDir: string, left: readonly LeftItem[]): Promise<{ said: string | null } | null> {
+  if (!left.some(asksPerson)) return null;
+  const after = await withAnswers(left.map((i) => ({ ...i, run_id: runId })), () => runDir);
+  return after.some(asksPerson) ? null : { said: after.find((i) => i.kind === "answer")?.what ?? null };
 }
 /** `loki answer <run> --accept | --text "..."` for a run held by a review question. Never resumes the run. */
 async function answerReview(r: ReviewRun, o: { accept: boolean; text?: string }, d: AnswerDeps): Promise<number> {

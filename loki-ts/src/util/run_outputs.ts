@@ -855,9 +855,9 @@ export const identityLine = (r: Pick<RanUnder, "adapter" | "adapter_version" | "
   `adapter: ${r.adapter} ${r.adapter_version}${r.adapter_pin === "unpinned agent" ? " (unpinned agent)" : ""}; model: ${r.model}; endpoint: ${r.endpoint}; label definition: version ${r.label_definition_version}`;
 export const STATUS_MARKER = "<!-- loki-status -->";
 /** P12-19 (D06): the Control Plane page for one run, `<base>/#/runs/<sourceId>/<runId>`. null unless base is an http(s) url. */
-export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string): string | null {
+export function controlRunLink(base: string | null | undefined, repoDir: string, runId: string, source: string = sourceId(repoDir)): string | null {
   if (!base || !/^https?:\/\//.test(base) || !runId) return null;
-  return `${base.replace(/\/+$/, "")}/#/runs/${encodeURIComponent(sourceId(repoDir))}/${encodeURIComponent(runId)}`;
+  return `${base.replace(/\/+$/, "")}/#/runs/${encodeURIComponent(source)}/${encodeURIComponent(runId)}`;
 }
 /** The one comment Loki keeps on the issue (FV-gh-steer-3): that it is working, then the result, word for word as the pull request shows it. */
 export function issueStatusBody(r: RunResult | null): string {

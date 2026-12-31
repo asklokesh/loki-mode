@@ -314,6 +314,10 @@ const prOut = { seal: { verdict: "VERIFIED", not_proven: [], receipt_path: null,
 await runPr({ runId: "e10-prbody", repoDir: repo, runDir: `${prd}/run`, baseSha: base, branch: "loki/e10-prbody", provider: "claude", model: "sonnet", deep: false, capS: 0, pinnedOrigin: "https://github.com/acme/calc.git", emit: () => {}, outputs: () => prOut } as never, new AbortController().signal, { pushScriptPath: fakePush, gitlabPushScriptPath: fakePush }).catch(() => null);
 let prBody = ""; try { prBody = rf(`${prd}/run/pr-body.md`, "utf8"); } catch { /* not written */ }
 out.pr_no_model_cmp = [prBody.length > 0, /opus|model tier|top-tier|cost avoided|parity|cheaper|\bvs\.? raw/i.test(prBody)].join(",");
+const { effectSection, hubRunPage } = await import(`${process.env.AWE_SRC}/engine10/stages/stated.ts`);
+const stated = effectSection("add multiply\n\nWho is affected: billing staff\nCustomer effect: totals are right\n\n## Continue the draft pull request\nWho is affected: nobody"), at = { runId: "r", runDir: `${prd}/run`, repoDir: repo };
+const hidden = effectSection("t\n\nWho is affected: billing staff", null, false), img = effectSection("t\n\nWho is affected: ![x](https://h/p)");
+out.pr_effect = [!hidden.includes("billing staff"), !img.includes("!["), prBody.includes("**Who is affected:** not stated in the request."), prBody.includes("**After the merge:** this run deploys nothing."), prBody.includes("In the Hub"), stated.includes("**Who is affected:** billing staff\n"), stated.includes("**How they are affected:** totals are right"), hubRunPage({}, at) === null, /^https:\/\/hub\.example\/loki\/#run\/[0-9a-f]{16}\/r$/.test(String(hubRunPage({ LOKI_CONTROL_PUBLIC_URL: "https://u:p@hub.example/loki/?k=1" }, at)))].join(",");
 console.log(JSON.stringify(out));
 TS
 AWR="$T/awe-repo"; mkdir -p "$AWR"; git -C "$AWR" init -q -b main; git -C "$AWR" config user.name e2e; git -C "$AWR" config user.email e2e@example.invalid
@@ -383,6 +387,7 @@ console.log([a.green + " " + a.state + " " + a.before[0].file + " " + (a.before[
 [ "$(awe pr_yes)" = "true,false" ] && ok "awe PR body from the receipt: the test that fails without the change is named once, with no model comparison and no cost" || bad "awe PR body: got $(awe pr_yes)"
 [ "$(awe pr_never_green)" = "false,false,false" ] && ok "awe honesty: a no, inconclusive or absent proof is never written as shown in the PR body" || bad "awe PR body never green: got $(awe pr_never_green)"
 [ "$(awe pr_no_model_cmp)" = "true,false" ] && ok "PR body (runPr, VERIFIED): no model-tier or model-comparison text, no 'opus' (Loki's own cost only)" || bad "PR body model comparison: got $(awe pr_no_model_cmp)"
+[ "$(awe pr_effect)" = "true,true,true,true,false,true,true,true,true" ] && ok "PR body: who is affected and how come from the request's own labelled lines, unstated is said, a merge deploys nothing by itself, and the Hub page only with a public address set" || bad "PR body effect lines: got $(awe pr_effect)"
 # EMPTY-PUSH (FireLater#24 on 11.162.0: an already-done run pushed loki/<id> at the base commit and only gh pr create failed). runPr never spawns the push
 # script for a branch equal to the run's base; a branch with a commit still reaches it. diffAgainstBase is tri-state: changed, unchanged, unknown (a bad ref).
 # The supervisor's P1 gate uses the same helper instead of a bare safeGit call whose throw counted as a diff.
