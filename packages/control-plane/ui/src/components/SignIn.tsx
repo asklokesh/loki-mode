@@ -30,9 +30,9 @@ const browserName = (): string => {
 };
 
 /** The page: the logo, the one heading, and what goes with it. */
-function Page({ title, children, wide }: { title?: string; children: ReactNode; wide?: boolean }) {
+function Page({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    <main className={`lk-base lk-signin signin${wide ? " lk-wide" : ""}`} data-testid="sign-in">
+    <main className="lk-base lk-signin signin" data-testid="sign-in">
       <Sprite />
       <Logo />
       {title ? <h1>{title}</h1> : <h1 className="lk-sr">Sign in to Loki Hub</h1>}
@@ -247,7 +247,13 @@ function Network({ door, to, note }: { door: Door; to: string | null; note: Reac
 export function Join({ token }: { token: string }) {
   const [info, setInfo] = useState<InviteInfo | "restarting" | null | undefined>(undefined);
   const [name, setName] = useState(""), [email, setEmail] = useState(""), [said, setSaid] = useState<string | null>(null), [busy, setBusy] = useState(false);
-  useEffect(() => { let live = true; getInviteInfo(token).then((i) => { if (live) setInfo(i); }); return () => { live = false; }; }, [token]);
+  useEffect(() => {
+    let live = true, next: ReturnType<typeof setTimeout> | undefined;
+    // a Hub that is restarting is asked again, as that page says
+    const read = (): void => void getInviteInfo(token).then((i) => { if (!live) return; setInfo(i); if (i === "restarting") next = setTimeout(read, 2000); });
+    read();
+    return () => { live = false; clearTimeout(next); };
+  }, [token]);
   if (info === undefined) return <Page><Loading what="Reading the invite" rows={2} /></Page>;
   if (info === "restarting") return <Restarting />;
   if (!info || info.state !== "open") return <SignIn door={null} why="invite_used" detail={info?.by ?? null} refusal={info?.state === "ended" ? info.error ?? null : null} />;
