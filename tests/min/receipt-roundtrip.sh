@@ -2526,4 +2526,11 @@ rv --pubkey "$RV/mine/key.jwk"; rvrow "no receipt comment cannot be decided" 2 "
 
 out="$(cd "$ROOT/loki-ts" && LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/receipt-card.ts" "$ROOT" 2>&1)" && ok "receipt card rows" || bad "receipt card rows: $(printf '%s\n' "$out" | grep -v '^PASS' | head -3)"
 
+# The AI-BOM keeps a model name with two slashes; a resumed run's restored stage time goes to the stages, not to setup.
+mkdir -p "$T/bom-slash"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const a = await import("./src/contrib/ai_bom.ts"), d = process.argv[1]; a.writeAiBom(d, { run_id: "r1", provider: "opencode", model: "openrouter/deepseek/deepseek-v3.2", receipt_sha256: "a".repeat(64) }); console.log((await Bun.file(d + "/" + a.AI_BOM_FILE).json()).components.filter((c) => c.type === "machine-learning-model").map((c) => c.name).join())' "$T/bom-slash" 2>&1)"
+[ "$r" = "openrouter/deepseek/deepseek-v3.2" ] && ok "AI-BOM keeps the model openrouter/deepseek/deepseek-v3.2" || bad "AI-BOM model name: $r"
+r="$(cd "$ROOT/loki-ts" && bun -e 'const m = await import("./src/contrib/receipt_time.ts"); const t = m.buildTime({ startedAtMs: 200000, clock: { now: () => 210000 }, timeline: [{ stage: "wall", startMs: 200000, endMs: 200000 }] }, { plan: 60, implement: 120 }, 0); console.log([t.stages.setup, t.stages.plan, t.stages.implement, t.stage_s.implement, m.reconciledTotalS(t)].join())' 2>&1)"
+[ "$r" = "20,60,120,120,210" ] && ok "receipt time: a resumed run gives restored stage time to the stages, not to setup" || bad "receipt time of a resumed run (setup,plan,implement,implement,total): $r"
+
 finish

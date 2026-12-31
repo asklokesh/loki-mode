@@ -1,9 +1,9 @@
 // One row per team: what it spent of its shared monthly budget and who owns it. New file: no screen part shows a team's shared budget.
 // Built from the shared parts only (Status, Table, Controls). Buttons follow the server's `can`.
 import { moneyText } from "../lib/model";
-import { get } from "../api";
+import { downloadFile, get, HttpError } from "../api";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { removePool, setPool, type PoolRow, type PoolsAnswer } from "../lib/teams";
+import { removePool, setPool, type Budget, type PoolRow, type PoolsAnswer } from "../lib/teams";
 import { useDo } from "./Admin";
 import { Button, ConfirmDialog, SidePanel, TextField } from "./Controls";
 import { Empty, Loading, Note, Unread } from "./Status";
@@ -21,6 +21,7 @@ export function TeamPools() {
   const [data, setData] = useState<PoolsAnswer | null>(null), [err, setErr] = useState<string | null>(null), [open, setOpen] = useState<string | null>(null);
   const [refreshed, setRefreshed] = useState<string>();
   const request = useRef(0);
+  const saving = useDo();
   const show = (answer: PoolsAnswer) => { setData(answer); setRefreshed(new Date().toISOString()); };
   const load = useCallback(() => {
     const n = ++request.current;
@@ -64,6 +65,8 @@ export function TeamPools() {
       {data.teams.length === 0
         ? <Empty small title="No teams yet">A team with repositories can share one monthly budget.</Empty>
         : <DataTable label="Team budgets" columns={columns} rows={data.teams} rowId={(r) => r.team} openId={open ?? undefined} onPeek={(r) => setOpen(r.team)} wrap />}
+      {data.can.set && data.teams.length ? <div><Button small disabled={saving.busy} aria-label={`Save spend as a table, every team, ${data.month} (UTC)`}
+        onClick={() => void saving.run(async () => { await downloadFile("/v1/cost/metering?by=team&period=month&format=csv", `loki-team-spend-${data.month}.csv`); return "Saved to your downloads."; })}>Save spend as a table</Button></div> : null}
       {row ? <PoolPanel key={row.team} row={row} can={data.can.set} onClose={() => setOpen(null)} onSaved={show} onRefresh={load} /> : null}
     </section>
   );
@@ -72,15 +75,29 @@ export function TeamPools() {
 function PoolPanel({ row, can, onClose, onSaved, onRefresh }: { row: PoolRow; can: boolean; onClose: () => void; onSaved: (a: PoolsAnswer) => void; onRefresh: () => void }) {
   const [usd, setUsd] = useState(row.pool_usd === null ? "" : String(row.pool_usd)), [owner, setOwner] = useState(row.owner ?? "");
   const [confirm, setConfirm] = useState(false), [failed, setFailed] = useState(false);
+  // what was read when the panel opened; a save names it, so a budget changed since is not overwritten
+  const [base, setBase] = useState<Budget>({ usd: row.pool_usd, owner: row.owner }), [moved, setMoved] = useState<Budget | null>(null);
+  const guard = async <T,>(f: () => Promise<T>): Promise<T> => {
+    try { return await f(); } catch (e) {
+      const now = e instanceof HttpError && e.body?.["code"] === "changed" ? e.body["current"] as Budget : null;
+      if (now) { setBase(now); setMoved(now); }
+      throw e;
+    }
+  };
   const { busy, run } = useDo();
   const value = Number(usd), ok = Number.isFinite(value) && value > 0 && owner.trim() !== "";
   const save = async (): Promise<string> => {
-    const a = await setPool(row.team, value, owner.trim());
+    const a = await guard(() => setPool(row.team, value, owner.trim(), base));
+    const saved = a.teams?.find((t) => t.team === row.team);
+    if (saved) setBase({ usd: saved.pool_usd, owner: saved.owner });
+    setMoved(null);
     onSaved(a);
     return a.say;
   };
   const remove = async (): Promise<string> => {
-    const a = await removePool(row.team);
+    const a = await guard(() => removePool(row.team, base));
+    setBase({ usd: null, owner: null });
+    setMoved(null);
     onSaved(a);
     setConfirm(false);
     setUsd("");
@@ -93,19 +110,20 @@ function PoolPanel({ row, can, onClose, onSaved, onRefresh }: { row: PoolRow; ca
         <p className="lk-f2 lk-long">{row.name} · {row.people} people · {row.repos} repositories</p>
         <p className="lk-f2">{used(row)}.</p>
         {can ? (
-          <form className="lk-fields" onSubmit={(e) => { e.preventDefault(); if (ok && !busy && !failed && !confirm) void run(save).then((ok) => setFailed(!ok)); }}>
+          <form className="lk-fields" onSubmit={(e) => { e.preventDefault(); if (ok && !busy && !failed && !confirm) void run(() => save().catch((e: unknown) => { if (!(e instanceof HttpError && e.status === 409)) setFailed(true); throw e; })); }}>
             <TextField kind="number" label="Dollars a month" type="number" min="0.01" step="0.01" inputMode="decimal" value={usd} required disabled={busy} onChange={(e) => { setUsd(e.target.value); }} width="s" />
             <TextField kind="name" label="Owner (name or email)" value={owner} required disabled={busy} onChange={(e) => { setOwner(e.target.value); }} />
+            {moved ? <div role="status"><Note tone="warn" icon="alert">{moved.usd === null ? "The budget changed since you opened it: there is none now." : `The budget changed since you opened it: it is now ${amount(moved.usd)} a month, owned by ${moved.owner}.`} Your entry is kept. Save again to replace it.</Note></div> : null}
             {failed ? <Note tone="bad">The budget change could not be confirmed. <Button type="button" small onClick={onRefresh}>Reload team budget</Button> before making another change.</Note> : null}
             <div className="lk-acts"><Button type="submit" kind="main" disabled={busy || failed || !ok}>Save team budget</Button>
-              {row.pool_usd !== null ? <Button disabled={busy || failed} onClick={() => setConfirm(true)}>Remove shared budget</Button> : null}</div>
+              {base.usd !== null ? <Button disabled={busy || failed} onClick={() => setConfirm(true)}>Remove shared budget</Button> : null}</div>
           </form>
         ) : <p className="lk-f2">{row.owner ? `Owned by ${row.owner}.` : "An administrator sets this."}</p>}
       </section>
-      {can && confirm && row.pool_usd !== null ? <ConfirmDialog title={`Remove the shared budget for ${row.name}?`}
-        say={`${row.name} will no longer share the ${amount(row.pool_usd)} monthly cap. Other policy limits still apply.`}
+      {can && confirm && base.usd !== null ? <ConfirmDialog title={`Remove the shared budget for ${row.name}?`}
+        say={`${row.name} will no longer share the ${amount(base.usd)} monthly cap. Other policy limits still apply.`}
         verb="Remove shared budget" busy={busy} onClose={() => { if (!busy) setConfirm(false); }}
-        onConfirm={() => void run(remove).then((ok) => { if (!ok) { setConfirm(false); setFailed(true); } })} /> : null}
+        onConfirm={() => void run(() => remove().catch((e: unknown) => { setConfirm(false); if (!(e instanceof HttpError && e.status === 409)) setFailed(true); throw e; }))} /> : null}
     </SidePanel>
   );
 }

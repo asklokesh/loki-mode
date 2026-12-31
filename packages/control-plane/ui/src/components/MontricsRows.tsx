@@ -21,6 +21,9 @@ const deploymentHref = (r: RowView): string | undefined => {
 /** The cost cell: not measured is words, never 0. */
 const costText = (r: RowView): string => (r.usd === null ? "not measured" : `$${r.usd.toFixed(2)}${r.priced ? "" : " known; one try has no price"}`);
 const whenText = (at: string | null): string => (at ? at.replace("T", " ").slice(0, 16) : "not known");
+/** The period and scope of the list. to is exclusive on the wire and printed as the last day inside it. */
+const shownText = (s: NonNullable<MontricsRowsAnswer["shown"]>): string =>
+  `${s.now ? "Counted now, not over a period" : `${s.from.slice(0, 10)} to ${new Date(Date.parse(s.to) - 1).toISOString().slice(0, 10)} (UTC)`}. Scope: ${s.scope}.`;
 export const csvAddress = (address: string): string => address.replace("/v1/montrics/rows?", "/v1/montrics/rows.csv?");
 
 export function MontricsRows({ address, onClose }: { address: string; onClose: () => void }) {
@@ -78,9 +81,10 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
     { key: "at", label: "When (UTC)", from: 1280, cell: (r) => whenText(r.at) },
   ];
   return (
-    <Dialog title={page ? `${page.name}: ${page.total}` : "Reading the rows"} full={short} held onClose={onClose}
+    <Dialog title={page ? (page.measure === "accepted_cost" ? page.name : `${page.name}: ${page.total}`) : "Reading the rows"} full={short} held onClose={onClose}
       foot={page ? <><Button kind="plain" onClick={exportRows}>CSV of these rows</Button>{page.next_cursor ? <Button busy={more} onClick={() => void next()}>More rows</Button> : null}</> : undefined}>
       {page ? <p className="lk-f2">{page.say}</p> : null}
+      {page?.shown ? <p className="lk-f2 lk-sm lk-long" data-testid="montrics-rows-shown">{shownText(page.shown)}</p> : null}
       {error ? <ErrorNote what={error} action={<Button onClick={retry}>{retryKind === "csv" ? "Retry CSV download" : retryKind === "more" ? "Retry loading more rows" : "Retry loading rows"}</Button>} /> : null}
       {!page && !error ? <Loading what="Reading the rows" rows={3} /> : null}
       {page && rows.length === 0 ? <p className="lk-f2">No source rows match this measure and scope.</p> : null}
@@ -98,7 +102,7 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
           {shown.piece_id?.startsWith("goal:") ? <p><Button kind="plain" href={`#goal/${encodeURIComponent(shown.piece_id.split(":")[1]!)}`} onClick={onClose}>Open the goal</Button></p> : null}
         </section>
       ) : null}
-      {page ? <p className="lk-f3 lk-sm">{page.total} {page.total === 1 ? "row" : "rows"}, the same {page.total} the number counts.{rows.length < page.total ? ` Showing ${rows.length} of ${page.total}.` : ""}</p> : null}
+      {page ? <p className="lk-f3 lk-sm">{page.total} {page.total === 1 ? "row" : "rows"}{page.measure === "accepted_cost" ? ", one for each try the cost is made of." : `, the same ${page.total} the number counts.`}{rows.length < page.total ? ` Showing ${rows.length} of ${page.total}.` : ""}</p> : null}
     </Dialog>
   );
 }

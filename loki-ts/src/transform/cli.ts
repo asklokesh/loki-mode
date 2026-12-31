@@ -8,6 +8,8 @@ import { originSlug } from "../features/speed/run_group.ts";
 import { sessionProblem } from "../ship/ledger.ts";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { assess, assessmentText } from "./assess.ts";
+import { caseLines, compareInRegion, regionConformance, standInRegion } from "./region.ts";
+import type { CaseInput } from "./replay.ts";
 import { type EdgeResult, recordEdge, replayEdge } from "./edge.ts";
 import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.ts";
 import { isTransformId, makeTransformId, newestTransform, readPlan, readStatus, sha256, type Side, TransformLog } from "./record.ts";
@@ -30,6 +32,10 @@ export const USAGE = `Usage:
                                                                  really send the recorded requests, POST too, to the new service and show what differs; use a test address.
                                                                  --header goes with every request, for a sign-in, and is kept nowhere; give it more than once for more
   loki modernize edge show                                       the recording of this folder and its last replay
+  loki modernize region check --stand-in DIR                     does the region runner keep its contract
+  loki modernize region compare --cases FILE --stand-in DIR [--json]
+                                                                 compare recorded cases on the old and new code of a test region; exit 0 only when equal.
+                                                                 Only a stand-in exists: files in DIR (region.json, old.jsonl, new.jsonl), no real region is called
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".
 Targets of a cut-over: ${TARGETS.join(", ")}. Each one needs its own yes. --deploy-target: which target of .loki/policies.json, when it lists several. status, prove, cutover and rollback run in the repository's folder.
@@ -40,7 +46,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--workers": "slices are built one after another on one branch, so each commit that is deployed has its own receipt",
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
-const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header"]);
+const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header", "--stand-in"]);
 const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
@@ -233,6 +239,33 @@ async function edge(args: readonly string[]): Promise<number> {
   return result.differ === 0 ? 0 : 1;
 }
 
+/** modernize region check | compare. Only the stand-in runner exists, and each answer says so. */
+async function region(args: readonly string[]): Promise<number> {
+  const p = parse(args);
+  if (typeof p === "string") return fail(`${p}\n${USAGE}`);
+  const [word, extra] = p.words;
+  if (word !== "check" && word !== "compare") return fail(`region: check or compare\n${USAGE}`);
+  if (extra !== undefined) return fail(`unexpected: ${extra}\n${USAGE}`);
+  const takes = word === "check" ? ["--stand-in"] : ["--stand-in", "--cases", "--json"];
+  const other = [...Object.keys(p.values), ...p.on].filter((f) => !takes.includes(f));
+  if (other.length > 0) return fail(`region ${word}: ${other.join(", ")} is not used here`);
+  const dir = p.values["--stand-in"];
+  if (dir === undefined) return fail(`region ${word}: missing --stand-in DIR; there is no runner for a real region`);
+  const file = p.values["--cases"];
+  if (word === "compare" && file === undefined) return fail("region compare: missing --cases FILE");
+  const runner = standInRegion(resolve(dir));
+  const note = "Ran on a stand-in: no real region was called.";
+  if (word === "check") {
+    const faults = await regionConformance(runner);
+    process.stdout.write(`${faults.length ? faults.join("\n") : "The runner keeps the contract."}\n${note}\n`);
+    return faults.length ? 1 : 0;
+  }
+  const r = await compareInRegion(runner, caseLines<CaseInput>(resolve(file!)));
+  if (p.on.has("--json")) process.stdout.write(`${JSON.stringify({ stand_in: runner.stand_in, ...r }, null, 2)}\n`);
+  else process.stdout.write(`${r.equal ? "Equal" : "Not equal"} in ${r.region}: ${r.compared} compared, ${r.differ.length} differ, ${r.not_run.length} not run\n${r.reasons.map((x) => `  ${x}\n`).join("")}${note}\n`);
+  return r.equal ? 0 : 1;
+}
+
 /** --assess: reads the commit at HEAD and prints it. Nothing is kept, built or run, and no model is asked. */
 function assessment(p: Parsed): number {
   const [repo, extra] = p.words;
@@ -265,6 +298,7 @@ async function command(args: readonly string[], deps: Deps): Promise<number> {
     return args.length === 0 ? 2 : 0;
   }
   if (args[0] === "edge") return edge(args.slice(1));
+  if (args[0] === "region") return region(args.slice(1));
   const word = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
   const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);

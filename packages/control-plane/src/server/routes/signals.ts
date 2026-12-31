@@ -593,6 +593,7 @@ export function mount(ctx: RouteCtx): void {
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
       proposals, repos: held(org),
+      recent_total: signals.length,
       recent: signals.slice(0, RECENT).map((s) => ({ id: s.id, source: s.source, customer: s.customer, text: s.text, at: s.at, mark: s.stand_in ? "stand-in" : "real" })),
       address: `${new URL(c.req.url).origin}/v1/signals`,
       mark: !signals.length ? "not run" : signals.every((s) => s.stand_in) ? "stand-in" : "real",

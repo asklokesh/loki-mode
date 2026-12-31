@@ -1500,7 +1500,7 @@ await leg("hub open settings: the network switch reads and writes /v1/share and 
   ok(put.status === 200 && typeof put.json.restarting === "boolean", `PUT /v1/share: ${put.status}`);
 });
 await leg("hub open settings: Switch on stays disabled until a good test of this draft, and a person's sign-ins name sign out everywhere", async () => {
-  const { CompanyView, formOf, TestResult, SignInsPart, InviteDialog, typedKept } = await view("Org.tsx");
+  const { CompanyView, formOf, TestResult, SignInsPart, InviteDialog, typedDomains } = await view("Org.tsx");
   const read = (o: Record<string, unknown>) => ({ org: "acme", provider: { kind: "oidc", issuer: "https://login.example.com", client_id: "abc", client_secret: "env:S", base_url: "https://loki.example.com", default_role: "member", group_claim: "groups", group_roles: {}, redirect_uri: "https://loki.example.com/auth/callback" }, domains: [], required: false, draft: null, last_test: null, enabled: false, ...o });
   const props = (r: any, o: Record<string, unknown> = {}) => ({ read: r, form: formOf(r), dirty: false, busy: false, confirm: false, onForm: () => undefined, onSave: () => undefined, onTest: () => undefined, onOn: () => undefined, onDomains: () => undefined, onRequire: () => undefined, onConfirm: () => undefined, ...o });
   const none = draw(CompanyView, props(read({})));
@@ -1519,10 +1519,8 @@ await leg("hub open settings: Switch on stays disabled until a good test of this
   ok(!text(draw(SignInsPart, { user: "sam", name: "Sam", company: true })).includes("Make a sign-in link"), "no link with a company sign-in");
   const unread = draw(InviteDialog, { org: undefined, company: null, onClose: () => undefined, onDone: () => undefined });
   ok(text(unread).includes("How people sign in here is not read") && !text(unread).includes("This Hub has no company sign-in") && /aria-disabled="true"/.test(unread), "an unread sign-in is not shown as none");
-  const was = formOf(read({})), now = { ...was, domains: "acme.example", issuer: "https://other.example.com" };
-  ok(typedKept(now, was, true, "settings").domains === "acme.example" && !("issuer" in typedKept(now, was, true, "settings")), "Save keeps the typed domains");
-  ok(typedKept(now, was, true, "domains").issuer === now.issuer && !("domains" in typedKept(now, was, true, "domains")), "Save domains keeps the unsaved provider");
-  ok(typedKept(now, was, true, "required").issuer === now.issuer && typedKept(now, was, true, "required").domains === "acme.example", "Require keeps both");
+  const was = formOf(read({}));
+  ok(typedDomains({ ...was, domains: "acme.example" }, was) === "acme.example" && typedDomains(was, was) === null, "Save keeps the typed domains");
 });
 await leg("hub open settings: browsers signed in show how and when, mark this one, and sign out everywhere asks first", async () => {
   const { SessionsView } = await view("Settings.tsx");

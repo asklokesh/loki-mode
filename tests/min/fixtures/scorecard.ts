@@ -69,7 +69,7 @@ git("2026-10-01T00:00:00Z", "remote", "add", "origin", "https://github.com/acme/
 commit("README.md", "start", "2026-10-01T00:00:00Z");
 const record = rr.repoRecord(dir).dir as string;
 
-interface Seed { id: string; path: string; label: string; state?: string; edit?: string; reverted?: boolean; usd?: number | null; asks?: number[]; merged?: string; after?: boolean; unread?: boolean; failedAfter?: boolean }
+interface Seed { id: string; path: string; label: string; state?: string; edit?: string; reverted?: boolean; usd?: number | null; asks?: number[]; merged?: string; after?: boolean; unread?: boolean; failedAfter?: boolean; issue?: number }
 let pr = 0;
 /** One change Loki made: its commit, its run, its copied log and receipt, and what became of its pull request. */
 const seed = (s: Seed): string => {
@@ -90,7 +90,7 @@ const seed = (s: Seed): string => {
   }
   add("run.completed", new Date(t + 60_000).toISOString(), { verdict: s.label, ...(s.usd === null ? {} : { cost_usd: s.usd ?? 1 }) });
   writeFileSync(join(copy, "events.jsonl"), `${ev.join("\n")}\n`);
-  rr.appendRun(record, { ev: "start", run_id: s.id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: null, branch: "b", started_at: "2026-11-01T10:00:00Z" });
+  rr.appendRun(record, { ev: "start", run_id: s.id, host_id: "h", source_id: "0123456789abcdef", path: dir, kind: "user", issue: s.issue ?? null, branch: "b", started_at: "2026-11-01T10:00:00Z" });
   rr.appendRun(record, { ev: "end", run_id: s.id, host_id: "h", ended_at: "2026-11-01T11:00:00Z", verdict: s.label, pr_url: url, pushed: true, worktree: "none", kept_reason: null, copy: `runs/${s.id}` });
   if (s.unread) return sha;
   const state = s.state ?? "merged";
@@ -262,6 +262,13 @@ await leg("SC13 compare each team's deliveries only with its own frozen baseline
   eq(mixed.delta.recovery_minutes, null, "partial recovery evidence");
   scope.team = "B";
   yes(Object.isFrozen(a.cohort) && a.cohort.team === "A", "scope fixed at replay");
+});
+
+await leg("SC14 two pull requests of one issue count each run once, in its own row", async () => {
+  seed({ id: "r11", path: "src/k.js", label: "VERIFIED", usd: 3, asks: [10], state: "closed", issue: 7 });
+  seed({ id: "r12", path: "src/l.js", label: "VERIFIED", usd: 5, issue: 7 });
+  const rows = (await sc.cardRows(dir, process.env, NOW))!.rows;
+  eq(["r11", "r12"].map((id) => { const r = rows.find((x: { run_id: string }) => x.run_id === id)!; return [r.usd, r.asks]; }), [[3, 1], [5, 0]], "usd and asks per row");
 });
 
 console.log(lines.join("\n"));

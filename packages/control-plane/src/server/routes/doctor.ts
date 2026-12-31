@@ -86,13 +86,13 @@ export function mapDoctor(raw: string): DoctorCheck[] {
 }
 
 export function mount(ctx: RouteCtx): void {
-  const cached = ttlCache<{ checks: DoctorCheck[]; missing: Missing | null }>();
+  const cached = ttlCache<{ checks: DoctorCheck[]; missing: Missing | null; checked_at: string }>();
   ctx.app.get("/v1/doctor", async (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "loopback only without a token" }, 403);
     try {
       return c.json(await cached("doctor", async () => {
         const checks = mapDoctor(await runDoctor(ctx.startBin ?? "loki"));
-        return { checks, missing: missingOf(checks) };
+        return { checks, missing: missingOf(checks), checked_at: new Date().toISOString() };
       }));
     } catch (e) {
       return c.json({ error: (e as Error).message }, 502);

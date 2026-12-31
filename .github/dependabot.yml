@@ -20,13 +20,3 @@ updates:
       anthropic-sdks:
         patterns:
           - "@anthropic-ai/*"
-  - package-ecosystem: pip
-    directory: /mcp
-    schedule:
-      interval: daily
-    allow:
-      - dependency-name: "anthropic"
-    groups:
-      anthropic-sdks:
-        patterns:
-          - "anthropic"

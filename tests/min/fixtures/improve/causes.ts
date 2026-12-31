@@ -191,6 +191,8 @@ await leg("B3 runs older than the window are counted apart and said", async () =
   try {
     const j = JSON.parse((await improve(["--json"], REPO)).stdout) as Report & { window: { older_not_read?: number } };
     eq([j.window.runs_read, j.window.older_not_read], [5, 16], "read and older");
+    const s = JSON.parse((await improve(["--json", "--since", "2026-01-01"], REPO)).stdout) as Report & { window: { older_not_read?: number } };
+    eq([s.window.runs_read, s.window.older_not_read], [5, 16], "a period that fills the window says what was left out");
     ok(/16 runs older than the newest 5 were not read/.test((await improve([], REPO)).stdout), "the plain text does not say so");
   } finally { delete process.env.LOKI_IMPROVE_WINDOW; }
 });

@@ -336,6 +336,9 @@ out.rules = ["read the whole function", "sibling branches", "fix the issue prefe
 { const cx = await import(join(SRC, "e10ext/context.ts")), line = String(cx.STASH_RULE ?? ""), ty = cx;
   out.stash_rule = [FIXED_RULES.split("\n").includes(line) && line.startsWith("- "), /never .*git stash/i.test(line), line.includes("stopped"), line.includes("git diff") && line.includes("git show HEAD:<file>") && line.includes("temporary copy"), cx.FIXED_RULES_DOC_V139.includes(line), !cx.LEGACY_FIXED_RULES.includes("stash"), ty.issueRules(FIXED_RULES).includes(line) && ty.issueRules(FIXED_RULES).endsWith(ty.ISSUE_FINISH_LINE), FIXED_RULES.endsWith(ty.FINISH_LINE)].map((b) => (b ? "y" : "n")).join(""); }
 // STASH-GUARD end
+// a comment line before [tool.towncrier] keeps `directory`; with no `directory` the path comes from package_dir and package
+out.rn_tc_comment = releaseNoteBrief(mk("tc-comment", { "towncrier.toml": '# release notes\n[tool.towncrier]\ndirectory = "docs/news"\n', "docs/news/12.bugfix.md": "z" }), []);
+out.rn_tc_package = releaseNoteBrief(mk("tc-package", { "pyproject.toml": '[tool.towncrier]\npackage = "pkg"\npackage_dir = "src"\n', "src/pkg/newsfragments/7.feature.rst": "z" }), []);
 // L3 fragment writer: deterministic release-note fragment from the repo's own convention (LOKI_E10_SCAFFOLD).
 const { writeReleaseNoteFragment: wf, summaryNote, fragmentWriterOn, fragmentNoticeLine } = await import(join(SRC, "project_model/conventions.ts"));
 const { readFileSync: rf, existsSync: ex, readdirSync: rd } = await import("node:fs");
@@ -349,6 +352,12 @@ out.fw_body = t1.endsWith("Fix wrong total when the invoice has no lines. The to
 out.fw_validated = r1.validated;
 const w1q = mk("w1q", csFiles({ ".changeset/old.md": "---\n'@acme/core': patch\n---\n\nOlder fix.\n" })), r1q = wf(w1q, ["packages/core/src/a.ts"], TITLE, "", { tools: false }) as { path?: string };
 out.fw_quote = r1q.path && rf(join(w1q, r1q.path), "utf8").startsWith("---\n'@acme/core': patch") ? "ok" : "bad";
+// pnpm workspace list items may be unindented, with LF or CRLF line ends
+for (const [k, nl] of [["fw_pnpm", "\n"], ["fw_pnpm_crlf", "\r\n"]] as const) {
+  const d = mk(k, csFiles({ "package.json": '{"name":"root","private":true}', "pnpm-workspace.yaml": ["packages:", "- 'packages/*'", ""].join(nl) }));
+  const r = wf(d, ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false }) as { path?: string; skipped?: string };
+  out[k] = r.path && rf(join(d, r.path), "utf8").startsWith('---\n"@acme/core": patch') ? "ok" : `bad:${r.path ?? r.skipped}`;
+}
 const skip = (name: string, repo: string, files: string[], task = TITLE, sum = SUMMARY) => { const r = wf(repo, files, task, sum, { tools: false }) as { skipped?: string; path?: string }; return r.skipped ? "skipped" : `wrote:${r.path}`; };
 out.fw_no_task = ((read) => [read("not_wanted"), read("wanted")].map((r) => (r.skipped ? "skipped" : "wrote")).join(","))((value: string) => wf(mk(`w2-${value}`, csFiles()), ["packages/core/src/a.ts"], TITLE, SUMMARY, { tools: false, reading: { changelog: { value, quote: "the changelog" } } } as never) as { skipped?: string });
 out.fw_has_frag = skip("b", mk("w3", csFiles({ ".changeset/mine.md": "---\n'@acme/core': patch\n---\n\nx\n" })), ["packages/core/src/a.ts", ".changeset/mine.md"]);
@@ -584,6 +593,7 @@ const w17 = mk("w17", tcFiles()); const r17 = tw(w17, "Fix crash when the cache 
 out.tc_path = r17.path ?? `skipped:${r17.skipped}`; out.tc_text = r17.path ? rf(join(w17, r17.path), "utf8") : "";
 process.env.LOKI_E10_TOWNCRIER_NEW_ORPHAN = "0"; out.tc_no_issue = tw(mk("w18", tcFiles()), "Fix crash when the cache is empty").skipped ? "skipped" : "wrote"; delete process.env.LOKI_E10_TOWNCRIER_NEW_ORPHAN;
 out.tn_first_orphan = tw(mk("w18n", tcFiles()), "Fix crash when the cache is empty").path ?? "skipped";
+out.tn_mention = tw(mk("w18m", tcFiles()), "Fix crash when the cache is empty\n\nThe earlier attempt is described elsewhere, see #120.").path ?? "skipped";
 out.tn_disabled = tw(mk("w18d", tcFiles({ "pyproject.toml": "[tool.towncrier]\ndirectory = \"changes\"\norphan_prefix = \"\"\n" })), "Fix crash when the cache is empty").path ?? "skipped";
 out.tc_unclear = tw(mk("w19", tcFiles()), "Rework the cache layout for clarity (#43)").skipped ? "skipped" : "wrote";
 out.tc_dup = tw(mk("w20", tcFiles({ "changes/42.bugfix.rst": "Old.\n" })), "Fix crash when the cache is empty (#42)").skipped ? "skipped" : "wrote";
@@ -739,6 +749,8 @@ rn rn_changeset 'newest example: .changeset/new-fix.md' "L3 changeset: newest ex
 rn rn_changeset_root '"rootpkg": patch' "L3 changeset: no relevant file falls back to the root package name"
 rn rn_towncrier 'towncrier, docs/news/' "L3 towncrier: directory key read from [tool.towncrier]"
 rn rn_towncrier 'docs/news/12.bugfix.md' "L3 towncrier: example fragment named"
+rn rn_tc_comment 'towncrier, docs/news/' "L3 towncrier: a comment before [tool.towncrier] in towncrier.toml keeps the directory key"
+rn rn_tc_package 'towncrier, src/pkg/newsfragments/' "L3 towncrier: with no directory key the path is <package_dir>/<package>/newsfragments"
 rn rn_changelogd 'changelog.d/20240101_fix.md' "L3 changelog.d detected"
 rn rn_newsfrag 'newsfragments/7.feature.rst' "L3 newsfragments detected"
 rn rn_changie '.changes/unreleased/Fixed-1.yaml' "L3 changie .changes/unreleased detected"
@@ -780,6 +792,8 @@ eqv fw_path ".changeset/fix-wrong-total-when-the-invoice.md" "FW changeset: a fr
 eqv fw_front ok "FW changeset: front matter names the workspace package of the changed file (not the private root), double quotes as in the newest example"
 eqv fw_body ok "FW changeset: body is the title plus one maintainer-style sentence from the implement summary"
 eqv fw_quote ok "FW changeset: a single-quoted example gives a single-quoted fragment"
+eqv fw_pnpm ok "FW pnpm: an unindented packages list in pnpm-workspace.yaml names the changed package"
+eqv fw_pnpm_crlf ok "FW pnpm: the same list with CRLF line ends"
 eqv fw_validated unavailable "FW changeset: no repo tool present reports validated=unavailable and still writes"
 eqv fw_minor ok "FW changeset: a feature title bumps minor"
 eqv fw_out_towncrier skipped "FW containment: a towncrier directory key of ../x writes nothing outside the repo"
@@ -811,6 +825,7 @@ eqv tc_path "changes/42.bugfix.rst" "FW towncrier: <issue>.<type><ext> taken fro
 eqv tc_text "Fix crash when the cache is empty." "FW towncrier: one-line body"
 eqv tc_no_issue skipped "FW towncrier: with LOKI_E10_TOWNCRIER_NEW_ORPHAN=0, no issue number and no orphan convention writes nothing (old rule)"
 eqv tn_first_orphan "changes/+fix-crash-when-the-cache-is.bugfix.rst" "TN a fix with no issue number gets towncrier's orphan fragment even when the repo has none yet"
+eqv tn_mention "changes/+fix-crash-when-the-cache-is.bugfix.rst" "TN a number the task body only mentions does not name the fragment"
 eqv tn_disabled skipped "TN a towncrier config that disables orphans (orphan_prefix = \"\") still gets no fragment"
 eqv tc_unclear skipped "FW towncrier: an unclear change type writes nothing"
 eqv tc_dup skipped "FW towncrier: a fragment for the same issue and type already exists"

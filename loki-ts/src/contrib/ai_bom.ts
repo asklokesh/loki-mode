@@ -13,14 +13,9 @@ export interface AiBomReceipt { run_id: string; provider: string; model: string;
 export interface AiBomInput {
   receipt: AiBomReceipt;
   harnessVersion: string;
-  /** Only when known from a trusted source; otherwise the BOM says "unknown". Never derived from the model name. */
-  modelVersion?: string;
   /** Models the run recorded. When given (even empty) it replaces the single receipt model, so nothing is guessed. */
   models?: string[];
   tools?: string[];
-  mcpServers?: string[];
-  /** ISO timestamp; injected so output is deterministic. */
-  now?: string;
 }
 export interface BomComponent { type: string; "bom-ref": string; name: string; version?: string; publisher?: string; properties?: { name: string; value: string }[] }
 export interface AiBom {
@@ -50,9 +45,8 @@ export function buildAiBom(i: AiBomInput): AiBom {
   const seen = new Set<string>();
   const comps: BomComponent[] = [];
   const add = (c: BomComponent): void => { if (!seen.has(c["bom-ref"])) { seen.add(c["bom-ref"]); comps.push(c); } };
-  for (const m of i.models ?? [model]) add({ type: "machine-learning-model", "bom-ref": `model:${provider}:${nz(m)}`, publisher: provider, name: nz(m), version: nz(i.modelVersion) });
+  for (const m of i.models ?? [model]) add({ type: "machine-learning-model", "bom-ref": `model:${provider}:${nz(m)}`, publisher: provider, name: nz(m), version: UNKNOWN }); // no trusted source records a model version; never derived from the model name
   for (const t of i.tools ?? []) add({ type: "application", "bom-ref": `tool:${t}`, name: t });
-  for (const m of i.mcpServers ?? []) add({ type: "application", "bom-ref": `mcp:${m}`, name: m, properties: [{ name: "loki:kind", value: "mcp-server" }] });
   const runRef = `run:${nz(r.run_id)}`;
   return {
     bomFormat: "CycloneDX",
@@ -60,7 +54,7 @@ export function buildAiBom(i: AiBomInput): AiBom {
     serialNumber: serialFrom(r.receipt_sha256),
     version: 1,
     metadata: {
-      timestamp: i.now ?? new Date().toISOString(),
+      timestamp: new Date().toISOString(),
       tools: { components: [{ type: "application", name: "loki-mode", version: nz(i.harnessVersion) }] },
       component: { type: "application", name: runRef, "bom-ref": runRef },
       properties: [{ name: "loki:receipt_sha256", value: r.receipt_sha256 }],
@@ -73,7 +67,7 @@ export const AI_BOM_FILE = "ai-bom.cdx.json";
 export interface SealedReceipt { run_id: string; provider: string; model: string; receipt_sha256: string; cost?: { per_model?: Record<string, unknown> } }
 
 /** Names that look like a path, an env assignment or a credential are dropped, never written. */
-const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}(\/[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127})?$/;
+const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}(\/[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}){0,2}$/; // two slashes: openrouter/<vendor>/<model>
 const SECRETISH = /^(sk[-_]|gh[pousr]_|github_pat_|glpat-|xox|AKIA|ASIA|AIza|npm_|hf_|eyJ)/i;
 const safe = (s: unknown): string | null => { const t = typeof s === "string" ? s.trim() : ""; return SAFE_NAME.test(t) && !t.split("/").some((p) => SECRETISH.test(p)) ? t : null; };
 

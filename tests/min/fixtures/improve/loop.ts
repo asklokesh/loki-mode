@@ -3,7 +3,7 @@ import "../home-guard.ts";
 // New file: no driver owns the improvement loop. No model, no network; every repository is written under the temp dir given, and HOME must be
 // a throwaway directory under it (tests/min/lib.sh sets one). Usage: bun loop.ts <temp dir>
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -651,6 +651,14 @@ await leg("C local only: improve_loop.ts has no network call, no process spawn, 
   const s = readFileSync(src("metrics/improve_loop.ts"), "utf8");
   for (const bad of ["fetch(", "child_process", "spawn", "this part is not in this build"]) ok(!s.includes(bad), `contains ${bad}`);
   ok(!/from\s+"\.\/improve_(causes|data)\.ts"/.test(s), "imports another lane's module");
+});
+
+await leg("C1 catch-up reads a run kept in the repository record, not in this checkout's .loki", async () => {
+  const rr = await import(src("util/repo_record.ts")), repo = newRepo("catch-up"), id = addRun(repo, { task: 901 });
+  const kept = join(rr.repoRecord(repo).dir, "runs");
+  mkdirSync(kept, { recursive: true }); renameSync(join(runsDir(repo), id), join(kept, id));
+  tick(); step(repo);
+  eq(ledger(repo).recent.map((r: { run_id: string }) => r.run_id), [id], "rows");
 });
 
 process.stdout.write(out.join("\n") + "\n");

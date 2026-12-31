@@ -6,7 +6,7 @@
 // LOKI_CONTROL_URL and LOKI_CONTROL_TOKEN (loki-ts/src/e10ext/ship_hook.ts).
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { getConnections, getNoticeChoice, HttpError, putNoticeChoice, removeConnection, restoreConnection, testConnection, testNotices, type Connections, type ConnectionRow, type NoticeChoice, type NoticeRecord, type NoticeTest, type PartKind } from "../api";
-import { dot, plainScope } from "../lib/model";
+import { ago, dot, plainScope } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { useDo } from "./Admin";
 import { Button, ConfirmDialog, Fold, ReorderList, SidePanel } from "./Controls";
@@ -173,12 +173,12 @@ export function ConnectionTable({ data, open, busy, find, kind, state, on }: Con
     { key: "name", label: "Name", cell: (r) => <span className="lk-line"><b className="lk-name lk-cut">{r.title}</b>{r.stand_in ? <Tag>Test copy</Tag> : null}</span> },
     { key: "kind", label: "Kind", from: 1280, w: 140, cell: (r) => KIND_WORD[r.kind] ?? r.kind },
     { key: "state", label: "State", w: 190, cell: (r) => { const s = stateOf(r); return <StateWord word={s.word} weight={s.weight} />; } },
-    { key: "tested", label: "Last tested", from: 1280, w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : null) },
+    { key: "tested", label: "Last tested", w: 120, num: true, cell: (r) => (r.last_answered_at ? <Time at={r.last_answered_at} /> : null) },
     { key: "do", label: "", w: 110, num: true, cell: act },
   ];
   return (
     <DataTable label="Connections" columns={cols} rows={rows} rowId={(r) => r.id} openId={open} onPeek={on.peek} flush
-      summary={(r) => { const s = stateOf(r); return { title: r.title, facts: KIND_WORD[r.kind] ?? r.kind, right: <StateWord word={s.word} weight={s.weight} /> }; }}
+      summary={(r) => { const s = stateOf(r); return { title: r.title, facts: `${KIND_WORD[r.kind] ?? r.kind}${r.last_answered_at ? `, tested ${ago(r.last_answered_at)}` : ""}`, right: <StateWord word={s.word} weight={s.weight} /> }; }}
       empty={<Empty icon="plug" title="No connection matches">Try fewer letters, or clear a filter.</Empty>} />
   );
 }

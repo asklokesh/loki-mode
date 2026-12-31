@@ -11,9 +11,12 @@ import { Button, Frame, MenuButton, PhoneBar, SideBar, ToastHost, TopBar, useMed
 import { MEDIA, useTouch } from "../lib/touch";
 import { Icon, Logo, Sprite } from "./Icon";
 import type { MarkState } from "./Mark";
-import { Count, Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
+import { Count, Empty, ErrorBoundary, Note, Time, UnreadableNote } from "./Status";
+import type { StopView } from "../api";
 
 export { Loading } from "./Status";
+const clock = (at: number): string => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const STOPPED: Partial<Record<StopView["kind"], string>> = { all: "Everything is stopped", org: "An organisation is stopped", goal: "A goal is stopped" };
 export const NEW_WORK = "New work";
 
 /** A change whose id is program-<16 hex> is one part of a long goal: the words, and the link to that goal (a link only when asked for one: a row of a list is itself a link). */
@@ -51,7 +54,7 @@ export function useFrame({ title = null, repo = null, ownMain = false }: FrameSa
 /** One of the last pieces of work, as the side bar draws it. */
 export interface RecentWork { id: string; title: string; href: string }
 
-export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
+export function Shell({ menu, down = false, needs = 0, canStart = true, open, onStart, theme, onTheme, onSearch, title, place, name = "Local owner", role = "", release = null, org = null, recent = [], onStop, stopped = false, stops = [], stale = null, needsStale = null, cut = null, onRetry, runners = null, density = "comfortable", onDensity, onKeys, onSignOut, children }: {
   /** the entry the address is marked under (lib/nav.ts menuOf) */ menu: MenuId | "more"; down?: boolean;
   /** how many things wait on a person: the one badge in the menu; null: not read */ needs?: number | null;
   /** the menu draws one count, so nothing here reads it */ harm?: boolean;
@@ -66,6 +69,11 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
   /** the organisation; its menu shows only when the viewer has others */ org?: { name: string; menu?: MenuItem[] } | null;
   /** the last pieces of work */ recent?: readonly RecentWork[];
   /** asks to stop everything (the page opens its dialog); absent draws no button */ onStop?: () => void; /** a stop is in force */ stopped?: boolean;
+  /** the Hub's stops; those in force for everything, an organisation or a goal are said above the page */ stops?: readonly StopView[];
+  /** the last refresh of the lists failed; at: when what is shown was read */ stale?: { at: number | null } | null;
+  /** the count of what needs a person could not be read again: when the one shown was read */ needsStale?: number | null;
+  /** the run list was cut short (lib/data.ts) */ cut?: { shown: number; total: number } | null;
+  onRetry?: () => void;
   /** how many runners are live, a line in the person's menu; null draws nothing */ runners?: number | null;
   density?: Density; onDensity?: (d: Density) => void; onKeys?: () => void; /** ends this browser's sign-in (a person's, or the owner's, the Hub's own token too) */ onSignOut?: () => void;
   children: ReactNode;
@@ -138,6 +146,8 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       {person.length ? <MenuButton align="end" bare="lk-face lk-big" items={[{ group: [name, role].filter(Boolean).join(" · ") }, ...person]} ariaLabel={`Your menu, ${name}`}>{name.slice(0, 1).toUpperCase()}</MenuButton> : null}
     </header>
   );
+  const inForce = stops.filter((x) => !x.lifted_at && STOPPED[x.kind]).sort((a, b) => Number(b.kind === "all") - Number(a.kind === "all"));
+  const retry = onRetry ? <>{" "}<Button small onClick={onRetry}>Try again</Button></> : null;
   return (
     <Frame folded={folded} open={open}
       side={rail ? <SideBar entries={MENU.map((m) => entry(m.id))} current={menu} org={org ?? { name: "Loki Hub" }}
@@ -147,6 +157,11 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
+      {inForce.slice(0, 3).map((x) => <p key={x.id} className="lk-note lk-bad lk-down" role="status"><span>{STOPPED[x.kind]}{x.reached?.not_reached?.length ? ", not yet confirmed everywhere" : ""}. Stopped by {x.by}, <Time at={x.at} />. <a className="lk-link" href={href.settings("runners")}>Manage stops</a></span></p>)}
+      {inForce.length > 3 ? <p className="lk-note lk-down"><a className="lk-link" href={href.settings("runners")}>{inForce.length - 3} more stops are in force</a></p> : null}
+      {stale ? <p className="lk-note lk-bad lk-down" role="status"><span>Could not refresh. {stale.at === null ? "Some lists may be missing." : `Showing what was read at ${clock(stale.at)}.`}{retry}</span></p> : null}
+      {needsStale !== null && !stale ? <p className="lk-note lk-bad lk-down" role="status"><span>Could not refresh what needs you. The count was read at {clock(needsStale)}.{retry}</span></p> : null}
+      {cut && (menu === "repos" || menu === "home") ? <p className="lk-note lk-down">Read the newest {cut.shown} of {cut.total} runs, so the list of repositories may be incomplete.</p> : null}
       <ErrorBoundary at={hash}><FrameTold value={tell}>{children}</FrameTold></ErrorBoundary>
       <ToastHost><UnreadableNote /></ToastHost>
     </Frame>

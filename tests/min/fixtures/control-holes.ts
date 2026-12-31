@@ -1246,8 +1246,8 @@ await leg("a number watched for every change gets one new row for each later liv
 });
 // A Hub that others reach has every address of a Hub on one computer, but for those that touch the computer itself: files, folders, processes, its sign-in. Plant: events.ts put on ctx.act.
 await leg("what only writes in the Hub's own store can be set on a Hub that others reach too", () => {
-  // the goal routes hand a lease to a worker of this machine against its checkout; publish/reconcile reads the run folder here and asks the code host with this machine's sign-in
-  const HERE = /^(POST \/v1\/queue\/items\/:id\/goal(\/(status|continue))?|POST \/v1\/runs\/:source\/:run\/publish\/reconcile|POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?)$/;
+  // the goal routes hand a lease to a worker of this machine against its checkout; publish/reconcile reads the run folder here and asks the code host with this machine's sign-in; planted starts and stops a process in a clone here
+  const HERE = /^(POST \/v1\/queue\/items\/:id\/goal(\/(status|continue))?|POST \/v1\/runs\/:source\/:run\/publish\/reconcile|POST \/v1\/(import|start\/check|repos\/(add|remote)|checkpoints(\/:id\/rollback)?|focus|knowledge\/sync|control\/:action|service\/(restart|stop)|sessions|share\/link|backup)|PUT \/v1\/(config|workspace|repo\/instructions|share)|DELETE \/v1\/focus|(PUT|DELETE) \/v1\/knowledge\/folder\/file|DELETE \/v1\/runs\/:source\/:run|POST \/v1\/runs\/:source\/:run\/(resume|publish|ready|stop-after-step|undo)|POST \/v1\/(ship|contract|programs)(\/.*)?|POST \/v1\/verify-pr\/planted(\/stop)?)$/;
   const routes = (loopbackOnly: boolean): string[] => { const dir = join(T, `routes-${loopbackOnly}`); mkdirSync(join(dir, "repo"), { recursive: true }); const a = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly, token: OWNER, tenancy: true, queue: true, owner: "owner" }); try { return a.app.routes.map((r) => `${r.method} ${r.path}`).filter((r) => !/^(ALL|GET) /.test(r)); } finally { a.close(); } };
   const far = new Set(routes(false)), near = routes(true);
   ok(near.length > 100, `only ${near.length} changing routes read`);
@@ -1363,6 +1363,14 @@ await leg("a preview is the commit itself: no secret, a loopback address, no dat
   const { conformance, localHost } = await import(join(ROOT, "loki-ts/src/ship/preview_host.ts"));
   const rows = (await conformance(localHost(async () => ({ ok: true, say: "" })))) as { id: number; name: string; result: string; why: string }[];
   eq([rows.map((r) => r.id).sort(), rows.filter((r) => r.result !== "pass").map((r) => `${r.name}: ${r.why}`)], [[1, 2, 3, 4, 5, 6, 7], []], "every check");
+});
+await leg("SARIF: a rule pack's security-severity is read, and a run that did not finish is not read whole", async () => {
+  const { fromSarif, toolsReadWhole } = await import(join(ROOT, "loki-ts/src/contrib/sarif.ts"));
+  const results = [{ ruleId: "r1", ruleIndex: 0, rule: { toolComponent: { index: 0 } }, message: { text: "a finding" }, locations: [{ physicalLocation: { artifactLocation: { uri: "a.js" }, region: { startLine: 1 } } }] }];
+  const log = (more = {}) => ({ version: "2.1.0", runs: [{ tool: { driver: { name: "scan" }, extensions: [{ name: "pack", rules: [{ id: "r1", properties: { "security-severity": "9.8" } }] }] }, results, ...more }] });
+  eq(fromSarif(log(), "acme/web").findings.map((f: { severity: string }) => f.severity), ["critical"], "severity from tool.extensions[].rules");
+  eq(toolsReadWhole(log()), ["scan"], "a finished run is read whole");
+  eq(toolsReadWhole(log({ invocations: [{ executionSuccessful: false }] })), [], "a run that did not finish");
 });
 q.stop();
 console.log(out.join("\n"));

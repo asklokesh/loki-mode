@@ -9,7 +9,8 @@ dropped, so a second wake of the same minute starts nothing twice). It holds the
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "autonomi.fullname" . }}-jobs-wake
+  # A CronJob name stops at 52 characters.
+  name: {{ include "autonomi.fullname" . | trunc 42 | trimSuffix "-" }}-jobs-wake
   labels:
     {{- include "autonomi.labels" . | nindent 4 }}
     app.kubernetes.io/component: jobs-wake
@@ -29,9 +30,21 @@ spec:
         spec:
           restartPolicy: Never
           automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.security.podSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           containers:
             - name: wake
               image: {{ include "autonomi.testImage" . }}
+              {{- with .Values.security.containerSecurityContext }}
+              securityContext:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
               env:
                 {{- include "autonomi.controlTokenEnv" . | nindent 16 }}
               command:

@@ -6,7 +6,7 @@
 //
 // The container command, port and health path are taken from the Helm chart's
 // deployment-controlplane.yaml so the two deployment paths cannot drift:
-//   command: loki control serve --port <port>   (packages/control-plane)
+//   command: control serve --port <port>  (packages/control-plane; ENTRYPOINT is loki)
 //   health:  GET /health (liveness), GET /ready (readiness)
 // Hardcoding a different path here would give ECS a health check that passes
 // while Kubernetes fails, or the reverse, and neither would be discovered until
@@ -168,7 +168,7 @@ resource "aws_ecs_task_definition" "controlplane" {
 
       // Mirrors the Helm chart exactly. See the note at the top of this file.
       command = [
-        "loki", "control", "serve",
+        "control", "serve",
         "--port", tostring(local.control_port),
       ]
 
