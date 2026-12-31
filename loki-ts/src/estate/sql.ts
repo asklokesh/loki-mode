@@ -1322,7 +1322,9 @@ function decode(bytes: Buffer): string {
 
 export const reader: EstateReader = {
   kind: "sql",
-  detects: (files) => files.some((f) => EXTENSIONS.test(f)),
+  // .tab and .syn are also data tables and editor syntax files: they are read beside other SQL, never a sign of it alone.
+  detects: (files) => files.some((f) => EXTENSIONS.test(f) && !/\.(tab|syn)$/i.test(f)),
+  claims: (file) => EXTENSIONS.test(file),
   read(root, files) {
     const facts: EstateFacts = { units: [], links: [], fields: [], unread: [] };
     const st: State = { facts, units: new Map(), columns: new Map(), cols: [], writes: [], calls: [], links: [] };

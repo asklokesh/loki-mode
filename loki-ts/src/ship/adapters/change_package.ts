@@ -1,8 +1,10 @@
 // A deploy target that only prepares a change for the team's own change system and never applies it. New file: no adapter owned a target Loki does not write to.
 // It reads the repository with git and writes under <recordDir>/packages: no network, no command of the team's, nothing is served.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DEFAULT_SECRET_SCAN_SH, SECRET_SCAN_FILES } from "../../engine10/stages/deep.ts";
 import { safeGit, safeGitSpawn } from "../../util/safe_git.ts";
 import { changeOf, type ChangedFile } from "../change.ts";
 import { type DeployPlan, type DeployRequest, type DeployResult } from "../providers.ts";
@@ -12,6 +14,7 @@ type Status = ChangedFile["status"];
 interface Manifest {
   schema: typeof SCHEMA; commit: string; base: string | null; files: { path: string; status: Status; sha256: string | null }[];
   systems: string[] | null; touched: string[] | null; dependents: unknown[] | null; unread: unknown[] | null;
+  lists: { path: string; sha256: string }[];
   earlier: { environment: string; commit: string; released: "unknown" }[]; release_by: string[] | null; not_done: string[];
 }
 interface Unit { id: string; kind: string; name: string; file: string }
@@ -22,6 +25,7 @@ interface Seen { systems: string[]; units: Unit[]; touched: string[]; dependents
 
 const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
 const inside = (path: string): boolean => path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+const sha256 = (body: string | Buffer): string => createHash("sha256").update(body).digest("hex");
 const unique = <T>(list: T[]): T[] => [...new Map(list.map((x) => [JSON.stringify(x), x])).entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, x]) => x);
 
 function treeOf(repo: string, commit: string): Map<string, Entry> {
@@ -69,7 +73,6 @@ function logged(root: string): Logged[] {
 
 /** What the estate readers see in one commit, from a copy of its files under `scratch` that is removed again. */
 async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>, asked: string[]): Promise<Seen> {
-  // @ts-ignore the estate index is added beside this change; until it is there the import throws and the package says so
   const estate = await import("../../estate/index.ts");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(join(scratch, ".tree-"));
@@ -92,6 +95,30 @@ async function estateOf(repo: string, scratch: string, tree: Map<string, Entry>,
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+/** The files that do not leave the repository: the push scan's two matchers (content and file name) flag them, or they hold a configured secret value. */
+function secretsAmong(scratch: string, files: Map<string, Buffer>, values: string[]): Set<string> {
+  const found = new Set([...files].filter(([, bytes]) => values.some((v) => v.length >= 4 && bytes.includes(v))).map(([path]) => path));
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, ".scan-"));
+  try {
+    for (const [path, bytes] of files) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), bytes);
+    }
+    const names = [...files.keys()];
+    for (let i = 0; i < names.length; i += 500) {
+      // "./" so that a folder at the root is seen as a folder, as in the push scan.
+      const got = spawnSync("bash", ["-c", SECRET_SCAN_FILES, "_", DEFAULT_SECRET_SCAN_SH, "both", ...names.slice(i, i + 500).map((n) => `./${n}`)], { cwd: root, encoding: "utf8", maxBuffer: Infinity });
+      const hits = got.stdout?.split("\n").filter(Boolean) ?? [];
+      if (got.status !== 0 && !(got.status === 1 && hits.length)) throw new Error("the secret scan did not finish");
+      for (const hit of hits) found.add(hit.slice(2));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  return found;
 }
 
 // ---------- Salesforce ----------
@@ -149,24 +176,33 @@ function salesforce(head: Map<string, Buffer>, files: ChangedFile[], now: Unit[]
 
 // ---------- ABAP ----------
 
-/** objects.txt from abapGit file names. Outside a repository with .abapgit.xml only the common object types count, so tsconfig.base.json is not an object. */
+/** objects.txt from abapGit file names. Outside a repository with .abapgit.xml only the common object types count, so tsconfig.base.json is not an object,
+ *  and an XML or JSON file also needs ABAP source beside it or the package.devc.xml of an abapGit folder, so a UI5 Main.view.xml is not one. */
 function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, string][]; not: string[] } {
   const repository = [...head.keys()].some((p) => /(^|\/)\.abapgit\.xml$/.test(p));
+  const all = [...head.keys(), ...files.map((f) => f.path)].map((p) => p.toLowerCase());
   const found = new Set<string>(), gone = new Set<string>(), not: string[] = [];
-  const skipped: string[] = [];
+  const skipped: string[] = [], unsure: string[] = [];
   for (const f of files) {
     const m = /^([^.]+)\.([a-z0-9]{4})(?:\..+)?\.([a-z0-9]+)$/.exec(f.path.slice(f.path.lastIndexOf("/") + 1).toLowerCase());
     if (!m) continue;
-    if (!repository && !(/^(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)$/.test(m[2]!) && /^(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv|baseinfo|json)$/.test(m[3]!))) {
-      if (/^(abap|xml)$/.test(m[3]!)) skipped.push(f.path);
-      continue;
+    if (!repository) {
+      const known = /^(clas|intf|prog|fugr|ddls|tabl|view|dtel|doma|ttyp|tran|enho|enhs|sxci|sxsd|cmod)$/.test(m[2]!) && /^(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv|baseinfo|json)$/.test(m[3]!);
+      const folder = f.path.slice(0, f.path.lastIndexOf("/") + 1).toLowerCase(), stem = `${folder}${m[1]}.${m[2]}.`;
+      const shown = !/^(xml|json)$/.test(m[3]!) || all.some((p) => p === `${folder}package.devc.xml` || (p.startsWith(stem) && /\.(abap|asddls)$/.test(p)));
+      if (!known || !shown) {
+        if (known) unsure.push(f.path);
+        else if (/^(abap|xml)$/.test(m[3]!)) skipped.push(f.path);
+        continue;
+      }
     }
     if (m[2] === "devc") { not.push(`${f.path} is not in objects.txt: its file name does not name the package`); continue; }
     const object = `${m[2]!.toUpperCase()} ${m[1]!.replace(/#/g, "/").replace(/%23/g, "#").toUpperCase()}`;
     found.add(object);
     if (f.status === "deleted") gone.add(object);
   }
-  if (skipped.length && (found.size || skipped.some((p) => p.endsWith(".abap")))) not.push(`not in objects.txt, there is no .abapgit.xml to say what these are: ${skipped.join(", ")}`);
+  if (found.size || skipped.some((p) => p.endsWith(".abap"))) unsure.push(...skipped);
+  if (unsure.length) not.push(`not in objects.txt, there is no .abapgit.xml to say what these are: ${unsure.sort().join(", ")}`);
   if (gone.size) not.push(`objects.txt does not say what to delete: files were removed for ${[...gone].sort().join(", ")}`);
   return { out: found.size ? [["objects.txt", [...found].sort().join("\n") + "\n"]] : [], not };
 }
@@ -175,13 +211,14 @@ function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, s
 
 async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Built | { refused: string }> {
   if (![r.target.name, r.environment, r.commit].every((part) => inside(part) && !part.includes("/"))) return { refused: "the target, environment or commit cannot name a folder" };
+  if (!r.target.approvers?.length) return { refused: `the target ${r.target.name} names nobody to release it. Add "approvers": ["NAME"] to this target in .loki/policies.json.` };
   const root = join(r.recordDir, "packages", r.target.name), env = join(root, r.environment), dir = join(env, r.commit);
   const all = logged(root), newest = all.findLast((l) => l.environment === r.environment)?.commit ?? null;
   const replay = newest === r.commit && existsSync(join(dir, "manifest.json")) ? (JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as Manifest) : null;
   const base = replay ? replay.base : newest;
   const files = changeOf(r.repoDir, base, r.commit).files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const paths = files.map((f) => f.path), changed = new Set(paths);
-  if (!paths.every(inside)) return { refused: "the change holds a path that leaves the repository" };
+  if (!paths.every((p) => inside(p) && !p.includes("\n"))) return { refused: "the change holds a path that leaves the repository or holds a line break" };
   // Asked on every call, a repeat too: another environment may have been packaged since this one was written.
   const shared = all.filter((l) => l.commit !== r.commit && l.paths.some((p) => changed.has(p)));
   for (const l of shared) {
@@ -189,15 +226,20 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
     if (ancestor(r.repoDir, l.commit, r.commit) || (verb === "rollback" && ancestor(r.repoDir, r.commit, l.commit))) continue;
     return { refused: `the ${l.environment} package of ${l.commit.slice(0, 12)} changes ${l.paths.find((p) => changed.has(p))}, and ${r.commit.slice(0, 12)} does not contain that commit` };
   }
-  const earlier = unique(shared.map((l) => ({ environment: l.environment, commit: l.commit, released: "unknown" as const })));
+  // Nothing says an earlier package was released, so every one of this environment is named, whether or not it shares a file.
+  const prior = all.filter((l) => l.environment === r.environment && l.commit !== r.commit);
+  const earlier = unique([...prior, ...shared].map((l) => ({ environment: l.environment, commit: l.commit, released: "unknown" as const })));
 
   const head = treeOf(r.repoDir, r.commit);
   const kept = files.filter((f) => f.status !== "deleted");
   const bytes = blobs(r.repoDir, head, kept.map((f) => f.path));
   const out = new Map<string, string | Buffer>(), not: string[] = [];
+  if (base) not.push(`the package holds only the changes since ${base.slice(0, 12)} and assumes that commit was released, which is unknown`);
+  const secret = secretsAmong(r.recordDir, bytes, Object.values(r.secrets));
   for (const f of kept) {
     const got = bytes.get(f.path);
-    if (got) out.set(`files/${f.path}`, got);
+    if (secret.has(f.path)) not.push(`${f.path} looks like it holds a secret, so it is not in files/`);
+    else if (got) out.set(`files/${f.path}`, got);
     else not.push(`${f.path} is not a regular file, so it is not in files/`);
   }
 
@@ -218,12 +260,14 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
 
   const manifest: Manifest = {
     schema: SCHEMA, commit: r.commit, base,
-    files: files.map((f) => ({ path: f.path, status: f.status, sha256: bytes.has(f.path) ? createHash("sha256").update(bytes.get(f.path)!).digest("hex") : null })),
+    files: files.map((f) => ({ path: f.path, status: f.status, sha256: out.has(`files/${f.path}`) ? sha256(bytes.get(f.path)!) : null })),
     systems: now && now.systems,
     touched: now && unique([...now.touched, ...(was?.touched ?? [])]),
     dependents: now && unique([...now.dependents, ...(was?.dependents ?? [])]),
     unread: now && unique([...now.unread, ...(was?.unread ?? [])]),
-    earlier, release_by: r.target.approvers ?? null, not_done: not,
+    // Every other file of the package; those under files/ have theirs above.
+    lists: [...out].filter(([name]) => !name.startsWith("files/")).map(([path, body]) => ({ path, sha256: sha256(body) })),
+    earlier, release_by: r.target.approvers, not_done: not,
   };
   out.set("manifest.json", JSON.stringify(manifest, null, 2) + "\n");
   return { dir, manifest, out, newest };
@@ -248,8 +292,7 @@ async function put(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Deplo
       rmSync(next, { recursive: true, force: true });
     }
     if (got.newest !== r.commit) appendFileSync(join(env, "order.jsonl"), JSON.stringify({ commit: r.commit, paths: got.manifest.files.map((f) => f.path) }) + "\n");
-    const who = r.target.approvers?.length ? `${r.target.approvers.join(" or ")} releases it` : "the target names no approvers, so who releases it is unknown";
-    return { ok: true, unseen: true, ref: got.dir, url: null, note: `ready at ${got.dir}; ${who}` };
+    return { ok: true, unseen: true, ref: got.dir, url: null, note: `ready at ${got.dir}; ${got.manifest.release_by!.join(" or ")} releases it` };
   } catch (e) {
     return no(said(e));
   }

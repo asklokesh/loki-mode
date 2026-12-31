@@ -1083,5 +1083,6 @@ function read(rootDir: string, files: readonly string[]): EstateFacts {
 export const reader: EstateReader = {
   kind: "salesforce",
   detects: (files) => files.some((f) => /(^|[\\/])sfdx-project\.json$/.test(f)),
+  claims: (file) => /\.(cls|trigger)$|-meta\.xml$|(^|\/)sfdx-project\.json$|(^|\/)(lwc|aura)\/.*\.(js|ts|html|cmp|app|evt|intf)$/.test(file),
   read,
 };
