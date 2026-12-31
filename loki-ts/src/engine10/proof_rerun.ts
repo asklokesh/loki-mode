@@ -207,7 +207,7 @@ _lwaits() {
 # _LR_LATE (1: LOKI_STEP_MAX_S, a limit somebody set, stopped it, code 124) and, when the watch stopped it, _LR_HUNG (seconds with no work, code 125) and _LR_WAIT (what it waited on, or empty).
 # A command that works is never stopped; only the group started here is ever signalled.
 _lrun() {
-  local of="$1" lim="\${LOKI_STEP_MAX_S:-}" pid pg was ticks=0 max=0 stretch per ref_cpu="" ref_pids="" ref_bytes="" idle0=0 cur c_cpu c_run c_pids bytes w tk=0 watch="\${LOKI_E10_HANG_WATCH_S:-120}" samp="\${LOKI_E10_HANG_SAMPLE_S:-10}"
+  local of="$1" lim="\${LOKI_STEP_MAX_S:-}" pid pg was ticks=0 max=0 stretch per ref_cpu="" ref_pids="" ref_bytes="" idle0=0 cur c_cpu c_run c_pids bytes w now tk=0 watch="\${LOKI_E10_HANG_WATCH_S:-120}" samp="\${LOKI_E10_HANG_SAMPLE_S:-10}"
   shift
   _LR_RC=0; _LR_LATE=""; _LR_HUNG=""; _LR_WAIT=""
   if [ -n "$lim" ] && awk -v l="$lim" 'BEGIN{exit !(l ~ /^[0-9]+(\\.[0-9]+)?$/ && l + 0 > 0)}'; then max="$(awk -v l="$lim" 'BEGIN{printf "%d", l * 5 + 0.999}')"; fi
@@ -250,7 +250,9 @@ EOF2
         w="$(_lwaits "$c_pids")"
         case "$w" in
           cover*|unsure*) idle0=$ticks ;;  # it sleeps on purpose, or waits on something that may be alive: a new quiet stretch starts when that is over
-          *) _LR_HUNG=$(( (ticks - idle0) / 5 )); _LR_WAIT="\${w#hung }"; break ;;
+          *) # The reading takes time, and a lock let go meanwhile leaves nothing to name: only a step still as it was sampled is stopped.
+            now="$(set -o pipefail; _ltree "$pid")" && [ "\${now#* }" = "\${cur#* }" ] && [ "$(cat "$of" "$of.err" 2>/dev/null | wc -c | tr -d ' ')" = "$bytes" ] || { ref_pids=""; idle0=$ticks; continue; }
+            _LR_HUNG=$(( (ticks - idle0) / 5 )); _LR_WAIT="\${w#hung }"; break ;;
         esac
       fi
     fi

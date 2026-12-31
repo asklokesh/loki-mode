@@ -500,6 +500,15 @@ export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.j
 /** TASK MEMORY: the read-only subdirectory of an implement scratch an older Loki wrote; the cleanup still removes one it finds. */
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
+/** Now, in the clock `ps -o lstart=` reads. On linux that is /proc/stat's btime (whole seconds) plus the time since boot, which can be a second behind
+ *  Date.now(): a process started right after a Date.now() reading then listed as older than it, and was left running. Elsewhere, Date.now(). */
+function startClockNow(): number {
+  try {
+    const boot = /^btime (\d+)$/m.exec(readFileSync("/proc/stat", "utf8")), up = parseFloat(readFileSync("/proc/uptime", "utf8"));
+    if (boot && up > 0) return Number(boot[1]) + Math.floor(up);
+  } catch { /* no /proc: macOS records each start in wall time */ }
+  return Math.floor(Date.now() / 1000);
+}
 export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {
   // Keep local review work under its private run marker. An ordinary session still needs a short path for Unix sockets.
   let base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
@@ -514,7 +523,7 @@ export function createSessionScratch(runDir?: string, record: string = SCRATCH_R
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
-  const s = { dir, since: Math.floor(Date.now() / 1000), nonce: `o${randomBytes(9).toString("hex")}` };
+  const s = { dir, since: startClockNow(), nonce: `o${randomBytes(9).toString("hex")}` };
   if (runDir) { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, record), JSON.stringify({ ...s, worker_pid: process.pid }) + "\n", { mode: 0o600 }); } catch { /* the in-process hooks still clean up */ } }
   return s;
 }

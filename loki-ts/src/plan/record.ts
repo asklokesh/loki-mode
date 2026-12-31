@@ -795,8 +795,13 @@ const SHARED_FIELDS = ["wanted", "stop_reason", "resumes_without_progress"] as c
 const lastSeen = new Map<string, string>();
 const sharedOf = (r: Record<string, unknown>): string => JSON.stringify(SHARED_FIELDS.map((k) => r[k] ?? null));
 export function writeProgram(path: string, rec: ProgramRecord): void {
-  mkdirSync(dirname(path), { recursive: true });
-  withGate(path + ".gate", () => writeProgramLocked(path, rec));
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    withGate(path + ".gate", () => writeProgramLocked(path, rec));
+  } catch (e) { // the folder and the gate fail as the write does: always ProgramWriteError, so the driver stops resumable
+    if (e instanceof ProgramWriteError) throw e;
+    throw new ProgramWriteError(`the program record ${path} could not be written (${(e as Error).message}); the previous record is unchanged`);
+  }
 }
 function writeProgramLocked(path: string, rec: ProgramRecord): void {
   // `loki answer` appends to the record on disk while a driver holds it in memory: keep every answer row on disk the memory copy lacks (matched on at and text)
