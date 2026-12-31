@@ -117,6 +117,7 @@ export interface DeployResult {
   unseen?: true; // ok, and somebody else puts it there later: an address that answers now may still be the build before it
   unsure?: true; // not ok, and it may still arrive: nobody knows what the provider did
   ended?: true; // unsure, but the provider's own run is over: nothing more of it will arrive
+  rejected?: true; // unsure for automation, but the provider refused this write: the previous installation keeps its identity
   exit?: number; // how the provider command ended, when one ran
   unsupported?: true; // not ok because this provider cannot do what was asked (not a failure of the thing itself)
 }
