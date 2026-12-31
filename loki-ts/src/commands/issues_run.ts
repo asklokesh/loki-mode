@@ -33,7 +33,7 @@ import { providerSlots } from "../features/speed/route.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, checkCommand, DISPLAY_READY, holdItemId, LABELS, plainHold, readReceiptJson } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
-import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
+import { askedSha, byStart, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
 import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, localLeaseHost, otherLiveRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, sameWorker, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
 import { rawHostId } from "../util/outbox.ts"; import { readRunPid, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
@@ -561,7 +561,9 @@ export function withOpenPr(w0: WorkRecord, o: OpenPrRead): WorkRecord {
   const w = openPrRecord(w0, o); return o.whole && !w.question ? { ...w, items: [...w.items.filter((i) => i.raw !== WHOLE_CHECK), { id: holdItemId(WHOLE_CHECK), kind: "check not run", what: "the whole pull request was not checked after the last fix", cause: "loki", raw: WHOLE_CHECK, run_id: o.runId ?? "" }] } : w;
 }
 function openPrRecord(w: WorkRecord, o: OpenPrRead): WorkRecord {
-  const last = w.attempts.findLast((a) => a.ended === "finished"), own = !!last && last.run_id === o.runId && w.pr?.url === o.pr.url, unread = o.verdict === null && !o.holds.length;
+  const last = w.attempts.findLast((a) => a.ended === "finished"), unread = o.verdict === null && !o.holds.length;
+  // a run that went on with it publishes to the first run's branch: when nothing else says how it ended, what that run recorded does
+  const own = !!last && w.pr?.url === o.pr.url && (last.run_id === o.runId || (unread && w.pr.run_id === last.run_id));
   const stated = (unread ? [UNREAD] : o.holds).map((h) => ({ id: holdItemId(h), kind: "open hold", what: h, cause: unread ? "person" as const : causeOfLine(h), raw: h, run_id: o.runId ?? "" }));
   const question = own ? w.question : o.verdict === "SPEC_CONFLICT" && o.runId ? { run_id: o.runId, text: o.holds[0] ?? "see the pull request" } : null;
   return { ...w, branch: o.pr.branch, question,
@@ -2183,7 +2185,7 @@ function unpublished(a: WorkAttempt | undefined): a is WorkAttempt {
 function withLocalRuns(w: WorkRecord, ref: WorkRef, repoDir: string): WorkRecord {
   const root = join(repoDir, ".loki", "runs"), known = new Set(w.attempts.map((a) => a.run_id)); let ids: string[] = []; try { ids = readdirSync(root).filter((d) => ATTEMPT_ID.test(d) && !known.has(d)); } catch { return w; }
   const here = ids.length ? workOf(ref, ids.map((d) => ({ folder: join(root, d), checkout: repoDir }))) : null; if (!here?.attempts.length) return w;
-  const all = [...w.attempts, ...here.attempts].sort((a, b) => (a.started_at < b.started_at ? -1 : 1)), newest = all.at(-1), from = here.attempts.includes(newest!) ? here : w;
+  const all = [...w.attempts, ...here.attempts].sort((a, b) => byStart(a.started_at, a.run_id, b.started_at, b.run_id)), newest = all.at(-1), from = here.attempts.includes(newest!) ? here : w;
   return { ...from, pr: from.pr ?? w.pr ?? here.pr, attempts: all, cost: { usd: w.cost.usd + here.cost.usd, unmeasured: w.cost.unmeasured + here.cost.unmeasured } };
 }
 /** What a new run starts from, when there has to be one. */
