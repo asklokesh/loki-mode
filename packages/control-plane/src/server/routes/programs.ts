@@ -1839,9 +1839,10 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
             if (!r || (r.stage !== 0 && r.stage !== 3)) return false;
           }
           const authority = requestHistory(sqlite, home, context, prior, () => currentObservation(receipt));
-          // An identical retry of the window already in the journal imports nothing: its pending receipt is what the retry restores.
+          // A lost Hub write leaves the newest journal window pending. Only that same record may finish: it is not admitted again.
           return authority?.state === "confirmed" || authority?.state === "awaiting_window" ||
-            (authority?.state === "pending" && authority.kind === "window" && sample.record === prior.measurement.record);
+            (authority?.state === "pending" && authority.kind === "window" &&
+              sample.record === prior.measurement.record && sample.sha256 === prior.measurement.sha256);
         })
         : undefined);
       const before = await read();
