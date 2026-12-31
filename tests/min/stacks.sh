@@ -44,6 +44,16 @@ need git
 need python3
 cd "$ROOT" || exit 2
 
+# `--matrix`: the stack rehearsal (fixtures/stack-matrix.ts), every supported runner through a correct fix, a wrong fix and a missing dependency, plus
+# unsupported runners; ends with a table. Needs npm and the language tools; a missing tool reads "not run" (LOKI_STACKS_REQUIRE=1 fails on it).
+if [ "${1:-}" = --matrix ]; then
+    need npm
+    echo "TEST: stack rehearsal (correct fix, wrong fix, missing dependency) on the stub provider"
+    mkdir -p "$T/matrix"
+    bun "$ROOT/tests/min/fixtures/stack-matrix.ts" "$ROOT" "$T/matrix"
+    exit $?
+fi
+
 echo "TEST: zero-config Maven, Gradle and .NET verification on the stub provider"
 
 FIX="$ROOT/tests/min/fixtures/e2e"
