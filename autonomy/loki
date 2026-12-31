@@ -4992,6 +4992,7 @@ _AIRGAP_UNCALLED=(
     "maven.apache.org|install help"
     "nodejs.org|install help"
     "rustup.rs|install help"
+    "soap.sforce.com|XML namespace name in a written package file"
     "vercel.com|install help"
     "www.python.org|install help"
     "api.slack.com|setup link shown to a person"
