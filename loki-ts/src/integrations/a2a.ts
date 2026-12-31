@@ -6,6 +6,7 @@
 // 3.1.7 to 3.1.10 and 4.3 push notification configuration (Create, Get, List, DeleteTaskPushNotificationConfig; TaskPushNotificationConfig; AuthenticationInfo;
 // the POST carries a StreamResponse as application/a2a+json with "Authorization: {scheme} {credentials}").
 import { lookup } from "node:dns/promises";
+import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 import type { CheckResult } from "../runner/box/conformance.ts";
 import { linkLocal } from "../util/code_host.ts";
@@ -62,6 +63,26 @@ export async function safePushAddress(url: string): Promise<{ ok: true; ip: stri
   const bad = found.find(nearIp);
   if (!found.length || bad) return { ok: false, why: `${host} is a private, loopback, link-local or unspecified address` };
   return { ok: true, ip: found[0]! };
+}
+
+/** One POST to the address safePushAddress resolved, so the name is asked once; the TLS name and the Host header stay the given host. No redirect is followed.
+ *  `safe` is asked before the send; it is a parameter so a test can answer for a name. */
+export async function postPublic(url: string, headers: Record<string, string>, data: string, signal?: AbortSignal, safe = safePushAddress): Promise<{ status: number } | { refused: string }> {
+  const to = await safe(url);
+  if (!to.ok) return { refused: to.why };
+  const u = new URL(url), host = u.hostname.replace(/^\[|\]$/g, "");
+  return new Promise((done, fail) => {
+    const req = request({ host: to.ip, port: u.port || 443, path: `${u.pathname}${u.search}`, method: "POST", ...(isIP(host) ? {} : { servername: host }),
+      headers: { ...headers, host: u.host, "content-length": String(Buffer.byteLength(data)) } },
+      (res) => { res.resume(); done({ status: res.statusCode ?? 0 }); });
+    // ended here and not by the request's own signal option, which on Bun can leave the request without an answer
+    const stop = (): void => { fail(new Error("no answer in time")); req.destroy(); };
+    if (signal?.aborted) return stop();
+    signal?.addEventListener("abort", stop, { once: true });
+    req.on("close", () => signal?.removeEventListener("abort", stop));
+    req.on("error", fail);
+    req.end(data);
+  });
 }
 
 export function cardOf(hubAddress: string, version: string, serves: { streaming: boolean; pushNotifications: boolean }): AgentCard {

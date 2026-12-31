@@ -1,5 +1,6 @@
 // util/stack_tools.ts -- which build tool each JVM and .NET stack needs, whether it is installed, and how to install it. Split out of engine10/testmap.ts (core line budget). Pure apart from existsSync and Bun.which.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunContext, RunnerName } from "../engine10/types.ts";
@@ -110,12 +111,17 @@ export function repoScopeAll(repoDir: string): boolean {
   return lokiYamlTexts(repoDir).some((t) => yamlKey(t, "verify", "scope") === "all");
 }
 
-/** Verify counts Gradle tests from "Class > method PASSED|FAILED|SKIPPED" lines, but Gradle 9.8.2 printed none for a passing run even under -i with testLogging events on (CI run 41267030960; the JUnit XML did list the test). This init script prints exactly that line from an afterTest listener for every Test task, without touching the repo's build files. Written once to a fixed path under the temp dir (content-checked each call). */
+/** Verify counts Gradle tests from "Class > method PASSED|FAILED|SKIPPED" lines, but Gradle 9.8.2 printed none for a passing run even under -i with testLogging events on (CI run 41267030960; the JUnit XML did list the test). This init script prints exactly that line from an afterTest listener for every Test task, without touching the repo's build files. Gradle runs whatever this file holds, so it lies in a folder only this account can write, new for each process and removed at its end: a fixed path in a shared temp dir could be another account's file. */
 const GRADLE_INIT = "allprojects { tasks.withType(Test).configureEach { afterTest { d, r -> println \"${d.className} > ${d.name} ${r.resultType.name() == 'SUCCESS' ? 'PASSED' : r.resultType.name() == 'FAILURE' ? 'FAILED' : 'SKIPPED'}\" } } }\n";
+let gradleInit: string | null = null;
 export function gradleInitScript(): string {
-  const dir = join(tmpdir(), "loki-gradle-init"), p = join(dir, "test-logging.init.gradle");
-  try { if (readFileSync(p, "utf8") !== GRADLE_INIT) throw new Error("stale"); } catch { try { mkdirSync(dir, { recursive: true }); writeFileSync(p, GRADLE_INIT); } catch { /* unwritable temp dir: gradle then runs without it and the count is unmeasured, never a pass */ } }
-  return p;
+  try { if (gradleInit && readFileSync(gradleInit, "utf8") === GRADLE_INIT) return gradleInit; } catch { /* removed meanwhile: a new one below */ }
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "loki-gradle-")), p = join(dir, "test-logging.init.gradle");
+    writeFileSync(p, GRADLE_INIT, { mode: 0o600 });
+    process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+    return (gradleInit = p);
+  } catch { return join(tmpdir(), `loki-gradle-${randomUUID()}`, "test-logging.init.gradle"); } // unwritable temp dir: a path nobody can have made, so the count is unmeasured, never a pass
 }
 
 // Candidate 1 small environment card (LOKI_E10_ENV_CARD, default on; 0/off/false/no opts out; issue runs on claude only, see e10ext/context.ts issueRunBrief).

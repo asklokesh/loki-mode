@@ -178,7 +178,7 @@ for spec in maven:mvn gradle:gradle dotnet:dotnet; do
         new_repo "$stack" "real-$stack"
         run_loki "$stack" "real-$stack" "$FIX/bin:$REALPATH_ENV"
         case "$stack" in
-            gradle) DIAG_RERUN='gradle --version | head -8; PATH="'"$REALPATH_ENV"'" gradle cleanTest test --tests demo.CalcTest -i --console=plain -I /tmp/loki-gradle-init/test-logging.init.gradle; cat /tmp/loki-gradle-init/test-logging.init.gradle; ls build/test-results/test; head -c 1500 build/test-results/test/*.xml' ;;
+            gradle) DIAG_RERUN='gradle --version | head -8; PATH="'"$REALPATH_ENV"'" gradle cleanTest test --tests demo.CalcTest -i --console=plain; ls build/test-results/test; head -c 1500 build/test-results/test/*.xml' ;;
             dotnet) DIAG_RERUN='dotnet --info | head -20; PATH="'"$REALPATH_ENV"'" dotnet test Calc.Tests/Calc.Tests.csproj --filter FullyQualifiedName~CalculatorTests --nologo --logger "console;verbosity=normal"' ;;
             *) DIAG_RERUN="" ;;
         esac
@@ -631,6 +631,13 @@ console.log(out.join(" | "));' 2>&1 | tail -1)"
 NLW="tsx=npx --no-install tsx --test ./tests/a.test.ts | suite=npx --no-install tsx --test tests/**/*.test.ts | ran=0:--test ./tests/a.test.ts | imp=node --import tsx --test ./tests/a.test.ts | hop=npx --no-install tsx --test ./tests/a.test.ts | bare=node --test ./tests/a.test.ts | baresuite=node --test | shell=node --test ./tests/a.test.ts | off=node --test ./tests/a.test.ts"
 [ "$NLO" = "$NLW" ] && ok "declared node launcher: a node:test file and the node full suite run through the launcher the package's test script names (tsx, node --import, through a run hop); a bare node --test, a shell construct and =0 keep the default ($NLO)" || bad "declared node launcher: got '$NLO' want '$NLW'"
 
+# Gradle's init script is a file only this account can write, one per process, gone at its end; a file someone else left at a fixed path is never used. Plant: stack_tools.ts gradleInitScript back to join(tmpdir(), "loki-gradle-init").
+mkdir -p "$T/gi/loki-gradle-init" && printf 'throw new Error()\n' >"$T/gi/loki-gradle-init/test-logging.init.gradle" && chmod 0444 "$T/gi/loki-gradle-init/test-logging.init.gradle"
+gi="$(cd "$ROOT/loki-ts" && TMPDIR="$T/gi" bun --no-env-file -e '
+import { readFileSync, statSync } from "node:fs"; import { dirname } from "node:path";
+const { gradleInitScript } = await import("./src/util/stack_tools.ts"); const a = gradleInitScript(), b = gradleInitScript();
+console.log([a === b, a.includes("loki-gradle-init/"), readFileSync(a, "utf8").includes("afterTest"), (statSync(dirname(a)).mode & 0o777).toString(8), (statSync(a).mode & 0o777).toString(8)].join(" "));' 2>&1)"
+[ "$gi $(ls "$T/gi" | tr '\n' ' ')" = "true false true 700 600 loki-gradle-init " ] && ok "gradle: the init script lies in a private folder of this process and is removed at its end" || bad "gradle init script: $gi $(ls "$T/gi" | tr '\n' ' ')"
 # COMMANDS-TIMED: a time is said only from Loki's own run on the same commit, and only of a run that ended. Plant: tookS without the revision test.
 TK="$T/took"; mkdir -p "$TK/.loki/state" "$TK/none/.loki/state"
 TKO="$(cd "$ROOT" && TK="$TK" bun --no-env-file --config=/dev/null -e '
