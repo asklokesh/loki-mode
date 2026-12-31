@@ -75,12 +75,12 @@ Loki Mode is a free, source-available autonomous coding agent that:
 - **Anthropic Agent SDK route** - Claude sessions run on `@anthropic-ai/claude-agent-sdk`, so an API key needs no `claude` binary; `LOKI_E10_INVOKER=cli` selects the CLI instead
 - **Harness intelligence** - Prompt-cache discipline (stable prefix / volatile tail at an explicit cache breakpoint) and hill-climbable goal scoring (flags a goal with no measurable success condition; advisory only) (v8.0.0)
 - **Security Hardening** - Path traversal, XSS, injection, and memory leak protections
-- **Dashboard TLS** - The Control Plane has no TLS of its own; put a TLS proxy in front of it
+- **Dashboard TLS** - On a non-loopback bind the Control Plane serves https with `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY`; a TLS proxy is the alternative
 - **Sign-in through an identity provider** - OIDC or SAML, with roles from its groups and SCIM provisioning
 - **Roles and scoped tokens** - Owner, admin, operator, member and viewer roles with scoped API tokens on the Control Plane
 - **Prometheus Metrics** - OpenMetrics /v1/metrics endpoint for monitoring
 - **Branch Protection** - Agent sessions auto-create feature branches with PRs
-- **Log Integrity** - `loki control backup` records a SHA-256 chain head over the Control Plane audit records (not tamper-proof against a writer who can recompute the chain)
+- **Log Integrity** - `loki control backup <file> --org <id>` records a SHA-256 chain head over that organisation's audit records (not tamper-proof against a writer who can recompute the chain)
 - **Needs you** - What waits on a person, at `GET /v1/work?bucket=needs`; the configurable triggers of the removed classic server are gone
 
 ---

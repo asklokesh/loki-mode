@@ -66,7 +66,7 @@ loki dashboard      # on the host -- lists ALL projects
 
 The host `loki dashboard` lists every project whether it runs via local `loki start` or via `loki docker start`, and reads each project's runs from its bind-mounted `.loki/`. One dashboard, all repos, same as the local CLI experience.
 
-Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`. `loki docker start --api` does not work: the wrapper passes `--api` on to `loki start`, which refuses it.
+Note: `loki docker` builds run with the dashboard off by default (so concurrent runs never fight over one port). The unified view is the host `loki dashboard`.
 
 Stopping a containerized build: `loki stop` in the project folder stops its container (`docker stop loki-<hash-of-path>`, the same thing you can run yourself). The run inside the container is not stopped through a file in the workspace: the Loki 10 engine reads no `.loki/STOP`.
 

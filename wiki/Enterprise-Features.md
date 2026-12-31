@@ -102,10 +102,10 @@ curl -H "Authorization: Bearer $LOKI_CONTROL_TOKEN" \
 
 ## TLS/HTTPS
 
-The Control Plane serves plain HTTP on 127.0.0.1:47821. `loki dashboard start
+The Control Plane serves plain HTTP on 127.0.0.1:47821, its default bind. `loki dashboard start
 --tls-cert ... --tls-key ...` is refused (exit 2): the TLS settings
 (`LOKI_TLS_CERT`, `LOKI_TLS_KEY`) belonged to the removed classic server.
-Terminate TLS at a reverse proxy or Ingress in front of the Control Plane. The network listener that `loki dashboard share --cert FILE --key FILE` opens is https.
+On a non-loopback bind set `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` and the Control Plane serves https, or terminate TLS at a reverse proxy or Ingress in front of it. The network listener that `loki dashboard share --cert FILE --key FILE` opens is https.
 
 ---
 

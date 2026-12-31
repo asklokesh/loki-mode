@@ -24,7 +24,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | `LOKI_DASHBOARD_PORT` | `57374` | Port of the removed classic FastAPI server; `loki sandbox` and `loki docker` use it as the host port for a container's dashboard. The Control Plane uses `--port` (default 47821) |
 | `LOKI_DASHBOARD_HOST` | - | Not read: the Control Plane's bind address is `LOKI_CONTROL_HOST` (loopback unless set) |
 | `LOKI_DASHBOARD_CORS` | - | Not read: it belonged to the removed classic server; the Control Plane sets no CORS headers |
-| `LOKI_TLS_CERT` | - | Not read: the Control Plane has no TLS of its own; put a TLS proxy in front of it |
+| `LOKI_TLS_CERT` | - | Not read: use `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind, or put a TLS proxy in front |
 | `LOKI_TLS_KEY` | - | Not read (see `LOKI_TLS_CERT`) |
 | `LOKI_API_TOKEN` | - | Bearer token for the trigger server's `/jobs` (`loki trigger`); the Control Plane token is `LOKI_CONTROL_TOKEN` |
 
@@ -60,7 +60,7 @@ Reference for Loki Mode environment variables. The supported settings are listed
 | `LOKI_AUTONOMY_OVERRIDE` | `on` | When `on`, Loki passes `--append-system-prompt` to the Claude provider authorizing autonomous operation so the agent does not refuse work due to a conflicting global `~/.claude/CLAUDE.md` (v7.7.31). The override is narrow: it does not relax safety rules, keeps commits local-only and staged by path, and leaves destructive/irreversible actions out of scope. Set to `off` to disable. |
 | `LOKI_NO_NEW_SESSION` | (unset) | Not read (removed legacy loop); `loki docker` still sets it. Use `loki start --detach` to run in the background. |
 | `LOKI_FORCE_NEW_SESSION` | (unset) | Not read (removed legacy loop). |
-| `LOKI_SETTING_SOURCES` | `on` | Claude sessions load the user settings source only. With `LOKI_PROJECT_SETTINGS=1` the bash Claude routes pass `--setting-sources user,project,local`, and `LOKI_SETTING_SOURCES=off` then drops the flag. |
+| `LOKI_SETTING_SOURCES` | `on` | An engine session on the Agent SDK (the default) loads no settings source; only the auth and proxy settings of your user settings are carried over. The bash and non-engine Claude routes, and engine sessions with `LOKI_E10_INVOKER=cli`, load the user settings source only. With `LOKI_PROJECT_SETTINGS=1` the bash Claude routes pass `--setting-sources user,project,local`, and `LOKI_SETTING_SOURCES=off` then drops the flag. |
 | `LOKI_PARTIAL_MESSAGES` | `on` | When `on` (default), Loki passes `--include-partial-messages` on the bash Claude route (`providers/claude.sh`) so output streams as it is written (v7.8.0). Set to `off` to receive output only at message boundaries. `loki start` does not read it. |
 | `LOKI_STRICT_MCP` | `1` | When on (default), Loki passes `--strict-mcp-config` to the Claude CLI, so a run loads MCP servers ONLY from Loki's own `--mcp-config` bundle (which includes your `~/.claude/mcp.json` overlay) and ignores all other MCP sources (your claude.ai connectors, user and plugin servers, and a working-directory `.mcp.json`). When the bundle cannot be written the session has no MCP server. `loki heal`, `loki agent run`, `loki review`, `loki edit` and the quickstart question pass it too; `loki chat` keeps your own servers. Set to `0` to let other MCP sources load on these routes. Sessions on the Agent SDK, reviewers and single-question calls are always strict. Gated on CLI support (older `claude` degrades to no-op). |
 | `LOKI_BARE_SUBCALLS` | `1` | When on (default), Loki passes `--bare` to its cheap, self-contained internal subcalls (USAGE generation, conflict resolution, the reviewer and adversarial votes, the grill) to skip hooks/LSP/auto-memory/CLAUDE.md auto-discovery for a faster, cheaper, cache-friendlier call (v7.33.0). Does NOT apply to the main RARV loop (so PRD/codebase analysis, which rides that loop, is unaffected) nor to the Bun-route council voter (it deliberately keeps auto-discovered context to preserve voter judgment). IMPORTANT: `--bare` reads Anthropic auth strictly from `ANTHROPIC_API_KEY` or an `apiKeyHelper` (it does not read OAuth/keychain), so Loki only enables it when one of those is present; on a subscription/OAuth login the subcalls run full-auth exactly as before (no behavior change). Set to `0` to disable entirely. Gated on CLI support. |
@@ -223,7 +223,7 @@ export LOKI_BUDGET_LIMIT=10.00
 ```
 
 ### TLS/HTTPS Setup
-The Control Plane serves plain HTTP: `--tls-cert` and `--tls-key` are refused. Put a TLS proxy in front of it and set `LOKI_CONTROL_TOKEN`.
+`--tls-cert` and `--tls-key` are refused. On a non-loopback bind (`LOKI_CONTROL_HOST` plus `LOKI_CONTROL_TOKEN`) the Control Plane serves https when `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` name a certificate and its key; a TLS proxy in front of it is the alternative.
 
 ### Enterprise Setup (Token Auth)
 ```bash

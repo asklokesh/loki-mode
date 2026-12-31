@@ -188,7 +188,7 @@ spec:
 
 ## TLS/HTTPS for Dashboard
 
-The Control Plane (`loki dashboard`, `loki control serve`, default port 47821) has no TLS of its own. `LOKI_TLS_CERT`, `LOKI_TLS_KEY`, `--tls-cert` and `--tls-key` belonged to the removed classic dashboard server (#677); the flags now exit with code 2 and name the replacement. To serve it over HTTPS, put a TLS proxy (nginx, Envoy, a cloud load balancer) in front of it and set `LOKI_CONTROL_TOKEN`.
+The Control Plane (`loki dashboard`, `loki control serve`, default port 47821) serves plain HTTP on loopback. `LOKI_TLS_CERT`, `LOKI_TLS_KEY`, `--tls-cert` and `--tls-key` belonged to the removed classic dashboard server (#677); the flags now exit with code 2 and name the replacement. To serve it over HTTPS, set `LOKI_CONTROL_TLS_CERT` and `LOKI_CONTROL_TLS_KEY` on a non-loopback bind (`LOKI_CONTROL_HOST`), or put a TLS proxy (nginx, Envoy, a cloud load balancer) in front of it; either way set `LOKI_CONTROL_TOKEN`.
 
 ### Production TLS
 
