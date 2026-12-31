@@ -46,6 +46,7 @@ export interface HungInfo { waiting_on: string | null; idle_s: number }
 export interface TreeSample { at: number; pids: number[]; cpuS: number; running: boolean; bytes: number }
 interface HangKit {
   sampleTree(pgid: number, bytes: number): TreeSample | null;
+  descendants(pid: number): number[];
   namedWaits(pids: readonly number[]): string[] | null;
   judgeHang(samples: readonly (TreeSample | null)[], waits: readonly string[] | null, stretchS: number): HangVerdict;
   guard(o: { pgid: number | undefined; bytes: () => number; stretchS: number; sampleS: number; onHung: (v: { waiting_on: string | null; idle_s: number }) => void; onUnsure?: (waiting_on: string) => void; onWatchUnsure?: (waiting_on: string) => void }): () => void;
@@ -87,6 +88,12 @@ function hangKit(req: (m: string) => any): HangKit { // eslint-disable-line @typ
     for (let grew = true; grew;) { grew = false; for (const r of t) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
     const rows = t.filter((r) => mine.has(r.pid));
     return { at: Date.now(), pids: rows.map((r) => r.pid).sort((a, b) => a - b), cpuS: rows.reduce((a, r) => a + r.cpu, 0), running: rows.some((r) => "RDU".includes(r.state[0] ?? "")), bytes };
+  };
+  const descendants = (pid: number): number[] => {
+    const t = table(); if (!t) return [];
+    const mine = new Set<number>([pid]);
+    for (let grew = true; grew;) { grew = false; for (const r of t) if (!mine.has(r.pid) && mine.has(r.ppid)) { mine.add(r.pid); grew = true; } }
+    mine.delete(pid); return [...mine];
   };
   const durS = (w: string): number => { // sleep and timeout arguments: a number, with s m h d on GNU; infinity and the rest give no cover
     const m = /^(\d+(?:\.\d+)?)([smhd]?)$/.exec(w); if (!m) return NaN; return Number(m[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 } as Record<string, number>)[m[2]!]!;
@@ -223,13 +230,21 @@ function hangKit(req: (m: string) => any): HangKit { // eslint-disable-line @typ
     step();
     return stop;
   };
-  return { sampleTree, namedWaits, judgeHang, guard };
+  return { sampleTree, descendants, namedWaits, judgeHang, guard };
 }
 const hangRules = hangKit(require);
 /** The text of hangKit, for the one process that cannot import this file (the sync launcher in util/check_result.ts): it runs `(HANG_KIT_SRC)(require)`. */
 export const HANG_KIT_SRC = `(${hangKit.toString()})`;
 /** One reading of the process group `pgid` and what hangs from it. null: the process table could not be read (the verdict is then "unsure"). */
 export const sampleTree: (pgid: number, bytes: number) => TreeSample | null = hangRules.sampleTree;
+/** Every process now hanging from `pid`, without `pid` itself; empty when the process table could not be read. */
+export const descendantsOf: (pid: number) => number[] = hangRules.descendants;
+/** SIGKILL for a command with no group of its own and everything hanging from it: a child left alive holds the pipes, and the caller would wait for it. */
+export function killWithChildren(proc: { pid: number; exitCode: number | null; kill(sig: NodeJS.Signals): void }): void {
+  const under = proc.exitCode === null ? descendantsOf(proc.pid) : []; // read before the parent dies; signalled after it, so it starts nothing new
+  try { proc.kill("SIGKILL"); } catch { /* already exited */ }
+  for (const pid of under) { try { process.kill(pid, "SIGKILL"); } catch { /* already exited */ } }
+}
 /** What the processes wait on, named (prefix cover: leave it alone, unsure:, hung:); null: it could not be read. */
 export const namedWaits: (pids: readonly number[]) => string[] | null = hangRules.namedWaits;
 /** Pure: the verdict over the samples of one stretch of `stretchS` seconds. */

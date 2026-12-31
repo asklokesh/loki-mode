@@ -441,7 +441,10 @@ _loki_bin() {
 loki_pg_start() {
   local dir="$1" initdb pgctl
   initdb="$(_loki_bin initdb)" && pgctl="$(_loki_bin pg_ctl)" || { echo "loki_pg_start: PostgreSQL programs (initdb, pg_ctl) are not installed on this machine" >&2; return 1; }
-  export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+  # A UTF-8 locale this machine has: naming one it lacks makes initdb fail, and bash warns into the output of the test that runs after.
+  local have lc; have="$(locale -a 2>/dev/null || true)"
+  lc="$(grep -ixE 'en_US\\.utf-?8' <<<"$have")" || lc="$(grep -ixE 'C\\.utf-?8' <<<"$have")" || lc=C
+  export LANG="\${lc%%$'\\n'*}" LC_ALL="\${lc%%$'\\n'*}"
   LOKI_PG_DATA="$dir/pg"; LOKI_PG_CTL="$pgctl"; LOKI_PG_BIN="$(dirname "$pgctl")"; PGPORT="$(loki_free_port)" || return 1
   "$initdb" -D "$LOKI_PG_DATA" -U postgres -A trust -E UTF8 >"$dir/pg-init.log" 2>&1 || { echo "loki_pg_start: initdb failed, see $dir/pg-init.log" >&2; return 1; }
   "$pgctl" -D "$LOKI_PG_DATA" -l "$dir/pg.log" -w -t 60 -o "-p $PGPORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" start >/dev/null 2>&1 || { echo "loki_pg_start: the server did not start, see $dir/pg.log" >&2; return 1; }
