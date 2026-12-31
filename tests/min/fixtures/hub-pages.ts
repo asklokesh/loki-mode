@@ -290,7 +290,12 @@ const numbers = (o: Record<string, unknown> = {}) => ({ sources: [{ id: "prom", 
 const UNREAD = numbers({ watched: [{ id: "n1", repo: "acme/shop", work: null, query: "up", state: "watching", before: null, after: null, line: "up is watched.", at: ago(1), live: false, reads_at: null }] });
 const STATIONS = { "/v1/stations": { stations: [], asks: [], on: true, say: "Loki asks your own steps.", can: { set: true, lift: true } } };
 const EVENTS = { "/v1/events/out": { out: null, sent: [], on: true, say: "No address is set.", can: { set: true } } };
-const TOOLS = { "/v1/tools": { servers: [], say: "No server is set.", can: { change: true } } };
+const CATALOG = [{ id: "docs", title: "Docs suite", fields: [{ name: "workspace", label: "Workspace" }], client: [], key: "API key", unattended: { say: "Runs may read without a person." }, approve: "An admin of the suite approves Loki once.", notes: [] }];
+const TOOLS = { "/v1/tools": { catalog: CATALOG, servers: [], say: "No server is set.", can: { change: true } } };
+// a connection nobody approved yet, with one read tool and one write tool whose kept rule still says allow while Writes is off
+const NOT_APPROVED = "An admin of the suite has not approved Loki yet.";
+const HELD_TOOLS = { "/v1/tools": { catalog: CATALOG, say: "One connection.", can: { change: true }, servers: [{ id: "t1", name: "Docs", address: "https://docs.example.com/mcp", catalog: "docs", state: "not_approved", do: NOT_APPROVED, writes: false, key_kept: true, removed: false, calls_7d: 0,
+  uses: { prefix: "https://docs.example.com/", read: { tool: "read_page", arg: "id" }, write: null }, tools: [{ name: "read_page", description: "Reads a page.", rule: "allow", read_only: true, held: null }, { name: "make_page", description: "Makes a page.", rule: "allow", read_only: false, held: null }] }] } };
 const AGENTS = { "/v1/a2a/tasks": { card_address: "https://loki.example.com/card.json", card_mark: "", tasks: [], callers: [], say: "No task yet.", can: { cancel: true, change: true } } };
 const CHAT = {
   "/v1/chat/door": { adapter: "slack", mode: "socket", signing_ref: "", token_ref: "env:LOKI_SLACK_TOKEN", app_token_ref: "", keys: [{ key: "token_ref", label: "Bot token", help: "It starts with xoxb.", from: "missing" }], bot_name: null, address: null, manifest: "", setup_url: null, steps: [], last_test: null, mark: "not run", say: "Not connected yet.", can: { change: true, keys: true } },
@@ -309,6 +314,7 @@ const BACKLOG = { "/v1/backlog*": { take: null, take_offer: { sentence: "Loki ta
 const PRACTICE = { "/v1/repo/practice*": { summary: null, lines: [], can_start: true, why_not: null, price: { usd: [1, 2], minutes: null, basis: "" } } };
 const KEPT = { "/v1/knowledge/folder?*": { notice: "", files: [{ path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once." }] }, "/v1/knowledge/folder/file*": { path: "rules/money.md", word: "note", subject: "Money is rounded once", run: null, commit: null, restsOn: [], old: null, by: null, committed: false, text: "Round once.", revision: "a".repeat(64) } };
 const GUIDE = { "/v1/book*": { repo: "acme/shop", chapters: [{ key: "what", title: "What it is", sections: [{ id: "s1", title: "What it is", text: "A shop.", sources: [], made_at: ago(5) }] }], sections: [{ id: "s1", title: "What it is", text: "A shop.", sources: [], made_at: ago(5) }], edits: [], job: null, made_at: ago(5), say: "Written.", can: { make: true, edit: true, start: true } } };
+const COST_LIMIT = { "/v1/montrics/cost-limit": { available: true, limit_usd: null, say: "No limit is set.", only_your_repositories: false, windows: [], can: { set: true } } };
 const TARGET = { "/v1/montrics/target": { set: false, speed: "time_to_delivered", goal_ms: null, goal_text: "", base: { ms: null, n: 0 }, now: { ms: null, n: 0 }, day: 0, days: 30, verdict: "none", say: "No target is set.", by: null, at: null, can: { set: true } } };
 /** The read of a page with something more in it. */
 const amend = (path: string, more: Record<string, unknown>) => (p: any): Promise<void> => p.route(`**${path}`, async (r: any) => (r.request().method() === "GET" ? r.fulfill({ json: { ...(await (await r.fetch()).json().catch(() => ({}))), ...more } }) : r.fallback()));
@@ -320,7 +326,7 @@ const ROAD = { ...PIECE(),
   "/v1/work/rounds/diff?*": { file: CHANGED, patch: { added: 1, removed: 0, lines: ["@@ -1,1 +1,2 @@", " const a = 1;", "+const b = 2;"], from: 0, more: 0 }, since: null, say: null, code: null },
   "/v1/work/rounds/remarks": { rows: [], kept: 0, host: { read: true, say: null }, can_remark: true, can_send: true, verdict: { can: true, as: "ana", on: "github.com", head: "b".repeat(40), last: null, url: null } },
 };
-const changeSeen = then(amend("/v1/runs/s/rounds", { diff_stat: { base: "a", head: "b", files: [{ path: CHANGED, added: 1, removed: 0 }], added: 1, removed: 0 } }), (p) => serve(p, ROAD), (p) => p.click('text="See what changed"'));
+export const changeSeen = then(amend("/v1/runs/s/rounds", { diff_stat: { base: "a", head: "b", files: [{ path: CHANGED, added: 1, removed: 0 }], added: 1, removed: 0 } }), (p) => serve(p, ROAD), (p) => p.click('text="See what changed"'));
 const PREVIEW = { ...PIECE(), "/v1/preview?*": { previews: [], points: [], say: "", can: { decide: true, open: false, stop: false, remark: true }, of: { source: "s", run: "rounds" }, running: null }, "/v1/runs/s/rounds/seen": { say: "One answer.", pictures: [], answers: [{ request: "GET /total", before: { status: 200, body: "1" }, after: { status: 200, body: "2" }, changed: true }], left: [] } };
 const NEW_APP = { ...PIECE({ origin_repo: null, app: { name: "todo-app", folder: "/apps/todo-app" } }), "/v1/repos/remote?*": { has: false, can: true } };
 const EXPLAINED = { "/v1/runs/s/rounds/events*": { events: [...rounds, event(20, "judge", "prove", { key: "explain", parts: [{ says: "The total is rounded once.", at: "src/money/round.ts:12" }], ran: [] })], next_after: null } };
@@ -332,6 +338,11 @@ const allow = then((p) => serve(p, REFUSED), (p) => p.click('button:has-text("Wh
 const door = (name: string, file: string, part: string, answers: Record<string, unknown>, label: string, typed: string, press: string, path: string, pick: (b: any) => unknown, first: Record<string, string> = {}, want: unknown = typed): Field => ({
   name, file, at: CONNECT, reach: then(partOn(part, answers), opened, async (p) => { for (const [l, v] of Object.entries(first)) await p.fill(`#part-${part} >> role=textbox[name="${l}"s]`, v); }),
   box: `#part-${part} >> role=textbox[name="${label}"s]`, typed, press: `#part-${part} button:text-is("${press}")`, sends: { path, pick, want } });
+/** Settings, Connections with the company tools answered, and every fold of that part open: "Your own server" is one. */
+const toolsOn = (answers: Record<string, unknown>) => then(partOn("tools", answers), opened, async (p: any) => { await p.waitForSelector("#part-tools [data-testid=tool-door] details"); await p.evaluate(() => document.querySelectorAll("#part-tools details").forEach((d) => { (d as HTMLDetailsElement).open = true; })); });
+const ownTool = (name: string, label: string, typed: string, pick: (b: any) => unknown, first: Record<string, string>): Field => ({
+  name, file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(TOOLS), async (p: any) => { for (const [l, v] of Object.entries(first)) await p.fill(`#part-tools >> role=textbox[name="${l}"s]`, v); }),
+  box: `#part-tools >> role=textbox[name="${label}"s]`, typed, press: '#part-tools button:text-is("Add server")', sends: { path: "/v1/tools", pick, want: typed } });
 /** The page of an app that names no place to run; the proposed lines are read by a press. */
 const noPlace = then((p) => serve(p, PLACE), async (p) => { await p.click('button:text-is("Set up a place on this computer")'); });
 const sender = (label: string, typed: string, key: string, kind: string): Field => ({ ...door(`A signal source: ${label}`, "Proposals.tsx", "signals", SIGNALS, label, typed, "Add source", "/v1/signals/sources", (b) => b[key]), reach: then(partOn("signals", SIGNALS), opened, async (p) => {
@@ -448,10 +459,19 @@ export const FIELDS: readonly Field[] = [
   { name: "Who owns the dollars of a team", file: "TeamPools.tsx", at: "#org/members", reach: then((p) => serve(p, POOLS), (p) => p.click('text="Web team"'), (p) => p.fill('aside >> role=spinbutton[name="Dollars a month"i]', "50")), box: 'aside >> role=textbox[name="Owner (name or email)"i]', typed: NAME, press: 'aside button:text-is("Save")', sends: { path: "/v1/teams/pools", pick: (b) => b.owner, want: NAME } },
   { name: "The start command of an app with no place", file: "Deploys.tsx", at: "#deploys", reach: noPlace, box: 'role=textbox[name="Start command"i]', typed: `PORT=$PORT node "src/my server.js" --name='shop'`, press: '[data-testid=set-up-place] button:text-is("Set it up")', sends: { path: "/v1/ship/place", pick: (b) => b.start, want: `PORT=$PORT node "src/my server.js" --name='shop'` } },
   { name: "The port of an app with no place", file: "Deploys.tsx", at: "#deploys", reach: noPlace, box: 'role=textbox[name="Port"i]', typed: "4100", press: '[data-testid=set-up-place] button:text-is("Set it up")', sends: { path: "/v1/ship/place", pick: (b) => b.port, want: 4100 } },
-  door("The name of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Name", NAME, "Add server", "/v1/tools", (b) => b.name, { Address: "http://127.0.0.1:9000/mcp" }),
-  door("The address of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Address", "http://127.0.0.1:9000/mcp?a=1&b=2", "Add server", "/v1/tools", (b) => b.address, { Name: "Docs" }),
-  { ...door("The key of a tool server", "ToolDoor.tsx", "tools", TOOLS, "Key", "k-'a'\"b\"&c:1", "Add server", "/v1/tools", (b) => b.key, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }), box: '#part-tools input[type=password]' },
-  door("The variable a tool server's key is in", "ToolDoor.tsx", "tools", TOOLS, "Environment variable", "DOCS_KEY-2", "Add server", "/v1/tools", (b) => b.key_ref, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }),
+  ownTool("The name of a tool server", "Name", NAME, (b) => b.name, { Address: "http://127.0.0.1:9000/mcp" }),
+  ownTool("The address of a tool server", "Address", "http://127.0.0.1:9000/mcp?a=1&b=2", (b) => b.address, { Name: "Docs" }),
+  { ...ownTool("The key of a tool server", "Key", "k-'a'\"b\"&c:1", (b) => b.key, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }), box: '#part-tools input[type=password]' },
+  ownTool("The variable a tool server's key is in", "Environment variable", "DOCS_KEY-2", (b) => b.key_ref, { Name: "Docs", Address: "http://127.0.0.1:9000/mcp" }),
+  { name: "A field of a tool from the catalog", file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(TOOLS), (p) => p.click('#part-tools button:text-is("Docs suite")'), (p) => p.fill('#part-tools form input[type=password] >> nth=0', "made-up")), box: '#part-tools >> role=textbox[name="Workspace"s]', typed: LINE, press: '#part-tools button:text-is("Add")', sends: { path: "/v1/tools", pick: (b) => b.fields?.workspace, want: LINE } },
+  // guard: a connection that is not approved says what to do
+  { name: "A tool connection that is not approved shows what to do", file: "ToolDoor.tsx", at: CONNECT, again: true, reach: then(toolsOn(HELD_TOOLS), (p: any) => p.getByText(NOT_APPROVED).first().waitFor()), box: '#part-tools >> role=textbox[name="Name"s]', typed: NAME },
+  // guard: no write tool can be allowed while Writes is off; the same open panel holds the "Use for goals and notes" box
+  { name: "The link prefix of a tool, with every write held while Writes is off", file: "ToolDoor.tsx", at: CONNECT, reach: then(toolsOn(HELD_TOOLS), (p) => p.click('#part-tools tr[data-row] >> text="Docs"'), async (p: any) => {
+    const rule = 'aside [aria-label="Rule for make_page"]';
+    await p.locator(`${rule} button[aria-pressed="true"]:text-is("Refuse")`).waitFor();
+    if (await p.locator(`${rule} button:enabled`).count()) throw new Error("a write can be allowed while Writes is off");
+  }), box: 'aside >> role=textbox[name="Link prefix"s]', typed: "https://docs.example.com/p?a=1&b=2", press: 'aside button:text-is("Save")', sends: { path: "/v1/tools/t1/uses", pick: (b) => b.prefix, want: "https://docs.example.com/p?a=1&b=2" } },
   door("A service that may start work", "A2aDoor.tsx", "a2a", AGENTS, "Service name", NAME, "Add", "/v1/a2a/callers", (b) => b.caller, { "Limit in dollars": "5" }),
   door("The limit of a service", "A2aDoor.tsx", "a2a", AGENTS, "Limit in dollars", "12.50", "Add", "/v1/a2a/callers", (b) => b.limit_usd, { "Service name": "ci" }),
   { ...door("A key of team chat", "ChatDoor.tsx", "chat", CHAT, "", "xoxb-1:'a'&b", "Save", "/v1/chat/door/key/token_ref", (b) => b.value), box: '#part-chat input[type=password]' },
@@ -473,6 +493,7 @@ export const FIELDS: readonly Field[] = [
     return r.fulfill({ json: { ...READY_ANSWER, scan_host: next.host, scan_scope: next, rows: [{ ...READY_ANSWER.rows[0], scan_scope: next }] } });
   })), box: 'role=searchbox[name="Search readiness repositories"i]', typed: READY_SCOPE.repo, press: 'button[aria-label="Review scan for acme/shop"]', then: 'dialog button:text-is("Start scan")', review: [READY_SCOPE.host], blocks: "/v1/org/ready/scan", shows: "The readiness update could not be confirmed." },
   { name: "Safe fixes a day", file: "Holes.tsx", at: "#holes", reach: then((p) => serve(p, HOLES), (p) => p.click('button:text-is("The rule")')), box: 'role=textbox[name="Safe fixes Loki starts by itself each day"i]', typed: "3", press: 'button:text-is("Save the rule")', sends: { path: "/v1/holes/rule", pick: (b) => b.rule.fix_safe_a_day, want: 3 } },
+  { name: "The cost limit on Montrics", file: "DriftLine.tsx", at: "#montrics", reach: then((p) => serve(p, COST_LIMIT)), box: 'role=spinbutton[name="Limit per accepted change, in US dollars"i]', typed: "2.5", press: '[data-testid="drift"] button:text-is("Save")', sends: { path: "/v1/montrics/cost-limit", pick: (b) => b.usd, want: 2.5 } },
   { name: "The target of Montrics", file: "Montrics.tsx", at: "#montrics", reach: then((p) => serve(p, TARGET), (p) => p.click('button:has-text("Set a target")')), box: 'role=spinbutton[name="At most"i]', typed: "2.5", press: 'button:text-is("Set target")', sends: { path: "/v1/montrics/target", pick: (b) => b.goal_ms, want: 9_000_000 } },
   ...([["Name", NAME, "name", "rule"], ["Words a line must hold", `"card declined" & it's late`, "rule", "rule"], ["Environment variable", "SIGNAL_KEY-2", "secret_ref", "rule"], ["Label", "bug: from a customer", "label", "github"]] as const).map(([label, typed, key, kind]) => sender(label, typed, key, kind)),
   { ...sender("Secret", "s-'a'\"b\"&c:1", "secret", "rule"), box: '#part-signals input[type=password]' },

@@ -3,19 +3,22 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
-import { outcomeUnknown, useAct } from "../lib/data";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { authToken, base, deploymentDecisionReceipt, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type AccessPageFinding, type DeployChecks, type KeptAccessibility, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
+import { actionFailure, outcomeUnknown, useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
 import { href, setQuery, useRoute, withQuery } from "../lib/router";
 import { acceptDeploy, rollBackDeploy } from "../lib/ship";
 import { appHref, DoorActions, localSay, onThisComputer, Told } from "./AppDoor";
-import { Button, CopyButton, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
+import { Button, CopyButton, Fold, MenuButton, PageHead, SidePanel, TextField, Tabs, type MenuItem } from "./Controls";
 import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
+import { Affected } from "./Affected";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
+import { ServiceRecord } from "./ServiceRecord";
+import { Settlement } from "./Settlement";
 import { changeName, changesOf, ChangeView, moveResult, RecordedMove, SchemaWrites, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -179,7 +182,53 @@ export function Checks({ c }: { c: DeployChecks }) {
         c.lines ? `App checks: ${ended(c.lines.note)}${missed.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason || x.state.replace(/_/g, " ")}`)}`).join("")}` : "No app checks were recorded for this build.")}
       {row(c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad", `${c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}${c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`).join("")}`)}
       {row(state !== "watched" || new_errors == null || allowed == null ? "idle" : new_errors > allowed ? "bad" : "ok", `Errors after it: ${c.errors.note}`)}
+      {(c.numbers ?? []).map((n, i) => <Fragment key={i}>{row(n.state === "within" ? "ok" : n.state === "over" ? "bad" : "idle",
+        `${n.name}: ${n.value ?? "unknown"}${n.unit ? ` ${n.unit}` : ""}, limit ${n.direction === "max" ? "at most" : "at least"} ${n.limit}${n.state !== "within" && n.note ? `. ${ended(said(n.note, n.name))}` : ""}`)}</Fragment>)}
+      {c.availability ? row(c.availability.state === "met" ? "ok" : c.availability.state === "not met" ? "bad" : "idle",
+        `${percent(c.availability.ratio)} of ${c.availability.samples} health sample${s(c.availability.samples)} answered over ${c.availability.window_s} seconds, target ${percent(c.availability.target)}${c.availability.state === "unknown" && c.availability.note ? `. ${ended(said(c.availability.note, "availability"))}` : ""}`) : null}
     </div>
+  );
+}
+
+/** A watch note without the name its row already starts with. */
+const said = (note: string, name: string): string => (note.startsWith(`${name}: `) ? note.slice(name.length + 2) : note);
+
+/** A share as a percent, cut and never rounded up, so a miss does not read as the target. Not measured is a word, never 0. */
+const percent = (x: number | null): string => (x === null ? "unknown" : `${Math.floor(x * 10_000 + 1e-6) / 100}%`);
+
+/** The kept accessibility reading of one place: what is new since the build before, then the rest, the pages nobody read and what no program can judge. */
+export function Accessibility({ kept, build, at }: { kept: KeptAccessibility; build: string | null; /** when the latest change at this place was recorded */ at?: string }) {
+  const [open, setOpen] = useState(false);
+  const { last, compared, cannot_judge } = kept;
+  const read = last.pages.filter((p) => p.state === "read").length, unread = last.pages.filter((p) => p.state === "not_read");
+  const key = (f: AccessPageFinding): string => JSON.stringify([f.page, f.rule, f.element]);
+  const added = new Set((compared?.new ?? []).map(key));
+  const fresh = last.findings.filter((f) => added.has(key(f))), rest = last.findings.filter((f) => !added.has(key(f)));
+  const list = (items: AccessPageFinding[], label: string): ReactNode => <ul aria-label={label}>{items.map((f, i) => <li key={i} className="lk-long">{f.page} <code>{f.element}</code>: {f.detail}</li>)}</ul>;
+  const other = !build || last.build !== build;
+  const apart = compared?.not_compared ?? [], both = last.pages.some((p) => p.state === "read" && !apart.includes(p.page));
+  const limited = last.pages.filter((p) => p.state === "read" && p.note);
+  const noted = (pages: typeof unread): string => pages.map((p) => (p.note ? `${p.page} (${p.note})` : p.page)).join(", ");
+  return (
+    <section className="lk-field" aria-label="Accessibility" data-testid="accessibility">
+      <h3>Accessibility</h3>
+      {other ? <p>This build was not checked. The last reading was of {last.build ? `build ${short(last.build)}` : "a build that was not recorded"}.</p> : <>
+      <p className="lk-f2">Read on {day(last.at)}.</p>
+      {at && Date.parse(last.at) < Date.parse(at) ? <p>This reading is older than the latest change recorded here.</p> : null}
+      {!read ? <p>Accessibility was not checked: no page was read.</p> : <>
+        {compared === null ? <p className="lk-f2">There is no earlier build to compare with.</p> :
+          fresh.length ? <><p>New since the build before:</p>{list(fresh, "New findings")}</> :
+          !both ? <p>No page was read in both builds, so nothing was compared.</p> : <p>Nothing new {apart.length ? "on the pages both builds read" : "since the build before"}.</p>}
+        {apart.length ? <p className="lk-long">Read in only one of the two builds, so not compared: {apart.join(", ")}</p> : null}
+        {rest.length ? <><Fold label={compared === null ? "Findings" : "Other findings"} count={rest.length} open={open} onToggle={() => setOpen(!open)} />{open ? list(rest, "Other findings") : null}</> :
+          fresh.length ? null : <p>No findings on the {read} page{s(read)} read.</p>}
+      </>}
+      {limited.length ? <p className="lk-long">Read in part: {noted(limited)}</p> : null}
+      {unread.length ? <p className="lk-long">Not read: {noted(unread)}</p> : null}
+      </>}
+      <p>An automatic check cannot judge:</p>
+      <ul>{cannot_judge.map((x) => <li key={x}>{x}</li>)}</ul>
+    </section>
   );
 }
 
@@ -269,14 +318,30 @@ type DecisionReceipt = NonNullable<ReturnType<typeof deploymentDecisionReceipt>>
 };
 type OnDecisionReceipt = (receipt: DecisionReceipt) => void;
 
+type Draft = { kind?: "accept" | "rollback" | null; reason?: string; said?: string; until?: string; issue?: string | null; start?: string; port?: string };
+/** Typed words and a refusal outlive the Loading state drawn while Live is read again. Memory only, kept apart by sign-in and Hub. */
+// kept across a re-read only: going anywhere else drops them, as before
+globalThis.addEventListener?.("hashchange", () => drafts.clear());
+const drafts = new Map<string, Draft>();
+const draftKey = (...of: (string | undefined)[]): string => JSON.stringify([base(), authToken(), ...of]);
+const keep = (key: string, value: Draft): void => { drafts.set(key, { ...drafts.get(key), ...value }); };
+
 function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fence, rollbackLabel, controller }: {
   repo: string; target: string; environment: ShipEnvironment; move?: string; onDone: () => void; gitops?: GitOpsDecision;
   fence: DecisionFence; rollbackLabel?: string; controller?: Standing; onReceipt?: OnDecisionReceipt;
 }) {
-  const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
-  const [reason, setReason] = useState("");
+  // the move list's take back is its own form: it must never open with what was typed into the place's
+  const draft = draftKey(repo, target, environment, move, rollbackLabel);
+  // a refusal because the move changed is said beside the move that is there now
+  const place = draftKey(repo, target, environment, undefined, rollbackLabel);
+  const [kept] = useState((): Draft => drafts.get(draft) ?? {});
+  // an accept whose report lapsed while it was away is opened again by the person; the reason stays
+  const [kind, setKind] = useState<"accept" | "rollback" | null>(kept.kind === "accept" && kept.until && Date.now() >= Date.parse(kept.until) ? null : kept.kind ?? null);
+  // the word typed to confirm production is never kept: it is typed again
+  const [reason, setReason] = useState(kept.reason ?? "");
   const [typed, setTyped] = useState("");
-  const [migrationIssue, setMigrationIssue] = useState<string | null>(null);
+  const [migrationIssue, setMigrationIssue] = useState<string | null>(kept.issue ?? null);
+  useEffect(() => { keep(draft, { kind, reason, until: controller?.controller_valid_until }); }, [draft, kind, reason, controller?.controller_valid_until]);
   const heldHeading = useRef<HTMLParagraphElement>(null), controls = useRef<HTMLDivElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   useEffect(() => {
@@ -287,6 +352,9 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   const needsName = kind === "rollback" && environment === "production";
   const confirmed = typeof gitops === "object" ? gitops : undefined;
   const canAccept = !controller || controllerFresh(controller);
+  useEffect(() => { if (kind === "accept" && !canAccept) setKind(null); }, [kind, canAccept]);
+  const forget = (): void => { keep(draft, { said: undefined }); drafts.delete(place); };
+  const refused = drafts.get(draft)?.said ?? drafts.get(place)?.said;
   const identity = JSON.stringify([repo, target, environment, move, kind, confirmed?.commit, fence.key,
     controller?.controller_observed_at, controller?.controller_valid_until]);
   const mountedIdentity = useRef<string | null>(null);
@@ -302,6 +370,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
       ...(kind === "accept" && confirmed ? { gitops_move: confirmed.move } : {}) };
     const address = location.hash, token = authToken(), hub = base();
     const sameScope = () => location.hash === address && authToken() === token && base() === hub;
+    forget();
     void act(async () => {
       const release = await fence.reserve();
       if (!release) throw new Error("The original decision could not be reserved. Refresh the deployment evidence.");
@@ -322,6 +391,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
         if (sameScope() && mountedIdentity.current === identity)
           onReceipt?.({ ...receipt, kind, repo, target, environment, expected_deploy: move });
         release();
+        drafts.delete(draft);
         return receipt.say;
       } catch (e) {
         const migrationHeld = e instanceof HttpError && e.status === 409 && e.code === "migration_unconfirmed";
@@ -331,13 +401,17 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
           deploymentId.test(e.body.result_deploy) && e.body.result_deploy !== move &&
           (e.body.application_hold === "authority_changed" || e.body.application_hold === "application_unhealthy" ||
             e.body.application_hold === "reversal_reconciled");
-        if (applicationHeld) { release(); setKind(null); setReason(""); setTyped(""); }
+        if (applicationHeld) { release(); setKind(null); setReason(""); setTyped(""); keep(draft, { kind: null, reason: "" }); }
         if (e instanceof HttpError && (beforeWrite || (e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
             [400, 401, 403, 404].includes(e.status))) release();
-        else { setKind(null); setReason(""); setTyped(""); }
-        if ((migrationHeld || beforeWrite || applicationHeld) && sameScope() && mountedIdentity.current === identity) {
-          if (migrationHeld) setMigrationIssue("Ask the database operator to review the original database and signed reversal records before taking another action.");
-          onDone();
+        else { setKind(null); setReason(""); setTyped(""); keep(draft, { kind: null, reason: "" }); }
+        if (sameScope()) {
+          const issue = "Ask the database operator to review the original database and signed reversal records before taking another action.";
+          const moved = e instanceof HttpError && e.code === "move_changed";
+          if (migrationHeld) setMigrationIssue(issue);
+          keep(moved ? place : draft, { said: actionFailure(e), ...(migrationHeld ? { issue } : {}) });
+          // read Live again for a held answer, or when the form that sent this is no longer the one drawn
+          if (migrationHeld || beforeWrite || applicationHeld || mountedIdentity.current !== identity) onDone();
         }
         throw e;
       }
@@ -357,8 +431,8 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
     <div className="lk-sect" data-testid="decide" ref={controls} tabIndex={-1}>
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
-        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>{rollbackLabel ?? "Take back"}</Button>
+        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => { forget(); setKind(kind === "accept" ? null : "accept"); }}>Accept this build</Button> : null}
+        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => { forget(); setKind(kind === "rollback" ? null : "rollback"); }}>{rollbackLabel ?? "Take back"}</Button>
       </div>
       {kind && (kind !== "accept" || canAccept) ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -366,10 +440,10 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
           {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
-          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => { forget(); setKind(null); }}>Cancel</Button></div>
         </form>
       ) : null}
-      <Told said={said} />
+      <Told said={said ?? (refused ? { t: refused, bad: true } : null)} />
     </div>
   );
 }
@@ -595,6 +669,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
+      {c.mark === "Live" && c.now?.accessibility ? <Accessibility kept={c.now.accessibility} build={c.now.commit} at={c.now.at} /> : null}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {typeof image === "string" && image ? <p className="lk-long">Recorded image <code>{image}</code> <CopyButton small text={image} what="image digest" />. The Hub has not read the image that is serving.</p> : null}
@@ -828,6 +903,7 @@ function PaymentIncidents({ repo, record, selected }: { repo: string; record: Sh
           {p.orders?.length ? <details><summary>{p.orders.length} affected {p.orders.length === 1 ? "order" : "orders"}</summary>
             <ul>{p.orders.map(order => <li key={order}><code className="lk-long">{order}</code></li>)}</ul>
           </details> : null}
+          {exactRepo ? <Settlement repo={exactRepo} incident={p.id} /> : null}
         </li>;
       })}</ul>
       : withheld || unlinked ? null : <p>{selected ? "The selected incident could not be confirmed for this deployment, environment and revision." : "No payment incident is linked to this deployment in the available record."}</p>}
@@ -903,6 +979,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
           </> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}
         </section> : null}
         {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
+        {!historical && (!at || at === "production") && a.repo.repo.startsWith("github.com/") ? <section className="lk-sect" aria-label="Who was affected"><h2>Who was affected</h2><Affected key={a.repo.repo} repo={repoName(a.repo.repo)} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>
     </SidePanel>
@@ -965,12 +1042,14 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
   const [p, setP] = useState<Proposal | null>(null), [start, setStart] = useState(""), [port, setPort] = useState(""), [made, setMade] = useState<{ lines: string; sha256: string } | null>(null);
   const [hashError, setHashError] = useState("");
   const read = useAct(), send = useAct(), phone = usePhone(), fixed = !globalThis.crypto?.subtle;
+  const draft = draftKey("place", repo);
   const fill = async (): Promise<void> => {
     const a = await hubGet<PlaceAnswer>(`/v1/ship/place?repo=${encodeURIComponent(repo)}`);
     if (a.has) return onDone(`${name} has a place already.`);
     if (!a.can || !a.proposal) throw new Error(a.why_not ?? "A place cannot be set up for this app from here.");
     JSON.parse(a.proposal.lines);
-    setP(a.proposal); setStart(a.proposal.start); setPort(String(a.proposal.port)); setMade(a.proposal);
+    const typed = drafts.get(draft);
+    setP(a.proposal); setStart(typed?.start ?? a.proposal.start); setPort(typed?.port ?? String(a.proposal.port)); setMade(a.proposal);
   };
   const same = !!p && start.trim() === p.start && port === String(p.port), good = start.trim() !== "" && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const lines = p ? same ? p.lines : good && !fixed ? placeLinesFor(p.lines, start.trim(), Number(port)) : "" : "";
@@ -990,10 +1069,10 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
     void send.act(async () => {
       try {
         const r = await sendJson<{ say: string }>("POST", "/v1/ship/place", { repo, start: start.trim(), port: Number(port), shown: made.sha256 });
-        setP(null); onDone(r.say);
+        drafts.delete(draft); setP(null); onDone(r.say);
         return "";
       } catch (e) {
-        if (e instanceof HttpError && e.code === "changed") await fill();
+        if (e instanceof HttpError && e.code === "changed") { drafts.delete(draft); await fill(); }
         // a lost reply may have written the policy: the form closes, so another yes starts from a fresh read
         else if (outcomeUnknown(e)) setP(null);
         throw e;
@@ -1003,7 +1082,7 @@ export function SetUpPlace({ repo, name = repoName(repo), onDone }: { repo: stri
   return (
     <div data-testid="set-up-place">
       <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!p} onClick={() => (p ? setP(null) : void read.act(async () => { await fill(); return ""; }))}>Set up a place on this computer</Button></div>
-      {p ? <PlacePanel repo={name} start={start} port={port} lines={lines} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={ready} onStart={setStart} onPort={setPort} onYes={yes} onClose={() => setP(null)} /> : null}
+      {p ? <PlacePanel repo={name} start={start} port={port} lines={lines} found={p.start !== ""} fixed={fixed} busy={send.busy} ready={ready} onStart={(v) => { setStart(v); keep(draft, { start: v }); }} onPort={(v) => { setPort(v); keep(draft, { port: v }); }} onYes={yes} onClose={() => { drafts.delete(draft); setP(null); }} /> : null}
       {hashError ? <Note tone="bad">{hashError}</Note> : null}
       <Told said={read.said?.bad ? read.said : null} />
       <Told said={send.said?.bad ? send.said : null} />
@@ -1160,8 +1239,13 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
 }
 const only = (repos: readonly ShipRepo[]): string => (repos.length === 1 ? `, ${nameOf(repos[0]!)}` : "");
 
-/** back: the list or item that sent the person here, kept by App.tsx. */
-export function Deploys({ back }: { back?: { href: string; label: string } } = {}) {
+/** The service record, folded. It is read only once opened: the Hub asks each declared cost source for it. */
+function Services() {
+  const [shown, setShown] = useState(false);
+  return <details className="lk-sect" onToggle={(e) => { if (e.currentTarget.open) setShown(true); }}><summary className="lk-tap">Service record</summary>{shown ? <ServiceRecord /> : null}</details>;
+}
+
+export function Deploys() {
   const route = useRoute();
   const [again, setAgain] = useState(0);
   const pageHeading = useRef<HTMLDivElement>(null);
@@ -1224,7 +1308,6 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
     {acknowledged.waits ? <p>Review the recorded rollback and confirm the serving revision before taking another action.</p> : null}
     {resultHref ? <Button href={resultHref}>Review the recorded {acknowledged.kind === "rollback" ? "rollback" : "acceptance"}</Button> : null}
   </div>;
-  const backLink = back ? <p><Button small icon="back" href={back.href}>Back to {back.label}</Button></p> : null;
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ ...route.query, open: id, app: null,
     incident: null, incident_repo: null, head: null, target: null, expected_deploy: null, at: id ? at ?? null : null }), [route.query]);
   const scoped = repos && filter ? repos.filter(r => repoMatches(r.repo, filter)) : repos;
@@ -1242,7 +1325,7 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
         !expected || !deploymentId.test(expected) || !place || place.deploy !== expected ||
         !record?.trusted || (record.kind !== "deploy" && record.kind !== "rollback") ||
         record.target !== place.target || record.environment !== place.environment) {
-      return <div className="lk-scroll lk-pad">{backLink}{acknowledgment}<Empty icon="ship" title={acknowledged ? "Original deployment is no longer selected" : "Deployment review unavailable"}
+      return <div className="lk-scroll lk-pad">{acknowledgment}<Empty icon="ship" title={acknowledged ? "Original deployment is no longer selected" : "Deployment review unavailable"}
         action={<Button href={href.hub("deploys")}>Open Live</Button>} center>
         The current signed record does not match this deployment link. Review the original move in Live before acting.
       </Empty></div>;
@@ -1259,8 +1342,8 @@ export function Deploys({ back }: { back?: { href: string; label: string } } = {
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(targetPin ?? ""));
   const open = conflictingIncident || conflictingDeployment ? "unavailable-record" :
     app ? appScope && (!selected || selected === appScope) ? appScope : "unavailable-app" : selected ?? null;
-  const lead = backLink || acknowledgment ? <>{backLink}{acknowledgment}</> : null;
-  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  const lead = acknowledgment || null;
+  return <><div className="lk-pad lk-nobot" ref={pageHeading} tabIndex={-1} aria-label="Live"><PageHead title="Live" />{open ? null : lead}{open ? null : <Services />}</div><DeploysView key={filter ?? ""} lead={lead} filter={filter} repos={scoped} err={err} onRetry={() => { pageHeading.current?.focus(); retry(); }} noPlace={filter ? noPlace.filter(n => repoMatches(n.repo, filter)) : noPlace} canDecide={history?.can_decide === true} onDecided={decided} onReceipt={onReceipt} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={open} at={route.query?.["at"] ?? null} incident={route.query?.["incident"] ?? null} incidentRepo={route.query?.["incident_repo"] ?? null}
     commitPin={pinnedHistory ? commitPin : undefined} targetPin={pinnedHistory ? targetPin : undefined} onOpen={onOpen} /></>;
 }

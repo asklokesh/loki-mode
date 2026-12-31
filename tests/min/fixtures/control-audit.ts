@@ -6,8 +6,8 @@ import "./home-guard.ts";
 // Plants (each alone, its leg red, then restored): runner_report.ts startFacts ignoring tty, and its login order reversed; audit_export.ts without the
 // organisation clause, and csvCell without the leading-character rule; audit_stream.ts marks moved before the send (a failed batch is lost), arrived read by
 // "ts" (a late run is passed by), a claim that does not move next_at (two Hubs send twice), record() without redactSecrets.
-import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHmac, createPublicKey, generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
@@ -389,6 +389,125 @@ await leg("a hold released by its run's end stays released when retention remove
   eq([P.setRetention(t.db.$client, "acme", { runs: 1 }, "ana"), caps.listCaps(t.db, "acme", at).reserved], [null, []], "ended at a known cost");
   P.applyRetention(t.db.$client, new Date(at.getTime() + 2 * 86_400_000));
   eq(caps.listCaps(t.db, "acme", at).reserved, [], "removing the run gave the hold back to nobody"); t.close();
+});
+// ---- the signed access statement (server/access_statement.ts, GET /v1/audit/statement) ----
+const SIGNER = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+const { accessStatement } = await import(join(CP, "server/access_statement.ts"));
+const PARTS = ["people", "keys", "hub_owner", "invites", "sign_in", "retention", "endpoints", "region_pin", "company", "streams", "hub_streams", "stops", "audit"];
+/** Runs f with only these signing-key settings in the environment, then puts the old ones back. */
+const signingEnv = async (set: Record<string, string>, f: () => Promise<void>) => {
+  const names = ["LOKI_RECEIPT_SIGNING_KEY", "LOKI_RECEIPT_SIGNING_KEY_FILE", "HOME"], was = names.map((k) => process.env[k]);
+  try { delete process.env.LOKI_RECEIPT_SIGNING_KEY; delete process.env.LOKI_RECEIPT_SIGNING_KEY_FILE; Object.assign(process.env, set); await f(); }
+  finally { names.forEach((k, i) => { if (was[i] === undefined) delete process.env[k]; else process.env[k] = was[i]; }); }
+};
+const statement = async (t: App, query: string) => { const r = await t.app.fetch(new Request(`http://hub/v1/audit/statement${query}`, { headers: { authorization: `Bearer ${OWNER}` } })); return { status: r.status, head: r.headers, text: await r.text() }; };
+const statementRows = (t: App) => t.db.$client.query("select target, result from actions where kind = 'audit.statement'").all() as { target: string; result: string }[];
+await leg("the access statement is signed, a changed byte fails the check, it holds no secret, and it leaves as an attachment with one audit row", async () => {
+  const pair = generateKeyPairSync("ed25519"), pem = pair.privateKey.export({ type: "pkcs8", format: "pem" }) as string, pub = createPublicKey(pair.privateKey);
+  await signingEnv({ LOKI_RECEIPT_SIGNING_KEY: pem }, async () => {
+    const t = mk();
+    try {
+      const tok = orgs(t), people = await import(join(CP, "db/people.ts"));
+      people.setProvider(t.db, "acme", { kind: "oidc", issuer: "https://idp.example.test", client_id: "hub", client_secret: "env:SSO_PLACE_MARK_SECRET", base_url: "https://hub.example.test", default_role: "viewer" });
+      stream.putSink(t.db.$client, "siem", { url: "https://siem.example.test/in?key=PLACE_MARK_QUERY", org: "acme", secret: "env:STREAM_PLACE_MARK_SECRET", auth_header: "X-Auth-Mark" });
+      const r = await statement(t, "?org=acme");
+      eq(r.status, 200, "status");
+      eq([r.head.get("content-disposition"), r.head.get("cache-control")], ['attachment; filename="loki-access-acme.json"', "no-store"], "an attachment, not stored");
+      const rec = JSON.parse(r.text);
+      eq([rec.schema, rec.org, rec.signed], ["loki.access_statement/1", "acme", true], "head");
+      eq(PARTS.filter((k) => rec[k]?.unread !== undefined), [], "every part was read");
+      eq([rec.people.map((m: { user_id: string }) => m.user_id), rec.keys.length, rec.streams.length, rec.sign_in?.kind], [["ada"], 1, 1, "oidc"], "what it holds");
+      eq([rec.streams[0].url, rec.hub_streams, rec.company], ["https://siem.example.test", 0, null], "a stream as far as its host, no Hub-wide stream, no company");
+      eq(SIGNER.signedRecordProblem(rec, "access statement", pub), null, "the signature holds");
+      const edited = r.text.replace('"org": "acme"', '"org": "acmf"');
+      ok(edited !== r.text, "nothing was edited");
+      ok(SIGNER.signedRecordProblem(JSON.parse(edited), "access statement", pub), "one changed byte passed the check");
+      for (const secret of [tok, OWNER, "PLACE_MARK", "X-Auth-Mark", "PRIVATE KEY", new Bun.CryptoHasher("sha256").update(tok).digest("hex")]) ok(!r.text.includes(secret), `the statement holds ${secret.slice(0, 12)}`);
+      eq(statementRows(t), [{ target: "acme", result: "ok" }], "one audit row");
+    } finally { t.close(); }
+  });
+});
+await leg("with no signing key the access statement says it is unsigned and why, and no key is made", async () => {
+  const t = mk(), home = join(t.dir, "home"); mkdirSync(home);
+  await signingEnv({ HOME: home }, async () => {
+    try {
+      orgs(t);
+      const r = await statement(t, "?org=acme");
+      eq(r.status, 200, "status");
+      const rec = JSON.parse(r.text);
+      eq([rec.signed, typeof rec.why === "string" && rec.why.length > 0, rec.signature], [false, true, undefined], "unsigned, with a reason");
+      ok(!existsSync(join(home, ".loki", "keys", SIGNER.RECEIPT_SIGNER_BASENAME)), "a signing key was made");
+    } finally { t.close(); }
+  });
+});
+await leg("a part of the access statement that cannot be read says unread, never an empty list", async () => {
+  const t = mk(), home = join(t.dir, "home"); mkdirSync(home);
+  await signingEnv({ HOME: home }, async () => {
+    try {
+      orgs(t);
+      const broken = () => { throw new Error("cannot read here\nsecond line"); }, client = { query: broken, prepare: broken };
+      const rec = accessStatement({ select: broken, $client: client } as any, client as any, "acme", "ana", {});
+      for (const k of PARTS) eq(rec[k], { unread: "cannot read here" }, k);
+    } finally { t.close(); }
+  });
+});
+await leg("the access statement names the Hub owner's access and counts only the browsers still paired", async () => {
+  const t = mk();
+  try {
+    orgs(t);
+    const auth = await import(join(CP, "server/auth.ts"));
+    const kept = auth.mintBrowser(t.db, { label: "laptop", how: "link" }), gone = auth.mintBrowser(t.db, { label: "old phone", how: "phone" });
+    t.db.$client.query("update hub_browsers set revoked_at = ? where id = ?").run(new Date().toISOString(), gone.id);
+    const r = await statement(t, "?org=acme");
+    eq(JSON.parse(r.text).hub_owner, { may: "everything in every organisation of this Hub", paired_browsers: 1 }, "hub_owner");
+    for (const secret of [kept.token, kept.id, gone.id]) ok(!r.text.includes(secret), "the statement names a browser or its sign-in");
+  } finally { t.close(); }
+});
+await leg("the access statement lists open invites and sign-in links only, of this organisation, without ids or secrets", async () => {
+  const t = mk();
+  try {
+    orgs(t);
+    ten.createOrg(t.db, { id: "beta" });
+    const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+    const put = (id: string, org: string, role: string, expires: string, more: { used?: string; revoked?: string; for_user?: string } = {}) =>
+      t.db.$client.query("insert into org_invites (id, org_id, role, invited_by, created_at, expires_at, secret_sha256, used_at, used_by, revoked_at, for_user) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(id, org, role, "ada", day(-9), expires, `INVITE_MARK_SECRET_${id}`, more.used ?? null, null, more.revoked ?? null, more.for_user ?? null);
+    put("INVITE_MARK_open", "acme", "member", day(1));
+    put("INVITE_MARK_link", "acme", "viewer", day(2), { for_user: "ada" });
+    put("INVITE_MARK_used", "acme", "admin", day(1), { used: day(-1) });
+    put("INVITE_MARK_back", "acme", "admin", day(1), { revoked: day(-1) });
+    put("INVITE_MARK_late", "acme", "admin", day(-1));
+    put("INVITE_MARK_else", "beta", "admin", day(1));
+    const r = await statement(t, "?org=acme");
+    const rows = (JSON.parse(r.text).invites as { role: string; expires_at: string; for_user: string | null }[]).sort((a, b) => a.role.localeCompare(b.role));
+    eq(rows.map((x) => [x.role, x.for_user, Object.keys(x).sort()]), [["member", null, ["expires_at", "for_user", "role"]], ["viewer", "ada", ["expires_at", "for_user", "role"]]], "invites");
+    ok(!r.text.includes("INVITE_MARK"), "the statement holds an invite id or secret");
+  } finally { t.close(); }
+});
+await leg("the access statement says which roles a company sign-in gives, and says unread or unreadable for damaged settings", async () => {
+  const t = mk();
+  try {
+    orgs(t);
+    const people = await import(join(CP, "db/people.ts"));
+    const signIn = async () => JSON.parse((await statement(t, "?org=acme")).text).sign_in;
+    eq(await signIn(), null, "no company sign-in");
+    people.setProvider(t.db, "acme", { kind: "oidc", issuer: "https://idp.example.test", client_id: "hub", client_secret: "env:SSO_PLACE_MARK_SECRET", base_url: "https://hub.example.test", default_role: "viewer", group_claim: "teams", group_roles: { eng: "member" } });
+    people.setDomains(t.db, "acme", ["acme.test"]);
+    const said = async () => { const p = await signIn(); return [p.required, p.default_role, p.group_claim, p.group_roles, p.domains, p.provisioned_only, p.unreadable]; };
+    eq(await said(), [false, "viewer", "teams", { eng: "member" }, ["acme.test"], false, undefined], "the sign-in");
+    ten.createToken(t.db, { orgId: "acme", name: "scim", role: "provisioner" });
+    eq((await signIn()).provisioned_only, true, "provisioned only once an identity provider holds a token");
+    t.db.$client.query("update sso_providers set domains = ?, group_roles = ? where org_id = ?").run("{", "{", "acme");
+    eq(await said(), [false, "viewer", "teams", {}, { unread: "the e-mail domains could not be read" }, true, true], "damaged settings");
+  } finally { t.close(); }
+});
+await leg("an access statement for an unknown organisation is refused", async () => {
+  const t = mk();
+  try {
+    orgs(t);
+    eq((await statement(t, "?org=nobody")).status, 400, "status");
+    eq(statementRows(t), [], "no statement was recorded");
+  } finally { t.close(); }
 });
 for (const l of out) console.log(l);
 if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");

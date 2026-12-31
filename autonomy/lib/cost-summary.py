@@ -29,8 +29,7 @@ obeys the same rule, by importing the same predicate rather than restating it:
 
 Definitions, stated because an unstated denominator is its own dishonesty:
   cache hit ratio = cache_read / (input_tokens + cache_read)
-    i.e. share of everything read IN that came from cache. Same denominator as
-    iteration_attribution.prompt_block, so both surfaces report one number.
+    i.e. share of everything read IN that came from cache.
   measured = the record carries a non-zero cost or token count
     (efficiency_cost.record_is_measured -- the single definition).
 
@@ -94,6 +93,8 @@ def _count_iteration_files(loki_dir):
 
 def _ratio(cache_read, fresh_input):
     """cache_read / (fresh_input + cache_read), or None when nothing was read."""
+    if cache_read is None or fresh_input is None:
+        return None
     denom = fresh_input + cache_read
     if denom <= 0:
         return None
@@ -107,7 +108,10 @@ def summarize(workspace="."):
     exists = max(_count_iteration_files(loki_dir), len(recs))
 
     iterations = []
-    totals = dict.fromkeys(TOKEN_FIELDS, 0)
+    totals = dict.fromkeys(TOKEN_FIELDS)
+    # tokens_measured:false (an ambiguous resumed session) makes every token
+    # total unknown, as does a field that no measured record carries.
+    tokens_unknown = any(r.get("tokens_measured") is False for r in recs)
     total_usd = 0.0
     measured = 0
     cost_points = []  # (iteration, usd) for measured costs only, for the trend
@@ -148,17 +152,20 @@ def summarize(workspace="."):
             total_usd += float(usd)
             cost_points.append((it, float(usd)))
         for f in TOKEN_FIELDS:
-            v = _num(rec.get(f))
+            v = None if rec.get("tokens_measured") is False else _num(rec.get(f))
             row[f] = v
             if v is not None:
-                totals[f] += int(v)
+                totals[f] = (totals[f] or 0) + int(v)
         row["cache_hit_ratio"] = _ratio(
-            row.get("cache_read_tokens") or 0, row.get("input_tokens") or 0)
+            row["cache_read_tokens"], row["input_tokens"])
         iterations.append(row)
 
     # A measured iteration can still carry tokens but no cost (an unpriced
     # model). Cost totals therefore key on cost_points, not on `measured`.
     have_cost = bool(cost_points)
+
+    if tokens_unknown:
+        totals = dict.fromkeys(TOKEN_FIELDS)
 
     out = {
         "workspace": os.path.abspath(workspace),
@@ -178,7 +185,7 @@ def summarize(workspace="."):
         "notes": [],
     }
     for f in TOKEN_FIELDS:
-        out["total_" + f] = totals[f] if measured else None
+        out["total_" + f] = totals[f]
 
     n = out["notes"]
     if exists == 0:

@@ -142,4 +142,16 @@ while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
 [ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 25 ] || bad "expected 25 legs: $out"
+# F1 (engine10/failures.ts): pytest parameters that hold a space keep their own test id, so a new failure is not taken for one the base already had.
+cat > "$T/pyid.ts" <<'TS'
+const f = await import(`${process.env.PROBE_ROOT!}/loki-ts/src/engine10/failures.ts`);
+const red = (p: string): string => `FAILED t.py::test_x[${p}] - assert 1`, ids = f.failIds(`${red("hello world")}\n${red("hello there")}\n2 failed in 1s`);
+const ok = ids.join("|") === "t.py::test_x[hello world]|t.py::test_x[hello there]" && f.sameFailures(red("hello there"), red("hello world"), ["t.py::test_x[hello there]"]).same === false;
+const two = ["t.py::test_new", "t.py::test_x[cat a.js > out]"], group = "FAILED t.py::test_x[1]@g - assert x == [1]\n1 failed in 1s";
+const stopped = "ERROR t.py::test_x[a - b] - ConnectionRefusedError: [Errno 111] Connection refused\n1 error in 1s";
+const more = f.comparableIds(two).length === 2 && f.failIds(group).join("|") === "t.py::test_x[1]@g" && f.unstartedSignature(stopped) !== null;
+console.log(ok && more ? "PASS F1 pytest parameters with a space keep their own id" : `FAIL F1 pytest parameters with a space keep their own id ${JSON.stringify(ids)}`);
+TS
+out="$(PROBE_ROOT="$ROOT" bun "$T/pyid.ts" 2>&1)" || bad "pytest id probe crashed: $out"
+case "$out" in PASS*) ok "${out#PASS }" ;; *) bad "${out#FAIL }" ;; esac
 finish

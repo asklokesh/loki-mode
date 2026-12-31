@@ -559,6 +559,19 @@ const a = await resolveAdapter("gemini"), x = agentAccess("gemini", { GEMINI_API
 console.log([a.name, a.capabilities().sandboxModes.join("+"), x.endpoint, Object.keys(x.env).join("+"), at.env.GOOGLE_GEMINI_BASE_URL, PROTOCOL_AGENTS.gemini.command("m1").join(" "), PROTOCOL_AGENTS.gemini.settings("m1", {}).GEMINI_CLI_TRUST_WORKSPACE].join(" | "));' 2>&1)"
 [ "$gm" = "gemini | container | generativelanguage.googleapis.com:443 | GEMINI_API_KEY+LOKI_ACP_MODEL | http://host.docker.internal:9 | gemini --acp --model m1 | false" ] \
     && ok "gemini: a container only, its key and its model id only, its own endpoint, started in protocol mode in a folder it does not trust" || bad "gemini adapter: $gm"
+lane="$(env -u LOKI_MODEL_ROUTE LOKI_MODEL_OVERRIDE=fable ANTHROPIC_BASE_URL=http://127.0.0.1:9 bash -c '. "$1/providers/model_routes.sh"; printf "sh=%s " "$(loki_model_route_lane_label)"; cd "$1/loki-ts" && bun -e "const m = await import(\"./src/providers/model_routes.ts\"); console.log(\"ts=\" + m.gatewayLaneLabel())"' _ "$ROOT" 2>&1)"
+[ "$lane" = "sh= ts=null" ] && ok "gateway lane: the fable alias is a Claude model, not a gateway one" || bad "gateway lane for fable: $lane"
+
+gl="$(cd "$ROOT/loki-ts" && GL="$T/guard-links" bun -e '
+const { beginGuard, finishGuard } = await import("./src/providers/provider_guard.ts"), fs = await import("node:fs");
+const d = process.env.GL + "/repo", out = process.env.GL + "/outside", git = (...a) => Bun.spawnSync(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(out); git("init", "-q"); fs.writeFileSync(d + "/a", "a"); git("add", "a"); git("commit", "-qm", "a");
+fs.symlinkSync(out, d + "/mine");
+const s = beginGuard(d, process.env.GL), quiet = finishGuard(s).ok;
+fs.symlinkSync(out, d + "/made");
+const r = finishGuard(s), there = (p) => { try { fs.lstatSync(d + "/" + p); return true; } catch { return false; } };
+console.log(quiet, r.ok, there("mine"), there("made"));' 2>&1)"
+[ "$gl" = "true false true false" ] && ok "guard: a symlink that was there before the session is kept; one the session made is removed" || bad "guard symlinks: $gl"
 # The adapters need relative imports and conformance builds a temporary child in its own dist.
 # Keep those writes out of the shared release tree while other groups execute the pinned CLI.
 provider_probe_root="$T/provider-check/loki-ts"
@@ -837,6 +850,19 @@ bsh LOKI_CMD_MAX_S=1 "$B" -c 'sleep 60' >/dev/null 2>&1; b3=$?; bsh LOKI_CMD_MAX
 cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 "$T/bnd/children"; echo "$i"; done | tr '\n' ' ')"
 [[ "$cc" == "1 2 "*'"permissionDecision":"deny"'*'LOKI_MAX_CHILD_SESSIONS: this session may start 2 child session(s), and it has. Do the rest here.'*" 3 " ]] && [ "$(grep -c 'child session(s), and it has. Do the rest here.' "$ROOT/autonomy/lib/bounded/opencode-child-cap.js")" = 1 ] \
     && ok "bounds: the hook of the CLI route lets the allowed child sessions start and refuses the next, naming the cap" || bad "bounds, child sessions: $cc"
+# Two hooks at once on the last slot: one starts, one is refused. The slow wc holds a counting hook between its write and its count.
+mkdir -p "$T/bnd/slow"; printf '#!/bin/sh\nsleep 1\nPATH=/usr/bin:/bin exec wc "$@"\n' > "$T/bnd/slow/wc"; chmod +x "$T/bnd/slow/wc"
+race=(); for i in 1 2; do printf '{}' | PATH="$T/bnd/slow:$PATH" sh "$ROOT/autonomy/hooks/child-cap.sh" 1 "$T/bnd/race" > "$T/bnd/race-out.$i" & race+=($!); done; wait "${race[@]}"
+[ "$(cat "$T/bnd/race-out.1" "$T/bnd/race-out.2" | grep -c '"permissionDecision":"deny"')" = 1 ] \
+    && ok "bounds: of two child sessions asked for at once with one slot left, one starts" || bad "bounds, child sessions at once: $(cat "$T/bnd/race-out.1" "$T/bnd/race-out.2" | tr '\n' ' ')"
+# A process the command put in a group of its own goes with it, on the time limit and on a signal to the shell.
+own='perl -e "setpgrp(0,0); exec q(sleep), 20" >/dev/null 2>&1 & echo $! > "$0"; wait'
+bsh LOKI_CMD_MAX_S=1 "$B" -c "$own" "$T/bnd/own.time" >/dev/null 2>&1
+env LOKI_CMD_MAX_S=30 "$B" -c "$own" "$T/bnd/own.term" >/dev/null 2>&1 & bp=$! # env, not bsh: $! has to be the shell itself
+for i in $(seq 1 50); do [ -s "$T/bnd/own.term" ] && break; sleep 0.1; done; kill -TERM "$bp" 2>/dev/null; wait "$bp" 2>/dev/null; sleep 0.5
+left=""; for f in own.time own.term; do p="$(cat "$T/bnd/$f" 2>/dev/null)"; st="$(ps -o stat= -p "${p:-0}" 2>/dev/null)"
+    case "$p:$st" in :*) left="$left $f:no-pid" ;; *: | *:Z*) ;; *) left="$left $f"; kill "$p" 2>/dev/null ;; esac; done
+[ -z "$left" ] && ok "bounds: a stopped command takes a process in a group of its own with it" || bad "bounds, own group left:$left"
 
 # --- pins: the agent a run starts is the one its adapter was tested with (#945) -----------------------------------------------
 # By version and checksum, on this machine and in the image; another program is refused in one line, or runs under the flag and is called an unpinned agent on
@@ -1393,5 +1419,35 @@ console.log(bad.length ? "fail " + bad.length + ": " + bad.slice(0, 6).join(" ; 
 TS
 )" 2>&1 | tail -1)"
 case "$MKU" in "cells="*" fail=0") ok "capture mask: every reader of proof output answers on masked text as on raw text ($MKU)" ;; *) bad "capture mask table: $MKU" ;; esac
+
+
+# scripts/loki-wrapper.sh on stand-in CLIs (sleep stood in too, so no leg waits). Plants: start opencode by $PROVIDER_CLI again;
+# load_state restores retryCount for any status; the trap saves $RETRY_COUNT.
+WR="$T/wrap"; mkdir -p "$WR/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WR/bin/sleep"
+cat > "$WR/bin/opencode" <<'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "${1:-}" "${2:-}" >> args; : > .loki/COMPLETED
+EOF
+# claude: with INT set, fails once, then sends TERM to the wrapper PID its own state file records; else succeeds.
+cat > "$WR/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${INT:-}" ]; then
+    [ -f seen ] || { : > seen; exit 1; }
+    kill -TERM "$(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' .loki/wrapper-state.json)"; exit 0
+fi
+: > .loki/COMPLETED
+EOF
+chmod +x "$WR/bin/sleep" "$WR/bin/opencode" "$WR/bin/claude"
+wrap() { local d="$WR/$1"; shift; mkdir -p "$d/.loki"; (cd "$d" && env PATH="$WR/bin:$PATH" LOKI_MAX_RETRIES=5 LOKI_BASE_WAIT=0 LOKI_MAX_WAIT=0 "$@" bash "$ROOT/scripts/loki-wrapper.sh" </dev/null 2>&1); }
+out="$(wrap oc LOKI_PROVIDER=opencode LOKI_IN_CONTAINER=1 LOKI_MAX_RETRIES=1)"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$WR/oc/args" 2>/dev/null)" = "run --auto" ] && ok "wrapper starts opencode with run --auto" || bad "wrapper opencode: rc=$rc args=$(cat "$WR/oc/args" 2>/dev/null) out=$out"
+for st in completed failed; do
+    mkdir -p "$WR/$st/.loki"; printf '{"retryCount": 3, "status": "%s"}\n' "$st" > "$WR/$st/.loki/wrapper-state.json"
+    out="$(wrap "$st" LOKI_PROVIDER=claude)"
+    has "wrapper starts fresh after a $st run" "$out" "Attempt 1/5"
+done
+out="$(wrap int LOKI_PROVIDER=claude INT=1)"; rc=$?
+[ "$rc" = 130 ] && grep -q '"retryCount": 1,' "$WR/int/.loki/wrapper-state.json" && ok "an interrupted wrapper saves the current retry" || bad "wrapper interrupt: rc=$rc state=$(cat "$WR/int/.loki/wrapper-state.json" 2>/dev/null)"
 
 finish

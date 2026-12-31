@@ -45,7 +45,6 @@ _LOKI_MODEL_DOOR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../autonomy/lib" 2>/d
 
 # CLI Invocation
 # `run` takes the prompt POSITIONALLY; there is no -p/--prompt flag.
-PROVIDER_SUBCOMMAND="run"
 # --auto is REQUIRED for autonomous operation. Verified against the real CLI
 # (opencode 1.18.9): `opencode run --help` documents
 #   --auto  auto-approve permissions that are not explicitly denied  [default: false]
@@ -57,10 +56,6 @@ PROVIDER_SUBCOMMAND="run"
 PROVIDER_AUTONOMOUS_FLAG="--auto"
 PROVIDER_PROMPT_FLAG=""
 PROVIDER_PROMPT_POSITIONAL=true
-
-# Skill System
-PROVIDER_SKILL_DIR="${HOME}/.config/opencode"
-PROVIDER_SKILL_FORMAT="markdown"
 
 # Capability Flags
 # Ranked by MODELS UNLOCKED, not by how Claude-like the CLI is. opencode has no

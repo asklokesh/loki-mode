@@ -171,7 +171,7 @@ def run(cmd, stop=False):
                         break
                     line += block
                 check(b"Building and testing inventory" in line, "no progress before interruption")
-                child.send_signal(signal.SIGINT)
+                child.send_signal(signal.SIGHUP if stop == "hangup" else signal.SIGINT)
             out, err = child.communicate(timeout=240 if stop else 900)
         finally:
             if child.poll() is None:
@@ -200,6 +200,8 @@ check(rc == 1 and not err and not failure["ok"] and failure["events"] == [] and 
 env["TMPDIR"] = str(scratch)
 rc, out, err = run(cmd, stop=True)
 check(rc == 130 and b"stopped at your request" in err, "interruption did not drain")
+rc, out, err = run(cmd, stop="hangup")
+check(rc == 129 and not err, "closing the terminal did not drain")
 rc, out, err = run(cmd + ["--json"], stop="app")
 stopped = json.loads(out)
 check(rc == 143 and not err and stopped["ok"] is False and "stopped at your request" in stopped["error"] and
@@ -986,5 +988,15 @@ case "$(h1v pr)" in "A reviewer found a fault and it is still open: backend/src/
 case "$(h1v section)" in *"<details>"*"Id: D-"*"candidatesFor sends the notice twice for one ticket"*"</details>"*) ok "H1 the pull request keeps the whole finding and its id in a details block" ;; *) bad "H1 details block: $h1" ;; esac
 [ "$(h1v noWord)" = true ] && ok "H1 no line of the console or the pull request holds the word DEFECT" || bad "H1 the word DEFECT is shown: $h1"
 case "$(h1v gate)" in *"a reviewer's finding is open: "*) ok "H1 the deploy gate does not take a build whose stored VERIFIED has a finding open, and says why" ;; *) bad "H1 gate: $h1" ;; esac
+
+echo "TEST: the numbers read between deploys (service record)"
+if [ -d "$ROOT/packages/control-plane/node_modules" ]; then
+    mkdir -p "$T/svcnum/home"
+    res="$(HOME="$T/svcnum/home" bun "$ROOT/tests/min/fixtures/service-numbers.ts" "$ROOT" "$T/svcnum" 2>&1)"; rc=$?
+    [ "$rc" = 0 ] || bad "service numbers driver exited $rc: $(printf '%s' "$res" | tail -3)"
+    while IFS= read -r l; do case "$l" in PASS\ *) ok "service numbers: ${l#PASS }" ;; FAIL\ *) bad "service numbers: ${l#FAIL }" ;; esac; done <<< "$res"
+else echo "SKIP: service numbers (packages/control-plane is not installed)"; fi
+
+mkdir -p "$T/cr"; cr="$(HOME="$T/cr" bun "$ROOT/tests/min/fixtures/condition-readings.ts" 2>&1)" && ok "each agreement condition gets its own reading" || bad "condition-readings: $cr"
 
 finish

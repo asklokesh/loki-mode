@@ -373,7 +373,7 @@ h1,h2,h3{text-wrap:balance}
 @media (pointer:coarse) and (max-width:1023px){
 input,select,textarea,.lk-in,.lk-pick{font-size:var(--t-in)}
 .lk-tap,.lk-btn.lk-small,.lk-box{position:relative}
-.lk-tap::before,.lk-btn.lk-small::before,.lk-box.lk-tap::before{content:"";position:absolute;inset:min(0px,calc((100% - var(--tap)) / 2))}
+.lk-tap::before,.lk-btn.lk-small::before{content:"";position:absolute;inset:min(0px,calc((100% - var(--tap)) / 2))}
 .lk-tabs{min-height:45px}
 .lk-nav a,.lk-nav .lk-sub,.lk-foot .lk-who,.lk-menu [role^=menuitem],.lk-menu a,.lk-files button,.lk-fold,.lk-pad>.lk-line.lk-tap[aria-expanded]{min-height:var(--tap)}
 .lk-kbd{display:none}
@@ -413,7 +413,7 @@ body:has(.lk-book) .lk-pad{padding:0}
 .lk-chip{display:inline-flex;max-width:100%}
 .lk-chip[aria-pressed=true]{font-weight:var(--w-head);border-bottom-width:var(--rule)}
 .lk-try{justify-items:start}
-.lk-try button,.lk-try a{min-height:var(--ctl);overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
+.lk-try button{min-height:var(--ctl);overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:3px}
 .lk-list{align-content:start;min-width:0}
 .lk-list-head{display:flex;align-items:baseline;flex-wrap:wrap;padding-bottom:var(--s-1)}
 .lk-list-head>:is(a,.lk-chip,.lk-btn):last-child{margin-left:auto}
@@ -483,4 +483,4 @@ a.lk-row1:hover,button.lk-row1:hover{background:var(--bg-hover);text-decoration:
 .lk-scroll>.lk-rows{padding:0 var(--s-3)}
 .lk-foldline-body{padding-left:0}
 }
-@media (pointer:coarse) and (max-width:1023px){.lk-chip,.lk-recent a,.lk-stop,.lk-foldline,.lk-try button,.lk-try a{min-height:var(--tap)}}
+@media (pointer:coarse) and (max-width:1023px){.lk-chip,.lk-recent a,.lk-stop,.lk-foldline,.lk-try button{min-height:var(--tap)}}

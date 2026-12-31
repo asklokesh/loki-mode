@@ -10,6 +10,7 @@
 // RunMarks {source, run, tick?}: why Loki was held, and a person's right or wrong on it and on each reviewer note. The same marks as `loki improve mark`; no mark moves a label.
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { getRunTrace, getRunWhy, HttpError, postRunMark, type RunTrace, type RunWhy } from "../api";
 import { useStops } from "../lib/data";
 import { getEnvOfRun } from "../lib/envs";
@@ -107,8 +108,8 @@ export function LogView({ groups, running = false, name = "Log" }: { groups: Log
         <b className="lk-name">{name}</b>
         <span className="lk-local"><Icon id="search" /><input className="lk-in" type="search" enterKeyHint="search" placeholder="Search the log" aria-label="Search the log" value={q} onChange={(e) => setQ(e.target.value)} /></span>
         <span className="lk-grow" />
-        {running ? <Button kind="plain" small icon="dn" active={follow} aria-label="Follow the newest line" onClick={() => setFollow(!follow)}>Follow</Button> : null}
-        <Button kind="plain" small active={wrap} aria-label="Wrap long lines" onClick={() => setWrap(!wrap)}>Wrap</Button>
+        {running ? <Button kind="plain" small icon="dn" active={follow} aria-pressed={follow} aria-label="Follow the newest line" onClick={() => setFollow(!follow)}>Follow</Button> : null}
+        <Button kind="plain" small active={wrap} aria-pressed={wrap} aria-label="Wrap long lines" onClick={() => setWrap(!wrap)}>Wrap</Button>
         <CopyButton text={all} label="Copy the log" small iconOnly />
         <IconButton label="Download the log" icon="get" small onClick={download} />
       </header>
@@ -205,6 +206,10 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
   const [err, setErr] = useState<string | null>(null);
   const [remarksErr, setRemarksErr] = useState<string | null>(null);
   const [loadingRoad, setLoadingRoad] = useState(true);
+  const [loadingRemarks, setLoadingRemarks] = useState(true);
+  // One element for the open remark box: moving it keeps the typed words when the range widens or the layout changes.
+  const [boxHost] = useState(() => (typeof document === "undefined" ? null : document.createElement("div")));
+  const boxSlot = (el: HTMLDivElement | null): void => { if (el && boxHost && boxHost.parentNode !== el) el.appendChild(boxHost); };
   const [open, setOpen] = useState<Record<string, Opened>>({});
   const [mode, setMode] = useState("unified");
   const [onlySince, setOnlySince] = useState(false);
@@ -219,7 +224,8 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
     if (!workId) return;
     const mine = ++seq.current;
     setLoadingRoad(true);
-    setRemarks(null);
+    // The old remarks stay while they are read again, so a box with typed words is not taken away.
+    setLoadingRemarks(true);
     // The remarks wait on the code host, so the files do not wait on them.
     getRemarks(workId).then((m) => {
       if (seq.current !== mine) return;
@@ -227,7 +233,7 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
       setRemarksErr(null);
     }, (e: unknown) => {
       if (seq.current === mine) setRemarksErr(sentence(e));
-    });
+    }).finally(() => { if (seq.current === mine) setLoadingRemarks(false); });
     getRoad(workId).then((r) => {
       if (seq.current !== mine) return;
       // Lines read at an older head are not the lines of this one.
@@ -257,6 +263,10 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
   if (expectedHead && road.head !== expectedHead) return <div data-testid="change-view"><ErrorNote what="The current diff uses a different revision. Open the latest attempt or review the pull request." action={retry} /></div>;
   const canReview = mayReview && !!expectedHead && !!road.head && !err && !loadingRoad;
   const canRemark = canReview && !remarksErr && remarks?.can_remark === true;
+  // What may hold typed words stays on the page during a read, and is off until the read allows it again.
+  const holdsWords = mayReview && !!expectedHead && !!road.head;
+  const boxShown = holdsWords && remarks?.can_remark === true;
+  const boxLines = pick && boxShown && open[pick.path] ? numbered(open[pick.path]!.lines) : [];
   if (!road.files.length) return <div data-testid="change-view">{road.say ? <p className="lk-f2">{road.say}</p> : <Empty title="No files changed">Nothing in this change touches a file.</Empty>}{link}</div>;
 
   const folds: RoadFold[] = road.folds ?? [];
@@ -333,10 +343,9 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
     } : undefined;
     const under = (l: DiffLine): ReactNode => {
       const here = onLineOf(l);
-      const box = pick && pick.path === f.path && pick.side === sideOf(l) && pick.to === l.n ? pick : null;
+      const box = !!pick && pick.path === f.path && pick.side === sideOf(l) && pick.to === l.n;
       if (!here.length && !box) return null;
-      const quote = box ? lines.filter((x) => sideOf(x) === box.side && typeof x.n === "number" && x.n >= box.from && x.n <= box.to).map((x) => x.text) : [];
-      return <div>{here.map(thread)}{box && canRemark ? <RemarkBox workId={workId} path={f.path} side={box.side} from={box.from} to={box.to} quote={quote} head={road.head} onDone={() => { setPick(null); reload(); }} /> : null}</div>;
+      return <div>{here.map(thread)}{box && boxShown ? <div ref={boxSlot} /> : null}</div>;
     };
     const copy = (): string => lines.map((l) => `${l.sign}${l.text}`).join("\n");
     return (
@@ -396,7 +405,12 @@ function ChangeRead({ workId, expectedHead, mayReview = false, pr }: ChangeViewP
       </ul>
       {remarks?.host?.say && remarks.host.say !== remarks.verdict?.can ? <p className="lk-sm lk-f2">{remarks.host.say}</p> : null}
       {remarksErr ? <ErrorNote what={remarksErr} action={<Button small onClick={reload}>Try again</Button>} /> : !remarks ? <Loading what="Reading the remarks" rows={2} /> : null}
-      {canReview && remarks && remarks.verdict.head === road.head ? <ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /> : null}
+      {holdsWords && remarks && remarks.verdict.head === road.head ? <fieldset className="lk-aside" disabled={!canReview || !!remarksErr || loadingRemarks}><ReviewEnd workId={workId} road={road} remarks={remarks} onDone={reload} /></fieldset> : null}
+      {pick && boxShown && boxHost && boxLines.length ? createPortal(
+        <fieldset className="lk-aside" disabled={!canRemark || loadingRemarks}>
+          <RemarkBox workId={workId} path={pick.path} side={pick.side} from={pick.from} to={pick.to} head={road.head} onDone={() => { setPick(null); reload(); }}
+            quote={boxLines.filter((x) => sideOf(x) === pick.side && typeof x.n === "number" && x.n >= pick.from && x.n <= pick.to).map((x) => x.text)} />
+        </fieldset>, boxHost, JSON.stringify([pick.path, pick.side])) : null}
     </div>
   );
 }

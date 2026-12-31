@@ -109,6 +109,22 @@ To fully reset all data:
 docker compose down -v
 ```
 
+## Upgrading an existing stack
+
+A `projects` volume made by an earlier image can hold a `.loki` folder owned by
+root, and a new image does not change a volume that already has files. Run this
+once from this directory. It changes ownership only and keeps the data:
+
+```bash
+docker compose run --rm --no-deps --user root --entrypoint chown autonomi -R loki:loki /workspace/.loki
+```
+
+With the enterprise override, which drops every capability:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.enterprise.yml run --rm --no-deps --user root --cap-add CHOWN --cap-add DAC_READ_SEARCH --entrypoint chown autonomi -R loki:loki /workspace/.loki
+```
+
 ## Building from Source
 
 To build the image locally instead of pulling from Docker Hub:

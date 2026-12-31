@@ -1,7 +1,7 @@
 // The Magic Modules tools. list, get, stats and tokens-extract read the project's own files (.loki/magic/registry.json and the project's style and component
 // files); generate, update and debate run the `loki magic` command with the flags that command takes. Every tool answers with {ok: true, ...} or
 // {ok: false, error, ...} and never throws, so a client always gets a well-formed result.
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { type ToolDef } from "./contract.ts";
 import { runLokiBin, type LokiExit } from "./tools_run.ts";
@@ -57,13 +57,18 @@ async function runLoki(args: string[], timeoutMs = CLI_TIMEOUT_MS): Promise<Rec>
 // ---- The registry file ----
 const registryFile = (): string => join(process.cwd(), ".loki", "magic", "registry.json");
 
-function loadRegistry(): Rec[] {
+/** Only a missing file is an empty registry; one that cannot be read or parsed is a failure, never "no components". */
+function loadRegistry(): { components: Rec[]; updated_at: string } | { error: Rec } {
   try {
-    const d: unknown = JSON.parse(readFileSync(registryFile(), "utf8"));
-    return d && typeof d === "object" && Array.isArray((d as Rec)["components"]) ? (d as Rec)["components"].filter((c: unknown) => c && typeof c === "object") : [];
+    const d = JSON.parse(readFileSync(registryFile(), "utf8")) as Rec | null;
+    if (!d || typeof d !== "object" || Array.isArray(d) || !Array.isArray(d["components"] ?? []))
+      return { error: fail("registry unreadable: .loki/magic/registry.json is not a registry object") };
+    return { components: ((d["components"] ?? []) as Rec[]).filter((c) => c && typeof c === "object"), updated_at: String(d["updated_at"] ?? "") };
   }
-  catch {
-    return [];
+  catch (e) {
+    if ((e as { code?: string }).code === "ENOENT")
+      return { components: [], updated_at: "" };
+    return { error: fail(`registry unreadable: ${(e as Error).message}`) };
   }
 }
 
@@ -93,7 +98,10 @@ const generate = async (a: Rec): Promise<Rec> => {
 const list = (a: Rec): Rec => {
   const q = String(a["query"] ?? "").toLowerCase().trim();
   const tags = new Set<string>(a["tags"] ?? []);
-  const found = loadRegistry().filter((c) => {
+  const reg = loadRegistry();
+  if ("error" in reg)
+    return reg.error;
+  const found = reg.components.filter((c) => {
     if (q && !String(c["name"] ?? "").toLowerCase().includes(q) && !String(c["description"] ?? "").toLowerCase().includes(q))
       return false;
     if (tags.size && ![...tags].every((t) => (c["tags"] ?? []).includes(t)))
@@ -109,7 +117,10 @@ const get = (a: Rec): Rec => {
   const e = checkName(a["name"]);
   if (e)
     return fail(e, { name: a["name"] });
-  const c = loadRegistry().find((x) => x["name"] === a["name"]);
+  const reg = loadRegistry();
+  if ("error" in reg)
+    return reg.error;
+  const c = reg.components.find((x) => x["name"] === a["name"]);
   return c ? ok({ component: entry(c) }) : fail(`component not found: ${a["name"]}`, { name: a["name"] });
 };
 
@@ -120,6 +131,8 @@ const update = async (a: Rec): Promise<Rec> => {
   // `loki magic update` regenerates from the spec files and has no flag to carry a new spec text: edit the spec, then update.
   if (a["spec_update"])
     return fail("spec_update is not supported: `loki magic update` regenerates from .loki/magic/specs; edit the spec file, then update", { name: a["name"] });
+  if (!existsSync(join(process.cwd(), ".loki", "magic", "specs", `${a["name"]}.md`)))
+    return fail(`no spec for component: .loki/magic/specs/${a["name"]}.md does not exist`, { name: a["name"] });
   return runLoki(["magic", "update", "--name", a["name"], ...(a["force"] ? ["--force"] : [])]);
 };
 
@@ -135,7 +148,10 @@ const debate = async (a: Rec): Promise<Rec> => {
 };
 
 const stats = (): Rec => {
-  const comps = loadRegistry();
+  const reg = loadRegistry();
+  if ("error" in reg)
+    return reg.error;
+  const comps = reg.components;
   const total = comps.length;
   const deprecated = comps.filter((c) => c["deprecated"]).length;
   const targets: Rec = { react: 0, webcomponent: 0, both: 0 };
@@ -148,14 +164,7 @@ const stats = (): Rec => {
   for (const c of comps)
     for (const t of c["tags"] ?? [])
       tags[t] = (tags[t] ?? 0) + 1;
-  let updated = "";
-  try {
-    updated = String(JSON.parse(readFileSync(registryFile(), "utf8"))["updated_at"] ?? "");
-  }
-  catch {
-    updated = "";
-  }
-  return ok({ total, active: total - deprecated, deprecated, targets, debate_passed: comps.filter((c) => c["debate_passed"]).length, avg_debate_score: scores.length ? scores.reduce((x, y) => x + y, 0) / scores.length : 0, tags, updated_at: updated });
+  return ok({ total, active: total - deprecated, deprecated, targets, debate_passed: comps.filter((c) => c["debate_passed"]).length, avg_debate_score: scores.length ? scores.reduce((x, y) => x + y, 0) / scores.length : 0, tags, updated_at: reg.updated_at });
 };
 
 // ---- Design tokens observed in the project (extract_from_codebase, never saved) ----

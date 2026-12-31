@@ -4,7 +4,7 @@ import { createHash, randomBytes, createPublicKey, verify } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { basename, isAbsolute, join } from "node:path";
-import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
+import { asideNow, endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
 import { STATUS_NAME, RECEIPT_CHANGED, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, lastSwitch, historyHold, mergeAnswer, originalQueueGrant, queueAuthority, queueGrant, queueHeadProof, queuePolicyIdentity, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
@@ -25,9 +25,11 @@ import { outcomeRows, prRefOf } from "../util/receipt_record.ts";
 import { createExclusive, ensureSub, holderLive, keepHostId, listRuns, recordDir, recordedHostId, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
+import { ownersSince, pinOwners, recoveryHold } from "./last_moment.ts";
+import { ownersIn } from "../knowledge/edges.ts";
 import { declaredNames } from "../util/check_result.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
+import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, canGuardRollback, type Place } from "./environments.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
 import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
@@ -508,6 +510,15 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
   }
 }
 
+/** Why this pull request may not be asked to merge now because of its workspace goal; member false for any other pull request. */
+async function workspaceMerge(repoDir: string, change: string, head: string, env: NodeJS.ProcessEnv, host: SourceControlAdapter) {
+  const { workspaceMergeHold } = await import("./program_deploy.ts");
+  return workspaceMergeHold(repoDir, change, head, env, {
+    host: (dir) => ({ origin: originOf(dir), adapter: dir === repoDir ? host : codeHost(originOf(dir), env) }),
+    baseTip: currentBase,
+  });
+}
+
 /** The code host is asked to merge this one change at this one commit when the branch's rules pass. Delivery need not be on; Loki never merges itself. */
 export async function armByPerson(repoDir: string, change: string, head: string, by: string, env: NodeJS.ProcessEnv = process.env, expected?: MergeTarget): Promise<{ ok: boolean; say: string }> {
   const refused = (say: string) => ({ ok: false, say });
@@ -545,6 +556,8 @@ export async function armByPerson(repoDir: string, change: string, head: string,
     return refused(`${rules?.ok ? "This branch requires a merge queue" : "The rules of this branch could not be read"}, so nothing was armed: a pressed merge could not be taken back. Use the signed queue path (delivery on with a signed queue grant), or merge it on the code host yourself.`);
   const other = otherRepository(repoDir, env, rules.value.host_repo_id);
   if (other) return refused(`${other} Nothing was armed.`);
+  const order = await workspaceMerge(repoDir, change, head, env, host);
+  if (order.hold) return refused(order.hold);
   if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force. Nothing was armed.");
   const unchecked = target ? "" : " Loki did not build or check this pull request.";
   if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
@@ -576,6 +589,13 @@ export async function armByPerson(repoDir: string, change: string, head: string,
       now.value.draft || currentBase(repoDir, target.branch) !== target.sha)) {
     const back = await disarmByPerson(repoDir, change, "Loki", env);
     return refused(`${TARGET_CHANGED} ${back.say}`);
+  }
+  if (order.member) { // the order was read before the host was asked; a move during the request takes it back
+    const again = await workspaceMerge(repoDir, change, head, env, host);
+    if (again.hold) {
+      const back = await disarmByPerson(repoDir, change, "Loki", env);
+      return refused(`${again.hold} ${back.say}`);
+    }
   }
   const watched = deliverState(repoDir, env).on && readRecords(record).some((r) => r.change === change && !ended(r));
   return { ok: true, say: `The code host merges change ${change} at ${head.slice(0, 12)} when the rules of the branch pass. ${watched ? "If delivery sees a later push before then, it takes this back." : "A later push is checked by the rules of the branch, not by Loki."}${unchecked}` };
@@ -1322,6 +1342,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
       if (!answer.may || answer.receipt_pin !== r.receipt_pin || answer.customer_pin !== r.customer_pin || answer.category !== r.category ||
           !current() || await armAuthority(r)) return changed();
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
+      if (order.hold) return wait(order.hold, true);
       request.github = { pull: pr.pullRequestId, tip, authority, policy_source: grant.policy_source, requested_at: new Date().toISOString() };
       const leave = claimPolicy();
       if (!leave) return uncertain();
@@ -1467,6 +1489,30 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     },
     now: () => new Date(),
     state: () => deliverState(repoDir, env),
+    ownersPin: (r, head) => {
+      const tip = currentBase(repoDir, r.base);
+      if (!tip) return null;
+      fetched(repoDir, head);
+      return pinOwners(repoDir, tip, head, ownersIn);
+    },
+    ownersMoved: (r) => {
+      const tip = r.owners_pin && currentBase(repoDir, r.base);
+      if (!r.owners_pin || !tip) return "unread";
+      fetched(repoDir, r.owners_pin.head);
+      return ownersSince(repoDir, tip, r.owners_pin, r.merge_commit !== null, ownersIn);
+    },
+    recovery: (_r, environment, target, commit) => {
+      if (environment !== "production") return null;
+      try {
+        const p = placeOf(repoDir, env), t = p.policy.targets.find((x) => x.name === target);
+        if (!t || !t.environments.includes(environment)) return null; // the deploy itself says what is missing
+        // A build recorded under an older configuration is still what runs there, so it is judged, not read as an empty place.
+        const there = thereIn(p, t, environment) ?? standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment);
+        return recoveryHold(p, t, environment, there, commit, canGuardRollback(t));
+      } catch (e) {
+        return `The way back from ${environment} of ${target} could not be read: ${said(e)}`;
+      }
+    },
     save: (r) => {
       const rows = readRecords(record), kept = rows.find((x) => x.change === r.change);
       if (rows.unreadable && !kept) throw new Error(UNREADABLE_DELIVERIES);
@@ -1489,6 +1535,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
+    mergeOrder: async (r, head) => (await workspaceMerge(repoDir, r.change, head, env, host)).hold ?? null,
     mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
     signLook: (r, look) => {
       const signed = signDeployRecord(lookBody(record, r, look));
@@ -1533,6 +1580,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       if (!r.head) return no("the head of the pull request is not known", true);
       const now = await look(r);
       if (!now.ok) return now;
+      const held = asideNow(slug, Number(r.change), env); // read before every run: a person may put the label on at any time
+      if ("why" in held) return no(`the labels of the pull request could not be read (${held.why}), so no run starts`);
+      if (held.line) return no(held.line); // not done and no failed try: asked again on the next pass
       const root = join(ensureSub(record, "deliver"), "address");
       const before = new Set(existsSync(join(root, "kept")) ? readdirSync(join(root, "kept")) : []);
       const number = Number(r.change);
@@ -1691,6 +1741,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
+      const order = await workspaceMerge(repoDir, r.change, head, env, host);
+      if (order.hold) return no(order.hold);
       if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || directQueueBlocked(r))
         return suspend(r, "The direct merge permission changed before dispatch.");
       signArm(r, "arm_request");
