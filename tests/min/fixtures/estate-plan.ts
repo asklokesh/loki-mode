@@ -77,6 +77,11 @@ await leg("a utility two jobs run does not put the other job on the list", async
   const got = fed("utility", { ...mainframe, "jobs/A.jcl": jcl("AJOB"), "jobs/B.jcl": jcl("BJOB") }, ["jobs/A.jcl"]);
   return !(got.block ?? "").includes("BJOB") && !(got.block ?? "").includes("jobs/B.jcl");
 });
+await leg("a clipped card line keeps the counts and loses the path's end", async () => {
+  const q = `${feeds.ESTATE_ASK} The list: /${"deep/".repeat(60)}estate-list.txt. Touched units: 4. Dependents: 9. Not read: 2.`;
+  const said = plan.questionSummary(q);
+  return said.length <= 240 && said.includes("Touched units: 4. Dependents: 9. Not read: 2.");
+});
 await leg("a touched job step asks and a default never goes on", async () => {
   process.env["LOKI_E10_ASSUME"] = "1";
   try {
@@ -91,4 +96,11 @@ await leg("a reader that throws leaves the counts unknown, never zero", async ()
     const got = fed("throws", mainframe, ["src/CUSTUPD.cbl"]);
     return got.data.touched === null && got.data.dependents === null && got.data.uses === null && !(got.block ?? "").includes("no unit of a read system") && (got.question?.question ?? "").includes("Dependents: unknown.") && feeds.estateStopped(new Error("planted")).data.uses === null;
   } finally { cobol.reader.read = real; }
+});
+
+// Salesforce metadata layout with no sfdx-project.json: no reader detects it
+await leg("Salesforce files no reader detects are a not read row and a question, a LaTeX .cls is not", async () => {
+  const got = fed("orphan", { "src/classes/Billing.cls": "public class Billing {}\n", "src/classes/Billing.cls-meta.xml": "<ApexClass/>\n" }, ["src/classes/Billing.cls"]);
+  const tex = fed("latex", { "paper.cls": "\\ProvidesClass{paper}\n" }, ["paper.cls"]);
+  return (got.block ?? "").includes("dependents unknown") && got.question !== null && got.question.question.includes("Dependents: unknown.") && got.data.dependents === null && tex.block === null && tex.question === null;
 });

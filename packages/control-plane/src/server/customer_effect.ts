@@ -22,6 +22,7 @@ export interface EffectLine {
   /** null: nobody stated it */
   who: Said | null;
   how: Said | null;
+  unread?: true;
   run: { source_id: string; run_id: string } | null;
 }
 export interface Effects { lines: EffectLine[]; /** how many Changes were read, newest first, of how many the caller may read */ read: number; total: number }
@@ -35,7 +36,8 @@ const unmark = (s: string): string => s.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)/, "")
 /** The labelled statements of one text: a "Label: words" line, or a heading of that label and the paragraph under it. Comments, code blocks and quoted lines are not the writer's statement. */
 function labelled(text: string, labels: string): string | null {
   const lines = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "").replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "").split(/\r?\n/).filter((l) => !/^\s*>/.test(l));
-  const inline = new RegExp(`^(?:${labels})\\s*\\??\\s*:(.*)$`, "i"), heading = new RegExp(`^#{1,6}\\s+(?:${labels})\\s*\\??\\s*:?\\s*$`, "i");
+  // no two runs of spaces stand next to each other in these, so a long line is read at once
+  const inline = new RegExp(`^(?:${labels})(?:\\s*\\?)?\\s*:(.*)$`, "i"), heading = new RegExp(`^#{1,6}\\s+(?:${labels})(?:\\s*\\?)?(?:\\s*:)?\\s*$`, "i");
   const found: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const plain = unmark(lines[i]!), m = inline.exec(plain);
@@ -49,7 +51,7 @@ function labelled(text: string, labels: string): string | null {
     }
     found.push(para.join(" "));
   }
-  const said = [...new Set(found.map((s) => redactSecrets(s).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim()).filter((s) => !EMPTY.test(s)))];
+  const said = [...new Set(found.map((s) => redactSecrets(s.replace(/\s+/g, " ")).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim()).filter((s) => !EMPTY.test(s)))];
   return said.length ? said.join("; ") : null;
 }
 
@@ -58,7 +60,7 @@ export function statedIn(text: string, source: EffectSource): { who: Said | null
   return { who: who === null ? null : { text: who, source }, how: how === null ? null : { text: how, source } };
 }
 
-interface Description { title: string | null; who: Said | null; how: Said | null }
+interface Description { title: string | null; who: Said | null; how: Said | null; /** no intact record of the request was read: what it states is not known */ unread?: true }
 type Run = { source: string; run: string };
 const key = (s: string, r: string): string => `${s}\u0000${r}`;
 
@@ -90,7 +92,7 @@ export function customerEffects(db: Db, view: View | undefined): Effects {
   for (const id of ids) {
     const all = intact.filter((m) => m.change === id).flatMap((m) => read.get(key(m.source, m.run)) ?? []);
     const own = all.filter((d) => !d.continued), from = own[own.length - 1] ?? all[0];
-    byChange.set(id, from ? { title: from.title, ...statedIn(from.task, from.source) } : { title: null, who: null, how: null });
+    byChange.set(id, from ? { title: from.title, ...statedIn(from.task, from.source) } : { title: null, who: null, how: null, unread: true });
   }
   const changeOf = new Map(members.map((m) => [key(m.source, m.run), m.change!]));
   const repoOf = new Map(page.changes.map((c) => [c.change_id, c.repo]));
@@ -101,7 +103,7 @@ export function customerEffects(db: Db, view: View | undefined): Effects {
     const merged = c.pr_state?.state === "merged", deployed = c.status === "deployed", back = c.status === "deploy_rolled_back";
     if (!merged && !deployed && !back) continue;
     const d = byChange.get(c.change_id)!;
-    lines.push({ kind: "change", change_id: c.change_id, repo: c.repo, title: titleOf(c.change_id), who: d.who, how: d.how,
+    lines.push({ kind: "change", change_id: c.change_id, repo: c.repo, title: titleOf(c.change_id), who: d.who, how: d.how, unread: d.unread,
       what: back ? "deploy rolled back" : deployed ? `deployed${c.deploy?.environment ? ` to ${c.deploy.environment}` : ""}` : "merged",
       at: (back || deployed ? c.deploy?.at : c.pr_state?.merged_at) ?? null,
       run: c.last_run ? { source_id: c.last_run.source_id, run_id: c.last_run.run_id } : null });
@@ -123,7 +125,7 @@ export function customerEffects(db: Db, view: View | undefined): Effects {
       if (!change) continue;
       const own = x.note ? statedIn(x.note, "decision note") : { who: null, how: null }, d = byChange.get(change)!;
       lines.push({ kind: "decision", change_id: change, repo: repoOf.get(change) ?? null, title: titleOf(change), at: x.at, what: x.what,
-        who: own.who ?? d.who, how: own.how ?? d.how, run: { source_id: x.source, run_id: x.run } });
+        who: own.who ?? d.who, how: own.how ?? d.how, unread: d.unread, run: { source_id: x.source, run_id: x.run } });
     }
   }
   lines.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));

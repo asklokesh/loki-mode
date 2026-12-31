@@ -15,13 +15,16 @@ const KIND_SAY: Record<string, string> = { serves: "served by", depends_on: "dep
 const KINDS = Object.entries(KIND_SAY).map(([value, label]) => ({ value, label }));
 const FROM: Record<string, string> = { delivery: "from a delivery record", incident: "from an incident record", person: "stated by a person" };
 
+/** A Hub without this route answers 404 with no reason of its own (or says it does not serve it): nothing is drawn, and nobody is called not allowed. */
+export const notServed = (status: number, code: string | undefined): boolean => status === 404 && (!code || code === "route_not_served");
+
 export function JourneyLinks({ repo }: { repo: string }) {
   return <RepositoryLinks key={repo} repo={repo} />;
 }
 
 function RepositoryLinks({ repo }: { repo: string }) {
   const [data, setData] = useState<JourneyLinksAnswer | null>(null);
-  const [err, setErr] = useState<{ status: number; message: string } | null>(null);
+  const [err, setErr] = useState<{ status: number; code?: string; message: string } | null>(null);
   const [again, setAgain] = useState(0);
   const [journey, setJourney] = useState<string | null>(null);
   const [type, setType] = useState("service");
@@ -32,7 +35,7 @@ function RepositoryLinks({ repo }: { repo: string }) {
   useEffect(() => {
     let live = true;
     get<JourneyLinksAnswer>(`/v1/journey-links?repo=${encodeURIComponent(repo)}`, { fresh: again > 0 })
-      .then((a) => { if (live) { setData(a); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+      .then((a) => { if (live) { setData(a); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, code: e instanceof HttpError ? e.code : undefined, message: (e as Error).message }); });
     return () => { live = false; };
   }, [repo, again]);
   const { busy, said, act } = useAct();
@@ -41,6 +44,7 @@ function RepositoryLinks({ repo }: { repo: string }) {
     void act(() => sendJson<{ say: string }>("POST", "/v1/journey-links", { repo, ...body }).then((r) => r.say)).then((ok) => { if (ok) { setId(""); setFixing(null); } retry(); });
   };
 
+  if (err && notServed(err.status, err.code)) return null;
   if (err?.status === 403 || err?.status === 404) return <section className="lk-pad lk-nobot"><NotAllowed>You are not allowed to read the links of these journeys. Ask an admin of this Hub.</NotAllowed></section>;
   if (err) return <section className="lk-pad lk-nobot"><ErrorNote title="The links are not available" what={err.message} action={<Button onClick={retry}>Try again</Button>} /></section>;
   if (!data) return <section className="lk-pad lk-nobot"><Loading what="Reading the links" rows={2} /></section>;

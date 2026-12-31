@@ -1,6 +1,7 @@
 // The checks `loki verify` runs over a change: build, tests, syntax, made-up data, secrets, dependencies, the running app (boot_gate.ts) and the spec
 // lock. Each one adds a row that says what it ran and how it ended, and a finding for what it found. New file: it replaces the gates of
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
+import { estateUnchecked } from "../engine10/testmap.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -208,13 +209,20 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
 // ---- syntax of the changed files ----
 export async function staticGate(c: Change, f: Findings): Promise<void> {
   if (c.names.length === 0) return f.gate("static_analysis", "skipped", "", "no changed files in diff");
+  const estate = estateUnchecked(c.names, c.top); // a SAP, Salesforce or mainframe file is never covered by another file's passing test
+  if (estate.length) f.gate("estate", "inconclusive", "", estate.map((l) => l.replace(/^not checked: /, "")).join("; "));
   const typescript = onPath("tsc") ? "tsc" : "bun";
   // `bun build` reads the module and never runs it (nor its macros); the options keep the project's own bunfig and .env out.
   const parses = (rel: string): boolean => quiet(process.execPath, ["--no-env-file", "--config=/dev/null", "--no-macros", "build", at(".", rel), "--target=bun", "--external=*", "--outfile", "/dev/null"], c.top);
   // tsc 6 refuses named files beside a tsconfig.json (TS5112) and checks nothing, so bun reads the syntax then
+  // a file that parses, and whose errors hold no TS1xxx (tsc's syntax codes), failed on types or imports without its project's tsconfig
+  const untyped = new Set<string>();
   const tsc = (rel: string): boolean => {
     const r = spawnSync("tsc", ["--noEmit", "--allowJs", "--jsx", "preserve", "--target", "esnext", at(".", rel)], { cwd: c.top, encoding: "utf8" });
-    return r.status === 0 || (/\bTS5112\b/.test(r.stdout ?? "") && parses(rel));
+    const out = r.stdout ?? "";
+    if (r.status === 0 || (/\bTS5112\b/.test(out) && parses(rel))) return true;
+    if (/\berror TS\d+/.test(out) && !/\berror TS1\d{3}\b/.test(out) && parses(rel)) untyped.add(rel);
+    return false;
   };
   const python = await findIsolatedPython3();
   const kinds: { files: RegExp; ready: boolean; language: string; source: string; said: string; ok: (rel: string) => boolean }[] = [
@@ -230,8 +238,9 @@ export async function staticGate(c: Change, f: Findings): Promise<void> {
     for (const rel of c.names.filter((n) => k.files.test(n) && isFile(join(c.top, n)))) {
       checked++;
       if (k.ok(rel)) continue;
-      bad.push(`${k.language} syntax error: ${rel}.`);
-      f.finding("Medium", "lint", `deterministic:${k.source}`, rel, `${k.language} syntax error in ${rel} ${k.said}.`);
+      const what = untyped.has(rel) ? "type error" : "syntax error";
+      bad.push(`${k.language} ${what}: ${rel}.`);
+      f.finding("Medium", "lint", `deterministic:${k.source}`, rel, `${k.language} ${what} in ${rel}${untyped.has(rel) ? ", read without its project's tsconfig" : ""} ${k.said}.`);
     }
   if (checked === 0) f.gate("static_analysis", "skipped", "", "no lint-capable changed files");
   else if (bad.length === 0) f.gate("static_analysis", "pass", "syntax", `${checked} file(s) checked, no syntax errors`);

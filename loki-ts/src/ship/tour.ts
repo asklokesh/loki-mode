@@ -618,9 +618,12 @@ export async function runStore() {
   assert.equal(Bun.which("claude"), join(root, "bin", "claude"));
   const controller = new AbortController(), { signal } = controller, stop = () => controller.abort();
   process.on("SIGTERM", stop);
+  let toldAt = performance.now();
   const tell: Tell = (step, words, data) => {
     signal.throwIfAborted();
-    process.stdout.write(ROW + JSON.stringify({ step, words, ...data }) + "\n");
+    const now = performance.now(), since_previous_ms = Math.round(now - toldAt); // where the time went: what ran between the line before and this one
+    toldAt = now;
+    process.stdout.write(ROW + JSON.stringify({ step, words, ...data, since_previous_ms }) + "\n");
   };
   try {
     tell("start", explain, { simulated });

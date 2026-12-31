@@ -135,7 +135,7 @@ export function HoldList({ items, full }: { items: readonly CheckItem[]; full: b
           {g.items.length > 1 ? <h2 className="lk-h2">{g.title}</h2> : null}
           {shared && shared !== all && shared !== COUNTS ? <p className="lk-f2">{shared}</p> : null}
           {g.items.map((it, i) => (
-            <div className="lk-sect" key={`${it.id ?? it.raw ?? it.plain}-${i}`}>
+            <div className="lk-sect lk-long" key={`${it.id ?? it.raw ?? it.plain}-${i}`}>
               <div><ItemReading it={it} full={full} shared={shared} noRun={noRun} /></div>
             </div>
           ))}
@@ -285,7 +285,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
     const line = decisionLine(it, dec.decisions);
     const dispute = it.dispute;
     return (
-      <div className="lk-sect" key={it.id}>
+      <div className="lk-sect lk-long" key={it.id}>
         <div>
           <ItemReading it={ci} full shared={shared} />
           <p className={line.decided ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>

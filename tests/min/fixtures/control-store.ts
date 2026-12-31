@@ -9,9 +9,9 @@ import "./home-guard.ts";
 // pg.ts PG_LOCAL_REPOS without the where clause (machines); work.ts refusedRuns with json_each in its SQL again, pg.ts PG_TIME as a plain sql cast,
 // unreadable.ts look without `age >= 0` (damaged records and dates).
 // pg.ts transaction keeping `seen` after a 25P02 read, or stopBehind without its open-stop return (went back); tenancy.ts deleteOrg without its row (removed rows).
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
 const CP = join(ROOT, "packages/control-plane/src");
@@ -525,7 +525,7 @@ await upgrade("processes that start together on a 13.121.1 store all open it, an
   for (const store of stores("together.db", 30)) {
     const at = String(Date.now() + 3000);
     const procs = [1, 2, 3, 4].map(() => Bun.spawn(["bun", "-e", code, join(CP, "db/migrate.ts"), store, at], { stdout: "ignore", stderr: "pipe" }));
-    const ends = await Promise.all(procs.map(async (p) => [await p.exited, (await new Response(p.stderr).text()).slice(0, 300)]));
+    const ends = await Promise.all(procs.map(async (p) => [await p.exited, (await new Response(p.stderr).text()).replace(/^loki control: the database is about to be changed for this version\..*\n/m, "").slice(0, 300)])); // a Postgres store says once that it is changing
     eq(ends, [[0, ""], [0, ""], [0, ""], [0, ""]], storeLabel(store).slice(0, 12));
     const { sqlite } = openDb(store); eq(applied(sqlite), all.length, "applied once"); sqlite.close();
   }
@@ -762,6 +762,74 @@ await fileLeg("an organisation copy carries its queue, grants and knowledge, rev
   writeFileSync(file, bytes); writeFileSync(`${file}.sha256`, createHash("sha256").update(bytes).digest("hex"));
   openDb(old).sqlite.close();
   ok(/carries no .*queue_items/.test(call(0, "restore", file, "--org", "a", "--into", old)), "an older copy says what it lacks");
+});
+// Plants: routes/backup.ts fill without the receipt-keys or settings blocks, or taking runner keys of any state; backup.ts checkCopy without checkReceipts
+// (or answering 0 when unchecked); orgCopy without the not-carried line, restoreFiles or the .sha256 rewrite; control_exit.ts without the seen/ check.
+await fileLeg("leaving: an organisation copy verifies its receipts on a computer with no key, says what it does not carry, restores with a true checksum, and delete sees what is left", async () => {
+  const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
+  const { signReceipt, kidOf } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  const first = join(T, "leave-first"), second = join(T, "leave-second"), hub = join(first, "hub"), store = join(hub, "src.db");
+  mkdirSync(hub, { recursive: true }); mkdirSync(join(second, "hub"), { recursive: true });
+  const [own, runner, claimed, revoked, stranger] = [0, 1, 2, 3, 4].map(() => generateKeyPairSync("ed25519"));
+  const pem = (k: { privateKey: KeyObject }) => k.privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const { sqlite } = openDb(store);
+  sqlite.exec("insert into orgs (id,name,created_at) values ('a','a','1'); insert into sources values ('src','1','2'); insert into projects (org_id,id,name,created_at) values ('a','p','p','1'); insert into project_repos (org_id,project_id,repo) values ('a','p','acme/a'); insert into org_switches (org_id,name,state,\"by\",at) values ('a','autostart','off','me','1')");
+  for (const run of ["r-own", "r-runner", "r-stranger"]) sqlite.query("insert into runs (org_id,source_id,run_id,origin_repo,started_at,last_seq,partial_usd,measured_sessions,total_sessions,input_tokens,output_tokens,tampered) values ('a','src',?,'acme/a','1',0,0,0,0,0,0,0)").run(run);
+  // the owner's trust is kept on the Hub's own rows (org ''), as routes/runners.ts setRunnerKey writes it
+  for (const [org, id, key, state] of [["", "m1", runner!, "trusted"], ["a", "m2", claimed!, "claimed"], ["", "m3", revoked!, "revoked"]] as const) sqlite.query("insert into runners (org_id,id,name,kind,key_kid,key_jwk,key_state,first_seen,last_heard_at) values (?,?,?,'machine',?,?,?,'1','1')").run(org, id, id, kidOf(key.publicKey), JSON.stringify(key.publicKey.export({ format: "jwk" })), state);
+  sqlite.close();
+  const receipt = (run: string, key: { privateKey: KeyObject }) => {
+    const dir = join(hub, "seen", "src", run), log = `${JSON.stringify(ev(run, 0))}\n`;
+    const body = { schema: "loki.v10.receipt/1", run_id: run, verdict: "VERIFIED", events_sha256: createHash("sha256").update(log).digest("hex"), time: { stages: {} } };
+    const hash = computeReceiptHash(body), was = process.env.LOKI_RECEIPT_SIGNING_KEY;
+    process.env.LOKI_RECEIPT_SIGNING_KEY = pem(key);
+    const verification = signReceipt(run, hash);
+    if (was === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = was;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "events.jsonl"), log);
+    writeFileSync(join(dir, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification }));
+  };
+  const call = (code: number, home: string, db: string, args: string[], more: Record<string, string> = {}) => {
+    const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { env: { HOME: home, PATH: process.env.PATH ?? "", LOKI_CONTROL_DB: db, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", ...more } });
+    const said = `${p.stdout}${p.stderr}`;
+    eq(p.exitCode, code, `${args.join(" ")}: ${said}`);
+    return said;
+  };
+  const copy = (name: string) => { const file = join(first, name); return { file, said: call(0, first, store, ["backup", file, "--org", "a"], { LOKI_RECEIPT_SIGNING_KEY: pem(own!) }) }; };
+  const newHub = join(second, "hub", "control.db"), check = (code: number, file: string) => call(code, second, newHub, ["backup", file, "--check"]);
+
+  receipt("r-own", own!); receipt("r-runner", runner!);
+  const good = copy("good.json");
+  const behind = /Not carried in the records of this copy.*/.exec(good.said)?.[0] ?? "";
+  ok(behind.includes("org_switches (1)") && behind.includes("runners (1)"), `what is left behind is named: ${good.said}`);
+  ok(readFileSync(join(`${good.file}.files`, "settings", "org_switches.json"), "utf8").includes("autostart"), "the settings travel to be read");
+  const keys = join(`${good.file}.files`, "receipt-keys");
+  eq(readdirSync(keys).sort(), [own!, runner!].map((k) => `${kidOf(k.publicKey)}.pem`).sort(), "this computer's key and the trusted runner's, not a claimed or revoked one");
+  ok(readdirSync(keys).every((f) => !readFileSync(join(keys, f), "utf8").includes("PRIVATE")), "public halves only");
+  ok(/Receipts: ([1-9]\d*) of \1 verify/.test(check(0, good.file)), "verified on a computer with no key");
+
+  receipt("r-stranger", stranger!);
+  ok(/Not verified:[\s\S]*r-stranger[\s\S]*UNCHECKED/.test(check(3, copy("unknown-signer.json").file)), "a signer the copy has no key for is not shown as good");
+  rmSync(join(hub, "seen", "src", "r-stranger"), { recursive: true });
+  const mine = join(hub, "seen", "src", "r-own", "receipt.json"), sound = readFileSync(mine, "utf8");
+  writeFileSync(mine, sound.replace('"verdict":"VERIFIED"', '"verdict":"BLOCKED"'));
+  ok(/r-own.*receipt_sha256 mismatch/.test(check(1, copy("tampered.json").file)), "an edited receipt, faithfully copied, is found");
+  writeFileSync(mine, sound);
+
+  openDb(newHub).sqlite.close();
+  const into = join(second, "hub", "incoming.db"); openDb(into).sqlite.close();
+  call(0, second, newHub, ["restore", good.file, "--org", "a", "--into", into]);
+  eq(readFileSync(`${into}.sha256`, "utf8").trim(), createHash("sha256").update(readFileSync(into)).digest("hex"), "the restored copy has the checksum restore asks for");
+  eq(readFileSync(join(second, "hub", "seen", "src", "r-own", "receipt.json"), "utf8"), sound, "the files are put back beside the new Hub");
+
+  const left = () => {
+    const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "leave", "delete", "--db", store, "--json"], { env: { HOME: first, PATH: process.env.PATH ?? "", LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+    return (JSON.parse(String(p.stdout)) as { checks: { what: string; state: string }[] }).checks.find((c) => /pictures and proof pages/.test(c.what))?.state;
+  };
+  for (const t of ["", "-wal", "-shm"]) rmSync(store + t, { force: true });
+  eq(left(), "not done", "the store is gone and seen/ is not");
+  rmSync(join(hub, "seen"), { recursive: true });
+  eq(left(), "done", "nothing kept beside the store");
 });
 const connections = async (store: string): Promise<void> => {
   const lib = await import(join(CP, "db/tool_tokens.ts")), db = openDb(store).sqlite;

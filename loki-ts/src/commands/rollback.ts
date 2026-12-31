@@ -133,7 +133,7 @@ export async function runRollback(argv: readonly string[]): Promise<number> {
     }
 
     case "deploy":
-      return printDeployRollback(rest.includes("--json"));
+      return await printDeployRollback(rest.includes("--json"));
 
     default:
       process.stderr.write(`Unknown subcommand: ${sub}\n`);
@@ -208,8 +208,35 @@ function deployProgram(command: string): string {
 
 // loki rollback deploy: read-only. Reads the newest .loki/deploys/*.json (loki.deploy/1) and prints the
 // provider rollback command for its deploy command. Exit 0 with a note when there is nothing to print.
-function printDeployRollback(json = false): number {
+/** What `loki deploy to` put somewhere is in the ship record, not in .loki/deploys: the command that takes each of those builds back. */
+async function shipRollbacks(): Promise<string[]> {
+  try {
+    const [{ goesBackTo, linesFor, openMove, placeOf, reconcileRunCommand }, { standings }] = await Promise.all([import("../ship/environments.ts"), import("../ship/ledger.ts")]);
+    const p = placeOf(process.cwd());
+    return p.policy.targets.flatMap((target) => standings(linesFor(p.lines, target)).flatMap((s) => {
+      if (s.target !== target.name || !s.commit || !s.deploy) return [];
+      // a move with no recorded result cannot be taken back by its ID, so that command is not offered for it
+      const open = openMove(p.lines, target, s.environment), back = goesBackTo(p.lines, target, s.environment);
+      if (open?.reconcile) return [`${s.target} ${s.environment}: the last move recorded no result. First: ${reconcileRunCommand(target.name, s.environment, open.move.id)}`];
+      if (open && open.move.data["end"] === "started") return [`${s.target} ${s.environment}: the last move recorded no result, so it cannot be taken back by its ID.${!back ? "" : target.exposure && s.environment === "production" ? ` Put ${back.slice(0, 12)} back in your pipeline.` : ` Put the earlier build back: loki deploy to ${s.environment} --target ${s.target} --commit ${back.slice(0, 12)}`}`];
+      return [back ?
+        `loki deploy rollback --target ${s.target} --environment ${s.environment} --expected-deploy ${s.deploy} --by "<name>" --reason "<why>"` :
+        `${s.target} ${s.environment}: no earlier healthy build is recorded to go back to`];
+    }));
+  } catch {
+    return []; // no repository or no readable record: only what .loki/deploys says is left
+  }
+}
+
+async function printDeployRollback(json = false): Promise<number> {
+  const ship = await shipRollbacks();
   const say = (matched: boolean, text: string, extra: Record<string, unknown> = {}): number => {
+    if (ship.length) {
+      const head = `Recorded by loki deploy to (not run by this command):\n  ${ship.join("\n  ")}`;
+      text = matched ? `${head}\n${text}` : head;
+      extra = { ...extra, ship };
+      matched = true;
+    }
     const body = json ? JSON.stringify({ matched, ...extra, message: text }) : text;
     process.stdout.write(`${body}\n`);
     return 0;

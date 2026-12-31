@@ -60,7 +60,7 @@
 #   28. bin/loki: make `edit` exit 2: the old-names-still-run check fails.
 #   29. bin/loki (#759): drop the `--` stop from the --verbose banner scan: the start --brief=--verbose route check fails.
 #   First label (#923): on a machine that never ran Loki, doctor and the run say how long it has been, the run that gives the first label says the total, and
-#              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md gives the four commands.
+#              nothing is printed after it, in CI, or on a machine that ran Loki before. docs/QUICKSTART.md opens with three steps.
 #   30. util/first_label.ts open(): drop the USED check: the upgraded-machine check fails.
 #   31. util/first_label.ts roadNext: swap the git and model checks: the one-next-step check fails.
 #   32. util/first_label.ts firstFix: change the regex: the first-thing-to-fix check fails.
@@ -909,8 +909,8 @@ for (const minutes of [9, 11]) {
   assert.deepEqual(read("decision"), { outcome: "decision", minutes, verdict: "VERIFIED" });
 }' "$ROOT" "$T" && ok "first PR: local minutes, distinct outcomes and one decision" || bad "first PR funnel"
 
-# A first start at a terminal offers each fix and goes on (fixtures/first-start-fix.ts).
-for d in first-start-fix; do
+# The first words after an install (fixtures/first-words.ts) and a first start's offers to fix (fixtures/first-start-fix.ts).
+for d in first-words first-start-fix; do
     mkdir -p "$T/$d-home"
     out="$(HOME="$T/$d-home" bun --no-env-file "$ROOT/tests/min/fixtures/$d.ts" 2>&1)"; rc=$?
     [ "$rc" = 0 ] && grep -q '^ok ' <<< "$out" && ! grep -q '^bad ' <<< "$out" && ok "$d driver" || bad "$d driver (exit $rc): $(grep -v '^ok ' <<< "$out" | head -5)"
