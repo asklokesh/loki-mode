@@ -32,7 +32,7 @@ and restore; it takes the token from `.env` and adds no network policy. They run
 Control Plane on a SQLite file; a Postgres store with several Hubs uses the Hub chart
 (docs/control-plane-container.md). `deploy/helm/cluster.py check` says what blocks an install or
 upgrade without changing the cluster; `bundle` and `load` carry images and chart
-where there is no route out. Details:
+where there is no route out. The chart has never been installed on a real cluster. Details:
 [deploy/helm/README.md](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)
 and [docs/air-gapped.md](https://github.com/asklokesh/loki-mode/blob/main/docs/air-gapped.md).
 

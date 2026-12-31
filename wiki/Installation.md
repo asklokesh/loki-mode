@@ -192,7 +192,7 @@ docker pull asklokesh/loki-mode:latest
 
 ### Kubernetes
 
-`python3 -I deploy/helm/cluster.py check ...` says what blocks an install or upgrade; it changes no cluster ([README](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)).
+`python3 -I deploy/helm/cluster.py check ...` says what blocks an install or upgrade; it changes no cluster ([README](https://github.com/asklokesh/loki-mode/blob/main/deploy/helm/README.md)). The chart has never been installed on a real cluster.
 
 ---
 

@@ -145,7 +145,7 @@ quote it, since an unquoted # starts a shell comment). Loki prints a `goal:`
 line when it read a ref. Extra words ("fix #123 and add a test") keep the goal
 as text, and LOKI_GOAL_REF=0 turns the reading off.
 
-Before building, Loki reads the code a request points at, its history, related
+With a Claude model, before building, Loki reads the code a request points at, its history, related
 pull requests, linked tickets and the repository's rules, and writes a short
 brief that marks each line as said by the requester, found in a source or
 assumed by Loki. Assumptions are listed in the pull request. It asks at most one
@@ -212,7 +212,7 @@ For work too large for one run, give Loki one goal and let it work through the g
 loki start --program "Move the billing pages to the new design"
 ```
 
-Every part carries its own proof.
+Every part carries its own proof. No goal has been planned with a real model yet.
 
 Loki first writes down what the goal promises, the goal lines, each with an id. When your goal has its own acceptance list, those
 lines are kept word for word. The lines are then frozen: only you can change them. Next it writes two plans, a product plan (who
@@ -600,7 +600,7 @@ its headings.
 - **Cost**: the provider-reported dollar figure and token count. When the
   provider does not report cost, this line reads `not measured` instead of
   `$0.00`. The one exception is `LOKI_E10_INVOKER=cli`: an unpriced session shows
-  `$0.00`, and NOT PROVEN says `cost unmetered (CLI invoker; recorded as 0)`.
+  `$0.00`, and NOT PROVEN says `cost not measured for one or more CLI sessions`.
 
 ## Triggers without a cloud
 
@@ -633,7 +633,7 @@ jobs:
   - if the secret or the setting is missing, the same comment says which one and where to set it. The job must grant the four permissions above: a called workflow cannot raise them.
   - the commit status `loki/receipt` on the pushed commit, set only when that commit's tree is the tree the receipt measured: success for VERIFIED, failure otherwise. A branch rule can require it (`loki github protect`). When the trees differ or the status is refused, the comment says so and the pull request still opens.
 
-  Put the label on again (remove it, add it back) to run again: the new run opens a new pull request on a new branch, and its body and the comment link the earlier open Loki pull request for you to close. Loki never closes, edits or deletes a pull request or branch. The comment is edited in place. The agent job holds a read-only token; a separate job that runs no agent applies its patch and opens the pull request. A change that touches `.github/workflows/` cannot be pushed with the workflow token; the comment says so. GitHub documents that events made with the workflow token do not start other workflows, so a pull request this workflow opens does not start your `pull_request` CI by itself. Keep the tag (`@v<release>`) and `with: version:` (the loki-mode npm version, an exact release) the same; `with: label:` changes the label. [docs/examples/loki-issue-to-pr.yml.example](../examples/loki-issue-to-pr.yml.example) adds the `/loki` comment trigger, a manual trigger and the `/loki fix`, `/loki explain` and `/loki reseal` pull request commands.
+  Put the label on again (remove it, add it back) to run again: the new run opens a new pull request on a new branch, and its body and the comment link the earlier open Loki pull request for you to close. Loki never closes, edits or deletes a pull request or branch. The comment is edited in place. The agent job holds a read-only token; a separate job that runs no agent applies its patch and opens the pull request. A change that touches `.github/workflows/` cannot be pushed with the workflow token; the comment says so. GitHub documents that events made with the workflow token do not start other workflows, so a pull request this workflow opens does not start your `pull_request` CI by itself. Keep the tag (`@v<release>`) and `with: version:` (the loki-mode npm version, an exact release) the same; `with: label:` changes the label. The workflow is checked offline with a stub model and a stub `gh`; it has not yet been run on GitHub. [docs/examples/loki-issue-to-pr.yml.example](../examples/loki-issue-to-pr.yml.example) adds the `/loki` comment trigger, a manual trigger and the `/loki fix`, `/loki explain` and `/loki reseal` pull request commands.
 - Nightly: add a workflow in `.github/workflows/`. Its `schedule:` trigger runs `loki start owner/repo --label loki`, one run and one pull request per labelled open issue:
 
 ```yaml

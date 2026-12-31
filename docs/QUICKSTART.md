@@ -39,7 +39,7 @@ Homebrew, Docker, the slim install and the other channels are in [INSTALLATION.m
 
 Before setting up a model:
 
-- `loki onboard` reads stack markers, test commands and tools on your path in the current folder (for a monorepo, repeat in each package). It runs no project code, installs nothing and contacts no provider, so it does not show that tests pass. `--json` adds skipped files and command sources.
+- `loki onboard` reads stack markers, test commands and tools on your path in the current folder (for a monorepo, repeat in each package). It runs no project code, installs nothing and contacts no provider, so it does not show that tests pass. `--json` prints the same as JSON.
 - `loki tour` checks a bundled sample receipt and shows what happens when it changes.
 - `loki tour --delivery` rehearses local Git merges, preview, staging and rollback in disposable projects ([offline example](DEPLOYMENT.md#try-the-whole-flow-locally)). It needs no model account.
 - `loki onboard access owner/repo` says how far your GitHub sign-in reaches; with `--require` it exits 2 when it is known to reach further than that repository.

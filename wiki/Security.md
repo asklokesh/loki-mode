@@ -45,7 +45,7 @@ The following security fixes were applied in v5.25.0 - v5.38.0:
 
 | Data | Sent | Notes |
 |------|------|-------|
-| Your code | Yes | Sent to your provider, which also reviews the change unless you name another reviewer |
+| Your code | Yes | Sent to your provider, which also reviews a high-risk change unless you name another reviewer |
 | Spec content (PRD/issue/YAML) | Yes | Required for task understanding |
 | Learnings | No | Stored locally only |
 | API keys | No | Never logged or transmitted |
