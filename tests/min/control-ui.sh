@@ -363,6 +363,10 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "hub driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+# ---- The incident card's steps: driver tests/min/fixtures/hub-incident-card.ts, static markup, nothing bound or spawned ----
+mkdir -p "$T/incident-card"
+res="$(env HOME="$T/incident-card" bun "$ROOT/tests/min/fixtures/hub-incident-card.ts" "$ROOT" 2>&1)" && ok "hub: the incident card draws the server's steps as one list" || bad "hub: incident card steps: $(head -3 <<< "$res" | tr '\n' ' ')"
+
 # ---- Hub decisions on a finished run (lane DECISIONS): driver tests/min/fixtures/control-decisions.ts, in-process, gh and push script stubbed ----
 echo "TEST: control plane decisions (fair / not fair per holding item, mark ready)"
 mkdir -p "$T/decisions/home"
@@ -838,6 +842,18 @@ while IFS= read -r l; do
 done <<< "$res"
 [ "$first_rc" = 0 ] || bad "hub-first-task exited $first_rc: $(tail -3 <<< "$res" | tr '\n' ' ')"
 
+# A run that is over with a stage that never ended: that step is not done and its time does not grow. A step the run went past stays done.
+CUT="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null -e '
+const d = await import(process.env.ROOT + "/packages/control-plane/ui/src/lib/detail.ts");
+const s = (stage, status, end) => ({ stage, started_at: "2026-12-10T00:00:00Z", ended_at: end, status, reason: null });
+const done = (stage) => s(stage, "completed", "2026-12-10T00:00:05Z");
+const say = (a) => d.foldStages(a, false, null, null, Date.parse("2026-12-13T00:00:00Z")).map((g) => g.status + ":" + g.seconds).join(",");
+console.log([say([done("verify"), s("review", "started", null)]), say([done("plan"), s("wall", "started", null), done("implement")])].join("|"));
+' 2>&1)"
+[ "$CUT" = 'waiting:null,waiting:null,waiting:null,waiting:5,waiting:null|waiting:null,done:5,done:5,waiting:null,waiting:null' ] \
+    && ok "a stage cut off in a finished run is not done and its time does not grow" \
+    || bad "cut stage gave: $CUT"
+
 # RELEASE B: the Hub shows what a run without its own acceptance list promised before the build (runs.ts promiseView, from the plan stage event, else the
 # judge event of a cut plan stage: intake-promise before Release A, understand after it), apart from acceptance; and a skipped stage on the strip says why (detail.ts skippedSay, the plan's reason
 # before the Wall's default one). Plants B-P1 to B-P4 are listed in the header.
@@ -864,6 +880,13 @@ if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --he
     ok "signals help describes consented feedback"
 else
     bad "signals help failed"
+fi
+# signals-cli-steps.ts: list prints the steps of each incident.
+res="$(bun "$ROOT/tests/min/fixtures/signals-cli-steps.ts" "$ROOT" 2>&1)"
+if [ "$(grep -c '^PASS: ' <<<"$res")" = 9 ] && ! grep -q '^FAIL' <<<"$res"; then
+    ok "signals list prints each incident's steps"
+else
+    bad "signals list steps: $res"
 fi
 if audit_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" audit export --help)" && grep -q -- '--outbound' <<<"$audit_help"; then
     ok "audit export help includes outbound reporting"
@@ -965,7 +988,7 @@ fi
 
 # Release 13.12.0: one line per new fixture, each against a throwaway home (changes to look at and open your app, recurring jobs in the Hub, the engine under them, answer once),
 # then the Hub parts for looking after an app, an update of a pull request, what a run costs and who steps in (control-after.ts), who may learn, allow, merge and put live (learning-hub.ts),
-# the read-only look before a yes (control-looks.ts), what people wrote on a waiting pull request (control-needs.ts), the cases made from taken back changes (review-eval.ts),
+# the read-only look before a yes (control-looks.ts), what people wrote on a waiting pull request (control-needs.ts), the cases made from taken back changes (review-eval.ts), each bug fix traced to its change and checks (review-misses.ts),
 # and the book of a repository: its plan, its write and its reading (control-book.ts), and how a chapter is written from excerpts (book-write.ts).
 tag_leg() { # tag_leg <tag>:<fixture>, written tag=fixture because the name is also a file name
     local tag="${1%%=*}" fx="${1#*=}"
@@ -975,8 +998,8 @@ tag_leg() { # tag_leg <tag>:<fixture>, written tag=fixture because the name is a
 }
 _min_parts tag_leg "look-and-app=look-and-app lines-hub=lines-hub lines=lines answer-once=answer-once" \
     "control-after=control-after learning-hub=learning-hub looks=control-looks" \
-    "wrote=control-needs review-eval=review-eval book=control-book book-write=book-write"
-for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs" "review-eval:review-eval" "book:control-book" "book-write:book-write"; do
+    "wrote=control-needs review-eval=review-eval review-misses=review-misses book=control-book book-write=book-write"
+for spec in "look-and-app:look-and-app" "lines-hub:lines-hub" "lines:lines" "answer-once:answer-once" "control-after:control-after" "learning-hub:learning-hub" "looks:control-looks" "wrote:control-needs" "review-eval:review-eval" "review-misses:review-misses" "book:control-book" "book-write:book-write"; do
     tag="${spec%%:*}"; fx="${spec#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
     if [ ! -f "$ROOT/tests/min/fixtures/$fx.ts" ]; then echo "SKIP: tests/min/fixtures/$fx.ts does not exist yet (its lane has not landed)"; continue; fi

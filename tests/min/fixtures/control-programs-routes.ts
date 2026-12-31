@@ -336,7 +336,7 @@ await leg("P7 only this machine's owner: every goal route refuses another machin
   const writers = declared.filter(([, path]) => /\/(plan-delivery|rehearse|observation|local-correction|regression-example)$/.test(path));
   const regular = declared.filter(x => !writers.includes(x)), routes = regular.filter(([, path]) => !path.startsWith("/v1/programs/assignments"));
   eq(mounted(t), regular.map(([m, x]) => `${m} ${x}`).sort(), "writer delivery is absent on an ordinary Hub");
-  ok(routes.length === 7 && regular.length === 11 && writers.length === 5 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
+  ok(routes.length === 9 && regular.length === 13 && writers.length === 5 && declared.every(x => x[2] === "machine"), "every current goal route is the owner's");
   const before = onDisk(p), far = asked().length;
   for (const [m, x] of routes) {
     const at = x.replace(":id", p.id), body = { text: "hello", run_id: "e10-a3" };

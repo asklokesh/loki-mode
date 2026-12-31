@@ -355,6 +355,11 @@ const f = mk(); go(f, "stage.started", "intake"); go(f, ...inst("web")); out.pus
 const con = new LiveConsole({ write: () => {}, hookStd: false, stdin: null, columns: 160, rows: 60, env: { NO_COLOR: "1" }, now: () => 1000, spend: () => "", repoDir: "/nonexistent-repo" });
 const now = (...x) => { con.onEvent(ev(...x)); return con.frame().find((l) => l.startsWith("Now:")); };
 out.push("W7 " + [now("stage.started", "intake"), now(...inst("web")), now(...inst("web", { result: "pass" }))].join(" / ")); con.clear?.();
+const { holdConsoles } = await import("./src/e10ext/console.ts"); let said = "";
+const g = new LiveLine({ tty: true, write: (s) => { said += s; }, now: () => 1000, columns: 200, graceS: 0, repoDir: "/nonexistent-repo", env: {}, spend: () => "" });
+g.onEvent(ev("stage.started", "intake")); said = ""; holdConsoles(true); const wiped = said === "\r\x1b[2K"; said = ""; g.tick(); const still = said === "";
+holdConsoles(false); const back = said.includes("[intake]"); g.clear(); said = ""; holdConsoles(true); holdConsoles(false);
+out.push("W8 " + [wiped, still, back, said === ""].join(" "));
 console.log(out.join("\n"));' 2>&1)"
 WT_WANT="W1 [intake] installing what web needs / [intake] installing what 2 packages need / [intake] installing what api needs / [intake] reading the task / [intake] installing what the repository needs
 W2 [plan] checking whether this is already there / [plan] reading what the task asks / [plan] planning
@@ -362,7 +367,8 @@ W3 [implement] a separate session writes Loki's proof / [implement] implementing
 W4 [intake] reading the task / [intake] reading the task / [plan] reading what the task asks / [plan] reading what the task asks / [implement] implementing / [implement] implementing
 W5 false 60
 W6 [plan] reading what the task asks
-W7 Now: reading the task / Now: installing what web needs / Now: reading the task"
+W7 Now: reading the task / Now: installing what web needs / Now: reading the task
+W8 true true true true"
 [ "$WT" = "$WT_WANT" ] && ok "waits: the status line and the panel name an install, the already-there read, the task being read and the proof session; an event stream without them reads as before" || bad "waits gave: $WT"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
 # ONE-PROOF-LINE (receipt_surface.ts proofCardOf): an own proof is a green card naming the step; a failed own proof is not;
@@ -1055,6 +1061,11 @@ rm -f "$T/c1e-audit/receipts/$rid/attestation.dsse.json"
 aout="$(LOKI_AUDIT_VERIFIER="bash $ROOT/bin/loki verify" sh "$T/c1e-audit/verify.sh" 2>&1)"; arc=$?
 [ "$arc" = 1 ] && grep -qx "FAIL $rid: attestation.dsse.json missing (the archive was built with --attest)" <<< "$aout" && grep -qx 'RESULT: FAILED (tamper or inconsistency)' <<< "$aout" \
     && ok "C1 E5b: one attestation deleted from an --attest archive: verify.sh FAILED rc 1, the run named" || bad "C1 E5b: rc $arc $(tail -4 <<< "$aout" | tr '\n' '|')"
+# C1 E5c: a tar that fails part way leaves no archive under the --out name.
+mkdir -p "$T/badtar" && printf '#!/bin/sh\nprintf x > "$2"\nexit 1\n' > "$T/badtar/tar" && chmod +x "$T/badtar/tar"
+(cd "$REPO" && PATH="$T/badtar:$PATH" LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" proof bundle --audit "main..loki/$rid" --out "$T/c1e-cut.tgz" >"$T/c1e-cut.log" 2>&1); crc=$?
+[ "$crc" != 0 ] && grep -q 'tar failed' "$T/c1e-cut.log" && [ ! -e "$T/c1e-cut.tgz" ] \
+    && ok "C1 E5c: a failed tar leaves no partial audit archive" || bad "C1 E5c: rc $crc file $([ -e "$T/c1e-cut.tgz" ] && echo yes || echo no) log $(tail -2 "$T/c1e-cut.log" | tr '\n' '|')"
 
 LOKI_CHANGE_ID=CHG0030001 run_engine done
 [ "$(started_change)" = CHG0030001 ] && ok "A1: LOKI_CHANGE_ID=CHG0030001 is recorded as the run's change_id" || bad "A1: LOKI_CHANGE_ID gave change_id '$(started_change)'"
@@ -1368,10 +1379,12 @@ git("init", "-q", "-b", "main"); git("config", "user.name", "e2e"); git("config"
 writeFileSync(d + "/setup.py", ten); writeFileSync(d + "/setup.cfg", tenCfg);
 writeFileSync(d + "/pyproject.toml", "[build-system]\nrequires = [\"setuptools\", \"setuptools_scm[toml]>=3.4\"]\n\n[tool.ruff]\nline-length = 88\n");
 git("add", "-A", "."); git("commit", "-q", "-m", "base"); const before = declaresPythonEnv(d, "HEAD");
+mkdirSync(d + "/requirements"); writeFileSync(d + "/requirements/base.txt", "tornado\n"); git("add", "requirements/base.txt"); git("commit", "-q", "-m", "reqs dir"); const inDir = declaresPythonEnv(d, "HEAD");
+git("rm", "-q", "requirements/base.txt");
 writeFileSync(d + "/requirements.txt", "tornado\n"); git("add", "requirements.txt"); git("commit", "-q", "-m", "reqs");
-console.log(pyc.map(py).join(" ") + " | " + cfc.map(cfg).join(" ") + " | " + before + " " + declaresPythonEnv(d, "HEAD"));' 2>&1)"
+console.log(pyc.map(py).join(" ") + " | " + cfc.map(cfg).join(" ") + " | " + before + " " + inDir + " " + declaresPythonEnv(d, "HEAD"));' 2>&1)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.
-[ "$SD" = "false false false true true true false true true false true true | false true true false false true true true | false true" ] && ok "SETUP-DEPS: a setup.py or setup.cfg counts as a Python environment only with runtime requirements (tenacity's reads false, a requirements.txt makes it true)" || bad "SETUP-DEPS unit gave: $SD"
+[ "$SD" = "false false false true true true false true true false true true | false true true false false true true true | false true true" ] && ok "SETUP-DEPS: a setup.py or setup.cfg counts as a Python environment only with runtime requirements (tenacity's reads false, a requirements/base.txt or requirements.txt makes it true)" || bad "SETUP-DEPS unit gave: $SD"
 # SYSTEM-PROVIDES-DEPS (util/python.ts systemProvidesDeclared, seal.ts sysInfo): a repo that declares runtime requirements reads the
 # system-interpreter note as informational only when the interpreter that ran the tests meets every one. Readers first (no interpreter): poetry
 # caret and tilde bounds as PEP 440 (^0.x is the lift-direction trap), a computed setup.py list unreadable, [project] dynamic dependencies unreadable;
@@ -2553,6 +2566,13 @@ has "V10 K1 firedItems: a path glob hit and miss, ** across directories, an adde
 has "V10 K2 forbid_added: an added matching line fails naming file:line; the same text on an unchanged line passes" "$KU" "K2 fail true pass"
 has "V10 K3 readChecklist: the base commit's file is read and a working-tree edit ignored; a file only in the change reads as none; bad JSON and a bad regex are problems, never a throw" "$KU" "K3 base-item none noproblem none problem re-problem end"
 has "V10 K5 cmd: fails on head and passes on base fails; fails on both is not run; no base tree is not run; passes on head never runs base" "$KU" "K5 fail not_run true not_run true pass 0"
+KCM="$(cd "$ROOT/loki-ts" && bun -e '
+import { runChecklist } from "./src/features/checklist.ts";
+const both = { id: "both", trigger: {}, check: { forbid_added: "grep -q", cmd: "false" }, why: "w", taught_by: "t" } as never;
+const go = async (line: string) => (await runChecklist([both], () => [line], { changed: ["a.sh"], run: async () => ({ ok: false, cut: false, missing: false, out: "" }), runBase: async () => ({ ok: true, cut: false, missing: false, out: "" }) }))[0];
+const miss = await go("echo ok"), hit = await go("grep -q x");
+console.log("K8", miss.result, miss.detail.includes("fails on the change"), hit.result, hit.detail.startsWith("an added line matches"));' 2>&1)"
+has "V10 K8 an item with forbid_added and cmd: no forbidden line still runs the cmd, a forbidden line fails without it" "$KCM" "K8 fail true fail true"
 has "V10 K6 addedLines (real git): a modified tracked file fails at its diff line; an untracked file the change creates counts every line as added (fails at new.sh:3, a trigger.added item fires on it, lines numbered 1-3 with no phantom trailing line); an untracked symlink is never read" "$KU" 'K6 fail true {"lines":["grep -q x"],"nos":[4]} fail true trig-new [1,2,3] 0 end'
 # K7 one reader: the -U0 hunk numbering and the per-file added-lines read live only in features/self_review.ts (cold review of V10). Plant (reverted): a hunk
 # loop copied back into checklist.ts, or addedLineNumbers defined again in deep.ts, reads "K7 dup".
@@ -2750,10 +2770,12 @@ out.push(`score_error=${await run({ sig: () => sig(true, 1), scoreThrows: 1 })}`
 out.push(`restore_fail=${await run({ sig: () => sig(true, 1), scoreThrows: 1, enter0Throws: true }).catch((e) => e.name)}`);
 const ac = new AbortController(); ac.abort();
 out.push(`aborted=${await run({ sig: () => sig(true, 1) }, 2, ac.signal)}`);
+const md = mk({ sig: () => sig(false, 0) }); md.ops.inspect = () => ({ diff: "diff --git a/n.md b/n.md\n@@ -0,0 +1 @@\n+n.md\n", reviewDiff: "diff --git a/r.md b/r.md\n--- a/r.md\n+++ b/r.md\n@@ -1 +1,2 @@\n-- item\n+- item two\n+\ndiff --git a/n.md b/n.md\nnew file\n--- /dev/null\n+++ b/n.md\n+a\n+b\n", weakensTest: false, outsideFiles: 0 });
+out.push(`lines=${(await a.runAttempts(md.ops, 1, new AbortController().signal, {})).scored[0].diff_lines}`);
 out.push(`no_receipt_when_none=${a.attemptsReceiptLines({ launched: 0, scored: [], winner: 0, reason: "" }, 3).length}`);
 console.log(out.join(" "));
 ' 2>&1)"
-[ "$U" = "clean=0/0/score0 early=1/1/score0,run1,enter1,score1 rank=2/2/score0,run1,run2,enter1,score1,enter2,score2 tie_review=1/1/score0,run1,enter1,score1,review0+1:true tie_null=0/1/score0,run1,enter1,score1,review0+1,enter0 receipt=3:true throws=0/2/score0,run1,run2 score_error=0/1/score0,run1,enter1,score1,enter0 restore_fail=AttemptsRestoreError aborted=0/0/score0 no_receipt_when_none=0" ] \
+[ "$U" = "clean=0/0/score0 early=1/1/score0,run1,enter1,score1 rank=2/2/score0,run1,run2,enter1,score1,enter2,score2 tie_review=1/1/score0,run1,enter1,score1,review0+1:true tie_null=0/1/score0,run1,enter1,score1,review0+1,enter0 receipt=3:true throws=0/2/score0,run1,run2 score_error=0/1/score0,run1,enter1,score1,enter0 restore_fail=AttemptsRestoreError aborted=0/0/score0 lines=5 no_receipt_when_none=0" ] \
     && ok "unit: attempts over fake ops (clean first starts none, clean extra stops the rest, rank picks, a tie goes to the review, a null review keeps the first, errored and aborted keep it, receipt lines)" || bad "unit (attempts ops) gave: $U"
 
 # ---------------------------------------------------------------- PR-BASE begin (FireLater#19, pull request 70): the label describes exactly what the pull request merges
@@ -3601,11 +3623,23 @@ const view = (data: Record<string, unknown>): string => { let buf = ""; const c 
 const stat = { diff_stat: { files: 3, added: 12, removed: 0, paths: [{ path: "t1.ts" }, { path: "t2.ts" }, { path: "calc.ts" }] } };
 const over = view({ ...stat, base_merge: { state: "aborted", base_sha: B, files: [], left: 0 } }), plain = view(stat);
 res("candidate: after an undone merge the Candidate diff line counts the change from the effective base; with no base_merge it is as before", over === "Candidate diff (candidate, not yet checked): 1 file, +2 -0" && plain === "Candidate diff (candidate, not yet checked): 3 files, +12 -0", `over '${over}', plain '${plain}'`);
+// handoff hunks: the run's own head, not the checkout's (back on main), with the kept branch and, once it is deleted, the head branch.json recorded; a deleted file keeps its own hunk
+const hd = `${d}-hunks`, hg = (...a: string[]) => cp.execFileSync("git", ["-C", hd, ...a], { encoding: "utf8" }).trim();
+fs.mkdirSync(hd, { recursive: true }); hg("init", "-q", "-b", "main"); hg("config", "user.name", "t"); hg("config", "user.email", "t@example.invalid");
+fs.writeFileSync(`${hd}/a.ts`, "1\n"); fs.writeFileSync(`${hd}/z.ts`, "1\n"); hg("add", "a.ts", "z.ts"); hg("commit", "-q", "-m", "B"); const hb = hg("rev-parse", "HEAD");
+hg("checkout", "-q", "-b", "loki/e10-h"); fs.writeFileSync(`${hd}/a.ts`, "2\n"); hg("rm", "-q", "z.ts"); hg("add", "a.ts"); hg("commit", "-q", "-m", "run"); const hh = hg("rev-parse", "HEAD"); hg("checkout", "-q", "main");
+const hunks = () => s.composeHandoff({ ...facts, repoDir: hd, runId: "e10-h", baseSha: hb }).hunks.map((h: { file: string }) => h.file).join(",");
+const kept = hunks();
+res("handoff hunks: a kept branch is read, not the checkout's HEAD", kept.startsWith("a.ts"), `'${kept}'`);
+res("handoff hunks: a deleted file's hunk is named for that file", kept === "a.ts,z.ts", `'${kept}'`);
+fs.mkdirSync(`${hd}/.loki/runs/e10-h`, { recursive: true }); fs.writeFileSync(`${hd}/.loki/runs/e10-h/branch.json`, JSON.stringify({ branch: "loki/e10-h", head_sha: hh })); hg("branch", "-q", "-D", "loki/e10-h");
+const gone = hunks();
+res("handoff hunks: a deleted branch is read at the head branch.json recorded", gone.startsWith("a.ts"), `'${gone}'`);
 TS
 O765="$(cd "$ROOT/loki-ts" && bun "$T/o765.ts" "$ROOT" "$T/o765-cand" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$O765" || bad "#765 output unit script crashed: $(printf '%s\n' "$O765" | tail -5 | tr '\n' ' ')"
 while IFS= read -r line; do case "$line" in "OK "*) ok "#765 ${line#OK }" ;; "NO "*) bad "#765 ${line#NO }" ;; esac; done <<< "$O765"
-[ "$(grep -c '^OK ' <<< "$O765")" = 8 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 8 legs passed"
+[ "$(grep -c '^OK ' <<< "$O765")" = 11 ] || bad "#765 output unit script: $(grep -c '^OK ' <<< "$O765") of 11 legs passed"
 # words: through bin/loki and route.sh on the stub, in a checkout whose origin is github.com/acme/x, with a gh that only logs (no network).
 o765_words() { # o765_words <name> <loki args...> -> "<task_source>|<issue_ref>|<gh calls, the read of the repository's merged pull requests for its review habits (project_model/conventions.ts) left out once: a host that does not answer is asked one time in a run>|<issue when the goal line read it as an issue, else words>|<first word of the Outcome line>|<rungs level:reasons:whether a push line printed>"
     local name="$1" d; shift; d="$(mktemp -d "$T/o765w.$name.XXXXXX")"; cp -R "$FIX/repo" "$d/repo"
@@ -4885,7 +4919,7 @@ RM2C="$(rm2_origin t1)"; RM2TIP="$(git -C "$RM2D/t1-origin.git" rev-parse main)"
     && ok "RM2 a: a folder 4 commits behind starts from the fetched tip and says so" || bad "RM2 a: $RM2P"
 # cell 2: a lockfile edit is the one dirty state the plan refuses on (any other tracked change is intake's own refusal, unchanged)
 RM2C="$(rm2_origin t2)"; echo lock2 >> "$RM2C/package-lock.json"; RM2P="$(rm2_plan "$RM2C")"
-[ "$(rm2_f action <<< "$RM2P")" = refuse ] && grep -q "commits behind origin/main and the working tree has uncommitted changes" <<< "$RM2P" && grep -q "git worktree add" <<< "$RM2P" && ok "RM2 b: a modified lockfile gives the refusal with the git worktree add command" || bad "RM2 b: $RM2P"
+[ "$(rm2_f action <<< "$RM2P")" = refuse ] && grep -q "commits behind origin/main and the working tree has uncommitted changes (package-lock.json)" <<< "$RM2P" && grep -q "git worktree add" <<< "$RM2P" && ok "RM2 b: a modified lockfile gives the refusal with the git worktree add command" || bad "RM2 b: $RM2P"
 RM2C="$(rm2_origin t2b)"; echo edit >> "$RM2C/a.txt"; RM2P="$(rm2_plan "$RM2C")"
 [ "$(rm2_f action <<< "$RM2P")" = keep ] && ok "RM2 b2: any other dirty tracked file stays intake's refusal (plan keeps)" || bad "RM2 b2: $RM2P"
 # cell 3: an untracked file the target would write
@@ -7568,6 +7602,11 @@ const run7 = base("run7");
 const p7 = await ap.proveLines({ runDir: run7, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `process.exit(process.env.APP_URL === ${JSON.stringify(app.url)} ? 0 : 1);` }]) });
 say("E6", [p7.label, states(p7), p7.lines[0].reason.slice(0, 40)].join("|"));
 
+// E11 a stub-out run that reaches the stubbed route and then ends without failing its own assertion (exit 3) was not seen to fail
+const run11 = base("run11");
+const p11 = await ap.proveLines({ runDir: run11, brief: "x", lines: [LINES[0]], url: app.url, start, call: answer([{ n: 1, kind: "http", routes: ["GET /api/todos"], script: `const r = await fetch(process.env.APP_URL + "/api/todos"); process.exit(r.status === 200 ? 0 : 3);` }]) });
+say("E11", [p11.label, states(p11), p11.lines[0].reason.slice(0, 33)].join("|"));
+
 // K1 to K5 the look at a page (features/look.ts), with a page that is not a browser
 const lk = await import(`${SRC}/features/look.ts`), runK = base("run-look");
 const pk = await ap.proveLines({ runDir: runK, brief: "", lines: [LINES[0]], url: app.url, browser: null, start, call: answer([{ n: 1, kind: "browser", routes: ["GET /x"], script: "process.exit(0)" }]) });
@@ -7773,6 +7812,7 @@ apeq E5 'VERIFIED|1:shown/fails' "app proof E5: a line script is given no variab
 apeq E6 'NOT_PROVEN|1:not_shown/not_run|the script failed without calling any ro' "app proof E6 (#911): a script that fails on the stand-in without calling a stubbed route did not detect the missing behaviour, so its line is not shown"
 apeq E7 '404|200|1' "app proof E7: a route with a changing part is stubbed for any value of it and nothing else, and each stubbed answer is counted"
 apeq E8 '1|1' "app proof E8: text in the brief or a line cannot close its quoted block"
+apeq E11 'NOT_PROVEN|1:not_shown/not_run|the script ended with exit code 3' "app proof E11: a stub-out run that ends on anything but a failed assertion does not count as seen to fail, so its line is not shown"
 # Plants: proveLines keeps the model's browser script (K1 reads VERIFIED); lookLine drops the circle check (K2 never ends); scriptOf drops the check for a missing driver (K4 is 1).
 apeq K1 'NOT_PROVEN|not_runnable|true|false' "app proof K1: a browser line with no browser is not runnable, says why, and the script the model wrote for it is never written or run"
 apeq K2 'circle|2||no_expect|' "app proof K2: the same action on an unchanged page ends the look, and a look with nothing to see in it leaves no script"
@@ -7862,6 +7902,12 @@ o="$(hi t.tsv node whole.js)"; rc=$?
 [ "$rc" = 0 ] && [ "$(grep -c ' PROVED 1: ' <<< "$o")" = 2 ] && ok "hostile input: a filter that holds passes, one check for each row" || bad "hostile input, good filter: rc $rc $o"
 o="$(hi nokept.tsv node whole.js)"; rc=$?
 [ "$rc" = 1 ] && grep -q "no harmless row" <<< "$o" && ok "hostile input: a table with no harmless input fails, because dropping everything would pass it" || bad "hostile input, no kept row: rc $rc $o"
+printf 'kept\texample\\.com\thttps://example.com/a\n' > "$HI/onlykept.tsv"
+o="$(hi onlykept.tsv node whole.js)"; rc=$?
+[ "$rc" = 1 ] && grep -q "no hostile input ran" <<< "$o" && ok "hostile input: a table with no hostile row fails" || bad "hostile input, only kept: rc $rc $o"
+{ printf '# note\n\nabsnt\tx\ty\n'; cat "$HI/t.tsv"; } > "$HI/typo.tsv"
+o="$(hi typo.tsv node whole.js)"; rc=$?
+[ "$rc" = 1 ] && [ "$(grep -c 'unknown rule' <<< "$o")" = 1 ] && ok "hostile input: a misspelt rule fails its row; a comment and a blank line do not" || bad "hostile input, unknown rule: rc $rc $o"
 o="$(hi t.tsv ./not-there)"; grep -q "PROVED" <<< "$o" && bad "hostile input: a command that did not start counted: $o" || ok "hostile input: a command that does not start proves nothing"
 o="$(bun -e '
 const [ROOT, RUN] = process.argv.slice(1), h = await import(ROOT + "/loki-ts/src/features/hostile_input.ts"), x = await import(ROOT + "/loki-ts/src/engine10/stages/xreview.ts"), fs = await import("node:fs");
@@ -8044,5 +8090,21 @@ const up = [["queue", "work"], ["queue", "work-pinned"], ["queue", "run"], ["run
 console.log(`parts:${existsSync(lost)}:${kept} stays:${up}`);
 ' 2>&1)"
 [ "$ONEVP" = "parts:true:false stays:11111100000" ] && ok "ONE VERSION: a kept copy holds every part of the bundle, and a worker that stays up works from one" || bad "ONE VERSION parts gave: $ONEVP"
+
+# Writes and reads in util/: a body that cannot be written whole leaves the old file; the newline that ends a file is not a line to cite; a "======="
+# heading underline is not a conflict marker. Plants: atomic.ts one writeSync call; already_done_evidence.ts keeps the empty last row; MARKER takes any "=======".
+UW="$(mktemp -d "$T/utilw.XXXXXX")"; printf 'old\n' > "$UW/state.json"; printf 'one\ntwo\n' > "$UW/two.py"
+(cd "$ROOT/loki-ts" && trap '' XFSZ && ulimit -f 1 && UW="$UW" BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun -e 'const a = await import("./src/util/atomic.ts"); a.durableWriteThenRename(process.env.UW + "/state.json", "x".repeat(8192));') >/dev/null 2>&1
+[ "$(cat "$UW/state.json")" = old ] && ok "atomic write: a body the disk cannot take whole leaves the old file" || bad "atomic write: a cut body replaced the file ($(wc -c < "$UW/state.json") bytes)"
+git init -q -b main "$UW/r"; printf 'Title\n=======\nbody\n' > "$UW/r/doc.rst"; printf '\n=======\nTitle\n=======\nbody\n' > "$UW/r/over.rst"; git -C "$UW/r" add doc.rst over.rst; git -C "$UW/r" -c user.name=t -c user.email=t@example.invalid commit -qm base
+UWO="$(cd "$ROOT/loki-ts" && UW="$UW" bun -e '
+const ad = await import("./src/util/already_done_evidence.ts"), bg = await import("./src/util/base_guard.ts"), cr = await import("./src/util/check_result.ts"), fs = await import("node:fs"), d = process.env.UW;
+const out = [ad.citationOf("two.py:2", d, []).ok, ad.citationOf("two.py:3", d, []).ok, bg.markersLeft(d + "/r", ["doc.rst"]).length];
+fs.writeFileSync(d + "/r/doc.rst", "Title\n=======\nbody\n=======\n"); out.push(bg.markersLeft(d + "/r", ["doc.rst"]).length);
+out.push(bg.markersLeft(d + "/r", ["over.rst"]).length);
+fs.writeFileSync(d + "/r/over.rst", "\n=======\nTitle\n=======\nbody\n\n=======\n"); out.push(bg.markersLeft(d + "/r", ["over.rst"]).length);
+fs.writeFileSync(d + "/r/new.txt", "a\nb\n"); out.push(cr.diffFiles(d + "/r", "HEAD").find((f) => f.path === "new.txt")?.added);
+console.log(out.join(","));' 2>&1)"
+[ "$UWO" = "true,false,0,1,0,1,2" ] && ok "util reads: line 3 of a two-line file is not cited, and a heading underline is not a marker while a new ======= line is, also one more under a blank line than an overline heading has; a two-line new file counts two added lines" || bad "util reads gave: $UWO"
 
 finish

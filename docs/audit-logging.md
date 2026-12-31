@@ -150,8 +150,8 @@ loki verify --pubkey pubkey.jwk <run id or receipt.json>
 `verify.sh` in an `--audit` archive runs `LOKI_AUDIT_VERIFIER` if set, else an
 installed `loki`, and requires the key id in `LOKI_AUDIT_EXPECT_KID` (or
 `--expect-kid`) when given. See [environment-variables.md](environment-variables.md).
-`loki receipt list` and `loki receipt show` read proof pages from earlier
-releases (`.loki/proofs/<id>/`), not `.loki/runs/`.
+`loki receipt list` and `loki receipt show <run id>` read
+`.loki/runs/<run id>/receipt.json`.
 
 ## 3. Hub actions (`GET /v1/audit`)
 
@@ -232,6 +232,31 @@ returns counts by action and by actor over the last N days. The export below
 `loki audit export [--since DATE] [--format jsonl|csv]` writes runs (who or what started each, from a terminal or a job, and the kind of login), Hub
 actions and policy decisions, oldest first. `loki audit stream add` sends the same records to a webhook or a syslog collector as they come. Both are in
 [siem-integration.md](siem-integration.md).
+
+## The signed access statement
+
+`GET /v1/audit/statement` returns a file for an auditor: who may do what in one organisation today. An organisation's admin or the Hub owner is answered;
+an admin gets their own organisation, and the owner names one with `?org=ID`.
+
+The file holds the roles and what each may do, the people and what each is held to, keys without their secrets, retention, model
+endpoints, the region pin, how many people of a company over the organisation read it (by role, not by name), the organisation's record streams
+(each address as far as its host), how many streams of the whole Hub also receive its records, the stops in force, and a count and chain hash of the audit records. A part that could not be read
+says `unread` with the reason. It is never shown as an empty list.
+
+It also holds:
+
+- `hub_owner`: the Hub owner may do everything in every organisation; `paired_browsers` counts the browsers and phones signed in as the owner.
+- `invites`: invites and sign-in links not yet used, taken back or ended, by role and end time, without their secrets. A row with `for_user` is a
+  sign-in link, which signs that member in with the role they have when it is used. A listed row may still be refused when used.
+- `sign_in`: the provider, whether it is required, `default_role`, `group_claim`, `group_roles`, the e-mail `domains` and `provisioned_only`. A
+  `default_role` goes to anyone the identity provider signs in whose groups give no role, unless `provisioned_only` is true. The domains pick the sign-in page for
+  an address; they do not limit who may sign in. `unreadable` means the group roles could not be read, so a sign-in gives no role.
+
+The Hub signs the file with its signing key. When it has none, the file says `signed: false` with `why`, and no key is made.
+
+Check a saved file with `loki control audit check FILE [--pubkey PEM]`. Use `--pubkey` on a machine other than the Hub. It exits 0 when the signature
+holds, 1 when the file was edited, is unsigned or is signed by an unknown key, and 2 for a usage error. The signature shows the file is as this Hub
+wrote it, no more.
 
 ## Gaps
 

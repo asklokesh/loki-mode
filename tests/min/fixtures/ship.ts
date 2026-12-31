@@ -577,6 +577,27 @@ await leg("E13b an adapter that cannot read its target back never confirms an in
   writeFileSync(workflow, "jobs:\n  deploy:\n    steps:\n      - name: loki-deploy\n");
   yes(!(await shipPartTest("deploy/pipeline", piped)).note.includes("names no job"), "a named step needs no warning");
 });
+await leg("E13c a removed database is not touched by a rollback, and a part test does not say a needed program is not needed", async () => {
+  const { DATABASE_ADAPTERS, shipPartTest } = await import(src("ship/adapters/index.ts"));
+  const { reverseData } = await import(src("ship/migrations.ts"));
+  // With the part on, a wrapped call still has its own provider: readback calls facts through it. No project is named, so nothing is reached.
+  const unnamed = { recordDir: T, target: target({ database: { provider: "neon" } }), environment: "staging", secrets: {} };
+  const failed = await DATABASE_ADAPTERS["neon"].readback(unnamed, "d", "s").then(() => null, (e: Error) => e);
+  yes(!!failed && !(failed instanceof TypeError), "readback reaches the provider's own facts");
+  const off = join(process.env["HOME"]!, ".loki", "parts-off.json");
+  mkdirSync(join(process.env["HOME"]!, ".loki"), { recursive: true });
+  writeFileSync(off, JSON.stringify({ off: ["database/postgres"] }));
+  try {
+    const at = { recordDir: T, target: target({ database: { provider: "postgres" } }), environment: "staging", secrets: {} };
+    const back = await reverseData(DATABASE_ADAPTERS["postgres"], at, { applied: true, database: "d", snapshot: "s", migrations: [], proof: { before: "x" } });
+    eq(back.ok, false, "nothing is reversed");
+    eq(back.how, "none", "and nothing was written");
+    has([back.note], "database/postgres was removed", "it says why");
+  } finally { rmSync(off, { force: true }); }
+  const bare = { ...process.env, PATH: "" };
+  eq((await shipPartTest("deploy/local", mkRepo(), bare)).ok, false, "git and tar are needed");
+  yes(!(await shipPartTest("deploy/command", mkRepo(), bare)).note.includes("needs no program"), "a command target starts its own program");
+});
 await leg("E14 staging that changed after a plan invalidates the prepared promotion", async () => {
   const dir = mkRepo();
   seal(dir);
@@ -658,6 +679,14 @@ async function withTornJournal(dir: string, check: () => Promise<void>) {
     yes(readFileSync(file, "utf8") === torn, "the damaged record was left in place");
   } finally { writeFileSync(file, saved); }
 }
+await leg("a line appended after a torn last line is kept, and the fragment stays a bad row", async () => {
+  const dir = mkRepo(), record = place(dir).recordDir, file = ledger.shipFile(record);
+  mkdirSync(record, { recursive: true });
+  writeFileSync(file, '{"v":1,"kind":"deploy"', { flag: "a" });
+  ledger.appendShip(record, { id: ledger.newShipId(at()), kind: "deliver", at: at().toISOString(), target: null, environment: null, commit: null, by: "Dana", data: { act: "off" } });
+  eq(place(dir).lines.slice(-1).map((l: { by: string | null }) => l.by), ["Dana"], "the appended line is read");
+  yes(readFileSync(file, "utf8").includes('{"v":1,"kind":"deploy"\n'), "the fragment is kept on its own row");
+});
 await leg("E18 a local site and its signed deployment must agree before a repeat, promotion, rollback or acceptance", async () => {
   const dir = mkRepo(), baseline = head(dir), ask = { target: "web", environment: "preview", by: "Dana", reason: "recovered" };
   eq((await move(dir, "preview")).end, "accepted", "initial preview");
@@ -1232,6 +1261,8 @@ await leg("M4 one file with up and down sections, folders of up.sql and down.sql
   yes(plan({ "alembic/versions/1.py": "x" }).problems[0].includes("not SQL"), "python");
   yes(plan({ "prisma/schema.prisma": "x" }).problems[0].includes("no migration beside it"), "schema alone");
   yes(plan({ "migrations/1.up.sql": "u", "migrations/1.down.sql": "d" }, "modified").problems[0].includes("already have run"), "an edited migration");
+  const both = "-- migrate:up\ncreate table a (x int);\n-- migrate:down\ndrop table a;\n";
+  eq(plan({ "migrations/001_a.sql": both, "migrations/002_add_schema.sql": both }).migrations.length, 2, "a name ending in schema.sql is a migration");
 });
 await leg("M6 a confirmed abort reverses only its prefix and reports later data differences", async () => {
   const p = dbOf(mkRepo(withData), "staging");
@@ -4056,6 +4087,13 @@ await leg("J3c a supplied address can be inspected without recording commit or l
   }
   eq(journeys.livedOn(dir, "hello", { target: "web", environment: "production", setup: envs.yesTo(target()).setup }), [], "no live observation");
   eq((await journeys.checkJourneys(dir, { at, url: URL_, prove: true })).may, true, "a subsequent checkout check counts");
+  const inspect = async (): Promise<string> => (await journeys.checkJourneys(dir, { at, url: URL_, observeOnly: true })).reasons.join(" ");
+  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), `${READS_PAGE}\n// edited\n`);
+  eq((await inspect()).includes("hello: not run, its definition or check changed"), true, "a changed journey is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [] }));
+  eq((await inspect()).includes("hello: not run"), true, "a journey taken out of the file is named");
+  writeFileSync(join(dir, ".loki", "journeys.json"), "{");
+  eq((await inspect()).includes("could not be read"), true, "an unreadable file is not an empty one");
 });
 await leg("J3c a fresh confirmation must force a new live observation even with the same script", async () => {
   const { liveNowAndThen } = await import(src("ship/deliver_local.ts"));

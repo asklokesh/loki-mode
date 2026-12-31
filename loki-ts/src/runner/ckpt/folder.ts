@@ -1,5 +1,5 @@
 // New: the checkpoint store on a folder (a mounted volume); the one store with no network.
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fullFlush } from "../../util/full_flush.ts";
 import { nameProblem, refusedOverwrite, sameBytes, type CheckpointStore } from "./types.ts";
@@ -14,7 +14,7 @@ export function folderStore(dir: string): CheckpointStore {
       mkdirSync(dirname(to), { recursive: true });
       const tmp = `${to}.tmp-${process.pid}-${Date.now()}`;
       const fd = openSync(tmp, "wx", 0o600);
-      try { writeSync(fd, bytes); fullFlush(fd); } catch (e) { try { closeSync(fd); } catch { /* closed */ } rmSync(tmp, { force: true }); throw e; }
+      try { writeFileSync(fd, bytes); fullFlush(fd); } catch (e) { try { closeSync(fd); } catch { /* closed */ } rmSync(tmp, { force: true }); throw e; }
       closeSync(fd);
       try { chmodSync(tmp, 0o600); renameSync(tmp, to); } catch (e) { rmSync(tmp, { force: true }); throw e; }
     },

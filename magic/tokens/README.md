@@ -39,13 +39,6 @@ Run the extractor to learn tokens from what's already in the repo (CSS
 custom properties, Tailwind spacing utilities, hex literals, font-family
 declarations, box-shadow values, border-radius declarations):
 
-```bash
-loki magic tokens extract          # dry run, prints observed tokens
-loki magic tokens extract --save   # writes to .loki/magic/tokens.json
-```
-
-Programmatic equivalent:
-
 ```python
 from magic.core.design_tokens import DesignTokens
 

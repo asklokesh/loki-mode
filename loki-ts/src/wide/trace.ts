@@ -5,7 +5,7 @@ import type { Span } from "../trace/spans.ts";
 import { sinksFor } from "../trace/send.ts";
 import { spanIdOf } from "../trace/ids.ts";
 import { ALLOWED_ATTRIBUTES } from "../trace/spans.ts";
-import { isGood } from "./counts.ts";
+import { isGood, isGoodLabel } from "./counts.ts";
 import { changeIdOf } from "./record.ts";
 import type { ItemTry, WideEvent, WideItem, WideRecord } from "./types.ts";
 
@@ -18,7 +18,7 @@ const clean = (a: Record<string, Attr | undefined>): Record<string, Attr> => {
   return out;
 };
 /** A person's own decisions; Loki's moves (read, held, done) stand in the wave and item spans. */
-const DECISIONS: ReadonlySet<string> = new Set(["wide.scope.approved", "wide.scope.changed", "wide.way.edited", "wide.way.approved", "wide.let_go", "wide.item.again", "wide.item.left_out", "wide.stopped", "wide.undo.planned", "wide.undo.applied"]);
+const DECISIONS: ReadonlySet<string> = new Set(["wide.scope.approved", "wide.scope.changed", "wide.way.edited", "wide.way.approved", "wide.let_go", "wide.item.again", "wide.item.left_out", "wide.stopped", "wide.resumed", "wide.undo.planned", "wide.undo.applied"]);
 
 const scopeSpan = (rec: WideRecord, events: readonly WideEvent[]): Span => {
   const seen = events.filter((e) => e.kind.startsWith("wide.scope."));
@@ -32,13 +32,13 @@ const waveSpan = (rec: WideRecord, n: number, lastAt: string): Span | null => {
   const w = rec.waves.find((x) => x.n === n);
   if (!w || !w.started_at) return null;
   const items = rec.items.filter((i) => i.wave === n);
-  return { traceId: rec.trace_id, spanId: waveId(rec, n), kind: "act", name: "wide.wave", startUnixNano: nano(w.started_at), endUnixNano: nano(w.ended_at ?? lastAt), ok: w.ended_at ? items.every((i) => i.state === "left_out" || i.tries.length === 0 || isGood({ ...i, tries: i.tries.slice(-1) })) : null,
+  return { traceId: rec.trace_id, spanId: waveId(rec, n), kind: "act", name: "wide.wave", startUnixNano: nano(w.started_at), endUnixNano: nano(w.ended_at ?? lastAt), ok: w.ended_at ? items.every((i) => i.state === "left_out" || i.tries.length === 0 || isGood(i)) : null,
     attributes: clean({ "loki.wave": n, "loki.items": items.length }) };
 };
 const itemSpan = (rec: WideRecord, item: WideItem, t: ItemTry, lastAt: string): Span => {
   const ended = t.ended_at !== null, work = changeIdOf(rec.id, item.repo);
   return { traceId: rec.trace_id, spanId: spanIdOf(rec.trace_id, "wide.item", `${work}|${t.n}`), ...(item.wave !== null && rec.waves.some((w) => w.n === item.wave && w.started_at) ? { parentSpanId: waveId(rec, item.wave) } : {}),
-    kind: "act", name: "wide.item", startUnixNano: nano(t.started_at), endUnixNano: nano(t.ended_at ?? lastAt), ok: ended ? isGood({ ...item, tries: [t] }) : null,
+    kind: "act", name: "wide.item", startUnixNano: nano(t.started_at), endUnixNano: nano(t.ended_at ?? lastAt), ok: ended ? isGoodLabel(t.label) : null,
     attributes: clean({ "loki.work": work, "loki.try": t.n, "loki.run": t.run_id ?? undefined, "loki.label": t.label ?? undefined, "loki.wave": item.wave ?? undefined, "loki.usd": t.cost_usd ?? undefined }) };
 };
 const decisionSpan = (rec: WideRecord, e: WideEvent): Span | null => {

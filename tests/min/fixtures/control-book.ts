@@ -98,6 +98,38 @@ await leg("an edit of a removed paragraph is gone", async () => {
   const r = await api("POST", `/v1/book/edits/${e}/decide`, A, { act: "start" });
   eq([r.status, r.json.code], [409, "gone"], "decide");
 });
+// Plant: briefOf cutting the new paragraph at 2500.
+await leg("a long edit reaches the brief whole", async () => {
+  const id = (await read()).sections[0].id;
+  const put = await api("PUT", `/v1/book/sections/${id}`, A, { repo: "acme/api", text: `${"a ".repeat(1900)}END-OF-EDIT` });
+  const all = sql.query("select id from book_edits where text like '%END-OF-EDIT'").get() as { id: string };
+  const r = await api("POST", `/v1/book/edits/${all.id}/decide`, A, { act: "start" });
+  eq([put.status, r.status, String(r.json.brief).includes("END-OF-EDIT"), String(r.json.brief).length <= 8000], [200, 200, true, true], "brief");
+});
+// Plant: decide without the set of edits being started.
+await leg("a second answer while a start is being answered is refused, not told something else", async () => {
+  const dir = join(T, "here"), there = join(dir, "repo"); mkdirSync(there, { recursive: true });
+  for (const a of [["init", "-q"], ["remote", "add", "origin", "https://github.com/main/shop.git"]]) execFileSync("git", ["-C", there, ...a]);
+  let free = () => {};
+  const gate = new Promise<void>((done) => { free = done; });
+  const h = createApp({ dbPath: join(dir, "control.db"), repoDir: there, answerDir: join(dir, "a"), loopbackOnly: true, token: "here-owner", tenancy: true, queue: false, owner: "owner",
+    spawnImpl: (async () => { await gate; return { error: "could not start loki" }; }) as never });
+  const hs = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: h.app.fetch });
+  const hsql = h.db.$client, org = (hsql.query("select id from orgs where owner = 1").get() as { id: string }).id;
+  hsql.query("insert into book_sections (org_id, repo, id, title, text, sources, commit_sha, made_at) values (?, 'main/shop', 'what-1', 'What it is', 'Old words.', '[]', null, '2026-01-01T00:00:00Z')").run(org);
+  const call = async (method: string, path: string, body: unknown) => {
+    const r = await fetch(`http://127.0.0.1:${hs.port}${path}`, { method, headers: { authorization: "Bearer here-owner", "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: r.status, json: (await r.json()) as any };
+  };
+  try {
+    const e = (await call("PUT", "/v1/book/sections/what-1", { repo: "main/shop", text: "New words." })).json.edits[0].id;
+    const first = call("POST", `/v1/book/edits/${e}/decide`, { act: "start", yes: true });
+    await Bun.sleep(200);
+    const second = await call("POST", `/v1/book/edits/${e}/decide`, { act: "drop" });
+    free();
+    eq([second.status, second.json.code, (await first).json.code], [409, "starting", "not_started"], "answers");
+  } finally { free(); hs.stop(true); h.close(); }
+});
 const jobRow = () => JSON.parse((sql.query("select text from book_sections where id = '_job'").get() as { text: string }).text);
 const elsewhereRow = () => sql.query("update book_sections set text = ? where id = '_job'").run(JSON.stringify({ ...jobRow(), state: "running", pid: 1 }));
 const refused = async (more: object, code: string) => { const r = await make(more); eq([r.status, r.json.code, calls], [409, code, 0], "answer"); return r; };

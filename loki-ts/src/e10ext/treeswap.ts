@@ -6,7 +6,7 @@
 // Base is a git commit (the primary's HEAD before attempts started), not a filesystem snapshot: "clean" is defined by `git status`, and diffing
 // against a real commit is the only way to tell tracked-changed from ignored. Snapshots stay in memory; this module never uses `git stash` (the stash stack is shared across worktrees, D42).
 
-import { closeSync, constants as fsc, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsc, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { safeGit } from "../util/safe_git.ts";
 
@@ -15,7 +15,7 @@ export const DEFAULT_EXCLUDES = [".loki", ".venv", "venv", "attempts"];
 
 export interface DiffEntry {
   path: string; // posix-style relative path from the tree root
-  kind: "file" | "delete";
+  kind: "file" | "delete" | "dir"; // dir: a nested repository or dirtied submodule; content is its state, compared and never written
   content?: Buffer;
   mode?: number;
   symlinkTarget?: string;
@@ -123,6 +123,21 @@ interface Entry {
   content?: Buffer;
   mode: number;
   symlinkTarget?: string;
+  dir?: boolean;
+}
+
+// What stands for a nested repository (git lists an untracked one as `name/`) or a dirtied submodule: its HEAD and its own changes.
+function nestedState(abs: string): Buffer {
+  if (!existsSync(join(abs, ".git"))) return Buffer.from("no repository"); // git would answer for the parent repository here
+  const run = (args: string[]) => safeGit(abs, args, { maxBuffer: 64 << 20 });
+  let head = "unborn";
+  try {
+    head = run(["rev-parse", "--verify", "-q", "HEAD"]).trim();
+  } catch {
+    // no commit yet
+  }
+  const changes = head === "unborn" ? "" : run(["diff", "HEAD"]);
+  return Buffer.from([head, run(["status", "--porcelain=v1", "-z", "--untracked-files=all"]), changes].join("\n"));
 }
 
 function readEntry(root: string, relPath: string): Entry {
@@ -133,6 +148,7 @@ function readEntry(root: string, relPath: string): Entry {
     assertSymlinkWithinRoot(root, relPath, target);
     return { mode: st.mode & 0o777, symlinkTarget: target };
   }
+  if (st.isDirectory()) return { mode: st.mode & 0o777, content: nestedState(abs), dir: true };
   const fd = openSync(abs, fsc.O_RDONLY | fsc.O_NOFOLLOW);
   try {
     return { content: readFileSync(fd), mode: st.mode & 0o777 };
@@ -172,6 +188,10 @@ function writeEntry(root: string, relPath: string, entry: Entry): void {
 
 // ---- public API -----------------------------------------------------------
 
+const toDiff = (path: string, e: Entry): DiffEntry => ({ path: e.dir ? path.replace(/\/$/, "") : path, kind: e.dir ? "dir" : "file", content: e.content, mode: e.mode, symlinkTarget: e.symlinkTarget });
+const sameBytes = (a: Pick<Entry, "content" | "symlinkTarget">, b: Pick<Entry, "content" | "symlinkTarget">): boolean =>
+  a.symlinkTarget === b.symlinkTarget && (a.content && b.content ? a.content.equals(b.content) : a.content === b.content);
+
 // Captures the chosen attempt's (or the primary's) departure from `base` as a flat diff: tracked changes plus untracked files, read straight off disk.
 // Ignored files are never read (git ls-files --others --exclude-standard skips them), so applyDiff can never write or delete one.
 export function snapshotDiff(root: string, base: string, excludes: string[] = DEFAULT_EXCLUDES): DiffEntry[] {
@@ -181,14 +201,12 @@ export function snapshotDiff(root: string, base: string, excludes: string[] = DE
     if (status === "D") {
       diff.push({ path, kind: "delete" });
     } else {
-      const e = readEntry(root, path);
-      diff.push({ path, kind: "file", content: e.content, mode: e.mode, symlinkTarget: e.symlinkTarget });
+      diff.push(toDiff(path, readEntry(root, path)));
     }
   }
   for (const path of untrackedFiles(root, excludes)) {
     if (isExcluded(path, excludes)) continue;
-    const e = readEntry(root, path);
-    diff.push({ path, kind: "file", content: e.content, mode: e.mode, symlinkTarget: e.symlinkTarget });
+    diff.push(toDiff(path, readEntry(root, path)));
   }
   return diff;
 }
@@ -223,18 +241,34 @@ export function resetToBase(
 // Applies a captured diff onto `root`. Deletes run first, deepest path first, before any write - so a diff can never delete through a symlink a
 // later entry in the same diff creates. Every entry is re-validated against `root` (not just the tree the diff was captured from): a hand-built diff
 // gets the same guarantees as one from snapshotDiff.
+// A "dir" entry is never written or deleted: when `root` does not already hold that state, this throws after the other entries are applied.
 export function applyDiff(root: string, diff: DiffEntry[], excludes: string[] = DEFAULT_EXCLUDES): void {
   for (const entry of diff) {
     if (isExcluded(entry.path, excludes)) throw new TreeSwapUnsafePathError(`refusing to touch excluded path ${entry.path}`);
   }
   const deletes = diff
-    .filter((e) => e.kind === "delete")
+    .filter((e) => e.kind === "delete" && !e.path.endsWith("/")) // `name/` is how git lists a nested repository: never deleted
     .sort((a, b) => b.path.split("/").length - a.path.split("/").length);
   const writes = diff.filter((e) => e.kind === "file");
 
-  for (const entry of deletes) removeEntry(root, entry.path);
+  const dirs: string[] = []; // a directory is never deleted: it is reported after everything else was applied
+  for (const entry of deletes) {
+    if (lstatSync(safeJoin(root, entry.path), { throwIfNoEntry: false })?.isDirectory()) dirs.push(entry.path);
+    else removeEntry(root, entry.path);
+  }
   for (const entry of writes) {
     writeEntry(root, entry.path, { content: entry.content, mode: entry.mode ?? 0o644, symlinkTarget: entry.symlinkTarget });
+  }
+  const moved = [...dirs, ...diff.filter((e) => e.kind === "dir" && !holdsNested(root, e)).map((e) => e.path)];
+  if (moved.length > 0) throw new Error(`treeswap: cannot write a nested repository or submodule: ${moved.join(", ")}`);
+}
+
+function holdsNested(root: string, entry: DiffEntry): boolean {
+  try {
+    const now = readEntry(root, entry.path);
+    return now.dir === true && sameBytes(now, entry);
+  } catch {
+    return false;
   }
 }
 
@@ -288,6 +322,8 @@ function swapLocked(opts: SwapOptions, excludes: string[]): void {
   if (dirty.length > 0) throw new Error(`treeswap: primary has uncommitted tracked changes; commit or stash them first: ${dirty.join(", ")}`);
   const winner = snapshotDiff(opts.attemptRoot, opts.base, excludes);
   const undo = snapshotDiff(opts.primaryRoot, opts.base, excludes);
+  const nested = undo.filter((e) => e.kind === "dir").map((e) => e.path);
+  if (nested.length > 0) throw new Error(`treeswap: the primary holds a nested repository or changed submodule; not swapping over it: ${nested.join(", ")}`);
   const owned = new Set(winner.map((e) => e.path));
 
   const pre: DiffEntry[] = [];
@@ -303,7 +339,7 @@ function swapLocked(opts: SwapOptions, excludes: string[]): void {
     }
     if (st.isDirectory()) continue;
     const e = readEntry(opts.primaryRoot, path);
-    pre.push({ path, kind: "file", content: e.content, mode: e.mode, symlinkTarget: e.symlinkTarget });
+    pre.push(toDiff(path, e));
   }
 
   mkdirSync(opts.runDir, { recursive: true });

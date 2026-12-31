@@ -508,8 +508,6 @@ export function pickRunnable(repoDir: string, fm: RepoFormatter, probeFile: stri
   for (const alt of fm.alts) if (startsOn(repoDir, alt.stdin, probeFile, env, baseSha)) return { tool: fm.tool, exts: fm.exts, argv: alt.argv, stdin: alt.stdin };
   return fm;
 }
-/** The formatted files only (the commit stage re-stages them). */
-export function runFormatters(repoDir: string, files: string[], env: NodeJS.ProcessEnv, baseSha?: string): string[] { return runFormattersRecord(repoDir, files, env, baseSha).formatted; }
 
 /** Default runner: `sh -c` in repoDir, an explicit scoped env (token-free, no color, no bytecode litter), SIGKILL on timeout. */
 export const shellRunner: BaselineRunner = (cmd, cwd, timeoutMs) => {

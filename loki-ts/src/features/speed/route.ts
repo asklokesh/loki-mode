@@ -29,7 +29,7 @@ export const MAX_SPEC_BYTES = 1_048_576;
 export const MAX_SEQ_TASK_BYTES = 65_536;
 const SPEC_PATH_RE = /\/|\.(md|txt|ya?ml|json)$/i;
 
-export interface GroupCtx { task: string; repoDir: string; env: NodeJS.ProcessEnv; provider: string; spec: string; specPath: string | null; seal?: SealDeps; say?: (s: string) => void }
+export interface GroupCtx { task: string; repoDir: string; env: NodeJS.ProcessEnv; provider: string; spec: string; specPath: string | null; seal?: SealDeps; say?: (s: string) => void; /** Which milestone of specPath this group builds; resume never crosses milestones. */ milestone?: string }
 /** Group execution (D61-10..13: unit runner, unit mode, integrator, seal group). Returns an exit code. */
 export type GroupRunner = (dag: Dag, ctx: GroupCtx) => Promise<number>;
 
@@ -133,7 +133,7 @@ export async function maybeRunGroup(task: string, repoDir: string, env: NodeJS.P
     for (let i = 0; i < missions.length; i++) {
       const m = missions[i]!, k = i + 1, N = missions.length;
       say(`loki: milestone ${k}/${N}: ${m.title || `Milestone ${m.n}`}\n`);
-      const code = await group(mdags[i]!, { task, repoDir, env, provider: cap.provider, spec: m.body, specPath, seal: deps.seal, say });
+      const code = await group(mdags[i]!, { task, repoDir, env, provider: cap.provider, spec: m.body, specPath, seal: deps.seal, say, milestone: `${m.n}:${m.title}` });
       if (code !== 0) {
         say(`loki: milestone ${k}/${N} failed (exit ${code}); rerun the same loki start to resume\n`);
         return { code, task: spec };

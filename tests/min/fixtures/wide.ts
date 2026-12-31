@@ -375,6 +375,16 @@ say("M9 apply goes through the run's own undo, for the one asked", undone.length
 const ufolks = events(rec).map((e) => e.kind);
 say("M9 undo wrote its plan and what it applied", ufolks.includes("wide.undo.planned") && ufolks.includes("wide.undo.applied"), ufolks.filter((x) => x.includes("undo")));
 
+// The command line says by its exit code that a row was not taken back. A stand-in `loki` plans a revert and then fails to do it.
+const failUndo = join(co, "loki-undo-fails");
+writeFileSync(failUndo, `#!/bin/sh\ncase "$*" in *--plan*) echo '{"commits":[{"state":"on-default"}],"actions":["revert the commit"]}' ;; *) echo 'the revert did not apply' >&2; exit 1 ;; esac\n`, { mode: 0o755 });
+Object.assign(process.env, { LOKI_WIDE_LAUNCHER: failUndo, LOKI_UNDO: "1" });
+const undoText = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply"]);
+const undoJson = cli(["wide", "undo", rec.id, "--repo", "svc-01", "--apply", "--json"]);
+delete process.env.LOKI_WIDE_LAUNCHER; delete process.env.LOKI_UNDO;
+say("M9 loki wide undo --apply exits 1 when a repository was not taken back", undoText.rc === 1 && undoText.out.includes("the revert did not apply"), undoText);
+say("M9 and with --json too", undoJson.rc === 1 && undoJson.out.includes("the revert did not apply"), undoJson);
+
 // ===== R5: a second driver on a live lock =====
 const lockReady = join(co, "lock-ready");
 const holder = Bun.spawn(["bun", "-e", `const r = await import(${JSON.stringify(`${src}/wide/record.ts`)}); await r.locked({ id: ${JSON.stringify(rec.id)}, org: null }, "driver-of-another-process", async () => { await Bun.write(${JSON.stringify(lockReady)}, "1"); await Bun.sleep(30000); });`], { env: { ...process.env }, stdout: "ignore", stderr: "ignore" });
@@ -492,7 +502,168 @@ say("M7 the Hub keeps a start that left no trace as on its way, then ends it wit
   notes.length = 0;
   const told1 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv), told2 = await local.tellOwners({ repo: "svc", folder: away }, mr(7), "Please look.", awayEnv);
   say("A5 the owners are told once and a second pass posts nothing", told1.told && told2.told && notes.length === 1, [told1, told2, notes]);
+  // A run that opened its pull request and then died with no ending: the state is read, and the owners are not told of a proof that was never posted.
+  const died = join(away, ".loki", "runs", "e10-died");
+  mkdirSync(died, { recursive: true });
+  const ev = (seq: number, type: string, data: Record<string, unknown>): string => JSON.stringify({ v: 1, seq, ts: new Date(Date.now() - 300000).toISOString(), run: "e10-died", type, stage: null, data });
+  writeFileSync(join(died, "events.jsonl"), `${ev(0, "run.started", { change_id: rec_.changeIdOf(lost.id, "svc") })}\n${ev(1, "pr.opened", { url: mr(7) })}\n`);
+  const deadTry = { n: 1, request_id: null, started_at: new Date(Date.now() - 600000).toISOString(), pr_state: null, label: null } as any;
+  const dead = await local.localDeps(awayEnv).follow(lost, { repo: "svc", folder: away } as any, deadTry);
+  say("W1 a run gone after it opened its pull request reads that pull request and keeps no label", dead.ended && dead.waits === local.GONE && dead.label === null && dead.pr_url === mr(7) && dead.pr_state === "open", dead);
+  const wayMod = await import(`${src}/wide/way.ts`);
+  const noProof = wayMod.ownerText(rec, item(rec, "svc-01"), deadTry), proved = wayMod.ownerText(rec, item(rec, "svc-01"), { ...deadTry, label: "VERIFIED" });
+  say("W1 with no label the owners are not pointed to a receipt comment", !noProof.includes("receipt comment") && proved.includes("receipt comment"), noProof);
   globalThis.fetch = realFetch;
+}
+
+// A pinned version in .tool-versions wins over the range a manifest allows.
+{
+  const dir = join(co, "estate");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".tool-versions"), "nodejs 20.11.1\n");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ engines: { node: ">=18" } }));
+  const { estateOf } = await import(`${src}/wide/estate.ts`);
+  const node = estateOf(dir).find((x: { key: string }) => x.key === "runtime:node");
+  say("W2 .tool-versions is read before the manifests", node?.value === "20.11.1", node);
+}
+// A round of widening: an unread item gets its folder, and the counts by part are added to.
+{
+  const r = create();
+  await settle(r, makeDeps(withModel));
+  Object.assign(item(r, "svc-01"), { place: "unread", folder: null, hits: [], hits_total: 0, parts: undefined });
+  Object.assign(item(r, "svc-02"), { parts: [{ path: ".", hits: 50 }] });
+  Object.assign(item(r, "svc-03"), { place: "unsure", parts: [{ path: ".", hits: 50 }] });
+  const ask: Deps["ask"] = async (role, prompt) => (role === "signs" ? JSON.stringify([{ kind: "text", query: "oldlog", why: "the package" }]) : withModel(role, prompt));
+  const layer = await openLayer(process.env, { create: false });
+  try { await scopeMod.widen(r, layer!.k, ME, "found", [], ask); } finally { layer?.close(); }
+  say("W3 an unread item that a later round places has its folder", item(r, "svc-01").place === "in" && !!item(r, "svc-01").folder?.endsWith("svc-01"), item(r, "svc-01"));
+  const root50 = (repo: string): number => item(r, repo).parts?.find((p) => p.path === ".")?.hits ?? 0;
+  say("W4 new lines are added to the parts of an item that is in", root50("svc-02") > 50, item(r, "svc-02").parts);
+  say("W4 and to the parts of an item that is placed again", root50("svc-03") > 50, item(r, "svc-03").parts);
+}
+// What was not read is told as not known, and only to a reader who may see it.
+{
+  const layer = await openLayer(process.env, { create: false });
+  let found: any, blind: any;
+  try { found = await scopeMod.lookAgain(rec, layer!.k, ME); blind = await scopeMod.lookAgain({ ...rec, signs: [] }, layer!.k, ME); } finally { layer?.close(); }
+  say("W5 the last search names what it could not read", found.unread?.join() === "gone-01", found.unread);
+  say("W5 with no sign nothing counts as searched", blind.unread?.length === 40, blind.unread);
+  const off = await local.localDeps({ ...process.env, HOME: join(co, "no-layer-home") }).look!(rec);
+  say("W5 with nothing connected every repository of the change is unread", off.unread?.length === rec.items.length, off.unread);
+  const extra = { ...rec, items: [...rec.items, { ...rec.items[0]!, repo: "removed-01" }] } as Rec;
+  const again = await openLayer(process.env, { create: false });
+  let removed: any;
+  try { removed = await scopeMod.lookAgain(extra, again!.k, ME); } finally { again?.close(); }
+  say("W5 a repository that is no longer connected is unread", removed.unread?.includes("removed-01") === true, removed.unread);
+  const withLeft = { ...rec, left: { at: found.at, places: 0, repos: [], unread: ["gone-01"] } } as Rec;
+  const line = cnt.headline(withLeft);
+  say("W5 the headline says one could not be read and does not claim clean", line.includes("1 repository could not be read") && !line.includes("No place with the old way"), line);
+  const held = cnt.seenBy(withLeft, ["svc-01"]) as Rec, theirs = cnt.seenBy(withLeft, ["gone-01"]) as Rec;
+  say("W5 an unread name is given only to a reader who may see it", held.left?.unread?.length === 0 && theirs.left?.unread?.join() === "gone-01" && !cnt.headline(held).includes("could not be read"), [held.left, theirs.left]);
+}
+// An answer pass after the change does not turn its wave or its own span bad.
+{
+  const r = structuredClone(rec);
+  const one = r.items.find((i) => i.wave === 1 && i.tries.length === 1)!;
+  one.tries.push({ ...one.tries[0]!, n: 2, kind: "answer" });
+  const out = spans.spansOfWide(r, all) as { name: string; ok: boolean | null; attributes: Record<string, unknown> }[];
+  const answer = out.find((s) => s.name === "wide.item" && s.attributes["loki.work"] === rec_.changeIdOf(r.id, one.repo) && s.attributes["loki.try"] === 2);
+  const wave = out.find((s) => s.name === "wide.wave" && s.attributes["loki.wave"] === 1);
+  say("W6 the span of a good answer pass is ok", answer?.ok === true, answer);
+  say("W7 the span of its wave stays ok", wave?.ok === true, wave);
+}
+// The name of a repository is in a refusal and is no trouble of the machine.
+{
+  const r = create();
+  const d = makeDeps(withModel);
+  await settle(r, d);
+  for (const n of ["note-01", "note-02", "note-03"]) await machine.act(r, { act: "scope", set: [{ repo: n, to: "out", reason: "prose only" }] }, ana, d, null);
+  await machine.act(r, { act: "scope", go: true }, ana, d, null);
+  const name = "login-credentials", lib = item(r, "oldlog");
+  lib.repo = name; lib.folder = join(co, name);
+  for (const w of r.waves) w.repos = w.repos.map((x) => (x === "oldlog" ? name : x));
+  await settle(r, { ...d, start: async (_rec, it) => ({ refused: `Loki would not start in ${it.repo} (${it.folder}): the build failed. ${it.repo} is no longer a connected repository.` }) });
+  say("W8 a refusal that only names the repository ends that try and holds nothing for the machine", item(r, name).tries[0]?.ended_at != null && r.held?.kind !== "machine", [r.stage, r.held, item(r, name).tries]);
+}
+
+// ===== G: a stopped change goes on =====
+failFirst.clear();
+async function atScope(): Promise<[Rec, Deps]> {
+  const r = create(), d = makeDeps(withModel);
+  await settle(r, d);
+  for (const n of ["note-01", "note-02", "note-03"]) await machine.act(r, { act: "scope", set: [{ repo: n, to: "out", reason: "prose only" }] }, ana, d, null);
+  return [r, d];
+}
+async function stopThenGo(at: string, r: Rec, d: Deps, back: string): Promise<void> {
+  const finished = r.items.filter((i) => i.tries.some((t) => t.ended_at !== null && t.label !== null)).map((i) => i.repo);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  const from = r.stage;
+  const halted = await machine.act(r, { act: "stop", reason: "wait" }, ana, d, null);
+  const other = await machine.act(r, { act: "stop", reason: "again" }, ana, d, null);
+  const member = await machine.act(r, { act: "go" }, ana, d, ["svc-01"]);
+  const before = attempts.length;
+  const went = await machine.act(r, { act: "go" }, ana, d, null);
+  say(`G1 ${at}: stop keeps the stage and go returns to it, starting nothing`, halted.ok && went.ok && r.stopped === null && r.stage === back && attempts.length === before && events(r).some((e) => e.kind === "wide.resumed" && e.data["from"] === from), [from, r.stage, halted, went]);
+  say(`G2 ${at}: another act on a stopped change is refused`, !other.ok && other.status === 409 && other.code === "not_waiting", other);
+  say(`G3 ${at}: a member held to some repositories cannot let it go on`, !member.ok && member.status === 403 && member.code === "not_yours", member);
+  if (cut.length === 0) return;
+  await settle(r, makeDeps(withModel));
+  say(`G4 ${at}: what the stop ended gets a new try, a finished one no second`, cut.every((n) => item(r, n).tries.length === 2) && finished.every((n) => item(r, n).tries.length === 1), [cut.map((n) => item(r, n).tries.length), finished.map((n) => item(r, n).tries.length)]);
+}
+{
+  await stopThenGo("scoping", create(), makeDeps(withModel), "scoping");
+  const [a, ad] = await atScope();
+  await stopThenGo("scope_waiting", a, ad, "scope_waiting");
+  const [b] = await atScope(), bd = makeDeps(withModel, { keepRunning: true });
+  await machine.act(b, { act: "scope", go: true }, ana, bd, null);
+  await settle(b, bd);
+  await stopThenGo("pilot", b, bd, "pilot");
+  const [c, cd] = await atScope();
+  await machine.act(c, { act: "scope", go: true }, ana, cd, null);
+  await settle(c, cd);
+  await stopThenGo("way_waiting", c, cd, "way_waiting");
+  const e = await readyForWave(), ed = makeDeps(withModel, { keepRunning: true });
+  await settle(e, ed);
+  await stopThenGo("rolling", e, ed, "rolling");
+  const f = await readyForWave(), fd = makeDeps(withModel);
+  failFirst.add(f.items.find((i) => i.wave === 1)!.repo);
+  await settle(f, fd);
+  await stopThenGo("held", f, fd, "rolling");
+  failFirst.clear();
+}
+{ // the runs finished, each with a pull request, before the stop was read
+  const [r] = await atScope(), running = makeDeps(withModel, { keepRunning: true }), after = makeDeps(withModel);
+  await machine.act(r, { act: "scope", go: true }, ana, running, null);
+  await settle(r, running);
+  const cut = r.items.filter((i) => i.state === "running").map((i) => i.repo);
+  await machine.act(r, { act: "stop", reason: "wait" }, ana, running, null);
+  const went = await machine.act(r, { act: "go" }, ana, after, null);
+  await settle(r, after);
+  say("G5 a run that finished before the stop was read keeps its label and is not started again", went.ok && cut.length > 0 && cut.every((n) => item(r, n).tries.length === 1 && item(r, n).tries[0]!.label === "VERIFIED" && item(r, n).tries[0]!.pr_url !== null), [went, cut.map((n) => item(r, n).tries)]);
+}
+
+// ===== O: an owner's no is asked about once =====
+{
+  const r = await readyForWave(), d = makeDeps(withModel);
+  const five = r.items.filter((i) => i.place === "in" && i.tries.length === 0).slice(0, 5);
+  for (const i of r.items) i.owners = five.includes(i) ? ["team-a"] : [];
+  const closeOne = (i: Item): void => {
+    i.state = "ended";
+    i.tries.push({ n: 1, request_id: "x", source_id: "src", run_id: `closed-${i.repo}`, started_at: r.asked_at, ended_at: r.asked_at, label: "VERIFIED", pr_url: `https://example.invalid/${i.repo}/pull/1`, pr_state: "closed", cost_usd: null, way_sha256: null, note: null, said: null });
+  };
+  closeOne(five[0]!);
+  await settle(r, d);
+  say("O1 an owner who closed one of five is asked once about the other four", r.stage === "held" && r.held?.kind === "owner_no" && r.held.repos.length === 4 && r.held.why.startsWith(`team-a closed the pull request in ${five[0]!.repo}. 4 more`), r.held);
+  const names = five.slice(1).map((i) => i.repo);
+  const stand = await machine.act(r, { act: "go", all: "stand" }, ana, d, null);
+  say("O2 nothing that never ran can be let stand", !stand.ok && stand.status === 400 && stand.code === "undecided", stand);
+  const decided = await machine.act(r, { act: "go", items: names.map((repo, n) => ({ repo, do: n < 2 ? "leave_out" as const : "again" as const })) }, ana, d, null);
+  say("O3 two are left out and two are sent, and the owner is kept as asked", decided.ok && r.owner_no?.join() === "team-a" && names.slice(0, 2).every((n) => item(r, n).state === "left_out") && names.slice(2).every((n) => item(r, n).state !== "left_out"), [decided, r.owner_no]);
+  closeOne(item(r, names[2]!));
+  await settle(r, d);
+  say("O4 the same owner closing another holds nothing", r.held?.kind !== "owner_no" && item(r, names[3]!).tries.length === 1, [r.stage, r.held]);
+  const row = cnt.byOwner(r).find((x) => x.owner === "team-a");
+  say("O5 the owner's row counts merged, said no and not started", row?.said_no === 2 && row.not_started === 0 && row.merged === 0, row);
 }
 
 process.exit(0);

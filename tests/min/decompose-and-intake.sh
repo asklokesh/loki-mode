@@ -2024,7 +2024,7 @@ git config --global user.useConfigOnly true
 cat > "$T/one.mjs" <<'JS'
 const ir = await import(process.env.ROOT + "/loki-ts/src/commands/issues_run.ts");
 const { receiptSha256 } = await import(process.env.ROOT + "/loki-ts/src/engine10/stages/seal.ts");
-const { mkdirSync, writeFileSync, readFileSync, appendFileSync } = await import("node:fs");
+const { mkdirSync, writeFileSync, readFileSync, appendFileSync, unlinkSync } = await import("node:fs");
 const { spawnSync } = await import("node:child_process");
 const g = (dir, ...a) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgSign=false", ...a], { cwd: dir, encoding: "utf8" }); return r.stdout.trim(); };
 const sl = (id, dep, files) => ({ id, title: "part " + id, acceptance: ["ok " + id], depends_on: dep, files });
@@ -2086,6 +2086,8 @@ await scen("D", [sl("s1", [], []), sl("s2", [], [])], add("calc.ts"));
 await scen("E", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { env: { LOKI_SPLIT_ONE_PR: "0" } });
 await scen("F", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { env: { LOKI_SPLIT_ONE_PR_MAX_FILES: "1" } });
 await scen("G", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => add(id === "s1" ? "a.ts" : "b.ts")(id, wt), { red: true });
+// R: s1 edits a.ts and s2 deletes it: the conflict has no markers, so no session can show it settled and s2 keeps its own PR.
+await scen("R", [sl("s1", [], []), sl("s2", [], [])], (id, wt) => { if (id === "s1") add("a.ts")(id, wt); else unlinkSync(wt + "/a.ts"); });
 // H, I: LOKI_SPLIT_MAX_SLICES default 8: an 8-slice split (two 3-deep chains and two roots, each slice its own file) runs and ends in one PR;
 // all 8 falling back (file cap) still fit the 8-line block.
 const eight = [sl("s1", [], []), sl("s2", ["s1"], []), sl("s3", ["s2"], []), sl("s4", [], []), sl("s5", ["s4"], []), sl("s6", ["s5"], []), sl("s7", [], []), sl("s8", [], [])];
@@ -2157,6 +2159,9 @@ oneh F | grep -q '^F rc0 prs2 lines[1-8] commits\[\] ' && oneb F | grep -Eq '^F 
     && ok "one pr: a combined diff over LOKI_SPLIT_ONE_PR_MAX_FILES falls back to one PR per slice and prints the reason" || bad "one pr: case F wrong: $(oneh F)"
 oneh G | grep -q '^G rc6 prs1 ' && oneb G | grep -Eq '^G  Reason: +combined: calc.test.ts fails on the combined tree and passes on the base$' && oneb G | grep -q '^G  receipt NOT_PROVEN s1=VERIFIED,s2=VERIFIED ' \
     && ok "one pr: a test the combined change breaks (green on the base) lowers the combined verdict to NOT PROVEN (exit 6) though every slice was VERIFIED" || bad "one pr: case G wrong: $(oneh G); $(oneb G | grep -E 'Reason|receipt')"
+oneh R | grep -q '^R rc0 prs2 lines[1-8] commits\[s1: part s1\] ' \
+    && oneb R | grep -Eq '^R  Combined: +1 slice in one PR on loki/24-combined; s2 opened its own PR: merge conflict in a.ts with an earlier slice, with no conflict markers to resolve$' \
+    && ok "one pr: an edit against a delete is not combined; the deleting slice opens its own PR and says why" || bad "one pr: case R wrong: $(oneh R); $(oneb R | grep -E 'Combined|PR')"
 oneh H | grep -q '^H rc0 prs1 lines[1-8] commits\[s1: part s1|s2: part s2|s3: part s3|s4: part s4|s5: part s5|s6: part s6|s7: part s7|s8: part s8\] per11111111 markers0 ' \
     && ok "one pr: an 8-slice split (LOKI_SPLIT_MAX_SLICES default 8: two 3-deep chains and two roots) runs and ends in 1 PR with 8 commits" || bad "one pr: case H wrong: $(oneh H)"
 oneh I | grep -q '^I rc0 prs5 lines8 ' && oneb I | grep -Eq '^I  PR: +\(\+4 more, one per slice; listed in the epic tree above\)$' \
@@ -3289,7 +3294,7 @@ const ORD = (id, more = {}) => ({ id, title: "order " + id, acceptance: ["own ch
 // GL2 the person sees the plan once, before the build, and can change a line there: the plan is made again on the new words, under a new hash; with
 // LOKI_CONFIRM=1 and nobody at the terminal nothing is built until they start it
 { const R = repo("gl2"), goal = "Two things\n\nAcceptance criteria:\n- one\n- two", out = [], asked = []; judged({});
-  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), plan = planner([o1(), o1(), { complete: true, orders: [], account: "all" }]), replies = ["what is this", "change L2: two and a half", ""], run = withProof(mkRunner());
+  const o1 = () => ({ product: pack5(["L1", "L2"]), technical: TECH, orders: [ORD("a", { lines: ["L1", "L2"] })] }), plan = planner([o1(), o1(), { complete: true, orders: [], account: "all" }]), replies = ["", "what is this", "change L2: two and a half", ""], run = withProof(mkRunner());
   const rc = await goal3(R, goal, { plan, runner: run, out, askPerson: async (t) => { asked.push(t); return replies.shift() ?? "UNEXPECTED"; } }), q = rec(R, goal);
   const R2 = repo("gl2b"), out2 = [], run2 = withProof(mkRunner()), plan2 = planner([o1(), { complete: true, orders: [], account: "all" }]);
   const w1 = await goal3(R2, goal, { plan: plan2, runner: run2, out: out2, env: { LOKI_CONFIRM: "1" } }), h1 = rec(R2, goal), ran1 = run2.calls.length, w2 = await goal3(R2, goal, { plan: plan2, runner: run2, out: out2, env: { LOKI_CONFIRM: "1" } });
@@ -3485,7 +3490,7 @@ grep -qxF 'FL18 6 gen.cbl+old/a.cbl+old/b.cbl old/b.cbl t/old.test true red_with
     && ok "program FL18: the inventory is measured and accounted; the integrator seals the characterization part's tests from its copied receipt, their strength is measured on the old tree, they run green on the final program tree with the old files removed, and an uncovered file caps the label at NOT PROVEN" || bad "FL18: $(grep '^FL18 ' <<< "$PD")"
 grep -qxF 'GL1 0 L1+L2+L3 0 true true true true deep/model the_billing_team api true record true' <<< "$PD" \
     && ok "goal GL1: a goal of three lines gets an id for each, frozen and hashed before the planner is asked; a model judges how deep to plan; a product plan that leaves out a line is refused once by name; the product plan and the technical plan are in the record and written for a person" || bad "GL1: $(grep '^GL1 ' <<< "$PD")"
-grep -qxF 'GL2 0 3 two_and_a_half 2 the_person_at_the_terminal true 1 2 | 130 held 0 0 1' <<< "$PD" \
+grep -qxF 'GL2 0 4 two_and_a_half 2 the_person_at_the_terminal true 1 2 | 130 held 0 0 1' <<< "$PD" \
     && ok "goal GL2: the person sees the plan once before the build and can change a line there: the lines get a new hash and the plan is made again on the new words; with LOKI_CONFIRM=1 and nobody at the terminal nothing is built until they start it" || bad "GL2: $(grep '^GL2 ' <<< "$PD")"
 grep -qxF 'GL3 dependency cycle among a, b ; goal line L2 is in no order: every open line needs at least one order that shows it, or a proposed drop with a reason ; b (web) takes from a (.) in another repository without naming the interface: give the input an "interface" the technical plan names ; b names the interface grpc between web and ., which the technical plan does not have ; b needs docs built beside ., and the technical plan names no interface between them ; a<,b<a ; a< ; a takes an input from unknown order zz' <<< "$PD" \
     && ok "goal GL3: a cycle, a goal line in no order, a hand-over between repositories with no interface or an unknown one, and an unknown order are each refused by name; a good graph passes and taking an input is waiting for it" || bad "GL3: $(grep '^GL3 ' <<< "$PD")"
@@ -3513,7 +3518,7 @@ key = {"c": b"\x03", "d": b"\x04", "enter": b"\r"}[sys.argv[1]]
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[2], sys.argv[2:])
-buf, sent, end = b"", False, time.time() + 120
+buf, sent, agreed, end = b"", False, False, time.time() + 120
 while time.time() < end:
     if not select.select([fd], [], [], 1)[0]:
         continue
@@ -3524,6 +3529,10 @@ while time.time() < end:
     if not got:
         break
     buf += got
+    if not agreed and b"to approve this agreement" in buf:
+        time.sleep(0.3)
+        os.write(fd, b"\r")
+        agreed = True
     if not sent and b"to build this plan" in buf:
         time.sleep(0.3)
         os.write(fd, key)
@@ -4547,7 +4556,7 @@ echo "TEST: the change explained (explain.ts)"
 mkdir -p "$T/explain/home" "$T/explain/work"
 EXP="$(env HOME="$T/explain/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/explain.ts" "$ROOT" "$T/explain/work" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad "${l#FAIL }" ;; esac; done <<< "$EXP"
-[ "$(grep -c '^PASS ' <<< "$EXP")" -eq 21 ] || bad "explain: expected 21 legs: $(tail -5 <<< "$EXP")"
+[ "$(grep -c '^PASS ' <<< "$EXP")" -eq 22 ] || bad "explain: expected 22 legs: $(tail -5 <<< "$EXP")"
 echo "TEST: a later review reads only what moved (review-since.ts)"
 mkdir -p "$T/rsince/home"
 RSO="$(env HOME="$T/rsince/home" bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/review-since.ts" "$ROOT" 2>&1)"
@@ -4622,6 +4631,28 @@ mkdir -p "$T/parts-there"
 # red when: remotePlace names a repository by anything but the hash of its origin (a path origin) or its GitHub owner/repo
 res="$(cd "$T/parts-there" && git init -q a && git -C a remote add origin "$T/parts-there/a.git" && git init -q b && git -C b remote add origin https://github.com/Acme/Api.git && env HOME="$T/parts-there" bun --no-env-file --config=/dev/null -e 'const d = await import(process.argv[1]); const { createHash } = await import("node:crypto"); const a = await d.remotePlace(process.argv[2] + "/a"), b = await d.remotePlace(process.argv[2] + "/b"); console.log([a.origin === process.argv[2] + "/a.git" && a.repo === "origin.local/" + createHash("sha256").update(a.origin).digest("hex").slice(0, 16), b.repo].join(" "))' "$D" "$T/parts-there" 2>&1)"
 if [ "$res" = "true acme/api" ]; then ok "parts-there: remotePlace gives the origin and the queue name"; else bad "parts-there: remotePlace gave $res"; fi
+
+# ---- A group resume never crosses milestones (features/speed/run_group.ts findResumable) ----
+# Every milestone's units are u1..uN, so milestone 2 used to resume milestone 1's group as a "revised spec" and could end without building anything.
+# red when: findResumable takes a revised spec on unit ids alone, or route.ts stops passing the milestone to the group runner
+mkdir -p "$T/msres/cache"
+git init -q -b main "$T/msres/r" && git -C "$T/msres/r" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base && git -C "$T/msres/r" remote add origin https://github.com/acme/one.git
+printf '## Milestone 1\n- add alpha\n\n## Milestone 2\n- add beta\n' > "$T/msres/r/prd.md"
+res="$(cd "$T/msres/r" && env GIT_CONFIG_GLOBAL=/dev/null ROOT="$ROOT" MS_T="$T/msres" bun --no-env-file --config=/dev/null -e '
+const R = process.env.ROOT + "/loki-ts/src/features/speed/", { runGroup } = await import(R + "run_group.ts"), { maybeRunGroup } = await import(R + "route.ts");
+const env = { PATH: process.env.PATH, HOME: process.env.MS_T, LOKI_CACHE_ROOT: process.env.MS_T + "/cache" }, ids = [];
+const launch = async (argv) => { ids.push(argv[argv.indexOf("--group") + 1]); return { code: 1, stdout: "" }; };
+const seal = { receiptSha256: () => "", verifyReceipt: async () => ({ verdict: "NOT_PROVEN", reasons: [] }) };
+const seen = [], group = async (dag, ctx) => { seen.push({ dag, ctx }); await runGroup(launch, dag, { ...ctx, say: () => {} }); return 0; };
+await maybeRunGroup("./prd.md", process.cwd(), env, { group, seal, stderr: () => {}, listFiles: () => [], select: () => [] });
+const one = seen[0];
+await runGroup(launch, one.dag, { ...one.ctx, spec: one.ctx.spec + "\nA note.", say: () => {} });
+Bun.spawnSync(["git", "checkout", "-q", "-b", "loki/group-" + ids[0]]); // as a failed suite leaves it
+const edited = { ...one.dag, units: one.dag.units.map((u) => ({ ...u, items: u.items.map((x) => x + " now") })) };
+await runGroup(launch, edited, { ...one.ctx, spec: one.ctx.spec.replace("add alpha", "add alpha now"), say: () => {} });
+console.log([ids.length, ids[0] === ids[1], ids[0] === ids[2], ids[0] === ids[3]].join(" "));
+' 2>&1)"
+if [ "$res" = "4 false true true" ]; then ok "milestones: milestone 2 gets its own group, and a revised milestone 1 still resumes its own, its items edited on its checked-out branch too"; else bad "milestones: group resume across milestones gave $(printf '%s' "$res" | tail -3 | tr '\n' ' ')"; fi
 
 # ---- Unused size helpers stay out ----
 if grep -q "concernsData" "$ROOT/loki-ts/src/engine10/sizing.ts"; then bad "judged-size: concernsData is back with no caller"; else ok "judged-size: concernsData stays deleted"; fi

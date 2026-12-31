@@ -1135,7 +1135,7 @@ export interface ProofResult { state: LineState; reason: string; transcript: str
 export interface ProofLine { n: number; line: string; state: LineState; reason: string; here: ProofResult; live: ProofResult | null }
 export interface AppProofView { app: string; run_id: string; made_at: string; commit: string | null; label: string; label_version: string | null; unproven: string | null; live_url: string | null; lines: ProofLine[]; /** null: the safety list was not run; missing on a page made before 13.1 */ safety?: { open: number; accepted: { what: string; reason: string; on: string }[] } | null }
 /** current: the page says what this run's proof says now. problem: why the proof cannot be relied on, so no page is made from it. videos: how many were recorded. reach: whether the page's address answers on other machines. */
-export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string; current: boolean } | null; reach: "this_computer" | "network" }
+export interface AppProofAnswer { proof: AppProofView | null; problem: string | null; videos: number; page: { id: string; path: string; run_id: string; videos: boolean; shared_at: string; current: boolean; withheld: boolean } | null; reach: "this_computer" | "network" }
 export const getAppProof = (source: string, run: string): Promise<AppProofAnswer> => get<AppProofAnswer>(runPath(source, run, "app-proof"));
 export const shareAppProof = (source: string, run: string, videos: boolean): Promise<AppProofAnswer> => sendJson("POST", runPath(source, run, "app-proof/page"), { videos });
 export const unshareAppProof = (source: string, run: string): Promise<AppProofAnswer> => sendJson("DELETE", runPath(source, run, "app-proof/page"), {});
@@ -1158,7 +1158,7 @@ export interface AppRef { name: string; folder: string }
 export interface Odd { kind: "edited" | "paused" | "refused"; say: string; record?: "edited" | "unsigned"; places?: string[] }
 export interface HostAsk { host: string; name: string; said: boolean; say: string; actions: NeedAction[] }
 export interface NeedAction {
-  id: "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
+  id: "narrow" | "first_a" | "first_b" | "keep_both" | "go_on" | "stop" | "start_again" | "put_back" | "ask_again" | "accept" | "roll_back" | "not_trusted" | "open_pr" | "open" | "seen" | "continue" | "wrong_call" | "leave_out" | "put_staging" | "put_live" | "put_batch_live" | "take_back" | "open_app" | "off" | "on" | "run_once" | "pass_anyway" | "merge_one" | "unmerge_one" | "allow_alone" | "approve_note" | "drop_note" | "repair" | "yes_host" | "no_host" | "back_host"; label: string; primary: boolean; method: "POST" | "DELETE" | "LINK"; path: string;
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */

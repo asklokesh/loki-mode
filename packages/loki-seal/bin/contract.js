@@ -58,7 +58,7 @@ function regexAllowed(out) {
   if (/[(,=:[!&|?{};+\-*%<>~^]$/.test(t)) return true;
   return /(?:^|[^\w$.])(?:return|typeof|case|in|of|else|do|void|throw|delete|new|yield|await)$/.test(t);
 }
-function lex(s, keep) {
+function lex(s, keep, py) { // py: Python, where // is floor division and neither /* nor / opens anything
   const blank = (t) => t.replace(/[^\n]/g, ' ');
   let out = '';
   let i = 0;
@@ -66,11 +66,11 @@ function lex(s, keep) {
   while (i < n) {
     const c = s[i];
     let end = -1;
-    if (c === '/' && s[i + 1] === '*') {
+    if (!py && c === '/' && s[i + 1] === '*') {
       const j = s.indexOf('*/', i + 2);
       end = j < 0 ? n : j + 2;
       out += keep ? blank(s.slice(i, end)) : ' ';
-    } else if ((c === '/' && s[i + 1] === '/') || (c === '#' && s[i + 1] !== '[' && (i === 0 || /\s/.test(s[i - 1])))) {
+    } else if ((!py && c === '/' && s[i + 1] === '/') || (c === '#' && s[i + 1] !== '[' && (i === 0 || /\s/.test(s[i - 1])))) {
       const j = s.indexOf('\n', i);
       end = j < 0 ? n : j;
       if (keep) out += blank(s.slice(i, end));
@@ -88,7 +88,7 @@ function lex(s, keep) {
         k++;
       }
       if (k < n) { end = k + 1; out += keep ? s.slice(i, end) : '""'; }
-    } else if (c === '/' && regexAllowed(out)) {
+    } else if (!py && c === '/' && regexAllowed(out)) {
       // Regex literal: one line, / inside a [class] or after a backslash does not close it.
       let k = i + 1;
       let cls = false;
@@ -112,7 +112,7 @@ function lex(s, keep) {
   }
   return out;
 }
-const stripNoise = (s) => lex(s, false);
+const stripNoise = (s, py) => lex(s, false, py);
 // Prose that is chat, not a requirement on the system: a sentence that opens with I, I'm, I've, I'll, I'd,
 // we, we're, we've, we'll, let me or let's, a tool-version note ("Node 20 is required"), or a status ("needs to be done").
 // Deliberately narrow: words like before, by, release, version, you and ci appear in real promises.
@@ -259,7 +259,7 @@ function testNames(files) {
     if (typeof raw !== 'string' || raw.startsWith('SYMLINK ') || !/\.(js|mjs|cjs|ts|tsx|jsx|py|go|rs)$/.test(p)) continue;
     const base = path.basename(p).replace(/\.(test|spec)\.[^.]+$|\.[^.]+$/, '');
     // Comments and docstrings are blanked first (positions kept) so a commented-out test never counts.
-    const src = lex(raw, true);
+    const src = lex(raw, true, p.endsWith('.py'));
     const decls = [];
     for (const x of rx) {
       for (const m of src.matchAll(x.r)) {
@@ -280,7 +280,7 @@ function testNames(files) {
       if (d.describe && d.own && !inSkipped) skipIndent = d.indent;
       if (!d.real) return;
       const body = src.slice(d.pos, k + 1 < decls.length ? decls[k + 1].pos : src.length);
-      const stripped = stripNoise(body);
+      const stripped = stripNoise(body, p.endsWith('.py'));
       out.push({ name: d.name, file: p, base, asserts: ASSERT.test(stripped), skipped: d.own || inSkipped || SKIP_BODY.test(stripped) });
     });
   }
@@ -301,20 +301,4 @@ function mapContract(items, files) {
   return { matched, unmatched };
 }
 
-// Test ids the runner reported as PASSED (never skipped, todo, ignored or failed): node TAP and spec,
-// pytest -rA, go -v, cargo, jest/vitest check marks. Coverage requires membership here.
-function passing(out) {
-  const ids = new Set();
-  const add = (x) => { if (x) ids.add(x.trim()); };
-  for (const m of out.matchAll(/^\s*ok \d+ - (.+?)\s*$/gm)) if (!/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) add(m[1].replace(/\s+#\s.*$/, ''));
-  for (const m of out.matchAll(/^\s*[\u2714\u2713\u221a] (.+?)\s*$/gm)) {
-    if (/\s#\s*(?:SKIP|TODO)\b/i.test(m[1])) continue;
-    add(m[1].replace(/\s+\(?\d[\d.]*\s?ms\)?$/, '').split(' > ').pop());
-  }
-  for (const m of out.matchAll(/^PASSED (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^\s*--- PASS: (\S+)/gm)) add(m[1]);
-  for (const m of out.matchAll(/^test (\S+) \.\.\. ok$/gm)) add(m[1]);
-  return [...ids];
-}
-
-module.exports = { passing, deriveContract, mapContract, extractItems, keywords, testNames, ASSERT };
+module.exports = { lex, deriveContract, mapContract, extractItems, keywords, testNames, ASSERT };

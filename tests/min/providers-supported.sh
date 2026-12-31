@@ -503,9 +503,9 @@ const none = async (): Promise<never> => { throw new Error("no session in this t
 process.exit(await main(process.argv.slice(2), new Proxy({}, { get: (_t, k) => (k === "then" ? undefined : none) }) as never));
 EOF
 out="$(cd "$G" && rm -rf .loki/specs && env -u LOKI_BUDGET_LIMIT LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --max-cost=5 </dev/null 2>&1)"; rc=$?
-grep -qF 'cap $5.00 (--max-cost)' <<< "$out" && ok "loki plan --max-cost=5 is the cap" || bad "plan --max-cost=5: rc=$rc out=$(printf '%s' "$out" | head -3)"
+grep -qF 'cap $5.00 (--max-cost)' <<< "$out" && ok "loki plan --max-cost=5 is the cap" || bad "plan --max-cost=5: rc=$rc out=$(head -3 <<< "$out")"
 out="$(cd "$G" && rm -rf .loki/specs && env LOKI_PROVIDER=claude "${TO[@]}" bun "$T/plan/args.ts" "add a function" --spec --no-such-option </dev/null 2>&1)"; rc=$?
-[ "$rc" -eq 2 ] && grep -qF 'unknown option --no-such-option' <<< "$out" && ok "loki plan: an unknown option exits 2" || bad "plan unknown option: rc=$rc out=$(printf '%s' "$out" | head -3)"
+[ "$rc" -eq 2 ] && grep -qF 'unknown option --no-such-option' <<< "$out" && ok "loki plan: an unknown option exits 2" || bad "plan unknown option: rc=$rc out=$(head -3 <<< "$out")"
 printf 'cline\n' > "$G/.loki/state/provider"
 out="$(cd "$G" && env -u LOKI_PROVIDER bun "$LOKI_TS_ENTRY" estimate </dev/null 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [ "$out" = "$(expect_msg cline)
@@ -559,6 +559,19 @@ const a = await resolveAdapter("gemini"), x = agentAccess("gemini", { GEMINI_API
 console.log([a.name, a.capabilities().sandboxModes.join("+"), x.endpoint, Object.keys(x.env).join("+"), at.env.GOOGLE_GEMINI_BASE_URL, PROTOCOL_AGENTS.gemini.command("m1").join(" "), PROTOCOL_AGENTS.gemini.settings("m1", {}).GEMINI_CLI_TRUST_WORKSPACE].join(" | "));' 2>&1)"
 [ "$gm" = "gemini | container | generativelanguage.googleapis.com:443 | GEMINI_API_KEY+LOKI_ACP_MODEL | http://host.docker.internal:9 | gemini --acp --model m1 | false" ] \
     && ok "gemini: a container only, its key and its model id only, its own endpoint, started in protocol mode in a folder it does not trust" || bad "gemini adapter: $gm"
+lane="$(env -u LOKI_MODEL_ROUTE LOKI_MODEL_OVERRIDE=fable ANTHROPIC_BASE_URL=http://127.0.0.1:9 bash -c '. "$1/providers/model_routes.sh"; printf "sh=%s " "$(loki_model_route_lane_label)"; cd "$1/loki-ts" && bun -e "const m = await import(\"./src/providers/model_routes.ts\"); console.log(\"ts=\" + m.gatewayLaneLabel())"' _ "$ROOT" 2>&1)"
+[ "$lane" = "sh= ts=null" ] && ok "gateway lane: the fable alias is a Claude model, not a gateway one" || bad "gateway lane for fable: $lane"
+
+gl="$(cd "$ROOT/loki-ts" && GL="$T/guard-links" bun -e '
+const { beginGuard, finishGuard } = await import("./src/providers/provider_guard.ts"), fs = await import("node:fs");
+const d = process.env.GL + "/repo", out = process.env.GL + "/outside", git = (...a) => Bun.spawnSync(["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", ...a]);
+fs.mkdirSync(d, { recursive: true }); fs.mkdirSync(out); git("init", "-q"); fs.writeFileSync(d + "/a", "a"); git("add", "a"); git("commit", "-qm", "a");
+fs.symlinkSync(out, d + "/mine");
+const s = beginGuard(d, process.env.GL), quiet = finishGuard(s).ok;
+fs.symlinkSync(out, d + "/made");
+const r = finishGuard(s), there = (p) => { try { fs.lstatSync(d + "/" + p); return true; } catch { return false; } };
+console.log(quiet, r.ok, there("mine"), there("made"));' 2>&1)"
+[ "$gl" = "true false true false" ] && ok "guard: a symlink that was there before the session is kept; one the session made is removed" || bad "guard symlinks: $gl"
 # The adapters need relative imports and conformance builds a temporary child in its own dist.
 # Keep those writes out of the shared release tree while other groups execute the pinned CLI.
 provider_probe_root="$T/provider-check/loki-ts"
@@ -667,6 +680,7 @@ limit: 90/20/10 message bash turn_cap:98
 limit over fix rounds: 0 0 98
 edit tolerant: once true, outside bytes equal true
 edit tolerant twice: old error true
+split character: whole true
 repeat: third has the note true, fourth undefined
 chat: cut call: cut sentence true; bad JSON: old sentence true
 messages: cut call: cut sentence true; bad JSON: old sentence true
@@ -836,6 +850,19 @@ bsh LOKI_CMD_MAX_S=1 "$B" -c 'sleep 60' >/dev/null 2>&1; b3=$?; bsh LOKI_CMD_MAX
 cc="$(for i in 1 2 3; do printf '{}' | sh "$ROOT/autonomy/hooks/child-cap.sh" 2 "$T/bnd/children"; echo "$i"; done | tr '\n' ' ')"
 [[ "$cc" == "1 2 "*'"permissionDecision":"deny"'*'LOKI_MAX_CHILD_SESSIONS: this session may start 2 child session(s), and it has. Do the rest here.'*" 3 " ]] && [ "$(grep -c 'child session(s), and it has. Do the rest here.' "$ROOT/autonomy/lib/bounded/opencode-child-cap.js")" = 1 ] \
     && ok "bounds: the hook of the CLI route lets the allowed child sessions start and refuses the next, naming the cap" || bad "bounds, child sessions: $cc"
+# Two hooks at once on the last slot: one starts, one is refused. The slow wc holds a counting hook between its write and its count.
+mkdir -p "$T/bnd/slow"; printf '#!/bin/sh\nsleep 1\nPATH=/usr/bin:/bin exec wc "$@"\n' > "$T/bnd/slow/wc"; chmod +x "$T/bnd/slow/wc"
+race=(); for i in 1 2; do printf '{}' | PATH="$T/bnd/slow:$PATH" sh "$ROOT/autonomy/hooks/child-cap.sh" 1 "$T/bnd/race" > "$T/bnd/race-out.$i" & race+=($!); done; wait "${race[@]}"
+[ "$(cat "$T/bnd/race-out.1" "$T/bnd/race-out.2" | grep -c '"permissionDecision":"deny"')" = 1 ] \
+    && ok "bounds: of two child sessions asked for at once with one slot left, one starts" || bad "bounds, child sessions at once: $(cat "$T/bnd/race-out.1" "$T/bnd/race-out.2" | tr '\n' ' ')"
+# A process the command put in a group of its own goes with it, on the time limit and on a signal to the shell.
+own='perl -e "setpgrp(0,0); exec q(sleep), 20" >/dev/null 2>&1 & echo $! > "$0"; wait'
+bsh LOKI_CMD_MAX_S=1 "$B" -c "$own" "$T/bnd/own.time" >/dev/null 2>&1
+env LOKI_CMD_MAX_S=30 "$B" -c "$own" "$T/bnd/own.term" >/dev/null 2>&1 & bp=$! # env, not bsh: $! has to be the shell itself
+for i in $(seq 1 50); do [ -s "$T/bnd/own.term" ] && break; sleep 0.1; done; kill -TERM "$bp" 2>/dev/null; wait "$bp" 2>/dev/null; sleep 0.5
+left=""; for f in own.time own.term; do p="$(cat "$T/bnd/$f" 2>/dev/null)"; st="$(ps -o stat= -p "${p:-0}" 2>/dev/null)"
+    case "$p:$st" in :*) left="$left $f:no-pid" ;; *: | *:Z*) ;; *) left="$left $f"; kill "$p" 2>/dev/null ;; esac; done
+[ -z "$left" ] && ok "bounds: a stopped command takes a process in a group of its own with it" || bad "bounds, own group left:$left"
 
 # --- pins: the agent a run starts is the one its adapter was tested with (#945) -----------------------------------------------
 # By version and checksum, on this machine and in the image; another program is refused in one line, or runs under the flag and is called an unpinned agent on
@@ -1072,6 +1099,10 @@ __setToolLessQueryForTests(async function* ({ options }) {
   opts = options;
   if (mode === "none") return;
   yield { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "SUB" }] } };
+  if (mode === "thrownbudget" || mode === "thrownerror") { // the real SDK: an is_error result, then a throw
+    yield { type: "result", subtype: mode === "thrownbudget" ? "error_max_budget_usd" : "error_during_execution", is_error: true, total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416 } };
+    throw new Error("Claude Code returned an error result: stopped");
+  }
   yield { type: "result", subtype: mode === "budget" ? "error_max_budget_usd" : "success", is_error: false, result: "SUB", total_cost_usd: 0.0003, usage: { input_tokens: 2, output_tokens: 416, cache_read_input_tokens: 0, cache_creation_input_tokens: 720 }, modelUsage: { "claude-haiku-5-5": { thinkingTokens: 387 } } };
 });
 const c = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/c`, phase: "tl-c" } });
@@ -1085,6 +1116,7 @@ mode = "none"; const n = await toolLessCall({ ...base, thinking: "off", ledger: 
 out.push(`sdk:noresult=${n.outcome.kind}:${ln.length}:${ln[0]?.cost_status}`);
 mode = "budget"; const bu = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/bu`, phase: "tl-bu" } });
 out.push(`sdk:budgetstop=${bu.outcome.kind}`);
+for (mode of ["thrownbudget", "thrownerror"]) { const t = await toolLessCall({ ...base, thinking: "off", ledger: { lokiDir: `${D}/${mode}`, phase: mode } }); const lt = lines(mode); out.push(`sdk:${mode}=${t.outcome.kind}:${t.usd}:${lt.length}:${lt[0]?.usd}:${lt[0]?.outcome}`); }
 // run cap: LOKI_E10_MAX_COST_USD counts the seed and this run child ledger; a reached cap sends nothing
 mode = "ok"; opts = null;
 process.env.LOKI_E10_MAX_COST_USD = "0.01"; process.env.LOKI_E10_RUN_ID = "r1"; process.env.LOKI_E10_SPENT_USD = "0.004";
@@ -1113,6 +1145,8 @@ sdk:ledger=1:0.0003:387:sdk-toolless:ok:300
 sdk:low={"type":"adaptive"}:low
 sdk:noresult=transport:1:unmeasured
 sdk:budgetstop=budget
+sdk:thrownbudget=budget:0.0003:1:0.0003:budget
+sdk:thrownerror=transport:0.0003:1:0.0003:transport
 cap:remaining=0.0060:ok
 cap:run_id=r1:0.0003
 cap:reached=budget:nosend:1
@@ -1204,8 +1238,10 @@ hub="$(cd "$ROOT/loki-ts" && D="$T/hub" bun -e '
 import { mkdirSync, writeFileSync } from "node:fs";
 const c = await import("../packages/control-plane/src/server/routes/cost_ledger.ts"), out = [];
 for (const model of ["claude-opus-5-6", "claude-opus-5-7"]) { const d = `${process.env.D}/${model}`; mkdirSync(`${d}/metrics/efficiency`, { recursive: true }); writeFileSync(`${d}/metrics/efficiency/iteration-1.json`, JSON.stringify({ iteration: 1, model, input_tokens: 1e6, output_tokens: 0 })); const s = c.costSnapshot(d); out.push(`${s.estimated_cost_usd}:${s.by_model[model].cost_usd}:${s.total_input_tokens}:${c.budgetSnapshot(d).used}:${c.costTimeline(d).current_run.total_usd}`); }
+const u = `${process.env.D}/unread`; mkdirSync(`${u}/metrics/efficiency`, { recursive: true }); [{ iteration: 1, model: "claude-opus-5-6", input_tokens: 1e6 }, { iteration: 2, tokens_measured: false }].forEach((r, i) => writeFileSync(`${u}/metrics/efficiency/iteration-${i + 1}.json`, JSON.stringify(r)));
+out.push(String(c.costSnapshot(u).estimated_cost_usd));
 console.log(out.join(" "));' 2>&1)"
-[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
+[ "$hub" = "4:4:1000000:4:4 null:null:1000000:null:null null" ] && ok "models: the Hub's cost page prices from the same table, and a model with no row has its tokens and no dollars" || bad "models: hub gave [$hub]"
 thk="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u LOKI_SDK_OAUTH_DEV -u LOKI_E10_MAX_COST_USD -u LOKI_DIR bun -e '
 const s = await import("./src/runner/sdk_invoker.ts"), out = []; let opts = null, body = null;
 s.__setToolLessQueryForTests(async function* ({ options }) { opts = options; yield { type: "result", subtype: "success", is_error: false, result: "x", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 } }; });

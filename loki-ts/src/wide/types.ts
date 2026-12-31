@@ -105,7 +105,7 @@ export interface WideExample { kind: "commit" | "issue" | "file"; ref: string; t
 /** One more search: what it looked for beside the first words, and which repositories it moved. */
 export interface WideRound { n: number; from: "found" | "pilot" | "person"; signs_added: string[]; moved: string[]; at: string }
 /** Where the old way still is. */
-export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "merged" | "no_pr" | "left_out" | "said_no" | "new" | "out" }[] }
+export interface WideLeft { at: string; places: number; repos: { repo: string; places: number; what: "open" | "merged" | "no_pr" | "left_out" | "said_no" | "new" | "out" }[]; /** Not searched, so what is left there is not known. */ unread?: string[] }
 /** What the runs still to come may cost and take, from runs that ended. n: how many it rests on. */
 export interface WideForecast { runs: number; usd_low: number | null; usd_high: number | null; minutes_low: number | null; minutes_high: number | null; from: "this hub" | "the pilot" | "nothing yet"; n: number }
 export const PLAN_DEFAULT: WidePlan = { pilot: 3, wave_size: null, ask_each_wave: false, at_once: 3, draft_pr: true };
@@ -125,8 +125,9 @@ export interface WideRecord {
   asked_by: Who; asked_at: string;
   stage: WideStage; stage_since: string;
   /** kind absent: wave. waits: the pull requests that others wait for. */
-  held: { why: string; wave: number; repos: string[]; kind?: "wave" | "waits_merge" | "machine" | "amount"; waits?: { repo: string; pr_url: string | null; owners: string[] }[] } | null;
-  stopped: { by: Who; at: string; reason: string } | null;
+  held: { why: string; wave: number; repos: string[]; kind?: "wave" | "waits_merge" | "machine" | "amount" | "owner_no"; /** owner_no: whose no it is. */ owner?: string; waits?: { repo: string; pr_url: string | null; owners: string[] }[] } | null;
+  /** from: the stage it was stopped in; absent on a record stopped before that was kept. */
+  stopped: { by: Who; at: string; reason: string; from?: WideStage } | null;
   /** Given at creation, or written by Loki while scoping. */
   signs: Sign[];
   /** N of N: sources === read + unread, always. */
@@ -145,13 +146,15 @@ export interface WideRecord {
   forecast?: WideForecast | null;
   /** The version dependents are to use, as the person wrote it when the others were let go. */
   use_version?: string | null;
+  /** Owners whose closing of a pull request a person has been asked about: each is asked about once. */
+  owner_no?: string[];
 }
 export const WIDE_EVENT_KINDS = [
   "wide.created", "wide.scope.read", "wide.scope.proposed", "wide.scope.changed", "wide.scope.approved",
   "wide.wave.started", "wide.item.started", "wide.item.ended", "wide.wave.ended",
   "wide.way.written", "wide.way.edited", "wide.way.approved",
   "wide.held", "wide.let_go", "wide.item.again", "wide.item.left_out",
-  "wide.stopped", "wide.done", "wide.undo.planned", "wide.undo.applied",
+  "wide.stopped", "wide.resumed", "wide.done", "wide.undo.planned", "wide.undo.applied",
   "wide.scope.widened", "wide.owner.told", "wide.ready", "wide.left.read", "wide.answer.started",
 ] as const;
 export type WideEventKind = (typeof WIDE_EVENT_KINDS)[number];

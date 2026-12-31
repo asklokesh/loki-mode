@@ -28,7 +28,7 @@ export interface Subject {
   merge_base_sha: string;
 }
 interface Requirements {
-  status: "recorded" | "not_recorded" | "unreadable";
+  status: "recorded" | "not_recorded" | "unreadable" | "other_revision";
   total: number | null;
   covered: number | null;
   uncovered: number | null;
@@ -180,7 +180,7 @@ function modifiedTests(repo: string, base: string, head: string): ModifiedTests 
   return { status: "measured", files, detail: "" };
 }
 
-function requirementsOf(lokiDir: string, checks: readonly RecordCheck[]): Requirements {
+function requirementsOf(lokiDir: string, checks: readonly RecordCheck[], head: string): Requirements {
   const none = { total: null, covered: null, uncovered: null, uncovered_ids: [], covered_but_check_not_passed: [] };
   let text: string;
   try {
@@ -192,7 +192,9 @@ function requirementsOf(lokiDir: string, checks: readonly RecordCheck[]): Requir
   }
   let rows: { id?: unknown; status?: unknown; checks?: unknown }[];
   try {
-    const v = (JSON.parse(text) as { requirements?: unknown }).requirements;
+    const map = JSON.parse(text) as { requirements?: unknown; revision?: unknown };
+    if (map.revision !== head) return { status: "other_revision", ...none, detail: "the requirements map was recorded for another revision; coverage is unknown" };
+    const v = map.requirements;
     if (!Array.isArray(v)) throw new Error("requirements is not a list");
     rows = v.map((r) => (r && typeof r === "object" ? r : {}));
   }
@@ -258,6 +260,7 @@ function labelOf(verdict: string, r: Omit<VerificationRecord, "label">): string 
   const notRun = named(r.checks, "not_run", "skipped", "stale");
   if (notRun.length > 0) parts.push(`${r.counts.ran} of ${r.counts.total} checks ran; not run: ${notRun.join(", ")}`);
   if (r.requirements.uncovered) parts.push(`${r.requirements.uncovered} requirement(s) uncovered`);
+  if (r.requirements.status === "other_revision") parts.push("requirement coverage unknown (map of another revision)");
   if (r.requirements.covered_but_check_not_passed.length > 0) parts.push(`covered by a check that did not pass: ${r.requirements.covered_but_check_not_passed.join(", ")}`);
   if (r.modified_tests.files.length > 0) parts.push(`${r.modified_tests.files.length} existing test file(s) modified`);
   if (r.execution.status === "unknown") parts.push("revision freshness unknown");
@@ -267,7 +270,7 @@ function labelOf(verdict: string, r: Omit<VerificationRecord, "label">): string 
 /** The record of checks that ran just now in `repo`. */
 export function verificationRecord(verdict: string, subject: Subject, gates: readonly GateRow[], repo: string, lokiDir: string): VerificationRecord {
   const checks = gates.map((g): RecordCheck => ({ id: g.gate, status: statusOf(g.status), detail: g.summary ?? "" }));
-  const requirements = requirementsOf(lokiDir, checks);
+  const requirements = requirementsOf(lokiDir, checks, subject.head_sha);
   const recorded = { head_sha: subject.head_sha, dirty: !subject.worktree_clean_at_grade, tree_sha256: treeDigest(repo) };
   const execution = executionOf(recorded, repo);
   if (execution.status === "stale") for (const c of checks) if (c.status === "passed") c.status = "stale";

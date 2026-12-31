@@ -7,9 +7,9 @@
 //   <lokiDir>/runner/given/<run>/       the clone a run handed over by another machine goes on in
 import { createHash, createPublicKey } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { runSource, shipRun } from "../../../packages/control-plane/src/shipper/ship.ts";
-import { EventLog, parseEvents, readEvents } from "../engine10/events.ts";
+import { EventLog, endedCostUsd, parseEvents, readEvents } from "../engine10/events.ts";
 import { MODEL_PROVIDER_KEY_VARS, providerAuthName, registryCredentialName, secretShapedName, userKeepsName } from "./credential_env.ts";
 import { rawHostId } from "./outbox.ts";
 import { kidOf } from "./receipt_signer.ts";
@@ -150,7 +150,10 @@ export function endStopped(runDir: string, runId: string, stop: StopOrder): bool
   const last = events.findLast((e) => e.type === "run.started" || e.type === "run.resumed" || e.type === "run.completed");
   if (!last || last.type === "run.completed") return false;
   const wall = Math.max(0, (Date.parse(events.at(-1)!.ts) - Date.parse(events[0]!.ts)) / 1000);
-  new EventLog(path, runId).append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", stopped_by: stop.by, stopped_from: stop.from, pr_url: null, not_proven: [stopWords(stop)], cost_usd: null, wall_s: wall });
+  const open = new Map<unknown, number>(); // a session in flight when the runner died has no cost record: the total is then unknown, not the others' sum
+  for (const e of events) if (e.type === "session.started" || e.type === "cost") open.set(e.data["session_id"], (open.get(e.data["session_id"]) ?? 0) + (e.type === "cost" ? -1 : 1));
+  const cost = [...open.values()].some((n) => n > 0) ? null : endedCostUsd(events, false, dirname(dirname(runDir)));
+  new EventLog(path, runId).append("run.completed", null, { verdict: "FAILED", cancelled: true, signal: "request", outcome: "CANCELLED", stopped_by: stop.by, stopped_from: stop.from, pr_url: null, not_proven: [stopWords(stop)], cost_usd: cost, wall_s: wall });
   return true;
 }
 
@@ -298,7 +301,7 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
     const p = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe", env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeout: 15 * 60_000 });
     return { code: p.exitCode ?? 1, err: String(p.stderr ?? "").trim().split("\n").pop()?.slice(0, 300) ?? "" };
   };
-  if (!existsSync(join(runDir, "events.jsonl"))) {
+  if (!existsSync(join(runDir, "source"))) { // written last: events.jsonl arrives before the head and checkout checks
     rmSync(cwd, { recursive: true, force: true });
     mkdirSync(cwd, { recursive: true });
     const steps: string[][] = [["init", "--quiet"], ["remote", "add", "origin", r.origin], ...(github ? [["config", cred.key, cred.value]] : []), ["fetch", "--quiet", "origin"]];
@@ -308,13 +311,14 @@ export async function takeOver(lokiDir: string, r: Resume, env: NodeJS.ProcessEn
     }
     git(["remote", "set-head", "origin", "--auto"]);
     const got = await (await import("./group_integrate.ts")).fetchAttempt(cwd, r.origin, { branch: r.branch, evidence: r.evidence }, r.run_id, cwd, env, withheldKey(hubToken, r.run_id));
+    rmSync(join(runDir, "source"), { force: true }); // the fetched run folder may carry an earlier take's: ours is the one written below
     if ("why" in got) return { fail: `could not take the run over: ${got.why}` };
     if (got.head !== r.head) return { fail: `the branch ${r.branch} moved on origin since the run was handed over (${got.head.slice(0, 12)}, not ${r.head.slice(0, 12)})` };
     const out = git(["checkout", "--quiet", "-B", r.branch, got.head]);
     if (out.code !== 0) return { fail: `could not check out ${r.branch} (git said: ${out.err})` };
     for (const f of ["ship.json", "run.pid", "alive", "given.json", "control-request.json"]) rmSync(join(runDir, f), { force: true }); // the first machine's own state, never the run's record
-    writeFileSync(join(runDir, "source"), `${r.source}\n`);
     writeFileSync(join(cwd, ".git", "info", "exclude"), ".loki/\n.loki-knowledge/\n");
+    writeFileSync(join(runDir, "source"), `${r.source}\n`);
   }
   const id = git(["config", "user.email"]).code === 0 ? {} : { GIT_AUTHOR_NAME: "Loki", GIT_AUTHOR_EMAIL: "loki@localhost", GIT_COMMITTER_NAME: "Loki", GIT_COMMITTER_EMAIL: "loki@localhost" };
   const pem = keyFile(keys, r.signer);

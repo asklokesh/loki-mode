@@ -217,7 +217,7 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
     return e2eRels(video, saved, outFiles);
   } catch (e) { return { rels: [], skipped: e2eSkipNote(video, String((e as Error)?.message ?? e).slice(0, 120)) }; }
 }
-export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; beforeStop?: () => void /* right before the app is stopped, while all it started still has its parent */; modelDir?: string; linked?: boolean; routes?: readonly string[]; also?: string[]; confirm?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. also: addresses that are read without a picture. confirm: only a page that shows something wrong is read a second time
+export interface CaptureOpts { budgetMs?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; beforeStop?: () => void /* right before the app is stopped, while all it started still has its parent */; modelDir?: string; linked?: boolean; routes?: readonly string[]; also?: string[]; confirm?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. also: addresses that are read without a picture. confirm: only a page that shows something wrong is read a second time
 /** Copies a folder so that the two share nothing a write can reach: blocks shared until one side writes, or a plain copy where macOS cannot share them. False where this disk cannot. */
 const cloneDir = (from: string, to: string, signal?: AbortSignal): Promise<boolean> => new Promise((res) => {
   execFile("cp", process.platform === "darwin" ? ["-cR", from, to] : ["-a", "--reflink=always", from, to], { signal }, (e) => { if (e) rmSync(to, { recursive: true, force: true }); res(!e); });
@@ -397,7 +397,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       const rel0 = join("evidence", randomBytes(6).toString("hex")), home = join(runDir, BROWSER_DIR);
       mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
       mkdirSync(home, { recursive: true });
-      const shots: [string, string][] = [], rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
+      const shots: [string, string][] = [], rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = MAX_ROUTES;
       const masked = new Set<string>(), unquiet = new Set<string>(), whys = new Map<string, string>(); // masked: pages whose text held a secret; unquiet: those where anything read did, an address or the console too
       const open = async (route: string, file: string | null): Promise<PageReading | null> => { // each page has the whole wait to itself
         const r = await visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, maskText(why, secrets)), (text) => { if (!masked.has(route) && holdsMasked(text, secrets)) masked.add(route); }), clean = r && maskPage(r, secrets);

@@ -253,11 +253,6 @@ export function describeJudgeOutcome(o: JudgeOutcome<unknown>): string {
   return o.kind === "refused" && o.category ? `refused:${o.category}` : o.kind === "unsupported" ? `unsupported: ${o.reason}` : o.kind === "schema_violation" ? `schema_violation: ${o.path}` : o.kind;
 }
 
-/** The text an in-process caller appends to its gate record for a non-ok outcome, so the cause is named and never a bare miss. */
-export function judgeOutcomeNote(o: JudgeOutcome<unknown>): string {
-  return `sdk judge outcome: ${describeJudgeOutcome(o)}`;
-}
-
 // Server-side fallback (refusals-and-fallback): the API re-runs a refused turn
 // on a fallback model. Beta header plus "fallbacks": "default". Not available
 // on Batches (retries here are always synchronous). An allowlist: only the
@@ -610,7 +605,14 @@ async function toolLessViaAgentSdkRetrying(p: ToolLessParams, ledger: ToolLessPa
 async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["ledger"], remaining: number | null, attempt = 1): Promise<ToolLessResult & { failure?: ToolLessFailure }> {
   const prompt = p.shared ? `${p.shared}\n\n${p.prompt}` : p.prompt;
   const started = Date.now(), sent = (p.system ?? "").length + prompt.length; let stderr = "", timedOut = false;
-  const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => { const failure = toolLessFailure(e, stderr, started, timedOut, attempt); if (ledger) appendChildLedger(ledger.lokiDir, { ...withCharsSent(unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), sent), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure, ...callTimes(started, ledger.stage) }); return { outcome: { kind: "transport" }, route: "agent-sdk", usd: null, thinkingTokens: null, failure }; };
+  let result: Record<string, unknown> | null = null;
+  const fail = (e: unknown): ToolLessResult & { failure: ToolLessFailure } => {
+    const failure = toolLessFailure(e, stderr, started, timedOut, attempt);
+    const held = result ? recordFromClaudeResult(ledger?.phase ?? "toolless", result, "sdk-toolless") : null; // a result that came before the throw carries what was spent
+    if (held && !held.model) held.model = p.model;
+    if (ledger) appendChildLedger(ledger.lokiDir, { ...withCharsSent(held ?? unmeasuredRecord(ledger.phase, p.model, "sdk-toolless"), sent), outcome: classifyToolLessFailure(failure) === "output_cap" ? "truncated" : "transport", error: failure, ...callTimes(started, ledger.stage) });
+    return { outcome: { kind: "transport" }, route: "agent-sdk", usd: typeof held?.usd === "number" ? held.usd : null, thinkingTokens: null, failure };
+  };
   try {
     const q = queryOverride ?? ((await import("@anthropic-ai/claude-agent-sdk")).query as unknown as ToolLessQuery);
     const sdkExe = queryOverride ? null : await (await import("./agent_fetch.ts")).agentBinary(process.env); // #901: fetched once on first use when no binary is installed
@@ -620,7 +622,7 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
     env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(maxTokens); // the Agent SDK has no max-tokens option; the CLI reads this env
     if (p.noCache) env["DISABLE_PROMPT_CACHING"] = "1";
     const ac = new AbortController(), timer = setTimeout(() => { timedOut = true; ac.abort(); }, p.timeoutMs ?? 120_000);
-    let text = "", result: Record<string, unknown> | null = null;
+    let text = "";
     try {
       for await (const m of q({ prompt, options: {
         model: p.model, cwd: p.cwd ?? tmpdir(), tools: [], maxTurns: 1, settingSources: [], strictMcpConfig: true, persistSession: false, // strict: with no settings source the person's claude.ai connectors still connect
@@ -632,6 +634,8 @@ async function toolLessViaAgentSdk(p: ToolLessParams, ledger: ToolLessParams["le
         if (m["type"] === "assistant") for (const b of ((m["message"] as { content?: Array<{ type: string; text?: string }> } | undefined)?.content ?? [])) if (b.type === "text" && typeof b.text === "string") text += b.text;
         if (m["type"] === "result") result = m;
       }
+    } catch (e) {
+      if (result?.["subtype"] !== "error_max_budget_usd") throw e; // the SDK throws after a budget stop's result: that is a budget outcome, not a failure
     } finally { clearTimeout(timer); }
     if (!result) return fail(null);
     const rec = recordFromClaudeResult(ledger?.phase ?? "toolless", result, "sdk-toolless");

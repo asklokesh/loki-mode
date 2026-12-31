@@ -666,13 +666,14 @@ const tracker = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => 
   if (v.body) { comments.push({ ticket: v.issueId, text: v.body }); return Response.json({ data: { commentCreate: { success: true } } }); }
   return Response.json({ data: { issue: { identifier: v.id, title: "Totals are wrong", description: EVIL, url: "", labels: { nodes: [] }, comments: { nodes: [] } } } });
 } });
-let run: any = null, held: any[] = [];
+let run: any = null, held: any[] = [], down = 0;
 const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => {
   const path = new URL(r.url).pathname, body = r.method === "POST" ? await r.json() : null;
   if (body) calls.push({ path, body });
   if (path === "/v1/queue/stats") return Response.json({});
   if (path === "/v1/queue/items") return Response.json({ item: { id: "q-1" }, deduped: false }, { status: 201 });
   if (path === "/v1/queue/items/q-1") return Response.json({ item: { id: "q-1" }, view: { state: "leased", run_id: run ? "e10-1" : null, source_id: run ? "5".repeat(16) : null } });
+  if (path.endsWith("/decisions") && !body && down > 0) { down--; return Response.json({}, { status: 503 }); }
   if (path.endsWith("/decisions")) return Response.json({ decidable: held.length > 0, items: held });
   if (path.endsWith("/answer")) return Response.json({ ok: true, queued: { item_id: "q-2" } });
   return Response.json(run ?? {}, { status: run ? 200 : 404 });
@@ -733,6 +734,9 @@ held = [{ id: "i2", plain: "a test was changed", decision: null }]; run = { ende
 await send(ticket("ENG-10", "ada")); await wait(() => comments.some((c) => c.ticket === "ENG-10" && c.text.includes("has to say yes")));
 await send(word("ENG-10", "cyd", "approve all")); await wait(() => calls.some((c) => c.body?.item === "i2"));
 say(calls.some((c) => c.body?.item === "i2" && c.body.by === "linear:cyd"), `tracker approver: a person who may only approve gives the yes (${j(comments.at(-1))})`);
+held = [{ id: "i3", plain: "a check was skipped", decision: null }]; run = { ended_at: "u4", display_label: "TESTED", pr_url: null }; down = 1;
+await send(ticket("ENG-11", "ada")); await wait(() => comments.some((c) => c.ticket === "ENG-11" && c.text.includes("has to say yes")));
+say(down === 0 && comments.some((c) => c.ticket === "ENG-11" && c.text.includes("has to say yes")), `tracker unread decisions: a Hub that fails to list them is asked again, the run is not reported ended with nothing to approve (${j(comments.filter((c) => c.ticket === "ENG-11"))})`);
 door.stop(); await served; tracker.stop(true); hub.stop(true);
 console.log(out.join("\n"));
 process.exit(0);
@@ -741,7 +745,7 @@ te="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/tracker-entry.ts" 2>&1)"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$te"
-[ "$n" -eq 9 ] || bad "expected 9 tracker entry assertions, saw $n: $(tail -4 <<< "$te" | tr '\n' ' ')"
+[ "$n" -eq 10 ] || bad "expected 10 tracker entry assertions, saw $n: $(tail -4 <<< "$te" | tr '\n' ' ')"
 # ---- TRACKER ENTRY end ----
 
 # ---- HOLES SCAN begin: the scanners that ask which packages have known holes, and the list of holes in active use ---------------------------------------
@@ -980,6 +984,7 @@ process.stdout.write(JSON.stringify({ head: none, base, versions: { "npm|a|2.0.0
   const inp = JSON.parse(s1.input);
   say(!s1.input.includes("@acme/z") && inp.head.packages.length === 1 && inp.withheld === 1 && inp.versions.length === 1 && inp.format === 1, "its input lists the packages that may be named and the count of those that may not, never a private name");
   say(!fs.existsSync(s1.cwd) && r.ok && r.value.base !== null && r.value.versions["npm|a|2.0.0"]?.length === 0, "its folder is removed when it ends, and its answer comes back as one value for head, base and versions");
+  say(r.ok && r.value.head.reads[0]?.state === "partial", "a file with a package the program was not told of is not read in full, whatever the program said");
   const nb = await scan(c, ask([pkg("a", "1.0.0")]), priv, { ...cmd, MODE: "ok" });
   say(nb.ok && nb.value.base === null, "no base asked, no base in the answer");
   const lost = await scan(c, withFiles, priv, { ...cmd, MODE: "nobase" });
@@ -1024,11 +1029,12 @@ hs="$(cd "$ROOT/loki-ts" && T="$T" ROOT="$ROOT" bun "$T/holes-scan.ts" 2>&1)"; n
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$hs"
-[ "$n" -eq 78 ] || bad "expected 78 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
+[ "$n" -eq 79 ] || bad "expected 79 holes scan assertions, saw $n: $(tail -4 <<< "$hs" | tr '\n' ' ')"
 # findings and reach, and the whole road from a lockfile to gone (it prints PASS and FAIL lines and then its count)
 hf="$(cd "$ROOT/loki-ts" && bun "$ROOT/tests/min/fixtures/holes-findings.ts" "$ROOT" "$T" 2>&1)"; m=0
 while IFS= read -r line; do case "$line" in "  PASS: "*) ok "${line#  PASS: }"; m=$((m + 1)) ;; "  FAIL: "*) bad "${line#  FAIL: }" ;; esac; done <<< "$hf"
 grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not finish: $(tail -3 <<< "$hf" | tr '\n' ' ')"
+hr="$(mkdir -p "$T/holes-reach" && cd "$ROOT/loki-ts" && env HOME="$T/holes-reach" bun "$ROOT/tests/min/fixtures/holes-reach.ts" 2>&1)" && ok "reach: alias, output folder, gopkg.in and tests-only parent" || bad "holes reach: $(grep -v '^ok' <<< "$hr" | head -3 | tr '\n' ' ')"
 # ---- HOLES SCAN end ----
 # ---- CODE HOST begin (the contract any host sits behind; plain git and a stand-in forge, GitHub through a stand-in gh) ----
 mkdir -p "$T/code-host/home" "$T/code-host/repo"

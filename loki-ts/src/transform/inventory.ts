@@ -55,15 +55,17 @@ export function languageOf(rel: string, text: () => string): string | null {
   return first === undefined ? null : SHEBANG_LANGUAGE.find(([re]) => re.test(first))?.[1] ?? null;
 }
 
-const read = (root: string, rel: string): string => {
+/** A file's text, or why it is not read as text. */
+const load = (root: string, rel: string): { text: string; why?: string } => {
   try {
-    if (statSync(join(root, rel)).size > MAX_BYTES) return "";
+    if (statSync(join(root, rel)).size > MAX_BYTES) return { text: "", why: `larger than ${MAX_BYTES} bytes` };
     const raw = readFileSync(join(root, rel));
-    return raw.includes(0) ? "" : raw.toString("utf8");
+    return raw.includes(0) ? { text: "", why: "holds a NUL byte" } : { text: raw.toString("utf8") };
   } catch {
-    return ""; // a link to nowhere
+    return { text: "" }; // a link to nowhere
   }
 };
+const read = (root: string, rel: string): string => load(root, rel).text;
 
 // ---- links between files ----
 
@@ -315,6 +317,10 @@ export function takeInventory(root: string, commit: string, now: Date = new Date
       ...blind.map((l) => `links between ${l} files`),
       ...(languages["Java"] ? ["Java classes that use each other in one package with no import"] : []),
       ...unreadRows(estate).map(withoutSecrets),
+      ...files.filter((f) => !isTest(f) && (LANGUAGE[extname(f).toLowerCase()] !== undefined || CONFIG_RE.test(f) || MANIFESTS.some(([re]) => re.test(basename(f))))).flatMap((f) => {
+        const { why } = load(root, f);
+        return why ? [`${f}: ${why}`] : [];
+      }),
     ],
   };
 }

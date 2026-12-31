@@ -1969,6 +1969,8 @@ res("maintainer comment beats the sibling vote: no call, basis stays maintainer"
 process.env.LOKI_E10_PRECEDENT = "0";
 const vO = await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2")), rO = one(Q, { repoDir: PR, votes: [1] })!;
 res("knob off: LOKI_E10_PRECEDENT=0 makes no call and adds no precedent even with a vote", calls === 0 && vO.length === 0 && rO.basis === "none" && !rO.precedent);
+process.env.LOKI_E10_PRECEDENT = " Off ";
+res("knob off: off, false and no opt out too, trimmed and in any case", (await voteOpenChoices(Q, { repoDir: PR }, stub("OPTION 2"))).length === 0 && !one(Q, { repoDir: PR, votes: [1] })!.precedent && ["FALSE", "no"].every((v) => { process.env.LOKI_E10_PRECEDENT = v; return !one(Q, { repoDir: PR, votes: [1] })!.precedent; }));
 delete process.env.LOKI_E10_PRECEDENT;
 const vF = await voteOpenChoices(Q, { repoDir: PR }, stub(null)), rF = one(Q, { repoDir: PR, votes: vF })!;
 res("failed or capped call: no vote, no precedent hint is emitted without a vote", calls === 1 && vF[0] === undefined && rF.basis === "none" && !rF.precedent && emitChoiceLines([rF]).length === 0);
@@ -2438,6 +2440,11 @@ writeFileSync(join(r, "go.mod"), "module example.com/app\n\ngo 1.21\n"); writeFi
 writeFileSync(join(r, "api/api_test.go"), "package api\n\nimport (\n\t\"encoding/json\"\n\t\"testing\"\n)\n"); writeFileSync(join(r, "tests/x_test.go"), "package tests\n\nimport \"example.com/app/pkg/util\"\n");
 const m = await tm.buildTestMap(r); console.log(["internal/json/enc.go", "pkg/util/u.go"].map((f) => f + "=" + (tm.impactedRefs(m, [f]).map((t) => t.path).join(",") || "-")).join(" "));' "$T" 2>&1)"
 [ "$GJ" = "internal/json/enc.go=- pkg/util/u.go=tests/x_test.go" ] && ok "go map: imports are keyed on the module import path (internal/json is not encoding/json)" || bad "go map (module path) gave: $GJ"
+PI="$(cd "$ROOT/loki-ts" && bun -e '
+const { importTargets } = await import("./src/features/dependents.ts");
+const t = importTargets("t.py", "from pkg import (\n    a,  # first (old)\n    b,\n)\nfrom pkg import \\\n    c\n");
+console.log(["pkg/a.py", "pkg/b.py", "pkg/c.py"].filter((f) => t.includes(f)).join(","));' 2>&1)"
+[ "$PI" = "pkg/a.py,pkg/b.py,pkg/c.py" ] && ok "python imports: a comment inside the parentheses and a backslash continuation hide no imported name" || bad "python imports gave: $PI"
 # EVIDENCE-PER-PACKAGE: a multi-module repo whose nested _examples/rest/go.mod sorts before every root file, with a Project Model naming both
 # packages (runner null, as discovery writes it): the root module keeps its go runner and its tests (go-chi/chi: the map read 0 tests).
 GE="$(cd "$ROOT/loki-ts" && bun -e '
@@ -5027,6 +5034,13 @@ console.log(out.join(" | "));' 2>&1)"
 [ "$R2R" = "Router@svc/router.py:1,Mirror@svc/mirror.py:1 | Mirror:open | 0,svc/mirror.py | it-ns:true:true|true|svc/mirror.py | Mirror:why;Mirror:open;Mirror:open;Mirror:why;none | named site unchanged without a reason: Mirror (svc/mirror.py:1),0,0,1,0,1 | 2,true,0" ] && ok "R2 named sites: both named classes resolve; the hedged one the diff left alone is open, a reason restating the hedge does not close it and a reason about the code does; one -ns resume names it and records the reason; seal reads the final diff (open without a reason, and for a winning extra attempt with no reason of its own); the fold carries the named-site line; with every acceptance line met by checks that ran, the site is a note and holds nothing" || bad "R2 named sites gave: $R2R"
 grep -q 'const r = await resumeForNamedSites(ctx, { ...unchained(), iterationId: ids\[ids.length - 1\]! }, session, task);' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'named_sites: namedRec' "$ROOT/loki-ts/src/engine10/stages/implement.ts" && grep -q 'const named = namedSiteNotes(namedOpen, allLinesMet && proofRun?.exit === 0);' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'because("change", named.holds)\];' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'named_unchanged: namedOpen.map' "$ROOT/loki-ts/src/engine10/stages/seal.ts" && grep -q 'winner_site_lines: (r.sessions\[r.winner\]?.summary' "$ROOT/loki-ts/src/features/attempts.ts" && ok "R2 wiring: implement resumes for named sites and records them, seal caps VERIFIED on an unaccounted one and writes named_unchanged, a winning extra attempt carries its own reasons" || bad "R2 wiring missing in implement.ts, seal.ts or attempts.ts"
 
+# A file name outside ASCII: git quotes it unless asked for -z, and the quoted name matched no named site.
+printf 'class Cafe:\n    pass\n' > "$R2D/svc/café.py"; git -C "$R2D" add -- svc/café.py && git -C "$R2D" -c user.name=f -c user.email=f@x commit -q -m cafe
+R2U="$(printf 'class Cafe:\n    x = 1\n' > "$R2D/svc/café.py"; cd "$ROOT/loki-ts" && R2D="$R2D" bun -e '
+const cr = await import("./src/util/conflict_resume.ts");
+console.log(cr.namedUnchanged(process.env.R2D, "HEAD", [{ symbol: "Cafe", path: "svc/café.py", line: 1 }], {}).length);' 2>&1)"
+[ "$R2U" = 0 ] && ok "R2 named sites: a changed file with a non-ASCII name is not listed as unchanged" || bad "R2 non-ASCII name gave: $R2U"
+
 # acc-145 R3 intake guard. (a) LOKI_E10_PLAN_SCOPE_ANCHOR (default on, =0 opts out): a plan-scope list holding none of the files or symbols the task names is discarded, so
 # the fix file named only by its class is never "outside stated scope". Synthetic repo: a VERSION file the prose word "version" matches, and the class in pkg/fetch.py.
 # (b) LOKI_E10_INTAKE_CAP_S (opt-in since acc-148: unset, 0 or a non-number is off; a positive number of seconds turns it on): the root baseline and the suite baselines
@@ -5531,6 +5545,9 @@ res("TEARDOWN a tearDown added to an existing class with no new case still caps"
 res("TEARDOWN an afterAll with a process exit added beside a new case still caps", weakensTest(routes, routes.replace("  it('returns results'", "  afterAll(() => { process.exit(0); });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 res("TEARDOWN a beforeEach added beside a new case in an existing describe still caps (setup can stub the subject)", weakensTest(routes, routes.replace("  it('returns results'", "  beforeEach(() => {\n    stub();\n  });\n  it('added', async () => {\n    expect(1).toBe(1);\n  });\n  it('returns results'")));
 rmSync(R, { recursive: true, force: true });
+const rs = "#[test]\nfn a() {\n    assert_eq!(f(), 1);\n}\n", gt = "func TestA(t *testing.T) {\n\tif f() != 1 {\n\t\tt.Errorf(\"got\")\n\t}\n}\n";
+const { assertionCount } = await import(root + "/loki-ts/src/util/wall_owned.ts");
+res("OTHER-FORMS a dropped Rust assert! or Go t.Errorf, and an added #[ignore] or unittest skipIf, are weakened; assert_eq! counts as an assertion", weakensTest(rs, rs.replace("    assert_eq!(f(), 1);\n", "    f();\n")) && weakensTest(gt, gt.replace("t.Errorf(\"got\")", "t.Log(\"got\")")) && weakensTest(rs, "#[ignore]\n" + rs) && weakensTest(py, py.replace("    def test_a", "    @unittest.skipIf(True, 'x')\n    def test_a")) && assertionCount(rs) === 1);
 // MOCK-PKG (FireLater#24 run 1e48: header.tsx gained useRouter from 'next/navigation' and Header.test.tsx mocks that package). The excuse holds only when the
 // file that gains the import is the test's own subject (a base relative import, or the test's stem in its directory or the parent, names without case).
 const R2 = join(T, "weak-pkg"); rmSync(R2, { recursive: true, force: true }); mkdirSync(join(R2, "src/components/layout/__tests__"), { recursive: true }); mkdirSync(join(R2, "src/components/nav"), { recursive: true });
@@ -5554,7 +5571,7 @@ rmSync(R2, { recursive: true, force: true });
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/fl24-weak.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "fl24-weak unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 25 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 25"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 26 ] || bad "fl24-weak unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 26"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -5902,10 +5919,12 @@ res("JS-RESOLVE a directory import maps the index file", sel("src/store/index.ts
 res("JS-RESOLVE the <stem>.test.ts name floor is kept", has("web/other/gateway.test.ts"));
 process.env.LOKI_E10_JS_IMPORT_RESOLVE = "0"; const off = sel("src/store/gateway.ts"); delete process.env.LOKI_E10_JS_IMPORT_RESOLVE;
 res("JS-RESOLVE =0 maps by basename as before (the other gateway modules and the Python tests come back)", ["src/api/client.test.ts", "src/views/other.test.ts", "tests/test_client.py"].every((p) => off.includes(p)) && !tm.jsImportResolveOn({ LOKI_E10_JS_IMPORT_RESOLVE: "0" }) && tm.jsImportResolveOn({}));
+put("tsconfig.json", "\uFEFF{ \"compilerOptions\": { \"baseUrl\": \".\", \"paths\": { \"@app/*\": [\"src/*\"] } } }\n");
+res("JS-RESOLVE a tsconfig saved with a byte order mark keeps its aliases", !sel("src/store/gateway.ts").includes("src/views/other.test.ts"));
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/jsres.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "js-resolve unit script crashed or exited non-zero"
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 10 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 10"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 11 ] || bad "js-resolve unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 11"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
@@ -6556,13 +6575,22 @@ res("L5 fence: the task is not cut at 8000 characters; a name past it allows the
 { const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), f = join(W, "spec.md"), text = "# Spec\n" + "filler line\n".repeat(12000) + "Then enable tsconfig strict mode.\n"; writeFileSync(f, text);
   const pointer = sp.specTaskText(f, text);
   res("L5 fence: a spec handed over as its file is matched over the whole file, not its head", pointer.length < text.length && !pointer.includes("strict") && fe.allowFor(pointer)("tsconfig.json") === true && fe.allowFor(pointer)("vitest.config.ts") === false); }
+{ const sp = await import(root + "/loki-ts/src/util/spec_file.ts"), crit = { intent: "x", criteria: ["a"] };
+  const long = "## Acceptance criteria\n\n- " + "word ".repeat(100) + "\n";
+  let lines = 0; try { lines = sp.parseSpec(sp.renderSpec(long, crit, sp.extractClauses(long))).criteria.length; } catch { /* refused */ }
+  res("SPEC a clause over the line limit is clipped so the rendered spec parses", lines === 2);
+  const o = { task: "Add a flag", repoDir: join(W, "spec-repo"), force: true };
+  const run = async (s: { outputs: string[] }) => { writeFileSync(s.outputs[0]!, JSON.stringify(crit)); return { exit: 0, killed: false }; };
+  await sp.generateSpec({ ...o, sessions: { run } });
+  let stale = false; try { await sp.generateSpec({ ...o, sessions: { run: async () => ({ exit: 0, killed: false }) } }); stale = true; } catch { /* refused */ }
+  res("SPEC a forced rerun whose session writes nothing does not read the last answer", !stale); }
 TS
 out="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null "$T/l5-scope.ts" "$ROOT" "$T" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || bad "L5 scope unit script crashed or exited non-zero: $(tail -5 <<< "$out")"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = 39 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 39" # 31 plus the four line check votes legs of #934 and the four implied-line legs
+[ "$(grep -c '^OK ' <<< "$out")" = 41 ] || bad "L5 scope unit script produced $(grep -c '^OK ' <<< "$out") passing legs, want 41" # 31 plus the four line check votes legs of #934, the four implied-line legs and two spec legs
 # L5 end
 
 # ---- LANE 1 legs (12.0.0) begin ----

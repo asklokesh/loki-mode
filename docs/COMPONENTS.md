@@ -77,9 +77,9 @@ provider abstraction, and metrics.
 - `src/runner/` - Provider invocation, budget, state and the attempts runner used by the Loki 10 engine.
 - `src/runner/providers.ts` - Provider abstraction; failover is in `src/runner/provider_failover.ts`, and a new host waits for a person's yes.
 - `src/runner/retry_class.ts` - Failure classification (v8.0.0). Separates transient failures from positively-identified permanent ones; unrecognized failures stay transient.
-- `src/council/` - Reviewer council and verdict logic.
+- `src/council/` - Reviewer finding schema and custom council/reviewer role agents.
 - `src/commands/` - Command implementations.
-- `src/metrics/` - Efficiency and reward metrics.
+- `src/metrics/` - `loki improve`, run comparison and the scorecard.
 - `src/util/` - Shared utilities.
 
 **Public interface:**
@@ -220,7 +220,7 @@ skill file.
   `production.md`, `troubleshooting.md`, `agents.md`, `artifacts.md`,
   `patterns-advanced.md`, `parallel-workflows.md`, `github-integration.md`,
   `memory.md`, `documentation.md`, `compound-learning.md`,
-  `magic-modules.md`, `mirofish-integration.md`.
+  `magic-modules.md`.
 
 **Dependencies:**
 - Referenced by `SKILL.md` and read at runtime by the orchestrator.
@@ -261,7 +261,6 @@ PRD templates per project archetype. Used to bootstrap specs.
   `ai-chatbot.md`, `chrome-extension.md`, `mobile-app.md`, `game.md`,
   `data-pipeline.md`, `web-scraper.md`, `dashboard.md`, `npm-library.md`,
   `static-landing-page.md`, `simple-todo-app.md`, `full-stack-demo.md`.
-- `clusters/` - Grouped template clusters.
 
 **Dependencies:**
 - Consumed by `loki quickstart` and `loki start`.

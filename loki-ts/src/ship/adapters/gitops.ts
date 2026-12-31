@@ -62,13 +62,14 @@ const imageIn = (text: string): string | null => { try { return (JSON.parse(text
 
 interface Git { ok: boolean; out: string; err: string; code: number }
 const oid = (s: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s) && !/^0+$/.test(s);
-const gitIn = (r: DeployRequest, cwd: string) => async (...args: string[]): Promise<Git> => {
-  const got = await runStep(["git", ...args], { cwd, secrets: r.secrets, extra: { GIT_TERMINAL_PROMPT: "0" }, timeoutMs: NO_WAIT, env: r.env });
+const gitIn = (r: DeployRequest, cwd: string, raw = false) => async (...args: string[]): Promise<Git> => {
+  const got = await runStep(["git", ...args], { cwd, secrets: r.secrets, extra: { GIT_TERMINAL_PROMPT: "0" }, timeoutMs: NO_WAIT, env: r.env, raw });
   return { ok: got.code === 0, out: got.stdout, err: got.stderr, code: got.code };
 };
 
 /** The read side cannot confirm a push sent to a different or additional destination. */
-async function sameDestination(git: ReturnType<typeof gitIn>, expected: string): Promise<boolean> {
+async function sameDestination(r: DeployRequest, wc: string, expected: string): Promise<boolean> {
+  const git = gitIn(r, wc, true); // a masked address (user@host) never equals the configured one; the output is compared and dropped
   if (!expected || /[\r\n]/.test(expected)) return false;
   for (const flags of [[], ["--push"]]) {
     const remote = await git("remote", "get-url", ...flags, "--all", "origin");
@@ -90,7 +91,7 @@ async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc
   const home = gitIn(r, r.repoDir);
   let git = gitIn(r, existsSync(join(wc, ".git")) ? wc : r.repoDir);
   if (existsSync(join(wc, ".git"))) {
-    const url = await git("remote", "get-url", "origin");
+    const url = await gitIn(r, wc, true)("remote", "get-url", "origin");
     if (!url.ok || url.out.trim() !== destination(r, g)) rmSync(wc, { recursive: true, force: true });
   } else rmSync(wc, { recursive: true, force: true });
   if (!existsSync(join(wc, ".git"))) {
@@ -121,7 +122,7 @@ async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc
       // A first push may have been withheld. Keep its local object for review
       // and start an independent root only on a confirmed empty remote.
       const remote = await git("ls-remote", "--refs", "origin");
-      if (!remote.ok || remote.out || !await sameDestination(git, destination(r, g)))
+      if (!remote.ok || remote.out || !await sameDestination(r, wc, destination(r, g)))
         return "Loki could not confirm an empty configuration repository. Reconcile its branches before retrying.";
       local = "loki-root-" + randomBytes(12).toString("hex");
     }
@@ -268,7 +269,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
       try {
         // A read-only no-op still needs the exact branch after refreshing
         // remote approval. A change during either read cannot confirm this base.
-        if ((guard?.refresh && await guard.refresh() !== true) || !await sameDestination(git, destination(r, g)) ||
+        if ((guard?.refresh && await guard.refresh() !== true) || !await sameDestination(r, wc, destination(r, g)) ||
             !await sameBranch(git, ref, base) || (guard?.refresh && await guard.refresh() !== true) ||
             (guard && guard.current(null, base) !== true)) return unconfirmed();
       } catch { return unconfirmed(); }
@@ -287,7 +288,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     // No asynchronous preparation between the last local check and the send.
     // A rejected ref update must pass the same checks again on its new base.
     try {
-      if (!await sameDestination(git, destination(r, g))) return failed("The GitOps read and push destinations must both match the configured repository.");
+      if (!await sameDestination(r, wc, destination(r, g))) return failed("The GitOps read and push destinations must both match the configured repository.");
       if (guard && !await sameBranch(git, ref, base)) return unconfirmed();
       if ((guard?.refresh && await guard.refresh() !== true) || (guard && guard.current(sha, base) !== true)) return denied();
     } catch { return unconfirmed(); }
@@ -297,7 +298,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     const rows = pushed.out.split("\n").filter(s => s[1] === "\t");
     const flag = rows.length === 1 && rows[0]!.split("\t")[1] === update ? rows[0]![0] : undefined;
     if (pushed.ok && (flag === " " || flag === "*" || flag === "=")) return { ...here, configuration_commit: sha, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: configuration commit ${sha} pushed to ${bare(g.repo)}. ${NOTE}` };
-    if (!await sameDestination(git, destination(r, g))) return unsure(sha);
+    if (!await sameDestination(r, wc, destination(r, g))) return unsure(sha);
     const there = await git("ls-remote", "--refs", "origin", ref);
     const head = there.out.split("\t")[0]!;
     if (!there.ok || !oid(head) || there.out !== `${head}\t${ref}\n`) return unsure(sha);

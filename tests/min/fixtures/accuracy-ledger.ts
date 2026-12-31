@@ -511,6 +511,13 @@ await leg("R3 a revert that disappears from two consecutive complete scans is wi
   eq([w?.outcome, w?.withdrawn?.ref, w?.withdrawn?.rule, typeof w?.withdrawn?.at], ["kept", sha("r26"), "trailer", "string"], `withdrawn: ${JSON.stringify(w)}`);
   world.r26 = true;
 });
+await leg("an owner override on a pull request never read from GitHub claims no check of it", async () => {
+  const only = createApp({ dbPath: join(TMP, "override-only.db"), loopbackOnly: true, accuracy: true, ghImpl: gh, repoDir: TMP });
+  const res = await (only.app as App).request("/v1/stats/accuracy/override", { method: "POST", headers: { ...H, "content-type": "application/json" }, body: JSON.stringify({ pr_url: PR("lk/rev", 99), outcome: "clear", reason: "nothing was scanned yet" }) });
+  eq(res.status, 200, "override");
+  const r = stats.accuracyReport(only.db, null, null, tr).refresh;
+  eq([r.pr_outcomes_rows, r.last_checked_at], [1, null], "no check claimed");
+});
 await leg("R3b an owner override is recorded with who, when and why, shown as an override, audited, and never applied silently", async () => {
   const post = (body: unknown, h: Record<string, string> = {}) => rvApp.request("/v1/stats/accuracy/override", { method: "POST", headers: { ...H, "content-type": "application/json", ...h }, body: JSON.stringify(body) });
   eq((await post({ pr_url: PR("lk/rev", 26), outcome: "reverted", reason: "reverted by hand in a squash with another fix", by: "qa-lead" })).status, 200, "override");

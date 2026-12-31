@@ -223,6 +223,16 @@ await leg("cli: loki knowledge off then on edits knowledge.write in loki.yaml an
   ok(r.status === 0 && /already has knowledge\.write set to false/.test(r.stdout), `cli: ${r.stdout}${r.stderr}`);
 });
 
+await leg("cli run from a subdirectory: compact, off and export act on the repository root, as the reads do (plant: compactKnowledge, setKnowledgeWrite or exportRepoCard joins the directory it was given)", () => {
+  const [d] = repo(); hand(d, "20261201-e10-a.md", [nf("add is pure")], "e10-a"); const b = commit(d, "merged"), sub = join(d, "sub"); mkdirSync(sub);
+  eq(K.compactKnowledge(sub, b).removed, [".loki-knowledge/20261201-e10-a.md"], "removed"); eq(knowFiles(d), ["INDEX.md"], "the run file is gone at the root");
+  K.setKnowledgeWrite(sub, false); eq([existsSync(join(d, "loki.yaml")), existsSync(join(sub, "loki.yaml"))], [true, false], "loki.yaml at the root");
+  const fact = { kind: "command", key: "c", text: "npm test", sha: b, lock: "", commit_time: 1, run: "e10-a" };
+  mkdirSync(RM.cardDir(d), { recursive: true }); writeFileSync(join(RM.cardDir(d), "card.json"), JSON.stringify({ v: 1, repo: RM.repoName(d), facts: [fact] }));
+  eq(RM.exportRepoCard(sub)?.facts, 1, "exported"); eq([existsSync(join(d, RM.CARD_FILE)), existsSync(join(sub, ".github"))], [true, false], "the card at the root");
+  ok(/1 in \.github\/loki-repo-card\.md/.test(RM.renderCardText(sub)), "show reads the root card");
+});
+
 // ---- READ PATH, trust and the capability ladder (ADR-0007 section 5, "Trust and injection defence", "Capability ladder and fallbacks per host") ----
 const P = await import(join(ROOT, "loki-ts/src/runner/providers.ts"));
 const O = await import(join(ROOT, "loki-ts/src/runner/provider_opencode.ts"));
