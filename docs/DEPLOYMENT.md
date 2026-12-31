@@ -2421,7 +2421,8 @@ For an existing service, enroll a new target and separate Deployment. Review the
 obtain fresh approvals and establish a verified preview and staging baseline before switching
 traffic. Keep the old Deployment available during the transition. Changing the target setup
 invalidates prior approvals and image statements. A tag-only history cannot establish a signed
-rollback digest.
+rollback digest. A rollback of a signed target is held when the earlier build's image statement
+or VERIFIED receipt is missing.
 
 In trusted CI, build and push from the exact Git revision. Use Buildx `--metadata-file metadata.json`
 with provenance enabled. Loki requires a regular JSON object file up to 4 MiB with unique
