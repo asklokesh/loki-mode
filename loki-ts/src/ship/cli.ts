@@ -14,7 +14,7 @@ import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import type { AfterDeploy } from "./after_deploy.ts";
-import { claimPass, deliveryOf, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
+import { claimPass, deliveryOf, fetched, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step, UNREADABLE_DELIVERIES } from "./deliver.ts";
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
@@ -1290,7 +1290,12 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
           code = 1;
         }
       }
-      if (code === 0 && app && !queue) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
+      if (code === 0 && app && !queue) {
+        const { safeGit } = await import("../util/safe_git.ts");
+        let branch = "BRANCH";
+        try { branch = safeGit(dir, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]).trim().replace(/^origin\//, "") || branch; } catch { /* not known here: the person names it */ }
+        out(`Preview the required branch rule with loki merge policy rule --branch ${branch} --github-app-id ${app}. This command does not configure GitHub.`);
+      }
       return code;
     }
     if (verb === "rule") {
@@ -1310,6 +1315,8 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid,number"], env)) as { headRefOid: string; baseRefOid: string; number?: number }) : null;
     const checks = pr ? await headChecks(dir, String(pr.number ?? a.get("--pr")), env) : null;
     if (checks && !checks.ok) throw new Error(checks.reason);
+    // the pull request's commits may not be in this clone yet
+    for (const oid of pr ? [pr.baseRefOid, pr.headRefOid] : []) if (!commitOf(p.repoDir, oid)) fetched(p.repoDir, oid);
     const answer = await mergeAnswer(p, commit(p, pr?.baseRefOid ?? a.get("--base") ?? "origin/HEAD"), commit(p, pr?.headRefOid ?? a.get("--head")), checks?.value);
     if (a.has("--json")) out(JSON.stringify(answer));
     else out(answer.may ? `May merge without a reviewer: a VERIFIED ${answer.category} change, and your policy allows it.` : `Needs a reviewer:\n${answer.reasons.map((r) => `  - ${r}`).join("\n")}`);
