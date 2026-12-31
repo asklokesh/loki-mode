@@ -23,7 +23,7 @@ import { createHash } from "node:crypto"; import { splitComments } from "../fetc
 import { loadProjectApi } from "../../project_model/resolve.ts";
 import { behaviorChangeInstruction, readBehaviorChange } from "../../util/mutation_proof.ts";
 import { type Brief, BRIEF_ASK, BRIEF_FILE, briefBlock, briefCardLines, briefMarkdown, briefOf, LINE_MAX, ownWords, questionToAsk, readingAssumption, withBrief } from "../../brief/brief.ts"; import { type BriefSource, gatherSources, sourcesBlock } from "../../brief/sources.ts";
-import { ESTATE_GO, estateAnswer, estateFeed, estateStopped, type EstateFeed } from "../../estate/plan_feed.ts";
+import { ESTATE_GO, estateAnswer, estateBrief, estateFeed, estateListed, estateStopped, mayHoldSystem, type EstateFeed } from "../../estate/plan_feed.ts";
 
 const MAX_PLAN_LINES = 10;
 /** A plan longer than this many characters reaches the brief as its head and the path of the plan file (the specTaskText pattern, util/spec_file.ts). */
@@ -100,18 +100,22 @@ export function readUnderstand(runDir: string): UnderstandRecord | null {
   try { const o = JSON.parse(readFileSync(join(runDir, UNDERSTAND_FILE), "utf8")) as UnderstandRecord; return o?.v === 1 && typeof o.task_sha256 === "string" ? { ...o, answer: storedAnswer(o.answer) } : null; } catch { return null; }
 }
 const writeUnderstand = (runDir: string, r: UnderstandRecord): void => { try { mkdirSync(runDir, { recursive: true }); writeFileSync(join(runDir, UNDERSTAND_FILE), JSON.stringify(r), "utf8"); } catch { /* the stage event still carries the outcome */ } };
+function repoFiles(repoDir: string, map: RepoMap | null): string[] {
+  try { const l = listRepoFiles(repoDir, Number.MAX_SAFE_INTEGER); if (l.files.length) return l.files; } catch { /* the map's list */ }
+  return map?.files ?? [];
+}
+type Pointed = { all: string[]; picked: string[] };
 /** The repository's files and those the task points at (by path name, symbol and content search). */
-function pointedFiles(repoDir: string, task: string, map: RepoMap | null): { all: string[]; picked: string[] } {
-  let all: string[] = map?.files ?? []; try { const l = listRepoFiles(repoDir, Number.MAX_SAFE_INTEGER); if (l.files.length) all = l.files; } catch { /* the map's list */ }
+function pointedFiles(repoDir: string, task: string, map: RepoMap | null, all: string[] = repoFiles(repoDir, map)): Pointed {
   const content = contentSearch(repoDir, fullSpecText(task), all.length);
   return { all, picked: rankRelevant(fullSpecText(task), map ?? { files: all, entries: [], truncated: false }, FILES_SHOWN, repoDir, content).map((p) => p.path) };
 }
 /** The evidence blocks, in the tested order, then the linked items; and the request, its comments and the rule files apart, for the brief's sources (brief/sources.ts). */
-export function understandEvidence(o: { repoDir: string; baseSha?: string }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null): { blocks: string[]; files: string[]; request: string; comments: string; rules: { path: string; text: string }[]; linked: { number: number; kind: string; title: string; body: string }[] } {
+export function understandEvidence(o: { repoDir: string; baseSha?: string }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null, pointed?: Pointed): { blocks: string[]; files: string[]; request: string; comments: string; rules: { path: string; text: string }[]; linked: { number: number; kind: string; title: string; body: string }[] } {
   const full = fullSpecText(task), answers = full === task ? "" : (/\n\n(?:Clarification answering "|Decide for the person:)[\s\S]*$/.exec(task)?.[0] ?? ""); // a spec handed over as its file is read whole; an answer `loki answer` joined to the task stays
   const { text, comments } = splitComments(full + answers), body = text.length > UNDERSTAND_TASK_MAX ? `${text.slice(0, UNDERSTAND_TASK_MAX)}\n[... the task continues for ${text.length - UNDERSTAND_TASK_MAX} more characters, not shown]` : text;
   let ref: string | null = null; try { ref = instructionRef(o.repoDir, { ...process.env, ...(o.baseSha ? { LOKI_E10_BASE_SHA: o.baseSha } : {}) }); } catch { ref = null; }
-  const { all, picked } = pointedFiles(o.repoDir, task, map), estate = estateFeed(o.repoDir, all, picked).block;
+  const { all, picked } = pointed ?? pointedFiles(o.repoDir, task, map), estate = estateFeed(o.repoDir, all, picked).block;
   const ruleFiles = ["AGENTS.md", "CLAUDE.md", "REVIEW.md"].flatMap((name) => [name, ...all.filter((p) => p.endsWith(`/${name}`) && p.split("/").length === 2).slice(0, 1)]);
   const ruleTexts = ref ? filesAtRef(o.repoDir, ref, ruleFiles) : [], rules = ruleTexts.map((f) => `--- ${f.path} ---\n${f.text.length > RULES_CHARS ? `${f.text.slice(0, RULES_CHARS)}\n[... cut at ${RULES_CHARS} characters]` : f.text}`);
   const top = [...new Set(all.map((p) => (p.includes("/") ? `${p.split("/")[0]}/` : p)))].slice(0, 80);
@@ -151,11 +155,11 @@ export async function understandAtStart(o: { runDir: string; repoDir: string; ru
 }
 /** The understand answer for `task`: the recorded one when its task_sha256 matches, else one call (LOKI_E10_DEFAULT_BUDGETS=1: one try at 45 s; otherwise
  *  60 s and one retry). A null or invalid reply twice is recorded as failed, with the reason, and the run goes on on the request's own words (no lines invented). */
-export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null, found: AlreadyDoneResult | null = null): Promise<UnderstandRecord> {
+export async function understandAnswer(o: { runDir: string; repoDir: string; baseSha?: string; emit?: JudgeCtx["emit"] }, task: string, intake: Record<string, unknown> | undefined, map: RepoMap | null, tests: TestMap | null, found: AlreadyDoneResult | null = null, pointed?: Pointed): Promise<UnderstandRecord> {
   const sha = taskSha(task), cached = readUnderstand(o.runDir);
   if (cached && cached.task_sha256 === sha) return cached;
   if (judgeOff() || !judgeModel()) { const r: UnderstandRecord = { v: 1, task_sha256: sha, outcome: "off", tries: 0, answer: null, files: [] }; writeUnderstand(o.runDir, r); return r; }
-  const at = { repoDir: o.repoDir, files: map?.files ?? [], own: issueAcceptanceOf(intake), unrun: unrunChecks(fullSpecText(task)) }, ev = understandEvidence(o, task, intake, map, tests), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
+  const at = { repoDir: o.repoDir, files: map?.files ?? [], own: issueAcceptanceOf(intake), unrun: unrunChecks(fullSpecText(task)) }, ev = understandEvidence(o, task, intake, map, tests, pointed), budgets = defaultBudgetsOn(), tries = budgets ? 1 : 2;
   // THE BRIEF (brief/brief.ts): the sources a claim can be checked against. A part of a split is written by Loki, not by a requester, so it gets none.
   const briefed = !process.env[SPLIT_PART_ENV], sources: BriefSource[] = briefed ? await gatherSources({ repoDir: o.repoDir, runDir: o.runDir, ...(o.baseSha ? { baseSha: o.baseSha } : {}), request: ev.request, comments: ev.comments, files: ev.files, rules: ev.rules, linked: ev.linked }).catch(() => []) : [];
   const cited = sourcesBlock(sources), blocks = cited ? [...ev.blocks, cited] : ev.blocks, ask = found ? alreadyAsk(at.own) : UNDERSTAND_ALL;
@@ -193,8 +197,12 @@ function evidenceSources(runDir: string, repoDir: string, task: string, baseSha:
 /** The stage data that stops the run on the questions a person has to settle; `q` is the one the card offers. */
 const blockedData = (blocked: Understanding["questions"]): Record<string, unknown> => ({ question_blocked: true, spec_conflict_reason: `question before the build: ${blocked.map((b) => `${b.question} Choices: ${b.choices.map((c, k) => `${k + 1}. ${c}`).join("; ")}`).join(" | ")}`, spec_conflict_question: { summary: cleanLine(blocked[0]!.question, 240), choices: blocked[0]!.choices.filter((c) => c.length <= 80).slice(0, 4) } });
 type AskCtx = Pick<RunContext, "runDir" | "emit" | "holdClock">;
-function readersFeed(repoDir: string, task: string, map: RepoMap | null): EstateFeed {
-  try { const p = pointedFiles(repoDir, task, map); return estateFeed(repoDir, p.all, p.picked); } catch (e) { return estateStopped(e); }
+/** The files are searched for the task only where a file name says a system may be there; what was found is handed on to the understand call. */
+function readersFeed(runDir: string, repoDir: string, task: string, map: RepoMap | null): { feed: EstateFeed; pointed?: Pointed } {
+  try {
+    const all = repoFiles(repoDir, map), pointed = mayHoldSystem(all) ? pointedFiles(repoDir, task, map, all) : undefined;
+    return { feed: estateListed(runDir, estateFeed(repoDir, all, pointed?.picked ?? [])), ...(pointed ? { pointed } : {}) };
+  } catch (e) { return { feed: estateListed(runDir, estateStopped(e)) }; }
 }
 /** The system readers' question where there is no understand answer to carry it (no model, a failed call): the run goes on only when a person chose Go on.
  *  Null when it may go on. */
@@ -211,9 +219,9 @@ async function estateStop(ctx: AskCtx, feed: EstateFeed, signal?: AbortSignal): 
  *  the pull request), the size, the printed card, the questions (asked when a person is present, else their defaults taken and recorded), consent, and the
  *  two stops (not in this repository, a question no default can settle). Returns the stage data and whether the run stops here. Never throws. */
 export async function understandFor(ctx: Pick<RunContext, "runDir" | "repoDir" | "baseSha" | "emit" | "holdClock">, intake: Record<string, unknown> | undefined, task: string, map: RepoMap | null, tests: TestMap | null, signal?: AbortSignal, found: AlreadyDoneResult | null = null, refuted: (there: AlreadyThere) => Promise<string | string[] | null> = async () => null): Promise<{ data: Record<string, unknown>; judged: JudgedSize | null; stop: boolean; already?: AlreadyThere }> {
-  const feed = readersFeed(ctx.repoDir, task, map), estate = feed.block ? { estate: feed.data } : {};
+  const { feed, pointed } = readersFeed(ctx.runDir, ctx.repoDir, task, map), estate = feed.block ? { estate: feed.data } : {};
   try {
-    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests, found), u = rec.answer, own = issueAcceptanceOf(intake);
+    const rec = await understandAnswer({ runDir: ctx.runDir, repoDir: ctx.repoDir, baseSha: ctx.baseSha, emit: (t, st, d) => ctx.emit(t as "judge", st as "plan" | null, d) }, task, intake, map, tests, found, pointed), u = rec.answer, own = issueAcceptanceOf(intake);
     await askNamesAgain(ctx, rec, task, own);
     const summary = { outcome: rec.outcome, tries: rec.tries, ...(rec.failure ? { failure: rec.failure } : {}), ...(u ? { size: u.size, ...(u.job ? { job: u.job } : {}), ...(u.names ? { names: u.names } : {}), ...(u.reading ? { reading: u.reading } : {}), title: u.title, stated: u.acceptance.filter((a) => a.source === "stated").length, implied: u.acceptance.filter((a) => a.source === "implied").length, added: u.acceptance.filter((a) => a.source === "added").length, assumptions: u.assumptions.length, contradictions: u.contradictions, questions: u.questions.length, not_here: u.not_here, ...(u.already ? { already: u.already } : {}) } : {}) };
     for (const f of [PROMISE_FILE, JUDGED_SIZE_FILE]) { try { rmSync(join(ctx.runDir, f), { force: true }); } catch { /* rewritten below or absent */ } } // a file from an earlier task text never outlives it
@@ -304,7 +312,7 @@ export const planStage: Stage = {
       for (const f of [PROMISE_FILE, UNDERSTAND_FILE]) if (existsSync(join(cw.dir, f))) copyFileSync(join(cw.dir, f), join(ctx.runDir, f));
       sizeEstimate(process.env, size); ctx.emit("variant", null, { size, size_by: "open items", reasons: [`${cw.holds.length} open item${cw.holds.length === 1 ? "" : "s"} on the pull request`], ...(cw.checks_only ? { checks_only: true } : {}) });
       seedPlanScope(ctx.runDir, namedFiles(fullTask, loaded));
-      const feed = readersFeed(ctx.repoDir, task, loaded), estate = feed.block ? { estate: feed.data } : {}, held = await estateStop(ctx, feed, signal); // a run that goes on builds too: the readers' question is asked here as well
+      const { feed } = readersFeed(ctx.runDir, ctx.repoDir, task, loaded), estate = feed.block ? { estate: feed.data } : {}, held = await estateStop(ctx, feed, signal); // a run that goes on builds too: the readers' question is asked here as well
       if (held) return { status: "completed", data: { ...kept, size, plan: "", relevant_files: [], iteration_ids: [], ...estate, ...held } };
       return { status: "skipped", data: { ...kept, ...estate, size }, reason: "goes on with a pull request: its open items are the work" };
     }
@@ -347,7 +355,7 @@ export const planStage: Stage = {
     { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const session = await ctx.sessions.run({
       stage: "plan",
-      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + [...preflightBriefBlock(prior.intake), ...orderContextBlock(ctx.runDir, prior.intake), ...briefBlock(und.data["brief"])].map((b) => `\n\n${b}`).join(""),
+      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + [...preflightBriefBlock(prior.intake), ...orderContextBlock(ctx.runDir, prior.intake), ...briefBlock(und.data["brief"]), ...estateBrief(ctx.runDir)].map((b) => `\n\n${b}`).join(""),
       tier: "fast",
       iterationId,
       limitS: planStage.limitS,

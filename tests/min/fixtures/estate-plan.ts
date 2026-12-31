@@ -1,7 +1,7 @@
 // Guard cases for the system readers in the plan stage (estate/plan_feed.ts). `bun estate-plan.ts <repo root> <work dir>` prints "OK <leg>" or "NO <leg>".
 // No model is asked: LOKI_JUDGE=0, so the stage reaches the readers' question by itself.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const ROOT = process.argv[2]!, WORK = process.argv[3]!;
@@ -34,7 +34,7 @@ const unread = { "db/sync.sql": "DELIMITER $$\nCREATE PROCEDURE sync() BEGIN SEL
 await leg("a touched file that was not read asks", async () => {
   const r = repo("unread", unread), task = "Change db/sync.sql";
   const { blocks } = plan.understandEvidence(r, task, undefined, null, null), got = await stage(r, task);
-  return blocks.some((b) => b.includes("Not read:") && b.includes("db/sync.sql")) && got.stop && got.data["question_blocked"] === true && String(got.data["spec_conflict_reason"]).includes("db/sync.sql");
+  return blocks.some((b) => b.includes("Not read:") && b.includes("db/sync.sql")) && got.stop && got.data["question_blocked"] === true && String(got.data["spec_conflict_reason"]).includes("estate-list.txt") && readFileSync(join(r.runDir, "estate-list.txt"), "utf8").includes("db/sync.sql");
 });
 await leg("a default never goes on", async () => {
   process.env["LOKI_E10_ASSUME"] = "1";

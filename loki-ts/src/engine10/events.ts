@@ -313,6 +313,8 @@ export function cleanCard(x: unknown): { summary: string | null; choices: string
 }
 export const OUT_OF_REPO_CARD = { summary: "This task needs a change outside this repository, so Loki stopped. Do you want only the part inside this repository done?", choices: ["Do only the part in this repository", "Stop here"] } as const;
 export const DECIDE_FAILED = "Loki could not choose safely.";
+/** The fixed start of the system readers' question (estate/plan_feed.ts): only a person settles it, so Let Loki decide is not offered. */
+export const ESTATE_ASK = "The system readers could not settle what this change reaches.";
 /** #746 Let Loki decide: the one answer text every surface records (its sha256 keeps isAnsweredResume valid). The run.resumed flag decide:true, never this text, selects the decide behavior: a person who types it gets an ordinary typed answer. */
 export const DECIDE_ANSWER = "Decide for me: pick the safest reading from the issue, the project and this run, and say what you chose.";
 /** The card for the conflict conflictReasonOf reads (same event, same order), or null when there is none. Display only: no harness decision reads it. */
@@ -325,5 +327,6 @@ export function questionOf(events: readonly EventEnvelope[]): QuestionCard | nul
   const lead = (s: string): string => (decided ? `${DECIDE_FAILED} ${s}` : s);
   if (ev.stage === "plan" && ev.data["out_of_repo"] === true) return { summary: lead(OUT_OF_REPO_CARD.summary), choices: [...OUT_OF_REPO_CARD.choices], details, source: "harness", decidable: false };
   const c = cleanCard(ev.data["spec_conflict_question"]);
-  return { summary: lead(c.summary ?? firstSentence(details, 200)), choices: c.choices, details, source: c.summary ? "model" : "fallback", decidable: !decided };
+  const readers = c.summary?.startsWith(ESTATE_ASK) === true;
+  return { summary: lead(c.summary ?? firstSentence(details, 200)), choices: c.choices, details, source: readers ? "harness" : c.summary ? "model" : "fallback", decidable: !decided && !readers };
 }
