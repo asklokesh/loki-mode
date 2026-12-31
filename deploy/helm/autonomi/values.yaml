@@ -195,6 +195,16 @@ worker:
   #
   # An OOMKill is visible after the fact as reason: OOMKilled in
   #   kubectl describe pod <worker-pod>
+  # Which modes isolate each job:
+  #   serverless -- each queue item gets a pod of its own (KEDA, one Job per item).
+  #   job        -- the one build of the release has a pod of its own.
+  #   deployment -- NOT isolated job from job: a pod runs item after item and
+  #                 they share its filesystem, processes and network.
+  # In every mode the sessions of a job are processes in the worker pod: the
+  # chart mounts no container daemon, so there is no container box per job here,
+  # and boxes.enabled does not yet move sessions out of the pod.
+  # worker.runtimeClassName sets what walls the whole pod.
+  #
   # Worker execution model. Pick ONE. Tradeoffs are stated honestly: none of the
   # scale modes are turnkey -- they require infrastructure you must run yourself.
   #

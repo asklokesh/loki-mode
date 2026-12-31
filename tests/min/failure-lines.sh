@@ -115,6 +115,10 @@ const ordinaryGap = comparison("no assertion ran");
 say("F6 an ordinary missing test keeps the existing explanation", ordinaryGap.r.label === "NOT_PROVEN" && /no test was shown/i.test(ordinaryGap.four.Left) && !ordinaryGap.four.Next.includes("expected result"), ordinaryGap.four);
 const quote = comparison("test output: No check tells this change from one that ignores the limit. Add a value where they differ.");
 say("F7 a quoted phrase in an unrelated failure cannot replace the actual explanation", !quote.four.Left.includes("ignores the limit") && !quote.four.Next.includes("expected result"), quote.four);
+// a provider stop names the sign-in command of the run's own provider, and none for one that reads an API key. Plant: hold_labels.ts: always "claude auth login".
+const signIn = (provider: string) => runResultOf({ runId: "r", events: [["run.started", { provider }], ["escalated", { stop: "fatal:auth" }], ["run.completed", { verdict: "FAILED" }]].map(([type, data], i) => ({ v: 1, run: "r", seq: i + 1, ts: `2026-12-21T10:00:0${i}.000Z`, type, stage: null, data })) as any[], receipt: null }).next;
+const cmds = ["claude", "opencode", "codex"].map((p) => signIn(p).command);
+say("F8 a provider stop names the run's own sign-in command", JSON.stringify(cmds) === JSON.stringify(["claude auth login", "opencode auth login", null]), cmds);
 const { noOwnProofNotes } = await import(`${root}/loki-ts/src/engine10/proof_rerun.ts`);
 const absent = noOwnProofNotes("issue", 0, null, {}, true, 1)[0]!, ownMissing = noOwnProofNotes("text", 1, null, {})[0]!;
 const proofSummary = (detail: string, held = true, verdict = "NOT_PROVEN") => {

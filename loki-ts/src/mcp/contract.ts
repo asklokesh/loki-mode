@@ -201,7 +201,8 @@ export interface ToolDef {
   readOnly?: true;
   /** The argument names a tool-call event may carry (never content such as a PRD or a pattern body). */
   log?: readonly string[];
-  run: (a: Args) => unknown | Promise<unknown>;
+  /** ctx is what only the connection can give, such as asking the person; a caller may give none. */
+  run: (a: Args, ctx?: { askPerson?: ((message: string) => Promise<{ action: string; content?: Record<string, unknown> | undefined }>) | undefined }) => unknown | Promise<unknown>;
 }
 
 export interface ResourceDef {
