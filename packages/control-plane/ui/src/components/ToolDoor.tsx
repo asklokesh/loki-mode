@@ -24,6 +24,8 @@ const sentence = (s: ToolServerRow): string => (s.removed || s.state === "workin
 interface Ask { say: string; go: () => void }
 
 const UNSURE = "Sent, no answer came back. It may or may not have happened. It is not sent again until a person says.";
+/** A call with no answer time may still be on its way, so it is not said to have come back empty. */
+const NO_ANSWER_YET = "No answer is recorded yet. It may or may not have happened. It is not sent again until a person says.";
 type Call = ToolCallsAnswer["calls"][number];
 const VERDICT: Record<ToolVerdict, { verb: string; say: string }> = {
   done: { verb: "It happened", say: "The call is recorded as done. It is never sent again." },
@@ -62,13 +64,15 @@ function useCalls(runId: string | undefined) {
 
 /** The unsure calls of every run. Nothing is drawn when none waits, or when the Hub does not say. */
 function WaitingCalls() {
-  const { data, buttons, dialog } = useCalls(undefined);
+  const { data, error, buttons, dialog } = useCalls(undefined);
   const rows = data?.calls.filter((r) => r.outcome === "unsure") ?? [], waiting = data?.waiting ?? 0;
+  // a read that failed is said: it is not the same as nothing waiting, and older rows are not offered for a word
+  if (error) return /turned off/.test(error) ? null : <><Unread what="The calls waiting for your word could not be read." details={error} />{dialog}</>;
   if (!data?.can || waiting <= 0) return <>{dialog}</>;
   return (
     <div className="lk-blocks" data-testid="tool-waiting">
       <h3>Calls that need your word</h3>
-      <p className="lk-f2">{UNSURE}</p>
+      <p className="lk-f2">{rows.some((r) => r.ms === null) ? NO_ANSWER_YET : UNSURE}</p>
       {rows.map((r) => <div key={r.id} className="lk-line"><span className="lk-long">{r.server}: {r.tool}</span> <Time at={r.at} />{buttons(r)}</div>)}
       {waiting > rows.length ? <p className="lk-f3">{waiting - rows.length} more are waiting.</p> : null}
       {dialog}
@@ -229,7 +233,12 @@ function AddTool({ catalog, busy, save }: { catalog: CatalogRow[]; busy: boolean
 function ToolPanel({ s, change, busy, act, said, run, onClose }: { s: ToolServerRow; change: boolean; busy: boolean; act: ReactNode; said: ReactNode; run: (f: () => Promise<ToolsAnswer>) => Promise<boolean>; onClose: () => void }) {
   const writes = s.writes === true, state = stateOf(s), edit = change && !s.removed;
   const [noStatus, setNoStatus] = useState(false);
-  const askWith = (t: ToolRow, status: string | null): void => void run(() => setToolRule(s.id, { tool: t.name, rule: t.rule, status_tool: status }).catch((e: unknown) => {
+  // the rule goes with the choice, so it is read now: a rule or description changed since this panel was drawn is not written over
+  const askWith = (t: ToolRow, status: string | null): void => void run(() => getTools().then((now) => {
+    const fresh = now.servers.find((x) => x.id === s.id)?.tools.find((x) => x.name === t.name);
+    if (!fresh || fresh.held) throw new Error("This tool changed. Reload the page and read it before choosing.");
+    return setToolRule(s.id, { tool: t.name, rule: fresh.rule, status_tool: status });
+  }).catch((e: unknown) => {
     if (e instanceof HttpError && e.code === "not_available") { setNoStatus(true); throw new Error("Not available on this Hub yet"); }
     throw e;
   }));
@@ -310,9 +319,13 @@ function ToolUsesForm({ s, writes, busy, run }: { s: ToolServerRow; writes: bool
 }
 
 export function ToolCalls({ runId }: { runId: string }) {
+  return <RunCalls key={runId} runId={runId} />; // an answer for the run before never lands on this one
+}
+
+function RunCalls({ runId }: { runId: string }) {
   const { data, error, buttons, dialog } = useCalls(runId);
   // the switch is off or this viewer may not read: the run page stays as it was
-  if (error) return /turned off/.test(error) ? null : <Unread what="The tool calls could not be read." details={error} />;
+  if (error) return /turned off/.test(error) ? null : <><Unread what="The tool calls could not be read." details={error} />{dialog}</>;
   if (!data) return <Loading what="Loading tool calls" rows={1} />;
   if (!data.calls.length) return <section className="lk-sect"><h2>Tool calls</h2><p className="lk-f3 lk-sm">{data.say}</p></section>;
   return (
@@ -320,7 +333,7 @@ export function ToolCalls({ runId }: { runId: string }) {
       { key: "tool", label: "Tool", cell: (r) => `${r.server}: ${r.tool}` },
       { key: "outcome", label: "Outcome", w: 200, cell: (r) => r.outcome === "allowed" ? "Answered"
         : r.outcome === "refused" ? "Held by tool policy. Check its Allow or Refuse rule."
-          : r.outcome === "unsure" ? <>{UNSURE}{buttons(r)}</>
+          : r.outcome === "unsure" ? <>{r.ms === null ? NO_ANSWER_YET : UNSURE}{buttons(r)}</>
           : r.outcome === "failed" && r.ms === null ? "No reply recorded. Check the connection and the run."
             : r.outcome === "failed" ? "The tool call failed." : "Outcome unknown" },
       { key: "ms", label: "Time taken", w: 100, num: true, cell: (r) => (r.ms === null ? "" : `${r.ms} ms`) },
