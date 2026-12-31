@@ -1,7 +1,7 @@
 // Judges altered copies (verify_pr_plant.ts) of merged pull requests and writes one row per copy. New file: no file joins the altered trees
 // and the judge; verify_pr.ts is over 3,000 lines and verify_pr_plant.ts only builds the copies.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { ownedTempDir } from "../util/credential_env.ts";
 import { tokenFreeEnv } from "../util/safe_git.ts";
@@ -176,25 +176,25 @@ async function judgeCopies(dir: string, job: PlantedJob, number: number, deps: P
   });
 }
 
-export interface PlantedRecord { started_at: string | null; rows: PlantedRow[]; unreadable: string[] }
-/** What the planted runs of this repository hold: the rows of the pull requests job.json names; null when there is no job here. A file that is
- *  there and cannot be read is named in `unreadable`, never counted as nothing planted. A pull request with no file yet has not been judged. */
+export interface PlantedRecord { started_at: string | null; rows: PlantedRow[]; /** passed wrong versions of pull requests the newest job does not name */ earlier: PlantedRow[]; unreadable: string[] }
+/** What the planted runs of this repository hold: the rows of the pull requests job.json names, and every passed wrong version in any other
+ *  pull request file, so a later run does not forget one; null when there is no job here. A file that is there and cannot be read is named in
+ *  `unreadable`, never counted as nothing planted. A pull request with no file yet has not been judged. */
 export function plantedRecord(repoDir: string): PlantedRecord | null {
   const id = repoId(repoDir), repo = id.segments.join("/"), dir = historyDir(repoDir, repo, "planted");
   const file = join(dir, "job.json");
   if (!existsSync(file)) return null;
   const job = readJson<PlantedJob>(file);
-  if (!job || job.schema !== "loki.verify-pr-planted/1" || !Array.isArray(job.prs) || typeof job.repo !== "string" || typeof job.started_at !== "string") return { started_at: null, rows: [], unreadable: ["job.json"] };
+  if (!job || job.schema !== "loki.verify-pr-planted/1" || !Array.isArray(job.prs) || typeof job.repo !== "string" || typeof job.started_at !== "string") return { started_at: null, rows: [], earlier: [], unreadable: ["job.json"] };
   if (!sameRepo(job, id)) return null;
-  const rows: PlantedRow[] = [], unreadable: string[] = [];
-  for (const n of job.prs) {
-    const name = `pr-${n}.json`, path = join(dir, name);
-    if (!existsSync(path)) continue;
-    const got = readJson<PlantedPr>(path);
-    if (got && Array.isArray(got.rows) && got.rows.every((r) => !!r && typeof r === "object" && (r.file === null || typeof r.file === "string"))) rows.push(...got.rows);
-    else unreadable.push(name);
+  const rows: PlantedRow[] = [], earlier: PlantedRow[] = [], unreadable: string[] = [], named = new Set(job.prs.map((n) => `pr-${n}.json`));
+  for (const name of readdirSync(dir).filter((f) => /^pr-\d+\.json$/.test(f)).sort()) {
+    const got = readJson<PlantedPr>(join(dir, name));
+    if (!got || !Array.isArray(got.rows) || !got.rows.every((r) => !!r && typeof r === "object" && (r.file === null || typeof r.file === "string"))) unreadable.push(name);
+    else if (named.has(name)) rows.push(...got.rows);
+    else earlier.push(...got.rows.filter((r) => r.wrong === true && r.check === "verified"));
   }
-  return { started_at: job.started_at, rows, unreadable };
+  return { started_at: job.started_at, rows, earlier, unreadable };
 }
 const sameRepo = (job: Pick<PlantedJob, "repo" | "host">, id: ReturnType<typeof repoId>): boolean =>
   job.repo.toLowerCase() === id.segments.join("/") && (job.host ?? "github.com").toLowerCase() === id.host.toLowerCase();

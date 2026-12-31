@@ -37,6 +37,7 @@ const db = await import(src("ship/database.ts"));
 const neonAdapter = await import(src("ship/adapters/neon.ts"));
 const pgAdapter = await import(src("ship/adapters/postgres.ts"));
 const merge = await import(src("ship/merge_policy.ts"));
+const { historyDir } = await import(src("commands/verify_pr_history.ts"));
 const ship = await import(src("ship/after_ship.ts"));
 const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("ship/cli.ts"));
 const { runDeploy } = await import(src("ship/deploy.ts"));
@@ -2733,12 +2734,16 @@ await leg("B16 a restore is confirmed only when the tables and the catalog of th
 
 // ---------- G: the merge policy (#1011) ----------
 const record = await import(src("util/repo_record.ts"));
-/** A record above the bar for one kind: ten merged changes of Loki's, kept as delivered. HEAD is left where it was. */
+/** A record above the bar for one kind: ten merged changes of Loki's, kept as delivered, and a clean planted record. HEAD is left where it was. */
 let prs = 0;
 const earned = (dir: string, path: (i: number) => string): void => {
   if (!git(dir, "remote")) git(dir, "remote", "add", "origin", `https://github.com/acme/earned-${n}.git`);
   const slug = git(dir, "config", "--get", "remote.origin.url").replace(/^https:\/\/|\.git$/g, "");
   const rec = record.repoRecord(dir).dir;
+  const id = repoId(dir), repo = id.segments.join("/"), planted = historyDir(dir, repo, "planted");
+  mkdirSync(planted, { recursive: true });
+  writeFileSync(join(planted, "job.json"), JSON.stringify({ schema: "loki.verify-pr-planted/1", repo, host: id.host, pid: 0, started_at: "2026-11-01T00:00:00Z", ended_at: "2026-11-01T01:00:00Z", prs: [1], versions: null }));
+  writeFileSync(join(planted, "pr-1.json"), JSON.stringify({ pr: 1, done: true, not_made: 0, rows: Array.from({ length: 10 }, (_, i) => ({ pr: 1, id: `m${i}`, kind: "removed", file: null, lines: null, wrong: true, suite: "fail", check: "failed", reason: null, seconds: 1 })) }));
   for (let i = 0; i < 10; i++) {
     const before = head(dir);
     const made = put(dir, { [path(i)]: `${i}\n` });

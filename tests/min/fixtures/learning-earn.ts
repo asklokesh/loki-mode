@@ -57,7 +57,8 @@ const plant = (dir: string, rows: Record<string, unknown>[], job: Record<string,
   const at = plantedDir(dir), repo = git(dir, "config", "--get", "remote.origin.url").replace(/^https:\/\/github\.com\/|\.git$/g, "");
   mkdirSync(at, { recursive: true });
   writeFileSync(join(at, "job.json"), JSON.stringify({ schema: "loki.verify-pr-planted/1", repo, pid: 0, started_at: "2026-11-01T00:00:00Z", ended_at: "2026-11-01T01:00:00Z", prs: [1], versions: null, ...job }));
-  writeFileSync(join(at, "pr-1.json"), JSON.stringify({ pr: 1, done: true, not_made: 0, rows }));
+  const pr = (job["prs"] as number[] | undefined)?.[0] ?? 1;
+  writeFileSync(join(at, `pr-${pr}.json`), JSON.stringify({ pr, done: true, not_made: 0, rows }));
 };
 
 let repos = 0;
@@ -324,6 +325,13 @@ await row("P3 one that passed refuses the allow and takes an earlier one back on
   await refused(dir, "A planted wrong version of pull request #7 passed the check (docs/a.md, lines 3-4).");
   plant(dir, versions(10), { started_at: "2026-11-02T00:00:00Z" });
   eq([(await kindOf(dir, "docs")).allowed, await merge.takeBackOnPlanted(dir)], [false, []], "a person allows it again");
+});
+await row("P3b a later job that names other pull requests does not forget one that passed", async () => {
+  const { dir } = await allowed();
+  plant(dir, [...versions(10), { ...versions(1, { check: "verified" })[0], id: "v" }]);
+  plant(dir, versions(10), { prs: [2], started_at: "2026-11-02T00:00:00Z" });
+  eq([await merge.takeBackOnPlanted(dir), (await kindOf(dir, "docs")).record.planted], [["docs"], { judged: 10, let_through: 1, not_judged: 0, own: false }], "still counted");
+  await refused(dir, "A planted wrong version of pull request #1 passed the check");
 });
 await row("P4 a version that passed in another kind's file does not count for a kind with its own", async () => {
   const { dir } = await allowed();

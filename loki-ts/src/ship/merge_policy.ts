@@ -56,11 +56,11 @@ const UNJUDGED: readonly unknown[] = [null, "blocked", "stalled", "stale"];
 /** The planted versions that count for one kind, and what they say about it. */
 function plantedOf(category: Category, planted: PlantedRecord | null): { count: PlantedCount | null; meets: boolean; say: string; passed: PlantedRecord["rows"][number] | null } {
   if (!planted) return { count: null, meets: false, say: "No wrong versions are planted here yet (`loki verify-pr --history planted`).", passed: null };
-  const wrong = planted.rows.filter((r) => r.wrong === true), mine = wrong.filter((r) => r.file !== null && categoryOf([r.file]) === category);
+  const wrong = [...planted.rows, ...planted.earlier].filter((r) => r.wrong === true), mine = wrong.filter((r) => r.file !== null && categoryOf([r.file]) === category);
   const own = mine.length > 0, rows = own ? [...mine, ...wrong.filter((r) => r.file === null)] : wrong;
-  const judged = rows.filter((r) => !UNJUDGED.includes(r.check ?? null)).length;
+  const judged = rows.filter((r) => !planted.earlier.includes(r) && !UNJUDGED.includes(r.check ?? null)).length;
   const through = rows.filter((r) => r.check === "verified").sort((a, b) => a.pr - b.pr);
-  const count = { judged, let_through: through.length, not_judged: rows.length - judged, own };
+  const count = { judged, let_through: through.length, not_judged: rows.filter((r) => UNJUDGED.includes(r.check ?? null)).length, own };
   const passed = through[0] ?? null;
   const every = own ? "" : ` No wrong version is in a ${category} file, so every one of this repository counts.`;
   const meets = !planted.unreadable.length && judged >= PLANT_BAR.judged && through.length <= PLANT_BAR.let_through;
