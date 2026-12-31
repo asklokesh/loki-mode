@@ -570,7 +570,7 @@ export async function runPr(ctx: PrContext, signal: AbortSignal, opts: PrOptions
     if (r.systems === null || r.systems.length) {
       try {
         reach = reachSection(r);
-        ctx.emit("estate.reach" as "reading.order", "pr", reachEvent(r)); // the name is not in engine10/types.ts yet
+        ctx.emit("estate.reach", "pr", reachEvent(r));
         writeFileSync(join(ctx.runDir, "estate-reach.json"), `${JSON.stringify(r, null, 2)}\n`, "utf8");
       } catch (e) { why(e); }
     }

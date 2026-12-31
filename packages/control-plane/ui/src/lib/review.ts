@@ -13,10 +13,14 @@ export interface DiffLine { n: number | string | null; sign: "+" | "-" | " "; te
 /** The unified patch lines of GET /v1/work/:id/diff?file= as numbered lines for the change view; file headers are dropped, a hunk head starts the count. */
 export function patchLines(lines: readonly string[]): DiffLine[] {
   const out: DiffLine[] = [];
-  let n = 0;
+  let n = 0, hunk = false;
   for (const l of lines) {
-    if (l.startsWith("@@")) { n = Number(/\+(\d+)/.exec(l)?.[1] ?? n); out.push({ n: null, sign: " ", text: l }); continue; }
-    if (/^(diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(l)) continue;
+    // "\ No newline at end of file" is a note about the line above, not a line of the file
+    if (l.startsWith("\\")) continue;
+    if (l.startsWith("@@")) { hunk = true; n = Number(/\+(\d+)/.exec(l)?.[1] ?? n); out.push({ n: null, sign: " ", text: l }); continue; }
+    if (l.startsWith("diff --git ")) { hunk = false; continue; }
+    // inside a hunk "--- x" is a removed line "-- x", not a file header
+    if (!hunk && /^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(l)) continue;
     const sign = l.startsWith("+") ? "+" : l.startsWith("-") ? "-" : " ";
     out.push({ n: sign === "-" ? null : n, sign, text: l.slice(sign === " " && !l.startsWith(" ") ? 0 : 1) });
     if (sign !== "-") n++;

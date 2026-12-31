@@ -16,6 +16,7 @@ import { type CutoverInput, switchSlice, TARGETS, type Target } from "./cutover.
 import { isTransformId, makeTransformId, newestTransform, readPlan, readStatus, sha256, type Side, TransformLog } from "./record.ts";
 import { type Deps, type RunOptions, runTransform, checkSlice, statusText } from "./run.ts";
 import { inventoryText, takeInventory } from "./inventory.ts";
+import { retireCommand } from "./retire.ts";
 import { commitOf, fetchRepoRef, repoProblem, withCheckout } from "./tree.ts";
 
 export const USAGE = `Usage:
@@ -39,6 +40,10 @@ export const USAGE = `Usage:
                                                                  Only a stand-in exists: files in DIR (region.json, old.jsonl, new.jsonl), no real region is called.
                                                                  --commit, a full commit of --repo (default: this folder): also run each wrong version in
                                                                  DIR/planted/<name>.jsonl, keep the proof for that commit, and exit 0 only when equal and each is caught
+  loki modernize retire plan <plan.json>                         a plan to retire a system: the users to move, the data kept and removed. Nothing is torn down or deleted
+  loki modernize retire users --new FILE [--old FILE] [--id <id>]    count the planned users against lists exported from the new and old system
+  loki modernize retire cost before|after --source FILE [--id <id>]  record one reading of the cost, from a file
+  loki modernize retire status [--id <id>] [--json]
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".
 Targets of a cut-over: ${TARGETS.join(", ")}. Each one needs its own yes. --deploy-target: which target of .loki/policies.json, when it lists several. status, prove, cutover and rollback run in the repository's folder.
@@ -49,7 +54,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--workers": "slices are built one after another on one branch, so each commit that is deployed has its own receipt",
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
-const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header", "--stand-in", "--commit"]);
+const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header", "--stand-in", "--source", "--commit"]);
 const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
@@ -318,6 +323,10 @@ async function command(args: readonly string[], deps: Deps): Promise<number> {
   }
   if (args[0] === "edge") return edge(args.slice(1));
   if (args[0] === "region") return region(args.slice(1));
+  if (args[0] === "retire") {
+    const r = parse(args.slice(1));
+    return typeof r === "string" ? fail(`${r}\n${USAGE}`) : retireCommand(process.cwd(), r.words, r.values, r.on);
+  }
   const word = ["capture", "status", "prove", "cutover", "rollback", "unit"].find((c) => c === args[0]) ?? null;
   const p = parse(word ? args.slice(1) : args);
   if (typeof p === "string") return fail(`${p}\n${USAGE}`);

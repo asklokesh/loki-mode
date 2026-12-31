@@ -363,42 +363,49 @@ _chat_send() {
 # touch the stash stack; empty output means clean, so HEAD is the base) plus the
 # list of untracked files.
 _CHAT_PLAN_BASE=""
+_CHAT_PLAN_TOP=""
 _CHAT_PLAN_UNTRACKED=""
 _CHAT_PLAN_ARMED=0
+# Untracked files of the whole repository, root-relative, one per line (a newline inside a name becomes \001).
+_chat_plan_untracked() {
+    git -C "$_CHAT_PLAN_TOP" ls-files -z -o --exclude-standard 2>/dev/null | tr '\n\0' '\001\n'
+}
 _chat_plan_snapshot() {
     _CHAT_PLAN_ARMED=0
     git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    _CHAT_PLAN_TOP="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    [ -n "$_CHAT_PLAN_TOP" ] || return 0
     _CHAT_PLAN_BASE="$(git stash create 2>/dev/null || true)"
     [ -n "$_CHAT_PLAN_BASE" ] || _CHAT_PLAN_BASE="$(git rev-parse HEAD 2>/dev/null || true)"
     [ -n "$_CHAT_PLAN_BASE" ] || return 0
-    _CHAT_PLAN_UNTRACKED="$(git ls-files -o --exclude-standard 2>/dev/null | sort)"
+    _CHAT_PLAN_UNTRACKED="$(_chat_plan_untracked)"
     _CHAT_PLAN_ARMED=1
 }
 
 _chat_plan_guard() {
     [ "$_CHAT_PLAN_ARMED" = "1" ] || return 0
-    local f changed=0 now
-    while IFS= read -r f; do
+    local f key changed=0 failed=0 top="$_CHAT_PLAN_TOP" nl=$'\n' soh=$'\001'
+    while IFS= read -r -d '' f; do
         [ -n "$f" ] || continue
         changed=1
-        if git cat-file -e "${_CHAT_PLAN_BASE}:${f}" 2>/dev/null; then
-            git checkout "$_CHAT_PLAN_BASE" -- "$f" 2>/dev/null || true
+        if git -C "$top" cat-file -e "${_CHAT_PLAN_BASE}:${f}" 2>/dev/null; then
+            git -C "$top" --literal-pathspecs checkout "$_CHAT_PLAN_BASE" -- "$f" 2>/dev/null || failed=1
         else
-            git rm -f -q --cached -- "$f" 2>/dev/null || true
-            rm -f -- "$f"
+            git -C "$top" --literal-pathspecs rm -f -q --cached -- "$f" 2>/dev/null || failed=1
+            rm -f -- "$top/$f" || failed=1
         fi
-    done < <(git diff --name-only "$_CHAT_PLAN_BASE" 2>/dev/null)
-    now="$(git ls-files -o --exclude-standard 2>/dev/null | sort)"
-    while IFS= read -r f; do
+    done < <(git -C "$top" diff --name-only --no-renames -z "$_CHAT_PLAN_BASE" 2>/dev/null)
+    while IFS= read -r -d '' f; do
         [ -n "$f" ] || continue
-        printf '%s\n' "$_CHAT_PLAN_UNTRACKED" | grep -Fxq -- "$f" && continue
+        key=${f//$nl/$soh}
+        printf '%s\n' "$_CHAT_PLAN_UNTRACKED" | grep -Fxq -- "$key" && continue
         changed=1
-        rm -f -- "$f"
-    done <<EOF
-$now
-EOF
+        rm -f -- "$top/$f" || failed=1
+    done < <(git -C "$top" ls-files -z -o --exclude-standard 2>/dev/null)
     _CHAT_PLAN_ARMED=0
-    if [ "$changed" = "1" ]; then
+    if [ "$failed" = "1" ]; then
+        echo "loki chat: plan mode is read-only; the provider changed files, and not all changes could be reverted. Check git status."
+    elif [ "$changed" = "1" ]; then
         echo "loki chat: plan mode is read-only; the provider changed files, and those changes were reverted. Use /build to allow edits."
     fi
     return 0

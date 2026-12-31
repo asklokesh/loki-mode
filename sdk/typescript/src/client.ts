@@ -87,6 +87,20 @@ export type PrDecision = {
   requested?: { head: string; base: string };
 } | { outcome: 'unknown'; merge_authorized: false };
 
+// The words the Hub's audit log writes for an action that was done. Any other word reads as not done.
+const DONE = new Set([
+  'ok', 'saved', 'updated', 'removed', 'delivered', 'published', 'done', 'added', 'lifted', 'claimed',
+  'stopped', 'cancelled', 'queued', 'already queued', 'started', 'accepted', 'recorded', 'revoked', 'trusted', 'allowed',
+  'verified', 'made', 'pushed', 'armed', 'posted', 'registered', 'deleted', 'asked', 'paused', 'running',
+  'requeued', 'deferred', 'bound', 'sealed', 'settled', 'leased', 'permanently_voided', 'repeat', 'unchanged', 'deduped',
+  'undone',
+]);
+// These kinds record a stage, a checkpoint name or a digest where the result word goes: the row itself is the done action.
+const NO_WORD = new Set(['queue.stage', 'queue.checkpoint', 'queue.finish_receipt']);
+// run.answer and chat.answer record the HTTP status.
+const succeeded = (a: { kind?: string; result?: string }): boolean =>
+  /^\d{3}$/.test(a.result ?? '') ? a.result!.startsWith('2') : DONE.has(a.result ?? '') || NO_WORD.has(a.kind ?? '');
+
 export class AutonomiClient {
   private baseUrl: string;
   private token?: string;
@@ -346,7 +360,7 @@ export class AutonomiClient {
         if (params?.action !== undefined && a.kind !== params.action) continue;
         if (params?.start_date !== undefined && ts < params.start_date) continue;
         if (params?.end_date !== undefined && ts >= `${params.end_date}\uffff`) continue;
-        out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: a.result === 'ok' });
+        out.push({ timestamp: ts, action: a.kind ?? '', resource_type: '', resource_id: a.target ?? '', ...(a.actor ? { user_id: a.actor } : {}), success: succeeded(a) });
       }
       cursor = page?.next_cursor ?? null;
     }

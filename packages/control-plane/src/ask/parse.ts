@@ -2,6 +2,8 @@
 // No I/O and no spawn.ts import. claude shapes mirror loki-ts/src/runner/sdk_stream_parser.ts.
 // opencode is DEGRADED: it falls back to plain-text deltas and carries no cost.
 
+import { MCP_SERVER_NAME } from "./policy.ts";
+
 export type AskProvider = "claude" | "opencode";
 export type AskEventKind = "delta" | "tool_use" | "tool_result" | "result" | "error";
 export interface AskEvent { kind: AskEventKind; payload: Record<string, unknown> }
@@ -13,6 +15,8 @@ export interface ParseState {
   error?: string;
   costUsd?: number;
   resultText?: string;
+  /** the server of the Ask tools did not start: whatever the model says then has no source */
+  noTools?: boolean;
 }
 export interface Outcome { status: "done" | "failed"; text: string; costUsd?: number; error?: string }
 
@@ -30,6 +34,10 @@ function delta(state: ParseState, text: string, out: AskEvent[]): void {
 
 function claude(o: Record<string, any>, state: ParseState, out: AskEvent[]): void {
   switch (o.type) {
+    case "system": {
+      if (o.subtype === "init" && Array.isArray(o.mcp_servers) && o.mcp_servers.some((s) => isObj(s) && s.name === MCP_SERVER_NAME && s.status === "failed")) state.noTools = true;
+      return;
+    }
     case "stream_event": {
       const d = o.event?.delta;
       if (o.event?.type === "content_block_delta" && d?.type === "text_delta" && typeof d.text === "string") {
@@ -93,6 +101,7 @@ export function markComplete(state: ParseState): void {
 export function finish(state: ParseState): Outcome {
   const text = state.resultText ?? state.text;
   if (!state.sawResult) return { status: "failed", text, costUsd: state.costUsd, error: "stream ended without a result" };
+  if (state.noTools) return { status: "failed", text, costUsd: state.costUsd, error: "the tools that read this Hub did not run, so the answer has no source" };
   if (state.isError) return { status: "failed", text, costUsd: state.costUsd, error: state.error ?? "provider reported an error" };
   return { status: "done", text, costUsd: state.costUsd };
 }

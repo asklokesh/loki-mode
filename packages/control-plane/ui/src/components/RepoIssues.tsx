@@ -11,7 +11,7 @@ import { href } from "../lib/router";
 import { Empty, ErrorNote, Note, Tag, Time } from "./Status";
 import { BulkBar, DataTable, FilterBar, usePhone, type Column } from "./Table";
 import { usd } from "../lib/pages";
-import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
+import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, startBar, startBody, type StartForm } from "../lib/issues";
 
 export interface IssuesState { data: IssuesResponse | null; err: string | null; loading: boolean }
 export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[]; references?: IssueRunReference[]; poll?: string; cap?: string; retained?: boolean; referencesHeld?: boolean }
@@ -180,7 +180,7 @@ export interface IssuesViewProps {
   repo: string; st: IssuesState; form: IssuesForm; busy: boolean; outcome: StartOutcome | null; now?: number;
   /** what this Hub can do (GET /v1/work caps): Start is off with canDo's reason when it cannot start or queue; null (an older server) leaves it on */
   caps?: WorkCaps | null;
-  onToggle: (n: number) => void; onAll: () => void; onClear: () => void; onForm: (p: Partial<IssuesForm>) => void; onStart: () => void; onRefresh: () => void;
+  onToggle: (n: number) => void; onClear: () => void; onForm: (p: Partial<IssuesForm>) => void; onStart: () => void; onRefresh: () => void;
 }
 
 /** The reason the list itself turns Start off: it did not load, this machine cannot start runs of the repository, or this Hub can neither start
@@ -194,6 +194,9 @@ export function listBlock(st: IssuesState, caps: WorkCaps | null = null): string
   return null;
 }
 
+/** The table's new set of ticked rows, capped at one start's most: rows already picked stay, new ones fill the room left. */
+export const pickIssues = (chosen: readonly number[], ids: ReadonlySet<string>): number[] =>
+  [...chosen.filter((n) => ids.has(String(n))), ...[...ids].map(Number).filter((n) => !chosen.includes(n))].slice(0, ISSUES_AT_ONCE);
 export function IssuesView(p: IssuesViewProps) {
   const { st, form, now } = p, d = st.data;
   const blocked = p.recovery?.pending ? "Check the original issue start before starting another batch here."
@@ -237,7 +240,7 @@ export function IssuesView(p: IssuesViewProps) {
           error={st.err ? <ErrorNote title="The issues did not load" what={st.err} action={<Button onClick={p.onRefresh}>Try again</Button>} /> : undefined}
           empty={<Empty small icon="list" title="No open issues">{p.repo} has no open issues on GitHub. <a className="lk-link" href={href.repo(p.repo)}>Open repository work</a></Empty>}
           select={{ ids: chosen, column: true, canSelect: (i) => !st.loading && !p.busy && issueBlock(i) === null && d?.can_start !== false,
-            onChange: (ids) => { if (ids.size > ISSUES_AT_ONCE && ids.size > chosen.size) { p.onAll(); return; } for (const n of new Set([...chosen, ...ids])) if (chosen.has(n) !== ids.has(n)) p.onToggle(Number(n)); } }} />
+            onChange: (ids) => { const next = new Set(pickIssues(form.selected, ids)); for (const n of new Set([...form.selected, ...next])) if (form.selected.includes(n) !== next.has(n)) p.onToggle(n); } }} />
       </div>
       {form.selected.length > 0 && d && !st.err ? (
         <div className="lk-pad"><section className="lk-sect" aria-label="Start the selected issues">
@@ -537,7 +540,6 @@ export function IssuesCard({ repo }: { repo: string }) {
       recovery={{ pending: !!hostedRepo && !!pending, locked: !hostedRepo || !storageReady, checking, error: recoveryError, onRead: readPending }}
       onReadReferences={readReferences} readingReferences={readingReferences} referenceError={referenceError}
       onToggle={(n) => setForm((f) => ({ ...f, selected: f.selected.includes(n) ? f.selected.filter((x) => x !== n) : [...f.selected, n] }))}
-      onAll={() => setForm((f) => ({ ...f, selected: st.data ? selectFirst(st.data.issues) : [] }))}
       onClear={() => setForm((f) => ({ ...f, selected: [] }))}
       onForm={(q) => setForm((f) => ({ ...f, ...q }))} onStart={() => void start()}
       onRefresh={() => { load(); setRecentRead(n => n + 1); }} />

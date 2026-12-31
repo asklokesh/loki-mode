@@ -131,7 +131,8 @@ if (process.argv.includes("--write-results")) {
   for (const [k, v] of Object.entries(files)) {
     if (results[k]?.length) { check(false, `no result file for ${k}: the list did not pass`); continue; }
     const o = v as Record<string, unknown>;
-    writeFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), `${JSON.stringify({ contract: o["contract"], adapter: o["adapter"], title: o["title"], default: false, stand_in: false, can: o["can"], cannot: o["cannot"], key_where: o["key_where"], secret_names: [], mark: "stand-in", against: o["against"], checked_at: at, loki_version: o["loki_version"], failed: [], removable: false, remove_instead: o["remove_instead"] }, null, 2)}\n`);
+    const had = JSON.parse(readFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(ROOT, "providers/conformance/trigger", `${k}.json`), `${JSON.stringify({ contract: o["contract"], adapter: o["adapter"], title: o["title"], default: false, stand_in: false, can: o["can"], cannot: o["cannot"], key_where: o["key_where"], secret_names: [], mark: "stand-in", against: o["against"], checked_at: at, loki_version: o["loki_version"], failed: [], removable: false, remove_instead: o["remove_instead"], permissions: had["permissions"], on_failure: had["on_failure"], resumes: had["resumes"], stops: had["stops"] }, null, 2)}\n`);
   }
 }
 console.log(bad === 0 ? "all ok" : `${bad} bad`);

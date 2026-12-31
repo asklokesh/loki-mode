@@ -51,6 +51,10 @@ export type ServiceNowAdapter = TicketingAdapter & {
   hasNote(ref: TicketRef, text: string): Promise<AdapterResult<"found" | "absent" | "unknown">>;
   /** One PATCH carrying the note and, when given, the state: a single update so a phase is one write. */
   noteAndState(ref: TicketRef, text: string, state: string | null, internal?: boolean, probe?: () => Promise<"found" | "absent" | "unknown">): Promise<AdapterResult>;
+  /** One page of the incident table, read only. total is the instance's X-Total-Count header, null when it sends none. */
+  incidentPage(query: string, fields: string, offset: number, size: number): Promise<AdapterResult<{ status: number; rows: unknown[] | null; total: number | null }>>;
+  /** The record's page on the instance, without any user name or password the base URL may carry. */
+  incidentUrl(sysId: string): string | null;
 };
 
 export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): ServiceNowAdapter {
@@ -62,7 +66,7 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
   };
   const enabled = (): boolean => secureUrl(base()) && auth() !== null; // https, or http only to loopback
   /** maxBytes: read at most this much of the body (the journal probe); a longer body comes back as text with truncated set and json null. */
-  const req = async (method: string, path: string, what: string, body?: unknown, maxBytes?: number): Promise<AdapterResult<{ status: number; json: unknown; text?: string; truncated?: boolean }>> => {
+  const req = async (method: string, path: string, what: string, body?: unknown, maxBytes?: number): Promise<AdapterResult<{ status: number; json: unknown; text?: string; truncated?: boolean; total?: number | null }>> => {
     try {
       const r = await fetch(`${base()}${path}`, {
         method, signal: stop ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), stop]) : AbortSignal.timeout(TIMEOUT_MS), redirect: "error", // stop: a spool drain's deadline // a redirect would carry the body (and on a same-host hop the credentials) elsewhere
@@ -79,7 +83,8 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
       }
       let json: unknown = null;
       try { json = await r.json(); } catch { /* no body */ }
-      return { ok: true, value: { status: r.status, json } };
+      const count = r.headers.get("x-total-count");
+      return { ok: true, value: { status: r.status, json, total: count && /^\d+$/.test(count) ? Number(count) : null } };
     } catch (e) { return thrownFailure(what, e); }
   };
   type Row = Record<string, unknown>;
@@ -186,6 +191,16 @@ export function serviceNowAdapter(env: Env = process.env, stop?: AbortSignal): S
       return String(r.value["state"] ?? "") === state ? { ok: true, value: undefined } : { ok: false, reason: `ServiceNow state ${state} not applied (the record reports state ${shown(r.value["state"])})`, retryable: false };
     },
     noteAndState,
+    async incidentPage(query, fields, offset, size) {
+      const q = new URLSearchParams({ sysparm_query: query, sysparm_fields: fields, sysparm_limit: String(size), sysparm_offset: String(offset), sysparm_exclude_reference_link: "true" });
+      const r = await req("GET", `/api/now/table/incident?${q.toString()}`, "ServiceNow incident list");
+      if (!r.ok) return r;
+      const list = (r.value.json as { result?: unknown } | null)?.result;
+      return { ok: true, value: { status: r.value.status, rows: r.value.status === 200 && Array.isArray(list) ? list : null, total: r.value.total ?? null } };
+    },
+    incidentUrl(sysId) {
+      try { const u = new URL(base()); return `${u.origin}${u.pathname.replace(/\/+$/, "")}/nav_to.do?uri=${encodeURIComponent(`/incident.do?sys_id=${sysId}`)}`; } catch { return null; }
+    },
     async createChangeRecord(input: ChangeRecordInput): Promise<AdapterResult<{ key: string; id: string }>> {
       if (!CORRELATION_RE.test(input.correlationId)) return { ok: false, reason: "ServiceNow change: bad correlation id", retryable: false };
       const pick = (row: Row): AdapterResult<{ key: string; id: string }> => typeof row["number"] === "string" ? { ok: true, value: { key: row["number"] as string, id: row["sys_id"] as string } } : { ok: false, reason: "ServiceNow change not confirmed", retryable: true };

@@ -125,7 +125,7 @@ function Menu({ anchor, items, onClose, align = "start", search, matchWidth, lab
     const list = focusables(), at = list.indexOf(document.activeElement as HTMLElement);
     const go = (i: number): void => { e.preventDefault(); list[(i + list.length) % list.length]?.focus(); };
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(true); }
-    else if (e.key === "Tab") { if (matchMedia(MEDIA.phone).matches) go(at + (e.shiftKey ? -1 : 1)); else onClose(false); }
+    else if (e.key === "Tab") { if (matchMedia(MEDIA.phone).matches) go(at + (e.shiftKey ? -1 : 1)); else onClose(true); } // back on the trigger first, so the browser's own Tab moves on from there
     else if (e.key === "ArrowDown") go(at + 1);
     else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
     else if (e.key === "Home") go(0);
@@ -174,14 +174,14 @@ export function MenuButton({ label, icon, items, kind = "plain", small, align = 
 }
 export function Select({ label, value, options, onChange, disabled, placeholder = "Choose", id }: { label?: string; value: string | null; options: { value: string; label: string }[]; onChange: (v: string) => void; disabled?: boolean; placeholder?: string; id?: string }) {
   const [open, setOpen] = useState(false), ref = useRef<HTMLButtonElement>(null);
-  const cur = options.find((o) => o.value === value);
+  const cur = options.find((o) => o.value === value), said = useId();
   const close = (back: boolean): void => { setOpen(false); if (back) ref.current?.focus(); };
   const narrow = useMedia(MEDIA.narrow);
   useBackClose(open && narrow, () => close(true));
   return (
     <>
-      <button ref={ref} id={id} type="button" className="lk-pick" disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label={label} data-testid="select" onClick={() => setOpen(!open)}>
-        <span className={cx("lk-cut", !cur && "lk-f3")}>{cur?.label ?? placeholder}</span><Icon id="down" tone="f3" />
+      <button ref={ref} id={id} type="button" className="lk-pick" disabled={disabled} aria-haspopup="menu" aria-expanded={open} aria-label={label} aria-describedby={said} data-testid="select" onClick={() => setOpen(!open)}>
+        <span id={said} className={cx("lk-cut", !cur && "lk-f3")}>{cur?.label ?? placeholder}</span><Icon id="down" tone="f3" />
       </button>
       {open && ref.current ? <Menu anchor={ref.current} matchWidth label={label} onClose={close} items={options.map((o) => ({ label: o.label, checked: o.value === value, onSelect: () => onChange(o.value) }))} /> : null}
     </>

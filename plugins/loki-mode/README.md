@@ -78,7 +78,8 @@ you opt in. Set `LOKI_GUARD=1` in your environment to enable it. When enabled it
 blocks a small set of clearly destructive Bash commands that have bitten Loki
 runs before:
 
-- `rm -rf` on `/tmp/loki-*` while a live Loki run may be staging files there
+- `rm -rf` on a `/tmp/loki-*` glob, or on any `/tmp/loki-*` path while a live Loki
+  run may be staging files there
 - `rm -rf` of a filesystem or `$HOME` root
 - `git add -A` / `git add .` (Loki convention: stage files individually)
 
