@@ -5,6 +5,43 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.125.0 - More for every role in the Hub, honest records after a miss, and safer work on older systems
+
+### The Hub for every role
+
+- New work keeps its words and options when you close it, and unsent words survive a reload, going back and a new sign-in on the same tab.
+- Two people who edit the same access list or team budget are told, and the last save no longer wins silently.
+- The Hub now shows a stop in force, a failed refresh, lists that were cut short, project and per-person caps, audit stream health, queue depth and runner keys on the screens that already exist.
+- A cost that is not known is shown as unknown, never as zero or as part of a total that looks complete.
+
+### Wrong versions, planted on purpose
+
+- `loki verify-pr --history` can make altered copies of merged changes and judge them with the repository's own tests and with Loki, so you see which wrong versions are caught in your repository. Start, status and stop are in the terminal and on the Loki verify card in the Hub. It shows counts, never a rate, and an unknown result stays unknown.
+
+### Which change let a bug in
+
+- `loki review eval misses` names, for each bug fix, the change that let the bug in and whether each check it passed entered the lines that were fixed later. The same list is on the repository's Knowledge tab. A guess is marked as unconfirmed, and no person is named.
+- A run's page in the Hub lists the merged changes that rested on a check found wrong.
+
+### Older business systems
+
+- `loki modernize inventory` also reads COBOL programs, copybooks and JCL, and names what it could not read.
+- In a repository with a system the readers know, `loki start` tells the plan what depends on the units it touches, and waits for a person when something there was not read.
+- A deploy target with `"provider": "package"` writes a change package for your own change system and applies nothing.
+- `loki modernize region check` and `compare` compare recorded results of old and new code with a file-based stand-in. A case that did not run is never counted as equal.
+
+### Fixed
+
+- A checklist item with a command now always runs it, a proof that crashed or timed out is "not run", and a later milestone is no longer taken as done from an earlier one.
+- A box session that is stopped brings its work back and removes the box.
+- Helm: a retried workspace seed finishes, a new control token restarts the Hub and its workers, and the charts install in restricted namespaces.
+- Terraform and the composite GitHub actions fail with the real reason and no longer stop a valid deploy.
+- The scorecard counts each run once, and `loki improve` sees runs made in worktrees.
+
+### Removed
+
+- Code in the project model, helper, feature and runner modules that nothing called.
+
 ## v13.124.0 - Say what you want in plain words, simpler Hub pages, and a safe way back from a failed release
 
 ### Before you upgrade
