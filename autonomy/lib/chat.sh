@@ -126,7 +126,7 @@ _chat_run_launch() {
             return 1
             ;;
     esac
-    before_dir="$(_chat_local_run_dir)"; before_state="$(_chat_run_state "$before_dir")"
+    before_dir="$(_chat_local_run_dir 0)"; before_state="$(_chat_run_state "$before_dir")"
     _chat_run_start "$loki" "$input" < /dev/null > "$log" 2>&1 &
     pid=$!
     local wait_s="${LOKI_CHAT_START_WAIT:-15}"
@@ -139,8 +139,8 @@ _chat_run_launch() {
     while :; do
         iter=$(( iter + 1 ))
         local nd ns
-        nd="$(_chat_local_run_dir)"; ns="$(_chat_run_state "$nd")"
-        if [ "$ns" = "running" ] && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
+        nd="$(_chat_local_run_dir "$pid")"; ns="$(_chat_run_state "$nd")"
+        if [ "$ns" = "running" ] && _chat_run_is_ours "$nd" "$pid" && { { [ "$nd" != "$before_dir" ] && _chat_pidfile_live "$nd/run.pid"; } || { [ "$nd" = "$before_dir" ] && [ "$before_state" != "running" ]; }; }; then
             echo "Run started in the background (pid $pid). Output: $log"
             return 0
         fi
@@ -248,9 +248,22 @@ _chat_load_fail() {
 # Run a delegate without letting a non-zero exit end the session (autonomy/loki runs under set -e).
 _chat_do() { local _rc=0; "$@" || _rc=$?; [ "$_rc" -eq 0 ] || echo "(exit $_rc)"; return 0; }
 
-# Newest loki start run under this folder's .loki: engine10 run dir first, then legacy session state.
-_chat_local_run_dir() {
+# Newest loki start run of this repository (engine10 run dir first, then legacy session state). `internal run-dirs`
+# also names the runs that worked in a worktree of their own; without it, only the runs under this folder's .loki are seen.
+# With <pid of a start>, a run elsewhere that does not descend from it is passed over, so another session's later run
+# cannot hide the one just started.
+_chat_local_run_dir() { # [pid of a start]
     local root="${LOKI_DIR:-.loki}" d newest=""
+    while IFS= read -r d; do
+        [ -d "$d" ] || continue
+        d="${d#"$PWD"/}"
+        if [ -n "${1:-}" ]; then
+            case "$d" in "$root"/runs/*) ;; *) [ -f "$d/run.pid" ] && _chat_run_is_ours "$d" "$1" || continue ;; esac
+        fi
+        newest="$d"; break
+    done < <(LOKI_USAGE_REPORTED=1 "${loki:-$(_chat_loki_bin)}" internal run-dirs </dev/null 2>/dev/null | awk '/\/runs\/e10-[^\/]*$/ { a[++n] = $0 } END { while (n > 0) print a[n--] }')
+    if [ -n "$newest" ]; then echo "$newest"; return 0; fi
+    newest=""
     for d in "$root"/runs/e10-*/; do [ -d "$d" ] && newest="${d%/}"; done
     echo "$newest"
 }
@@ -293,6 +306,22 @@ _chat_short_path() {
 }
 
 # True when the pid file at $1 holds a live pid (plain number or run.pid JSON).
+# A run under this folder's .loki is taken as before. One found elsewhere (another worktree of the repository) is
+# this start's only when its run.pid descends from the start, so another session's run is not reported as this one.
+_chat_run_is_ours() { # <run dir> <pid of the start>
+    local p i=0
+    case "$1" in "${LOKI_DIR:-.loki}"/runs/*) return 0 ;; esac
+    p="$(head -n1 "$1/run.pid" 2>/dev/null | tr -d '[:space:]')" || return 1
+    case "$p" in '{'*) p="$(printf '%s' "$p" | sed -n 's/.*"pid":\([0-9][0-9]*\).*/\1/p')" ;; esac
+    while [ "$i" -lt 32 ]; do
+        case "$p" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        [ "$p" = "$2" ] && return 0
+        p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d '[:space:]')" || return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 _chat_pidfile_live() {
     local f="$1" pid
     [ -f "$f" ] || return 1
