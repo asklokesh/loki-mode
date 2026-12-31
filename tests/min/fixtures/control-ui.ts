@@ -4456,6 +4456,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         let unchanged = false, safe = false, direct = false, reviewed = false, missing = false, owner = true, automatic = false;
         let interrupted = false, reconciled = false, gitopsInterruption = false;
         try {
+          // The status of the read before is still drawn when Refresh is pressed: a press is made on an enabled button and its own read is waited
+          // for, so the answer changes under the next step only, and no press lands on a button that is still reading.
+          const refresh = async (panel: any): Promise<void> => {
+            const button = panel.getByRole("button", { name: "Refresh reversal evidence" }), read = p.waitForResponse((r) => r.url().endsWith("/v1/ship/history"));
+            await button.click({ trial: true });
+            await button.press("Enter");
+            await read;
+          };
           await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: owner, repos: [{
             repo, history: [{ id: deployment, target, environment, commit: automatic ? "b".repeat(40) : commit, at,
               kind: automatic || gitopsInterruption ? "deploy" : "rollback", trusted: true,
@@ -4486,12 +4494,13 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await warning.getByText(migration, { exact: true }).waitFor();
           eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0, "the original uncertain reversal has no generic decision controls");
           unchanged = true;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
+          await warning.getByText(acceptance, { exact: true }).waitFor({ state: "detached" });
           await warning.getByRole("status").waitFor();
           eq(await warning.getByText(acceptance, { exact: true }).count(), 0, "a mismatched move cannot expose another acceptance");
           unchanged = false;
           direct = true;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await warning.getByText("loki deploy reconcile-data", { exact: true }).waitFor();
           await warning.getByText(migration, { exact: true }).waitFor();
           eq([await warning.getByText(acceptance, { exact: true }).count(),
@@ -4499,11 +4508,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             "a direct SQLite rehearsal names the two original IDs and offers no write");
           reviewed = true;
           const observation = p.getByRole("region", { name: "Reviewed migration reversal" });
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await observation.getByText(`loki deploy accept --target web --environment staging --expected-deploy ${deployment} --by NAME --reason TEXT`, { exact: true }).waitFor();
           eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0, "the review remains read-only");
           owner = false;
-          await observation.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(observation);
           await observation.getByText("Ask the local operator", { exact: false }).waitFor();
           eq(await observation.getByText("loki deploy accept", { exact: false }).count(), 0, "a viewer has no operator instruction");
           await observation.getByRole("link", { name: "Review database observation " + reviewId }).click();
@@ -4522,7 +4531,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           reviewed = false;
           missing = false;
           safe = true;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await p.getByText("The pending reversal stopped before that step wrote data.", { exact: false }).waitFor();
           eq(await warning.count(), 0, "a confirmed pre-write refusal stays distinct from an uncertain reversal");
           safe = false;
@@ -4543,20 +4552,21 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await interruption.getByText(`loki deploy reconcile-data --target web --environment staging --expected-deploy ${deployment} --automatic --acceptance ${acceptance} --by NAME --reason TEXT`, { exact: true }).waitFor();
           eq(await reviewCommand.count(), 0, "the exact guarded deployment supplies its own migration ID");
           unchanged = true;
-          await interruption.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(interruption);
+          await interruption.waitFor({ state: "detached" });
           await warning.getByRole("status").waitFor();
           eq(await interruption.count(), 0, "a mismatched automatic migration offers no CLI review");
           unchanged = false;
           automatic = false;
           owner = false;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await warning.getByRole("status").waitFor();
           eq(await interruption.count(), 0, "a viewer receives no CLI review action even if pins appeared in the response");
           owner = true;
           interrupted = false;
           gitopsInterruption = false;
           reconciled = true;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await p.getByText("The signed migration step receipts were confirmed.", { exact: false }).waitFor();
           eq(await interruption.count(), 0, "receipt readback and later application approval stay separate");
           reconciled = false;
@@ -4566,7 +4576,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq([await warning.getByText(deployment, { exact: true }).count(), await warning.getByText(migration, { exact: true }).count()],
             [1, 0], "automatic compensation has a single reviewed ID");
           reviewed = true;
-          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await refresh(warning);
           await observation.getByRole("link", { name: "Review database observation " + reviewId }).waitFor();
           await observation.getByText("The deployment remains held.", { exact: false }).waitFor();
           eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0,
