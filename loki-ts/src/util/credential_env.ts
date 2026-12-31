@@ -452,6 +452,3 @@ export function shownInProc(secret: string, proc: string = "/proc"): number[] {
   try { pids = readdirSync(proc).filter((n) => /^\d+$/.test(n) && Number(n) !== process.pid); } catch { return []; }
   return pids.filter((p) => { try { return readFileSync(join(proc, p, "environ"), "latin1").includes(secret); } catch { return false; } }).map(Number);
 }
-
-/** Connection settings a session that runs the product must not inherit (it starts its own throwaway services under its scratch directory). */
-export const CONNECTION_ENV = /^(DATABASE_UR[LI]|DB_(URL|URI|HOST|PORT|USER|USERNAME|PASSWORD|PASS|NAME|DATABASE)|REDIS_(URL|URI|HOST|PORT|PASSWORD)|MONGO(DB)?_(URL|URI|HOST)|PG(HOST|HOSTADDR|PORT|USER|PASSWORD|DATABASE|SERVICE|SERVICEFILE|PASSFILE)|MYSQL_(HOST|TCP_PORT|PWD|USER|PASSWORD|DATABASE)|POSTGRES(QL)?_(URL|URI|HOST|PORT|USER|PASSWORD|DB|DATABASE)|ELASTICSEARCH_(URL|HOST)|AMQP_URL|RABBITMQ_URL)$/;

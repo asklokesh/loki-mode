@@ -13,8 +13,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { cleanupSessionScratch, createSessionScratch, hangReason, scratchSessionEnv, TASK_MEMORY_SUBDIR, withScratchMarker } from "../runner/worker_proc.ts";
 import { run } from "../util/shell.ts";
 import { indexedTree, noteHarnessRestored, resultTree, safeGit, withTrackedRestored } from "../util/safe_git.ts";
-import { maskKeptScript } from "./session.ts";
-import { CONNECTION_ENV } from "../util/credential_env.ts";
+import { CONNECTION_ENV, maskKeptScript } from "./session.ts";
 import { acceptanceLines, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, type NamesRead, optionalAsk, type ProductRead, readPromise } from "../util/intent_card.ts";
 import { cardPathEnv, neededOrUnread } from "../util/stack_tools.ts";
 import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util/redact.ts";

@@ -22,7 +22,7 @@ import type { RunnerName, TestRef } from "../engine10/types.ts"; import { armTim
 import { declaresPythonDep } from "./lock_ecosystems.ts";
 import { UNITTEST_DISCOVER_ARGS } from "./python_build_check.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
-import { CONNECTION_ENV } from "./credential_env.ts";
+import { CONNECTION_ENV } from "../engine10/session.ts";
 import { maskOutbound, redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "./redact.ts";
 import { clauseGapOf, extractClauses, weakAssertionNote } from "./spec_file.ts";
 import { langOf, maskCode, symbolSpans } from "./context_pack.ts";

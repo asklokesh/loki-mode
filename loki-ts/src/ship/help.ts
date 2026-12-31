@@ -4,7 +4,7 @@ import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { HOST_HELP } from "./adapters/index.ts";
 import { BOLD, NC } from "./record.ts";
 
-/** A function, not a constant: the text reads other modules of an import loop, which may still be loading. */
+/** Made when it is asked for: the host lines live in a file that leads back here while it loads. */
 export const deployHelp = (): readonly string[] => [
   BOLD + "Loki Mode -- deploy command advisory (print-only by default)" + NC,
   "",
