@@ -249,9 +249,6 @@ sudo loki sandbox start
 # Check Docker status
 docker info
 
-# Check for port conflicts
-lsof -i :47822   # the sandbox's host dashboard port (LOKI_DASHBOARD_PORT)
-
 # View container logs
 loki sandbox logs
 ```

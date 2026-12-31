@@ -18,7 +18,7 @@ interface Manifest {
   schema: typeof SCHEMA; commit: string; base: string | null; files: { path: string; status: Status; sha256: string | null }[];
   systems: string[] | null; touched: string[] | null; dependents: unknown[] | null; unread: unknown[] | null;
   lists: { path: string; sha256: string }[];
-  earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; not_done: string[];
+  way_back: string[]; earlier: { environment: string; commit: string; released: Released }[]; release_by: string[] | null; needs_yes: Reach["needs_yes"] | null; proof: Proof | null; not_done: string[];
 }
 type Released = "unknown" | { by: string; at: string };
 interface Proof {
@@ -164,19 +164,23 @@ function packageXml(members: readonly [string, string][], version: string): stri
 
 /** package.xml and destructiveChanges.xml, or the reasons there is neither: a list that leaves a component out is not written. */
 function salesforce(head: Map<string, Buffer>, files: ChangedFile[], now: Unit[] | null, before: Unit[]): { out: [string, string][]; not: string[] } {
-  const none = (why: string) => ({ out: [], not: [`no package.xml: ${why}`] });
+  const unmade = (why: string) => ({ out: [], not: [`no package.xml: ${why}`] });
   const projects = [...head.keys()].filter((p) => /(^|\/)sfdx-project\.json$/.test(p) && !/(^|\/)node_modules\//.test(p));
-  if (!projects.length) return files.some((f) => /\.(cls|trigger)$|-meta\.xml$/.test(f.path)) ? none("there is no sfdx-project.json at this commit, so there is no sourceApiVersion") : { out: [], not: [] };
-  if (projects.length > 1) return none("there is more than one sfdx-project.json");
+  if (!projects.length) return files.some((f) => /\.(cls|trigger)$|-meta\.xml$/.test(f.path)) ? unmade("there is no sfdx-project.json at this commit, so there is no sourceApiVersion") : { out: [], not: [] };
+  if (projects.length > 1) return unmade("there is more than one sfdx-project.json");
   const base = projects[0]!.slice(0, -"sfdx-project.json".length);
   let project: { sourceApiVersion?: unknown; packageDirectories?: { path?: unknown }[] };
   try { project = JSON.parse(head.get(projects[0]!)!.toString("utf8").replace(/^\uFEFF/, "")); }
-  catch { return none("sfdx-project.json cannot be parsed"); }
+  catch { return unmade("sfdx-project.json cannot be parsed"); }
   const dirs = (project.packageDirectories ?? []).flatMap((d) => (typeof d.path === "string" ? [d.path.replace(/^\.\//, "").replace(/\/+$/, "")] : []))
     .map((d) => (d === "" || d === "." ? base : `${base}${d}/`));
-  const mine = files.filter((f) => (dirs.length ? dirs.some((d) => f.path.startsWith(d)) : f.path.startsWith(base)) &&
-    !/(^|\/)__tests__\/|(^|\/)(\.[^/]*|jsconfig\.json)$/.test(f.path));
-  if (!mine.length) return { out: [], not: [] };
+  const inDirs = (path: string): boolean => (dirs.length ? dirs.some((d) => path.startsWith(d)) : path.startsWith(base));
+  const source = files.filter((f) => !/(^|\/)__tests__\/|(^|\/)(\.[^/]*|jsconfig\.json)$/.test(f.path));
+  const mine = source.filter((f) => inDirs(f.path));
+  const outside = source.filter((f) => !inDirs(f.path) && /\.(cls|trigger)$|-meta\.xml$/.test(f.path)).map((f) => f.path);
+  const left = outside.length ? [`not in package.xml, outside the packageDirectories of sfdx-project.json: ${outside.join(", ")}`] : [];
+  const none = (why: string) => ({ out: [], not: [`no package.xml: ${why}`, ...left] });
+  if (!mine.length) return { out: [], not: left };
   if (!now) return none("the Salesforce components could not be read");
   const version = project.sourceApiVersion;
   if (typeof version !== "string" || !/^\d{1,3}\.\d$/.test(version)) return none("sfdx-project.json names no sourceApiVersion");
@@ -188,14 +192,15 @@ function salesforce(head: Map<string, Buffer>, files: ChangedFile[], now: Unit[]
     else (there || now.some((u) => u.name === unit.name && METADATA[u.kind] === type) ? keep : gone).push([type, unit.name]);
   }
   if (unmapped.length) return none(`no metadata type is known for ${unmapped.join(", ")}`);
-  return { out: [["package.xml", packageXml(keep, version)], ...(gone.length ? [["destructiveChanges.xml", packageXml(gone, version)] as [string, string]] : [])], not: [] };
+  return { out: [["package.xml", packageXml(keep, version)], ...(gone.length ? [["destructiveChanges.xml", packageXml(gone, version)] as [string, string]] : [])], not: left };
 }
 
 // ---------- ABAP ----------
 
 /** objects.txt from abapGit file names. Outside a repository with .abapgit.xml only the common object types count, so tsconfig.base.json is not an object,
  *  and an XML or JSON file also needs ABAP source beside it or the package.devc.xml of an abapGit folder, so a UI5 Main.view.xml is not one. */
-function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, string][]; not: string[] } {
+const objectOf = (type: string, name: string): string => `${type.toUpperCase()} ${name.replace(/#/g, "/").replace(/%23/g, "#").toUpperCase()}`;
+function abap(head: Map<string, Entry>, files: ChangedFile[], had: ReadonlySet<string>): { out: [string, string][]; not: string[]; added: string[] } {
   const repository = [...head.keys()].some((p) => /(^|\/)\.abapgit\.xml$/.test(p));
   const all = [...head.keys(), ...files.map((f) => f.path)].map((p) => p.toLowerCase());
   const found = new Set<string>(), gone = new Set<string>(), not: string[] = [];
@@ -209,19 +214,22 @@ function abap(head: Map<string, Entry>, files: ChangedFile[]): { out: [string, s
       const shown = !/^(xml|json)$/.test(m[3]!) || all.some((p) => p === `${folder}package.devc.xml` || (p.startsWith(stem) && /\.(abap|asddls)$/.test(p)));
       if (!known || !shown) {
         if (known) unsure.push(f.path);
-        else if (/^(abap|xml)$/.test(m[3]!)) skipped.push(f.path);
+        else if (/^(abap|xml|asddls|asdcls|asddlxs|asbdef|srvdsrv)$/.test(m[3]!)) skipped.push(f.path);
         continue;
       }
     }
     if (m[2] === "devc") { not.push(`${f.path} is not in objects.txt: its file name does not name the package`); continue; }
-    const object = `${m[2]!.toUpperCase()} ${m[1]!.replace(/#/g, "/").replace(/%23/g, "#").toUpperCase()}`;
+    const object = objectOf(m[2]!, m[1]!);
     found.add(object);
     if (f.status === "deleted") gone.add(object);
   }
-  if (found.size || skipped.some((p) => p.endsWith(".abap"))) unsure.push(...skipped);
+  if (found.size || skipped.some((p) => !p.toLowerCase().endsWith(".xml"))) unsure.push(...skipped);
   if (unsure.length) not.push(`not in objects.txt, there is no .abapgit.xml to say what these are: ${unsure.sort().join(", ")}`);
   if (gone.size) not.push(`objects.txt does not say what to delete: files were removed for ${[...gone].sort().join(", ")}`);
-  return { out: found.size ? [["objects.txt", [...found].sort().join("\n") + "\n"]] : [], not };
+  // with no tree before, nothing is known to be new: an object already in the system must never be named for deletion
+  const before = new Set([...had].map((p) => p.slice(p.lastIndexOf("/") + 1).toLowerCase().split(".")).map(([name, type]) => objectOf(type ?? "", name ?? "")));
+  const added = had.size ? [...found].filter((o) => !gone.has(o) && !before.has(o)).sort() : [];
+  return { out: found.size ? [["objects.txt", [...found].sort().join("\n") + "\n"]] : [], not, added };
 }
 
 // ---------- mainframe ----------
@@ -331,14 +339,16 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   let now = null as Seen | null, was = null as Seen | null;
   try {
     const removed = files.filter((f) => f.status === "deleted").map((f) => f.path);
-    if (base && removed.length) was = await estateOf(r.repoDir, r.recordDir, treeOf(r.repoDir, base), removed);
+    // the tree before is read for a changed file too: a unit its lines took out is in no file of the new tree
+    if (base && files.some((f) => f.status !== "added")) was = await estateOf(r.repoDir, r.recordDir, treeOf(r.repoDir, base), removed);
     now = await estateOf(r.repoDir, r.recordDir, head, paths, { files, was: was?.estate ?? null });
   } catch (e) {
     now = was = null;
     not.push(`what the change touches and what depends on it is unknown: ${said(e).replace(/\S*\.tree-\w+/g, "<copy>")}`);
   }
   const projects = blobs(r.repoDir, head, [...head.keys()].filter((p) => p.endsWith("sfdx-project.json")));
-  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), abap(head, files), { out: mainframe(head, files), not: [] }]) {
+  const sap = abap(head, files, new Set(base ? treeOf(r.repoDir, base).keys() : []));
+  for (const part of [salesforce(projects, files, now?.units ?? null, was?.units ?? []), sap, { out: mainframe(head, files), not: [] }]) {
     for (const [name, text] of part.out) out.set(name, text);
     not.push(...part.not);
   }
@@ -357,19 +367,53 @@ async function build(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Bui
   if (!needs) not.push(`what needs a person's yes is unknown: ${!now ? "the code could not be read" : now.reachFailed || (reach?.systems ? "no system Loki reads was found in the change" : "the systems the change reaches are not known")}`);
   if (reach) out.set("reach.json", JSON.stringify(reach, null, 2) + "\n");
 
+  // The package runs nothing in a system, and holds no result of a check that did.
+  if (projects.size && files.some((f) => /\.(cls|trigger|js|html|cmp)$|-meta\.xml$/.test(f.path))) not.push("no Apex test and no validation deploy ran in a Salesforce org for this package");
+  if (sap.out.length || files.some((f) => /\.(abap|asddls)$/i.test(f.path))) not.push("no ABAP Unit test, ATC check or activation ran in an SAP system for this package");
+  if (!base) not.push("there is no earlier package for this environment, so this one holds every file of the repository at this commit, not only the change");
+  if (reach?.elsewhere.length) not.push(`${reach.elsewhere.length} thing${reach.elsewhere.length === 1 ? " was" : "s were"} not read in files the change does not touch, so a use of it there is not shown (reach.json)`);
+  const links = [...head].filter(([, e]) => !e.mode.startsWith("100")).length;
+  if (now?.systems.length && links) not.push(`${links} link${links === 1 ? "" : "s"} or submodule${links === 1 ? " was" : "s were"} not read, so a use of this change from there is not shown`);
+  const last = released.last(r.environment, r.commit);
+  const way_back = verb === "rollback" ? [`this package takes ${base ? base.slice(0, 12) : "the earlier release"} back to ${r.commit.slice(0, 12)}`] : [
+    "save what the system holds now before you import this",
+    `loki deploy rollback --target ${r.target.name} --environment ${r.environment} --by NAME --reason TEXT --expected-deploy ID writes a package back only to an earlier release that Loki recorded as live and healthy, and refuses otherwise; ${last ? `the newest release recorded before this one is ${last.slice(0, 12)}` : "no earlier release is recorded"}`];
+  if (sap.added.length) way_back.push(`objects.txt cannot say what to delete: to take this back, delete by hand what it added: ${sap.added.join(", ")}`);
+
   const manifest: Manifest = {
     schema: SCHEMA, commit: r.commit, base,
     files: files.map((f) => ({ path: f.path, status: f.status, sha256: out.has(`files/${f.path}`) ? sha256(bytes.get(f.path)!) : null })),
     systems: now && now.systems,
     touched: now && unique([...now.touched, ...(was?.touched ?? [])]),
     dependents: now && unique([...now.dependents, ...(was?.dependents ?? [])]),
-    unread: now && unique([...now.unread, ...(was?.unread ?? [])]),
+    unread: now && unique([...now.unread, ...(was?.unread ?? []), ...(reach?.unread ?? [])]),
     // Every other file of the package; those under files/ have theirs above.
     lists: [...out].filter(([name]) => !name.startsWith("files/")).map(([path, body]) => ({ path, sha256: sha256(body) })),
-    earlier, release_by: r.target.approvers, needs_yes: needs, proof, not_done: not,
+    way_back, earlier, release_by: r.target.approvers, needs_yes: needs, proof, not_done: not,
   };
+  out.set("README.txt", readme(manifest, r, verb));
+  manifest.lists.push({ path: "README.txt", sha256: sha256(out.get("README.txt")!) });
   out.set("manifest.json", JSON.stringify(manifest, null, 2) + "\n");
   return { dir, manifest, out, newest };
+}
+
+/** The package in words, for the person who carries it. Names come from the repository: one line each, no control characters. */
+function readme(m: Manifest, r: DeployRequest, verb: "deploy" | "rollback"): string {
+  const one = (t: unknown): string => String(t).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, " ");
+  const part = (head: string, rows: string[], none: string): string[] => [head, ...(rows.length ? rows.map((x) => `- ${one(x)}`) : [none]), ""];
+  const unread = (m.unread ?? []) as { file: string; line: number | null; why: string }[];
+  const p = m.proof;
+  return [
+    `${verb === "rollback" ? "Take-back" : "Change"} package for ${r.target.name}, ${r.environment}, commit ${m.commit}. Nothing was applied to any system.`, "",
+    ...part("Changed files", m.files.map((f) => `${f.status} ${f.path}${f.sha256 || f.status === "deleted" ? "" : " (not in files/)"}`), "none"),
+    ...part("Lists to import from", m.lists.map((l) => l.path).filter((x) => /\.(xml|txt)$/.test(x) && x !== "README.txt"), "none was written"),
+    ...part("Needs a person's yes", (m.needs_yes ?? []).map((n) => `${n.what}: ${n.why}, ${n.detail}`), m.needs_yes ? "nothing the readers found" : "unknown"),
+    ...part("Not read", unread.map((u) => `${u.file}${u.line === null ? "" : `:${u.line}`}: ${u.why}`), m.unread ? "nothing the readers reported" : "unknown: the code could not be read"),
+    ...part("Checks", p ? [`behaviour compared in ${p.region}${p.stand_in ? " (stand-in)" : ""}: ${p.unchanged ? "unchanged" : "not shown unchanged"}`] : [], "none is recorded in this package"),
+    ...part("Not checked or not done", m.not_done, "nothing further is recorded"),
+    ...part("Way back", m.way_back, "unknown"),
+    `Released by: ${m.release_by?.map(one).join(" or ")}. After the release, record it with loki deploy accept (the deploy printed the full command).`, "",
+  ].join("\n");
 }
 
 /** What the person who releases it reads: what needs a yes, what was proven, and how to record the release. */
@@ -379,7 +423,8 @@ function noteOf(r: DeployRequest, got: Built): string {
   const proven = proof?.unchanged
     ? `behaviour unchanged in ${proof.region}, ${caught} of ${proof.planted.length} planted versions caught${proof.stand_in ? " (stand-in)" : ""}`
     : "behaviour not shown unchanged";
-  return `ready at ${got.dir}; ${needs ? `${needs.length} need a person's yes` : "what needs a yes: unknown"}; ${proven}; ${release_by!.join(" or ")} releases it; ` +
+  const open = got.manifest.not_done.length;
+  return `ready at ${got.dir}; read README.txt there${open ? ` (${open} not checked or not done)` : ""}; ${needs ? `${needs.length} need a person's yes` : "what needs a yes: unknown"}; ${proven}; ${release_by!.join(" or ")} releases it; ` +
     `then record it: loki deploy accept --target ${r.target.name} --environment ${r.environment} --expected-deploy ${r.id} --by NAME --reason "<change number, return codes>"`;
 }
 
@@ -395,6 +440,13 @@ async function put(r: DeployRequest, verb: "deploy" | "rollback"): Promise<Deplo
       for (const [path, body] of got.out) {
         mkdirSync(dirname(join(next, path)), { recursive: true });
         writeFileSync(join(next, path), body);
+      }
+      // a package someone may already have carried is kept beside the new one
+      const before = join(got.dir, "manifest.json");
+      if (existsSync(before) && readFileSync(before, "utf8") !== got.out.get("manifest.json")) {
+        let n = 1;
+        while (existsSync(`${got.dir}.before-${n}`)) n++;
+        renameSync(got.dir, `${got.dir}.before-${n}`);
       }
       rmSync(got.dir, { recursive: true, force: true });
       renameSync(next, got.dir);
