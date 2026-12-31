@@ -32,7 +32,7 @@ import { crossPackageTestEdits, crossPackageTestNote, flagOutsideScope, outsideS
 import { canonicalJson, collectToolchain, kidOf, loadSigningKey, signReceipt } from "../../util/receipt_signer.ts";
 import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; import { getVersion } from "../../version.ts";
 import { sealEvidence } from "../../features/visual_evidence.ts";
-import { buildTestMap, cargoTargets, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
+import { buildTestMap, cargoTargets, estateUnchecked, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
 import { coverageMerged, crossReview, reviewGapNotes, reviewGaps, sawAllCode, type CrossReview, issueLineCheck, isUnmetNote, readCosts, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
@@ -1141,7 +1141,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const whole = ctx, unread: string[] = [], merged = diffOk ? mergedIn(ctx.repoDir, ctx.baseSha, head, o.intake, (why) => unread.push(MERGE_UNREAD_NOTE + why)) : null, mergeOnly = merged?.from.own_files.length === 0; ctx = readAgainst(ctx, merged);
     const ownDiff = merged ? await safeGitRun(ctx.repoDir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "-O/dev/null", merged.base, head, "--", ".", EXCLUDE_LOKI], { timeoutMs: 20000 }) : diff;
     if (ownDiff.exitCode !== 0) return { failed: { status: "failed", data: {}, reason: "git could not compare the change with the merge it is built on" } };
-    const verifyNotProven = [...unread, ...(mergeOnly ? [MERGE_ONLY_NOTE] : merged?.lost ?? []), ...strs(o.verify?.not_proven).filter((n) => !(n === SUITE_FIX_SKIP_NOTE && !suiteSkipHolds(o.verify)))]; // E-98a B1: a section 4 key, trusted like checks/flaky below
+    const verifyNotProven = [...unread, ...estateUnchecked(strs(o.verify?.changed_files), ctx.repoDir), ...(mergeOnly ? [MERGE_ONLY_NOTE] : merged?.lost ?? []), ...strs(o.verify?.not_proven).filter((n) => !(n === SUITE_FIX_SKIP_NOTE && !suiteSkipHolds(o.verify)))]; // E-98a B1: a section 4 key, trusted like checks/flaky below
     // D42 (3)/B1 (r2): not_run must never seal ALREADY_SATISFIED, same weight as a real base-tree failure.
     const base = (o.wall?.base_run ?? {}) as Obj;
     const wallNotRun = typeof base.not_run === "number" ? base.not_run : 0;
