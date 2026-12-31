@@ -3288,6 +3288,8 @@ finally:
     assessor.root = portfolio_root
 PYVERDICT
 verdict_pid=$!
+# An early exit or Ctrl-C (a background job ignores it) must not leave it running.
+trap '_min_signal_job "$verdict_pid" 2>/dev/null; _min_cleanup' EXIT
 
 echo "TEST: Docker COPY and release zip sources exist"
 
