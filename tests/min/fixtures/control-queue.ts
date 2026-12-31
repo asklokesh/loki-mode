@@ -1900,12 +1900,11 @@ fi
     LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
     LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
     LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
-  // Both receiver legs use the same remote identities. Each needs its own signed installation history.
-  if (independent || (receiverCase && !closePlanning)) {
-    const home = join(realpathSync(T), fixture + "-home");
-    mkdirSync(home, { mode: 0o700 });
-    process.env.HOME = home;
-  }
+  // Every goal leg files the same goal text, and a machine that keeps one goal in two folders refuses it by name, so each leg is a machine of its own.
+  // The receiver legs also use the same remote identities: each needs its own signed installation history.
+  const home = join(realpathSync(T), fixture + "-home");
+  mkdirSync(home, { mode: 0o700 });
+  process.env.HOME = home;
   if (independent) process.env.LOKI_WORKSPACES = "0";
   process.env.LOKI_HUB_GOALS = "1";
   delete process.env.LOKI_HUB_GOAL_RECEIVER;
@@ -3185,6 +3184,8 @@ fi
           .get(item) as { id: number; org_id: string; target: string; detail: string };
         const prior = JSON.parse(first.detail), revision = digest("second round plan");
         const request = Q.retainedOwnerGoal(db, invocation).goal_request, outcome = prior.decision.outcome_id;
+        // Rolled back, never deleted: on Postgres a Hub that has read a row and then finds it gone takes the database to have gone back, and stops.
+        const undo_second_decision = queueProbe(db);
         db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,'owner','goal.plan',?,'ok',?)")
           .run(new Date().toISOString(), first.org_id, first.target, JSON.stringify({ ...prior, decision: { ...prior.decision, revision } }));
         const second = (db.query("select max(id) id from actions").get() as { id: number }).id;
@@ -3194,9 +3195,9 @@ fi
         const progress = actorStore.run({ kind: "owner", label: "owner" }, () => Q.goalAssignmentProgress(db, item)) as
           { phase?: string; plan_revision?: string } | undefined;
         eq([progress?.phase, progress?.plan_revision], ["approved", revision], "the latest decision is the one in force");
-        db.query("delete from actions where id=?").run(second);
+        undo_second_decision();
         // Round one runs, the resumed drive records a wait for round two, and only a new Go moves it on. Read from rows alone, as after a restart.
-        const before = (db.query("select max(id) id from actions").get() as { id: number }).id;
+        const undo_second_round = queueProbe(db);
         const saved = (kind: string) => db.query("select actor,detail from actions where target=? and kind=? order by id desc limit 1")
           .get(item, kind) as { actor: string; detail: string };
         // The id comes back from the insert itself: the Postgres store reports no lastInsertRowid.
@@ -3218,7 +3219,7 @@ fi
         write("owner", "goal.plan", first.target, "ok", prior);
         eq(read()?.phase, "reconcile", "an earlier revision cannot be approved a second time");
         eq(retainedGoalDecision(db, request, prior.decision.revision, outcome), null, "two decisions for one revision answer for neither");
-        db.query("delete from actions where id>?").run(before);
+        undo_second_round();
       }
       if (twoRounds && point === "output") {
         // A third round, written as rows alone: the output is read from the last drive, however many rounds there were.
@@ -3710,7 +3711,16 @@ fi
           [200, true, false, undefined], "the confirmed writer composite alone cannot authorize a rehearsal without configured loopback targets");
         ok(review.body.held, "the rehearsal preview explains the hold");
         eq((await call(hub, "GET", delivery, { tok: person })).status, 403, "the operator cannot act as the owner in rehearsal review");
-        eq((await call(hub, "GET", delivery + "?environment=production", { tok: "own" })).status, 400, "production is outside the rehearsal path");
+        // ?environment=production is the read of production learning (ffccbed4f), never a rehearsal of production
+        const production = await call(hub, "GET", delivery + "?environment=production", { tok: "own" });
+        eq([production.status, production.body.environment, production.body.rehearsal, production.body.approval], [200, "production", undefined, undefined], "production is read as learning, with no rehearsal to approve");
+        const move = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
+          target: "orders", environment: "production", review_sha256: digest("production"),
+          assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
+          heads_sha256: output.heads_sha256, composite_sha256: output.composite_sha256, protected_sha256: digest("production"),
+        } });
+        // the body is complete, so the environment is the only thing wrong with it
+        eq([move.status, move.body.receipt], [400, undefined], "production is outside the rehearsal path");
         const forged = await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: {
           target: "orders", environment: "staging", review_sha256: digest("unoffered target"),
           assignment_sha256: output.assignment_sha256, workspace_sha256: output.workspace_sha256,
@@ -4114,7 +4124,7 @@ fi
             };
             const runOrderChild = (mode: "cancel" | "replay", exit: number) => {
               const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", join(ROOT, "tests/min/fixtures/writer-order.ts"), mode, orderDir], {
-                timeout: 10_000, env: { PATH: process.env.PATH ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
+                timeout: 10_000, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LOKI_WRITER_FIXTURE_CHILD: "1" },
                 stdin: Buffer.from(JSON.stringify(identity)), stdout: "pipe", stderr: "pipe",
               });
               eq(child.exitCode, exit, "the isolated order process records its expected exit");
@@ -4605,6 +4615,11 @@ fi
     eq([wrongHistory.status, wrongHistory.body.assignment_work], [404, undefined], "another assignment cannot inherit approval history");
     eq((await call(hub, "POST", goalPath, { tok: "own", body: { repo: fixture, revision, outcome_id, go: true, retain_only: true } })).status,
       409, "history cannot authorize another decision write");
+    // every refused attempt is on record: the one above adds exactly its own audit row, and the terminal item does not change
+    const beforeRefusal = terminal as { row: unknown; actions: { id: number; kind: string }[] }, refusal = snapshot() as typeof beforeRefusal, added = refusal.actions.at(-1)!;
+    eq([refusal.row, refusal.actions.slice(0, -1), added.kind, db.query("select result from actions where id=?").get(added.id)],
+      [beforeRefusal.row, beforeRefusal.actions, "goal.plan", { result: "refused" }], "the refused decision adds its audit row and nothing else");
+    terminal = refusal;
     const originalDecision = db.query("select id from actions where org_id=? and kind='goal.plan' and result='ok' and json_extract(detail,'$.item')=?")
       .get(org, item) as { id: number };
     const undo_historical_approval = queueProbe(db);
@@ -4876,7 +4891,11 @@ fi
         const early = await plan("staging");
         eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging cannot bypass the original preview");
         eq((await plan("preview", person)).status, 403, "requester cannot review owner targets");
-        eq((await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" })).status,
+        // ?environment=production is the read of production learning (ffccbed4f); it offers no rehearsal, and rehearsing production is refused
+        const production = await call(hub, "GET", delivery + "?environment=production&assignment=" + assignment_sha256, { tok: "own" });
+        eq([production.status, production.body.environment, production.body.rehearsal, production.body.approval], [200, "production", undefined, undefined], "production is read as learning, with no rehearsal to approve");
+        eq((await call(hub, "POST", "/v1/programs/" + key.slice(0, 16) + "/rehearse", { tok: "own", body: { scope_kind: "single_repository", target: "orders", environment: "production",
+          assignment_sha256, single_sha256: digest("production"), review_sha256: digest("production"), composite_sha256: digest("production"), protected_sha256: digest("production") } })).status,
           400, "production is outside the single-repository rehearsal path");
         const foreign = await call(hub, "GET", delivery + query("preview").replace(assignment_sha256, digest("another assignment")), { tok: "own" });
         eq([foreign.status, foreign.body.approval], [409, undefined], "only the original assignment can resolve the checkout");
@@ -5156,9 +5175,9 @@ fi
           const retained = await call(reopenedOperator, "GET", original, { tok: person });
           const retainedRow = publicRow(retained);
           eq([retained.status, retainedRow?.item_id, retainedRow?.request_ref, retainedRow?.agreement_sha256, retainedRow?.outcome_history],
-            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met", generation: 2,
-              value: 0, samples: observer.min_samples, observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at,
-              prior_misses: 1, agreement_sha256: outcome_id, evidence_sha256: fresh.sha256 }], "a new listener reads the exact signed operator history");
+            [200, item, requestRef, outcome_id, { scope: "rehearsal", environment: "staging", state: "met", value: 0, samples: observer.min_samples, generation: 2,
+              observed_at: fresh.report.observed_at, expires_at: recovered?.measurement?.expires_at, evidence_sha256: fresh.sha256,
+              prior_misses: 1, agreement_sha256: outcome_id }], "a new listener reads the exact signed operator history");
           const evidence = retainedRow?.rehearsal_evidence as { installation_sha256?: string; incident?: Record<string, string> } | undefined;
           eq([evidence?.installation_sha256, evidence?.incident?.state, evidence?.incident?.miss_sha256, evidence?.incident?.restored_sha256],
             [due.installation_sha256, "target_restored", first.sha256, fresh.sha256], "the same installation carries the original miss and recovery");
