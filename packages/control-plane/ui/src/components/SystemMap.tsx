@@ -33,7 +33,9 @@ export const repoId = (s: string): string => s.toLowerCase().replace(/^(?:github
 export function SystemMapRows({ map, scope }: { map: SystemMapData; scope?: string }) {
   const [limit, setLimit] = useState(PAGE), [gaps, setGaps] = useState(PAGE);
   const byId = new Map(map.nodes.map((n) => [n.id, n]));
-  const mine = (r: string | undefined): boolean => !!r && !!scope && repoId(r) === repoId(scope);
+  // two folders may differ only in case; only a code host name is matched loosely
+  const hosted = (s: string): boolean => /^github:/i.test(s);
+  const mine = (r: string | undefined): boolean => !!r && !!scope && (r === scope || ((hosted(r) || hosted(scope)) && repoId(r) === repoId(scope)));
   const links = map.links.filter((l) => !scope || mine(l.source.repo) || mine(byId.get(l.from)?.repo) || mine(byId.get(l.to)?.repo));
   const ends = new Set(links.flatMap((l) => [l.from, l.to]));
   const order = Object.keys(KINDS);
