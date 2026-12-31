@@ -1094,6 +1094,9 @@ function runTenancyInner(db: Db, args: string[], io: { out: (s: string) => void;
   const [group, verb] = args;
   const rest = args.slice(2);
   for (const v of valued) { const i = rest.indexOf(v); if (i >= 0 && (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--"))) { io.err(`loki tenancy: ${v} needs a value\n`); return 2; } }
+  // an option this command does not know is refused: ignored, a mistyped --dry-run would still remove. retention takes its own --<kind> options.
+  const unknown = group === "retention" ? undefined : rest.find((a) => a.startsWith("--") && !valued.includes(a) && !["--all", "--json", "--whole"].includes(a));
+  if (unknown !== undefined) { io.err(`loki tenancy: unknown option ${unknown}; nothing was changed\n`); return 2; }
   const pos = positional(rest, valued);
   try {
     if (group === "cap" && verb) {

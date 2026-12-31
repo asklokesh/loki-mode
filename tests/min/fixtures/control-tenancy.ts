@@ -3550,6 +3550,10 @@ await leg("disconnecting: the command the Organisations page shows, run as writt
     const r = Bun.spawnSync(["bash", "-c", command], { env: { ...bare, PATH: `${bin}:${bare.PATH}`, STORE: store, ...(flag ? {} : { LOKI_CONTROL_DB: store }) } });
     return { code: r.exitCode, said: r.stdout.toString() + r.stderr.toString() };
   };
+  const mistyped = Bun.spawnSync(["bash", "-c", `${shown!.replace("<org>", "acme").replace("owner/name", "acme/api")} --dry-run`], { env: { ...bare, PATH: `${bin}:${bare.PATH}`, LOKI_CONTROL_DB: store } });
+  eq(mistyped.exitCode, 2, `an option the command does not have is refused: ${mistyped.stdout}${mistyped.stderr}`);
+  ok(mistyped.stderr.toString().includes("unknown option --dry-run"), `the refusal names the option: ${mistyped.stderr}`);
+  eq(sq.query("select count(*) n from project_repos where repo in ('acme/api', 'acme/two')").get(), { n: 2 }, "a refused command removed nothing");
   for (const [repo, flag] of [["acme/api", false], ["acme/two", true]] as const) {
     const r = typed(repo, flag), how = flag ? "with --db" : "with LOKI_CONTROL_DB";
     eq(r.code, 0, `${how}: ${r.said}`);
