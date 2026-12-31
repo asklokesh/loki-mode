@@ -402,7 +402,7 @@ const spentOf = (usd: number, unpriced: number | null | undefined): string => `$
 
 /** Within cost and within capacity. Every number is the one its own screen shows (spending limits, team budgets, runners): the same reads, so there is one definition
  *  of each, and the Hub decides who may read them. */
-function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; org: string; team: string; orgs: number; names?: Record<string, string>; readAt: string }) {
+function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; org: string; team: string; orgs: string[]; names?: Record<string, string>; readAt: string }) {
   const [caps, setCaps] = useState<Read<CapsAnswer>>();
   const [pools, setPools] = useState<Read<PoolsAnswer>>();
   const [runners, setRunners] = useState<Read<Runner[]>>();
@@ -410,7 +410,9 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
   const admin = !who || who.kind === "owner" || (who.held_to == null && !!who.scopes?.includes("org:admin"));
   const owner = !who || who.kind === "owner";
   // team budgets and workers are read for the caller's own organisation only, so another organisation's page does not borrow them
-  const own = !org || (owner ? orgs < 2 : who?.org === org);
+  // whoami names the caller's organisation, the owner's too: the page's filter list holds only organisations with work, so its length cannot say this
+  const own = !org || (who?.org ? who.org === org : owner && orgs.length < 2);
+  const several = orgs.length > 1 || (!!who?.org && [...orgs, org].some((o) => !!o && o !== who.org));
   // spending limits too, except that the Hub's owner may read a named organisation's: for anyone else ?org is not honoured
   const askCaps = admin && (owner || own);
   useEffect(() => {
@@ -438,7 +440,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
       <p className="lk-f2 lk-sm">This calendar month (UTC), as the limits count it: the priced cost of runs that started in the month. The period and repository filters do not apply.</p>
       {caps === undefined || pools === undefined ? <Loading what="Reading the limits" rows={2} /> : <>
         {caps === "failed" || pools === "failed" ? <p className="lk-sm" role="status">Some limits could not be read.</p> : null}
-        {orgs > 1 && (capRows.length || budgets.length) ? <p className="lk-f2 lk-sm">Limits shown for {whose}.</p> : null}
+        {several && (capRows.length || budgets.length) ? <p className="lk-f2 lk-sm">Limits shown for {whose}.</p> : null}
         {team && capRows.length ? <p className="lk-f2 lk-sm">Spending limits are for the whole organisation and are not split by team.</p> : null}
         {capRows.map((c) => <p key={`${c.scope}/${c.subject}`} className="lk-sm">
           <span className="lk-name">{c.subject === "*" ? `Each ${c.scope}` : c.subject}</span>{" "}
@@ -450,7 +452,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
         {!own ? <p className="lk-f2 lk-sm">{!owner && admin ? "Spending limits and team budgets" : "Team budgets"} are shown for your own organisation only.</p> : null}
         {!capRows.length && caps !== "failed" && (own ? !budgets.length && pools !== "failed" : owner && caps)
           ? <p className="lk-f2 lk-sm">{!own ? `No spending limit is set for ${whose}.`
-            : `No spending limit${team ? ", and no budget for this team," : " or team budget"} that you can see is set${orgs > 1 ? ` for ${whose}` : ""}.`}</p> : null}
+            : `No spending limit${team ? ", and no budget for this team," : " or team budget"} that you can see is set${several ? ` for ${whose}` : ""}.`}</p> : null}
       </>}
       <h2>Are we within capacity?</h2>
       {runners === undefined ? <Loading what="Reading the workers" rows={1} /> : runners === "failed" ? <p className="lk-sm" role="status">The workers could not be read.</p>
@@ -461,7 +463,7 @@ function Limits({ who, org, team, orgs, names, readAt }: { who: WhoAmI | null; o
         </>}
       {hub === "failed" ? <p className="lk-sm" role="status">The Hub's queue limit could not be read.</p> : hub ? <p className="lk-sm">
         {hub.settings.halted ? `The queue is halted${hub.settings.reason ? `: ${hub.settings.reason}` : ""}.` : hub.settings.max_open === null ? "No Hub-wide limit on open queue items is set." : `The Hub takes at most ${hub.settings.max_open} open queue items.`}
-        {hub.settings.halted ? null : !org ? (orgs > 0 ? " Choose an organisation to see its own limit." : null)
+        {hub.settings.halted ? null : !org ? (orgs.length > 0 ? " Choose an organisation to see its own limit." : null)
           : !hub.org ? null : hub.org.max_open === null ? ` No limit of its own is set for ${orgName(org)}.` : ` ${orgName(org)} takes at most ${hub.org.max_open} open queue items.`}
       </p> : null}
     </section>
@@ -754,7 +756,7 @@ export function Montrics({ who }: { who: WhoAmI | null }) {
       <div className="lk-scroll" tabIndex={0} aria-label="Metrics">
         {err ? <ErrorNote title="Could not refresh Metrics" what={`Showing the last response for this selection. ${err.message}`} action={<Button onClick={reread}>Try again</Button>} /> : null}
         <MontricsView page={page} cost={cost} needs={needs} asked={asked} q={q} here={here} onOpen={(rows) => set({ open: rows })} onFilter={onFilter} said={said} share={share} csv={csv} target={target} targetChanged={() => void readTarget()} numbersChanged={reread} />
-        <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs.length} names={page.names?.orgs} readAt={page.read_at.runs} />
+        <Limits who={who} org={asked.org} team={asked.team} orgs={page.filters.orgs} names={page.names?.orgs} readAt={page.read_at.runs} />
         {who && (who.kind === "owner" || who.kind === "user") && (who.kind === "owner" || who.held_to === null) ?
           <InstallationHistory key={key} who={who} period={page.period} /> : null}
         {(who?.company || who?.kind === "owner") && readiness === "unavailable" ?
