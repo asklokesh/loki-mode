@@ -28,6 +28,7 @@ const ledger = await import(src("ship/ledger.ts"));
 const { deployProgram, rollBackProgram, readProgramBuilds, monitorProgram } = await import(src("ship/program_deploy.ts"));
 const { runDeployCli } = await import(src("ship/cli.ts"));
 const { sealProgramComposite } = await import(src("util/composite_seal.ts"));
+const { findBrowser } = await import(src("util/own_browser.ts"));
 
 const REHEARSAL = process.argv[4] === "--incident-rehearsal";
 const share = REHEARSAL ? null : /^([1-9]\d*)\/([1-9]\d*)$/.exec(process.env["SHIP_PART"] ?? ""); // as ship.ts: every k-th leg from the p-th, each one named
@@ -1471,6 +1472,8 @@ await leg("P18s a single assigned repository needs its exact terminal receipt an
   const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
   const m = await joint(GOOD, GOOD, false, true, true);
   const home = m.home, goal = "Independently review the original order service";
+  // P18w deployed under the same origin name, and a deploy record follows that name (util/repo_record.ts), not the folder. Start this project's own.
+  rmSync(envs.placeOf(home).recordDir, { recursive: true, force: true });
   const goal_sha256 = rg.programKey(goal), program = goal_sha256.slice(0, 16), request_ref = randomUUID();
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const observer = { public_key: publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex"),
@@ -3082,10 +3085,11 @@ await leg("P44 application records opt in only via an exact simple local policy"
 for (const pair of [false, true]) await leg(pair ? "P47 mismatched operation IDs stop mid-rollout and trigger reversal" :
   "P45 a phased customer gate binds direct commands and every forward activation", async () => {
   let change: (() => void) | undefined;
-  const probes: string[] = [];
+  // Apart from the probes: what the browser of this computer, when it has one, reads for the accessibility report after an accepted deploy.
+  const probes: string[] = [], pages: string[] = [];
   const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
     const path = new URL(req.url).pathname;
-    probes.push(path);
+    (req.headers.get("user-agent")?.includes("Chrome/") ? pages : probes).push(path);
     if (path === "/pricing/staging/health" && change) {
       const once = change;
       change = undefined;
@@ -3096,7 +3100,7 @@ for (const pair of [false, true]) await leg(pair ? "P47 mismatched operation IDs
   try {
     const m = await phased("http://127.0.0.1:" + srv.port, "direct", false, pair ? "pair" : true);
     const api = m.members[0]!, caller = m.members[1]!;
-    const snapshot = () => [probes.length, ...m.records.map(d => ledger.readShip(d).length)];
+    const snapshot = () => [probes.length, pages.length, ...m.records.map(d => ledger.readShip(d).length)];
     const checked = async (dir: string, ...args: string[]) => {
       const before = snapshot(), r = await said(() => runDeployCli([...args, "--target", "web", "--dir", dir]));
       yes(r.code === 1 && r.err.includes("signed phased program"), args.join(" ") + " refused " + JSON.stringify(r));
@@ -3146,10 +3150,12 @@ for (const pair of [false, true]) await leg(pair ? "P47 mismatched operation IDs
     put(2, 0);
     change = () => put(3, 2);
     probes.length = 0;
+    pages.length = 0;
     const result = await deployProgram(m.home, { ...m.request, environment: "staging" });
     yes(!result.ok && !change && result.refused.some((s: string) => s.includes("observation")), "a newer preview report stopped staging");
     eq(probes, ["/pricing/preview/health", "/invoices/preview/health", "/labels/preview/health",
       "/pricing/staging/health", "/pricing/staging/health"], "after checking preview, only expansion and its reversal");
+    eq(pages.filter(p => p !== "/favicon.ico"), findBrowser().browser ? ["/pricing/staging"] : [], "only the accepted expansion's page is read");
     eq(result.rolled_back.map((s: any) => s.end), ["rolled back"], "safe reversal despite pending operations");
     eq(result.reconciliation.map((o: any) => [o.environment, o.state, o.generation ?? null]), [["preview", "outstanding", 3], ["staging", "waiting", null]], "report current status");
     const end = envs.completed(ledger.readShip(m.records[0]), result.move_id);
