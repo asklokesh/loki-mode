@@ -10,6 +10,7 @@ import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
 import { hasLocalRehearsalLearning, Learning, LocalRehearsalLearning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
+import { SystemMap } from "./SystemMap";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
@@ -17,6 +18,9 @@ import { DataTable, FilterBar, type Column } from "./Table";
 import { StateWord, type Weight } from "./LabelWord";
 
 const KIND: Record<KnownSource["kind"], string> = { code: "Repository on this computer", code_host: "Issues and reviews", tracker: "Tickets", documents: "Documents" };
+// The server sends this with a fact whose owner or dates it has something to say about.
+declare module "../api" { interface KnownFact { terms_words?: string } }
+
 const STATE: Record<FactState, { word: string; weight?: Weight; means: string }> = {
   current: { word: "Fresh", means: "Nothing it is about has changed since." },
   stale: { word: "Stale", weight: "look", means: "What it is about has changed since. It is marked whenever it is used." },
@@ -47,6 +51,7 @@ const factColumns: Column<KnownFact>[] = [
       <>
         {link ? <a className="lk-name" href={link} target="_blank" rel="noopener noreferrer">{title}</a> : <span className="lk-name">{title}</span>}
         {f.state !== "current" && f.why_stale ? <span className="lk-f3 lk-xs lk-line">{f.why_stale}</span> : null}
+        {f.terms_words ? <span className="lk-f3 lk-xs lk-line">{f.terms_words}</span> : null}
         {more || f.path ? <details><summary className="lk-tap">Details</summary><pre className="lk-code lk-long">{[f.path, more ? f.text.slice(0, 2000) : null].filter(Boolean).join("\n\n")}</pre></details> : null}
       </>
     );
@@ -109,6 +114,7 @@ export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, 
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
       {map ? <Dependencies map={map} scope={scope} /> : null}
+      {map ? <SystemMap scope={scope} /> : null}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
       {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
