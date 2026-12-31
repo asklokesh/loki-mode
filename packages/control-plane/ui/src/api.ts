@@ -599,7 +599,7 @@ export async function probeWhoami(): Promise<{ status: number; body: unknown }> 
   } catch { return { status: 0, body: null }; }
 }
 /** The reads only the Hub's owner may make (server/auth.ts "machine"). A person of an organisation is told so here, as the server would tell them, and nothing is sent. */
-const OWNER_ONLY = /^\/v1\/(backup|config|doctor|programs|providers(?!\/stand-ins)|repo\/knowledge|knowledge\/folder|repos|service|share|ship\/(history|look-after|place|plan)|transforms|verify-pr\/(checks|setup)|workspace)([/?]|$)/;
+const OWNER_ONLY = /^\/v1\/(backup|config|customer-effect|doctor|programs|providers(?!\/stand-ins)|repo\/knowledge|knowledge\/folder|repos|service|share|ship\/(history|look-after|place|plan)|transforms|verify-pr\/(checks|setup)|workspace)([/?]|$)/;
 // Preview files and the proof page are local. A shared Hub can also report a runner's check to a reader.
 const RUN_FILE = /^\/v1\/runs\/[^/]+\/[^/]+\/(previews|app-proof)(\?|$)/;
 const APP_CHECK = /^\/v1\/runs\/[^/]+\/[^/]+\/app-proof\/run(\?|$)/;

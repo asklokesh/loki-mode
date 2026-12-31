@@ -1291,7 +1291,7 @@ async function fixtureReader(dir: string, scope: {
     return raw;
   };
   const privateFields = [scope.receiver, scope.reader, head, public_key, dir];
-  return { enrollment, proof, file, pins, privateFields };
+  return { enrollment, proof, file, pins, privateFields, head, base_ref };
 }
 await leg("Local goal dependency requires a separate reader and keeps its enrollment private", async () => {
   const { createHash, generateKeyPairSync } = await import("node:crypto");
@@ -1332,7 +1332,7 @@ await leg("Local goal dependency requires a separate reader and keeps its enroll
     const observer = { public_key, max_age_s: 120, min_samples: 2, target: "orders", environment: "preview" };
     const observer_sha256 = hash(JSON.stringify(observer));
     env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo], observer });
-    const { enrollment, proof, pins, privateFields } = await fixtureReader(dir, { org, project, host, repo, requester,
+    const { enrollment, proof, pins, privateFields, head, base_ref } = await fixtureReader(dir, { org, project, host, repo, requester,
       scope_action, reader, reader_scope_action, receiver, observer_sha256 });
     const opaque = (value: unknown) => {
       const text = JSON.stringify(value);
@@ -2122,7 +2122,7 @@ fi
       process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
       try {
         const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-        eq(changed.body.destinations, independent ? [] : [{ repo, project, checkout_ready: true, observer: null }],
+        eq(changed.body.destinations, independent ? [] : [{ project, repo, checkout_ready: true, observer: null }],
           "a multi-repository policy withholds the single-repository measurement offer");
         eq((await submit()).body.code, independent ? "dependency_changed" : "observer_changed", "cannot take one member of a multi-repository policy");
       } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
