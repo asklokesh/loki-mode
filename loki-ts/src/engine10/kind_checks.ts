@@ -7,7 +7,7 @@ import { migrationFindings } from "./migration_rules.ts";
 import { notStartedCheck, runCheck, type RunOpts, type VerifyCheck } from "./stages/verify.ts";
 import type { RunContext } from "./types.ts";
 
-type Env = { ctx: RunContext; changed: string[]; signal: AbortSignal; checks: VerifyCheck[]; opts: RunOpts; na: string[] };
+type Env = { ctx: RunContext; changed: string[]; all: readonly string[]; signal: AbortSignal; checks: VerifyCheck[]; opts: RunOpts; na: string[] };
 
 /** The nearest directory at or above `file` (repository-relative, "." for the root) that holds one of `markers`. A deleted file still counts for its chart or overlay. */
 function owner(repo: string, file: string, markers: readonly string[]): string | null {
@@ -65,7 +65,7 @@ async function helm(e: Env): Promise<void> {
 }
 
 const KUSTOMIZATION = ["kustomization.yaml", "kustomization.yml", "Kustomization"];
-const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^git@|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
+const REMOTE = /^[a-z][\w+.-]*:|:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+[/:]|\?ref=|\/\//i;
 /** True when building `dir` would fetch something: kubectl kustomize downloads a URL or a git repository it is pointed at. Local bases are followed. */
 function fetches(dir: string, seen = new Set<string>()): boolean {
   if (seen.has(dir)) return false;
@@ -158,7 +158,7 @@ async function notebook(e: Env, files: string[]): Promise<void> {
 }
 
 function migrations(e: Env): void {
-  const found = migrationFindings(e.ctx.repoDir, e.ctx.baseSha, e.changed);
+  const found = migrationFindings(e.ctx.repoDir, e.ctx.baseSha, e.all);
   if (found.files.length) {
     const why = found.problems.join("; ");
     const check: VerifyCheck = { name: "lint:migrations", cmd: "migration rules (static, no database)", duration_s: 0, ...(why ? { result: "fail", reason: why, first_error: found.problems[0]! } : { result: "pass" }) };
@@ -197,12 +197,13 @@ const KINDS: readonly ((e: Env) => void | Promise<void>)[] = [
   unchecked,
 ];
 
-/** Runs the checks that fit the changed files and returns what was not checked, for not_applicable. Takes runLintChecks' list and options. */
+/** Runs the checks that fit the changed files and returns what was not checked, for not_applicable. Takes runLintChecks' list and options.
+ *  `all` is every changed file of the run: a new migration's order and reversal are read across all of them, also on a round that lints only what changed since. */
 export async function runKindChecks(
-  ctx: RunContext, changed: string[], signal: AbortSignal, checks: VerifyCheck[], opts: RunOpts & { api?: unknown; keep?: unknown; untouched?: unknown; base?: unknown } = {},
+  ctx: RunContext, changed: string[], signal: AbortSignal, checks: VerifyCheck[], opts: RunOpts & { api?: unknown; keep?: unknown; untouched?: unknown; base?: unknown; all?: readonly string[] } = {},
 ): Promise<{ na: string[] }> {
-  const { api: _api, keep: _keep, untouched: _untouched, base: _base, ...runOpts } = opts;
-  const e: Env = { ctx, changed, signal, checks, opts: runOpts, na: [] };
+  const { api: _api, keep: _keep, untouched: _untouched, base: _base, all = changed, ...runOpts } = opts;
+  const e: Env = { ctx, changed, all, signal, checks, opts: runOpts, na: [] };
   for (const kind of KINDS) await kind(e);
   return { na: e.na };
 }

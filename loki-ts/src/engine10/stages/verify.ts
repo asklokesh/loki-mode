@@ -301,7 +301,7 @@ export function editedTestTitles(repoDir: string, baseSha: string, rel: string):
 }
 const dedupeTests = (tests: TestRef[]): TestRef[] => [...new Map(tests.map((t) => [`${t.runner}:${t.path}`, t] as const)).values()];
 export { changedFiles } from "../../util/check_result.ts"; // one owner: check_result.ts (diffFiles builds on it)
-interface RunOpts {
+export interface RunOpts {
   path?: string; // PATH override, tests only, so "missing tool" never depends on the host
   stdin?: string;
   protect?: boolean; // FC-02: Wall or task-relevant check, never harness-owned
@@ -1501,7 +1501,7 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
       const lintList = complete || [...(qs?.blocking ?? [])].some((n) => n.startsWith("lint:")) ? changed : changed.filter((f) => qs?.since.includes(f)); // L025: a quick verify lints only what changed since, unless a lint check blocked last time
       const lintOpts = { api, wall: wallPaths, keep: new Set([...changed, ...named]), untouched: lintUntouched, ...(baseOnDemandOn() ? { base: () => { const d = bt.get(changed, zg0); return d ? { dir: d, link: bt.link } : null; } } : {}) };
       const lintPre = await runLintChecks(ctx, lintList, signal, checks, lintOpts);
-      kindNa = (await runKindChecks(ctx, lintList, signal, checks, lintOpts)).na; // checks by kind of file, for what runLintChecks does not cover
+      kindNa = (await runKindChecks(ctx, lintList, signal, checks, { ...lintOpts, all: changed })).na; // checks by kind of file, for what runLintChecks does not cover
       preRed.names.push(...lintPre); // TEN-QUALITY-03: the same pre-existing path tests use
       if (lintPre.length) attr.line = [attr.line, `baseline: ${lintPre.join(", ")} static diagnostics already on base (not blocking)`].filter(Boolean).join("; ");
       preRed.names.push(...lintUntouched); // LINT-UNTOUCHED: disclosed on the baseline line, never a cap or fix-round input
