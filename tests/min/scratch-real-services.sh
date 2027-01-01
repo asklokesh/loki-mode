@@ -62,6 +62,32 @@ const src = execFileSync("git", ["show", "c6990c747:loki-ts/src/engine10/proof_r
 const head = "export const PROOF_HELPER_SH = `", a = src.indexOf(head) + head.length, b = src.indexOf("`;\n", a);
 process.stdout.write(eval("`" + src.slice(a, b) + "`"));' > "$BASE_HP" 2>/dev/null
 bash -n "$HP" && ok "W0 the helper text written from PROOF_HELPER_SH is valid bash" || bad "W0 helper text is not valid bash"
+# A probe can export a local name for the checkout. The replay runs in a different shell and copy.
+(
+    . "$HP"
+    export LOKI_REPO="$T/first copy" LOKI_PROOF_LOG="$T/alias.log"
+    mkdir -p "$LOKI_REPO" "$T/other copy"
+    export R="$LOKI_REPO" ROOT=not-a-root
+    loki_call 1 node -e 'console.log(process.env.R, Boolean(process.env.ROOT))'
+    unset R
+    loki_call 2 node -e 'console.log(Boolean(process.env.R))'
+    R="$LOKI_REPO"
+    loki_call 3 node -e 'console.log(Boolean(process.env.R))'
+) > "$T/alias.out"
+if bun --no-env-file --config=/dev/null -e '
+  const { spawnSync } = await import("node:child_process");
+  const [a,b,c] = (await Bun.file(process.argv[1]+"/alias.log").text()).trim().split("\n").map(line => {
+    const r=JSON.parse(line.split(" CALL ")[1]);
+    if(r.exit!==0) throw Error("probe did not run");
+    return Buffer.from(r.argv,"base64").toString().split("\0").slice(0,-1);
+  });
+  if(a.includes("ROOT=not-a-root") || b[0]!=="node" || c[0]!=="node") throw Error("recorded unrelated or unexported value");
+  const other=process.argv[1]+"/other copy";
+  const argv=a.map(w=>w.replaceAll(process.argv[1]+"/first copy",other));
+  const p=spawnSync(argv[0],argv.slice(1),{env:{PATH:process.env.PATH,ROOT:"set"},encoding:"utf8"});
+  if(p.status!==0 || p.stdout.trim()!==other+" true") throw Error("replay lost the checkout");
+' "$T"; then ok "replayed probe binds only the exported checkout alias to the new copy"; else bad "probe root alias replay"; fi
+
 
 # W1: nothing listening -> returns 1 within 5 s, stderr names the wait, stdout has no LOKI-PROOF; a server-backed leg returns 0
 FP="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"

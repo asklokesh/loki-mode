@@ -398,6 +398,22 @@ _lb64() { base64 | tr -d '\\n'; }
 _lcall() {
   local kind="$1" n="$2" what="$3" rule="$4"; shift 4
   case "$n" in ''|*[!0-9]*) echo "loki_call: the item number is missing" >&2; return 0 ;; esac
+  # A probe may export a checkout alias its Node snippet reads. The later proof
+  # gets only argv and cwd. Run and record the same argv so unfold can rebase
+  # the path. Never capture arbitrary names, non-root values or shell locals.
+  if [ "$kind" = c ] && [ -n "\${LOKI_REPO:-}" ] && [ "\${1:-}" = node ] && [ "\${2:-}" = -e ]; then
+    local alias snippet="\${3:-}" bound=no
+    for alias in R ROOT REPO REPO_ROOT PROJECT_ROOT; do
+      case "$snippet." in
+        *"process.env.$alias"[!a-zA-Z0-9_$]*)
+          if [ "\${!alias:-}" = "$LOKI_REPO" ] && [[ "$(declare -p "$alias")" = "declare -x "* ]]; then
+            set -- "$alias=$LOKI_REPO" "$@"
+            bound=yes
+          fi ;;
+      esac
+    done
+    if [ "$bound" = yes ]; then set -- env "$@"; fi
+  fi
   local -x ${Object.entries(PLAIN_OUT).map(([k, v]) => `${k}=${v}`).join(" ")}
   what="\${what//|//}"; what="$(printf '%s' "$what" | tr '\\n' ' ')"
   local of rc t0 lim="\${LOKI_STEP_MAX_S:-}" extra="" line cmdline
