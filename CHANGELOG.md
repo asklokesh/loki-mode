@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.150.0 - Reviews cost less to start, and the checker writes checks that count
+
+### Lower cost for the same checks
+
+- The session that reviews a change now uses the five minute prompt cache, as the building and checking sessions already did. It paid the one hour price before, which costs more to write. `LOKI_E10_CACHE_TTL=1h` keeps the one hour cache for every session.
+
+### Checks that can be compared
+
+- Loki runs each check on the code with the change and without it, and compares the two only when the command and the files it names are the same. The checker is now told not to name a built copy of the product in a command, because that file is different on each side. Such checks did not count before, so a right change could end NOT PROVEN.
+- Nothing about what VERIFIED asks for has changed.
+
 ## v13.149.0 - Close a finished issue from the terminal or the Hub, and a fair read of work that is already merged
 
 ### Close an issue whose pull request is merged
