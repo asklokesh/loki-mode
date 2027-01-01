@@ -2440,6 +2440,24 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
       return { ...c, comparison, ...(!launch && invocation ? { invocation } : {}), ...(launch ? { launch } : {}), ...(unread ? { unread: true as const } : {}), ...(!c.ok ? { asserted } : {}) };
     });
   };
+  // One repository and one proof. Keep only successful reads of a pinned
+  // base. The buffers never leave this closure. Each copy still gets its own
+  // files and must run every build, probe and proof.
+  const originals = new Map<string, Buffer>();
+  let room = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(baseSha) ? 16 << 20 : -1;
+  const restore = (wt: string, path: string): void => {
+    let bytes = originals.get(path);
+    if (!bytes) {
+      bytes = execFileSync("git", ["-C", repoDir, "show", `${baseSha}:${path}`], { maxBuffer: 64 << 20, timeout: 20_000, stdio: ["ignore", "pipe", "ignore"] });
+      if (bytes.length <= room && originals.size < 1024) {
+        originals.set(path, bytes);
+        room -= bytes.length;
+      }
+    }
+    const dst = join(wt, path);
+    mkdirSync(dirname(dst), { recursive: true });
+    writeFileSync(dst, bytes);
+  };
   const slow = { script: 0, build: 0 }; let cut = false, lastRun: CopyRun | null = null;
   const once = async (mode: "control" | "marked" | "near" | "without" | "stand-ins" | "stated" | "bare", build = false, script = text, texts: readonly { path: string; text: string }[] = [], own = log): Promise<ProofCheck[] | string> => {
     lastRun = null; let roots: string[] = [], prepWhy = "", wt = "", ended = 0, look: ReturnType<typeof setTimeout> | undefined; const near = mode === "near", within = (s: number): number => (near ? Math.min(proofRerunS(env), 3 * s + 15) : proofRerunS(env));
@@ -2448,15 +2466,15 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
       if (process.platform !== "darwin") { try { const f = statfsSync(scratchDir); if (Number(f.bavail) * Number(f.bsize) < 5 * 2 ** 30) { prepWhy = "less than 5 GiB of disk is free, and off macOS the copy of the checkout may be a full copy"; return null; } } catch { /* unknown free space: the copy's own time limit still holds */ } }
       const cp = await run(process.platform === "darwin" ? ["cp", "-cR", repoDir, wt] : ["cp", "-R", "--reflink=auto", repoDir, wt], { timeoutMs: DEPS_COPY_MS, signal });
       if (cp.exitCode !== 0) { prepWhy = "Loki could not copy the checkout for the run without the change"; return null; }
-      for (const f of out?.testSide ?? []) { // no assertion of the session that wrote the change is in any copy
-        try { if (f.added) rmSync(join(wt, f.path), { force: true }); else { const bytes = execFileSync("git", ["-C", repoDir, "show", `${baseSha}:${f.path}`], { maxBuffer: 64 << 20, timeout: 20_000, stdio: ["ignore", "pipe", "ignore"] }); mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), bytes); } } catch { prepWhy = `Loki could not put ${f.path} back to the base commit in the copy`; return null; }
+      // No assertion of the session that wrote the change is in any copy.
+      for (const f of out?.testSide ?? []) {
+        try { if (f.added) rmSync(join(wt, f.path), { force: true }); else restore(wt, f.path); }
+        catch { prepWhy = `Loki could not put ${f.path} back to the base commit in the copy`; return null; }
       }
       if (mode === "without" || mode === "stand-ins" || mode === "stated") for (const f of revert) {
-        const dst = join(wt, f.path);
         try {
-          if (f.added) { if (onlyAdds || (restoreMove && moved === f.path)) rmSync(dst, { force: true }); continue; }
-          const bytes = execFileSync("git", ["-C", repoDir, "show", `${baseSha}:${f.path}`], { maxBuffer: 64 << 20, timeout: 20_000, stdio: ["ignore", "pipe", "ignore"] }); // bytes, not text: a changed file need not be UTF-8
-          mkdirSync(dirname(dst), { recursive: true }); writeFileSync(dst, bytes);
+          if (!f.added) restore(wt, f.path);
+          else if (onlyAdds || (restoreMove && moved === f.path)) rmSync(join(wt, f.path), { force: true });
         } catch { prepWhy = `Loki could not put ${f.path} back to the base commit in the copy`; return null; }
       }
       if (mode === "stand-ins" || mode === "bare" || mode === "marked" || mode === "near" || mode === "stated") for (const f of (mode === "bare" ? opts.madeUp : mode === "marked" ? (texts.length ? texts : marks.texts) : mode === "near" ? texts : mode === "stated" ? out?.answers.texts : opts.stubs) ?? []) { try { mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), f.text); } catch { prepWhy = `Loki could not write a stand-in for ${f.path} in the copy`; return null; } }
