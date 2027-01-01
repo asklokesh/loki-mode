@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.152.0 - Pi SDK and recovery for long builds
+
+### Choose a coding provider
+
+- Claude Code remains the default. Choose OpenCode or the bundled Pi SDK with `loki provider set opencode` or `loki provider set pi`. Pi runs in a container and supports OpenAI-compatible chat and Anthropic-compatible messages endpoints, including a model server you operate.
+- If your project used the old `loki` provider, switch to `pi` and replace `LOKI_ACP_MODEL` with `LOKI_PI_MODEL`. The former Codex and Gemini agent options now report migration instructions. Model selection and the editor protocol remain separate.
+- Set `LOKI_PI_COMPACT_READS=1` to try sending a short reference for identical long reads already visible to the model. Each read still runs and the session retains the full result. This option is off by default.
+
+### Keep long jobs running
+
+- Kubernetes Jobs and KEDA ScaledJobs have no chart deadline by default. Explicit limits still apply. Check saved values for an earlier 24-hour limit. A worker renews its lease during setup and execution and records failed renewals.
+- Interrupted runs record their last stage and available stop evidence. Recovery distinguishes missing completion from a known cancellation. The benchmark keeps hidden-test passes separate from interrupted deliveries.
+
 ## v13.151.0 - Clearer requirements and more reliable checks
 
 ### Keep the original request intact
