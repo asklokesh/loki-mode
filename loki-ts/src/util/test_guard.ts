@@ -63,28 +63,40 @@ const multiset = (text: string): Map<string, number> => { const m = new Map<stri
 /** Per-finding weakening of the pre-existing test files in a change. entries are the diff's status and path pairs (--no-renames); an added file is never read as weakened. Pure read, no model. */
 export function testWeakening(repoDir: string, baseSha: string, headSha: string | null, entries: { status: string; rel: string }[]): WeakFinding[] {
   const read = (rel: string, head: boolean): string => (head ? (headSha === null ? readFileSync(join(repoDir, rel), "utf8") : safeGit(repoDir, ["show", `${headSha}:${rel}`])) : safeGit(repoDir, ["show", `${baseSha}:${rel}`]));
-  const out: WeakFinding[] = [], texts = new Map<string, { base: string; head: string }>();
-  const pool: { title: string; body: string }[] = []; // cases added anywhere in the change: a rename or a move finds its case here
+  const out: WeakFinding[] = [];
+  type Occurrence = { file: string; test: CaseAt };
+  const missing: Occurrence[] = [], pool: Occurrence[] = [];
   for (const e of entries) {
     if (!isTestFile(e.rel)) continue;
+    let t: { base: string; head: string };
     try {
-      const base = e.status === "A" ? "" : read(e.rel, false), head = e.status === "D" ? "" : read(e.rel, true); texts.set(e.rel, { base, head });
-      const had = new Set(casesOf(base).map((c) => c.title)); for (const c of casesOf(head)) if (!had.has(c.title)) pool.push({ title: c.title, body: c.body });
-    } catch { if (e.status !== "A") out.push({ file: e.rel, line: 0, kind: "unreadable" }); }
-  }
-  for (const e of entries) {
-    const t = texts.get(e.rel); if (!t || e.status === "A") continue;
+      t = { base: e.status === "A" ? "" : read(e.rel, false), head: e.status === "D" ? "" : read(e.rel, true) };
+    } catch { if (e.status !== "A") out.push({ file: e.rel, line: 0, kind: "unreadable" }); continue; }
     const caseDrop = count(CASE_RE, t.head) < count(CASE_RE, t.base), skipRise = count(SKIP_RE, t.head) > count(SKIP_RE, t.base); // a finding holds only when the file-level count moves the same way, so a wrapped title, a parametrized case or an edited skipped title never holds
-    const baseCases = casesOf(t.base), headCases = casesOf(t.head), headBy = new Map(headCases.map((c) => [c.title, c] as const));
-    let rewrites = headCases.filter((c) => !baseCases.some((b) => b.title === c.title)).length; // new cases in this file stand in for a deleted one, one for one
-    for (const c of baseCases) {
-      const kept = headBy.get(c.title);
-      if (kept) { if (kept.asserts < c.asserts) out.push({ file: e.rel, line: kept.line, kind: "deleted_assertion" }); continue; }
-      const i = pool.findIndex((p) => p.title === c.title || (c.body !== "" && p.body === c.body));
-      if (i >= 0) { pool.splice(i, 1); continue; }
-      if (rewrites > 0) { rewrites--; continue; }
-      if (caseDrop) out.push({ file: e.rel, line: c.line, kind: "deleted_case" });
+    const baseCases = casesOf(t.base), headCases = casesOf(t.head);
+    // Suites may repeat a title. Reserve unchanged bodies first, then pair the remaining occurrences in file order.
+    // Each head case can account for only one base case, even when both bodies are identical.
+    const byTitle = new Map<string, CaseAt[]>();
+    for (const c of headCases) {
+      const group = byTitle.get(c.title);
+      if (group) group.push(c); else byTitle.set(c.title, [c]);
     }
+    const unmatched = baseCases.filter((c) => {
+      const group = byTitle.get(c.title), i = group?.findIndex((h) => h.body === c.body) ?? -1;
+      if (!group || i < 0) return true;
+      group.splice(i, 1);
+      return false;
+    });
+    for (const c of unmatched) {
+      const kept = byTitle.get(c.title)?.shift();
+      if (kept) {
+        if (kept.asserts < c.asserts) out.push({ file: e.rel, line: kept.line, kind: "deleted_assertion" });
+      } else if (caseDrop) missing.push({ file: e.rel, test: c });
+    }
+    // Only newly titled cases can replace another case. Repeating an existing title earns no rewrite credit.
+    const had = new Set(baseCases.map((c) => c.title));
+    for (const test of headCases) if (!had.has(test.title)) pool.push({ file: e.rel, test });
+    if (e.status === "A") continue;
     const before = multiset(t.base);
     t.head.split("\n").forEach((l, i) => {
       const k = l.trim(); if (!k) return; const left = before.get(k) ?? 0; if (left > 0) { before.set(k, left - 1); return; }
@@ -92,6 +104,18 @@ export function testWeakening(repoDir: string, baseSha: string, headSha: string 
       if (SKIP_RE.test(l)) { if (skipRise) out.push({ file: e.rel, line: i + 1, kind: "skip_marker" }); }
       else if (ALWAYS_TRUE_RE.test(l)) out.push({ file: e.rel, line: i + 1, kind: "always_true" });
     });
+  }
+  // Consume each candidate just once. Resolve moves and renames before allowing a same-file rewrite.
+  const consume = (matches: (p: Occurrence) => boolean): boolean => {
+    const i = pool.findIndex(matches);
+    if (i < 0) return false;
+    pool.splice(i, 1);
+    return true;
+  };
+  const remaining = missing.filter(({ test }) => !consume((p) => test.body !== "" && p.test.body === test.body))
+    .filter(({ test }) => !consume((p) => p.test.title === test.title));
+  for (const { file, test } of remaining) {
+    if (!consume((p) => p.file === file)) out.push({ file, line: test.line, kind: "deleted_case" });
   }
   return out;
 }

@@ -6286,6 +6286,24 @@ set("a.test.ts", base.replace('it("subs"', 'it.skip("subtracts"'));
 res("weakening: the title of an already skipped case edited does not hold", weakeningHeldFiles(testWeakening(R, B2, null, [{ status: "M", rel: "a.test.ts" }])).length === 0);
 set("a.test.ts", base); sh(R, "reset", "-q", "--hard", B);
 res("weakening: LOKI_E10_TEST_WEAKENING=0 is the opt-out and the default is on", testWeakeningOn({ LOKI_E10_TEST_WEAKENING: "0" }) === false && testWeakeningOn({}) === true);
+const twin = 'it("same", () => {\n  expect(a()).toBe(1);\n  expect(b()).toBe(2);\n});\n';
+const other = 'it("same", () => {\n  expect(c()).toBe(3);\n});\n';
+set("twins.test.ts", twin + other); sh(R, "add", "--", "twins.test.ts"); sh(R, "commit", "-q", "-m", "twins");
+const twinBase = sh(R, "rev-parse", "HEAD").trim();
+const changedTwins = (text: string) => {
+  set("twins.test.ts", text);
+  return testWeakening(R, twinBase, null, [{ status: "M", rel: "twins.test.ts" }]).map(x => x.kind + "@" + x.line).join(",");
+};
+res("weakening: adding an unrelated test leaves two same-title cases alone", changedTwins(twin + other + 'it("extra", () => {});\n') === "");
+res("weakening: reordering same-title cases preserves both bodies", changedTwins(other + twin) === "");
+res("weakening: removing one of two same-title cases holds at the missing case", changedTwins(other) === "deleted_case@1" && changedTwins(twin) === "deleted_case@5");
+res("weakening: an unchanged twin cannot mask a lost assertion in a reordered case", changedTwins(other + twin.replace("  expect(b()).toBe(2);\n", "")) === "deleted_assertion@4");
+res("weakening: identical repeated bodies still count separately", changedTwins(other + other) === "deleted_assertion@4");
+res("weakening: a renamed case cannot also replace its deleted sibling", changedTwins(twin.replace('"same"', '"new"')) === "deleted_case@5" && changedTwins(other.replace('"same"', '"new"')) === "deleted_case@1");
+const third = other.replace('"same"', '"third"').replace("c()", "d()");
+set("three.test.ts", other + third + third.replace("third", "fourth").replace("d()", "e()")); sh(R, "add", "--", "three.test.ts"); sh(R, "commit", "-q", "-m", "three");
+set("three.test.ts", other + other);
+res("weakening: copying a surviving test cannot replace deleted siblings", testWeakening(R, "HEAD", null, [{ status: "M", rel: "three.test.ts" }]).filter((x) => x.kind === "deleted_case").map((x) => x.line).join() === "4,7");
 const reply = "Done.\n\n| line | evidence | status |\n|---|---|---|\n| 1 | feedback.test.ts: stores vote | done |\n| 2 | replace.test.ts | done differently |\n| 3 | none | not done |\n\nDecided on my own\n- added an index on kb_article_feedback\n- renamed a helper\n\nLOKI_DONE";
 const t = parseClosingTable(reply);
 res("drift: the closing table rows and the Decided on my own items are parsed", !!t && t.rows.length === 3 && t.rows[1]!.status === "done differently" && t.decided.length === 2);
@@ -6304,7 +6322,7 @@ out="$(cd "$ROOT/loki-ts" && bun "$T/e10-contract.ts" 2>&1)"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "E10 contract-first: ${line#OK }" ;; "NO "*) bad "E10 contract-first: ${line#NO }" ;; esac
 done <<< "$out"
-[ "$(grep -c '^OK ' <<< "$out")" = "30" ] || bad "E10 contract-first unit script: want 30 OK lines, got $(grep -c '^OK ' <<< "$out")"
+[ "$(grep -c '^OK ' <<< "$out")" = "37" ] || bad "E10 contract-first unit script: want 37 OK lines, got $(grep -c '^OK ' <<< "$out")"
 grep -q '^OK ' <<< "$out" || { bad "E10 contract-first unit script produced no results"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
 
 # RM4 begin
