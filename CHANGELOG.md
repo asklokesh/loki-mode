@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.153.0 - Smaller edits and more reliable verification
+
+### Try one bounded edit
+
+- Run `LOKI_EDIT_MODEL=haiku loki edit --bounded "describe the edit"` at the root of a clean Git repository. This opt-in Claude Code path sends up to 32 KiB of tracked source and test context for one tool-free response. It applies only unambiguous replacements in existing source files.
+- The command returns JSON with the model, reported cost when available, elapsed time and included paths. A patch is explicitly unverified. Review the diff and run independent tests before merging. Normal Loki workflows are unchanged.
+
+### Keep independent checks working
+
+- Verification copies can reuse the same immutable base file bytes within one proof. Every copy still runs its own checks.
+- Node checks that refer to supported checkout aliases retain those references when run again in another copy. Loki still rejects a wrong result.
+- A command with an explicit finite deadline can now finish reporting a timeout even if an output stream or process notification never closes. Long runs without a deadline stay unlimited.
+
 ## v13.152.0 - Pi SDK and recovery for long builds
 
 ### Choose a coding provider
