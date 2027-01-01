@@ -13,7 +13,7 @@ export { reviewProvider, xvendorDefault, type ReviewProvider } from "../../counc
 import { claudeCallOverlay } from "../../util/credential_env.ts";
 import { childRemaining, runChildCli, withChildLedger } from "../../util/child_ledger.ts";
 import { ensureClaudeHelpCache } from "../../providers/claude_flags.ts";
-import { reviewArgv, reviewerReadsPictures } from "../../runner/providers.ts";
+import { engine10CacheTtlEnv, reviewArgv, reviewerReadsPictures } from "../../runner/providers.ts";
 import { ignoredPaths, safeGitRun, safeGit } from "../../util/safe_git.ts"; export { ignoredPaths }; import { acceptanceLines, acceptancePromptBlock, impliedLines, issueAcceptanceCapOn, issueAcceptanceOf } from "../../util/intent_card.ts";
 import { readRiskRecord } from "../../util/run_summary.ts"; import { capWhole, citesReviewRule, readReviewRules, reviewFlagLines, reviewRulesBlock, reviewRulesParts, type ReviewRules } from "../../util/reviewer_brief.ts";
 import { writeReviewerCost } from "../../providers/provider_cost.ts"; import { consultCallFor, type ConsultCall } from "../../features/opus_consult.ts";
@@ -664,7 +664,7 @@ export async function crossReview(ctx: RunContext, verdict: Wanted, head: string
   const results: CrossReview[] = [], outs: { stdout: string; stderr: string }[] = [], ran = new Set<number>(), opened = new Set<string>(); let threw = 0, traced = true; const sessionIds: string[] = [];
   if (p === "claude") noteRoleModel("review", agent?.model || pin || ctx.model); // ROLE-MODELS: the receipt's models_by_role
   const cancelsBefore = cancels, stopped = (): boolean => signal?.aborted === true || cancels !== cancelsBefore;
-  const env = p === "claude" ? await (async () => { await ensureClaudeHelpCache(); return claudeCallOverlay(); })().catch(() => null) : {}; // once for every read; null: the CLI cannot be set up, so each read says so
+  const env = p === "claude" ? await (async () => { await ensureClaudeHelpCache(); return { ...(await claudeCallOverlay()), ...engine10CacheTtlEnv({ ...process.env, LOKI_E10_STAGE: "review" }) }; })().catch(() => null) : {}; // once for every read; null: the CLI cannot be set up, so each read says so
   interface Slot { results: CrossReview[]; outs: { stdout: string; stderr: string }[]; sessionIds: string[]; ran?: number; own?: Iterable<string> | null; hostile?: string; threw?: boolean }
   const tagOf = (j: number): string => { const { rp, i } = reads[j]!; return (parts.length > 1 ? ` (part ${i + 1} of ${parts.length})` : "") + (rps.length > 1 ? ` (rules part ${rp + 1} of ${rps.length})` : ""); };
   const unavailable = (j: number): CrossReview => ({ provider: p, level: "not_run", notes: [`cross-review not run: ${p} CLI unavailable${tagOf(j)}`] });
