@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.154.0 - New files, local Pi edits and verification diagnostics
+
+### Make a focused edit
+
+- Use `loki edit --bounded --create src/report.py "write the report module"` to create one named source file in an existing source directory. Start in a clean, small repository. Inspect the unstaged file and run your tests.
+- Bounded edits can use an experimental local Pi connection. Set `LOKI_PROVIDER=pi`, `LOKI_EDIT_MODEL` to the exact served model and `OPENAI_BASE_URL` to your local streaming endpoint at `http://127.0.0.1:PORT/v1`. This mode uses no tools and requires an independent check. Claude Code remains the default.
+- Regular edit summaries count new untracked files, include reported model IDs and leave unavailable model costs unknown.
+
+### Reduce verification overhead
+
+- On macOS, verification checks which eligible processes still hold a working file without scanning every process. Repeated proof commands reuse encoded arguments within each call.
+- The release regression suite limits simultaneous jobs on macOS by default and records the run, last available stage, elapsed time and worker settings when a case times out. Explicit test settings still take precedence. A timeout remains an invalid result.
+
 ## v13.153.0 - Smaller edits and more reliable verification
 
 ### Try one bounded edit
