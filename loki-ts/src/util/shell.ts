@@ -36,6 +36,8 @@ export type ShellOpts = {
 // git/docker/jq output) we parse. Output beyond the cap is truncated.
 export const MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 
+type Capture = { text: string; cancel?: () => void };
+
 // Read a ReadableStream of bytes into a UTF-8 string, stopping once
 // MAX_STDOUT_BYTES have been accumulated. The stream is cancelled after the
 // cap so the producer is not left blocked on a full pipe. Returns the decoded
@@ -45,11 +47,12 @@ export async function readStreamCapped(
   maxBytes = MAX_STDOUT_BYTES,
   onFirstChunk?: () => void,
   onChunk?: (text: string) => void,
+  capture: Capture = { text: "" },
 ): Promise<string> {
   const reader = stream.getReader();
   let first = onFirstChunk;
   const decoder = new TextDecoder();
-  let out = "";
+  capture.cancel = () => { void reader.cancel().catch(() => {}); };
   let total = 0;
   try {
     while (total < maxBytes) {
@@ -65,15 +68,16 @@ export async function readStreamCapped(
       if (total > maxBytes) {
         // Keep only the slice that fits under the cap, then stop.
         const keep = value.byteLength - (total - maxBytes);
-        out += decoder.decode(value.subarray(0, keep), { stream: true });
+        capture.text += decoder.decode(value.subarray(0, keep), { stream: true });
         break;
       }
       const text = decoder.decode(value, { stream: true });
       if (onChunk && value.byteLength > 0) { try { onChunk(text); } catch { /* observer only */ } }
-      out += text;
+      capture.text += text;
     }
-    out += decoder.decode();
+    capture.text += decoder.decode();
   } finally {
+    delete capture.cancel;
     try {
       await reader.cancel();
     } catch {
@@ -81,7 +85,7 @@ export async function readStreamCapped(
     }
     reader.releaseLock();
   }
-  return out;
+  return capture.text;
 }
 
 // Run a command and capture stdout/stderr without throwing on non-zero exit.
@@ -128,13 +132,19 @@ export async function run(
       /* already exited */
     }
   };
+  // Sending a signal cannot settle a missed exit notification or an unclosed pipe.
+  // Only an explicit, finite deadline arms the fallback after the existing kill grace.
+  let release: (() => void) | undefined;
+  const timeout = opts.timeoutMs ?? 0;
+  const deadline = timeout > 0 && Number.isFinite(timeout)
+    ? new Promise<null>((resolve) => { release = () => resolve(null); }) : undefined;
   const stop = (): void => {
     // SIGTERM first; if the process ignores it, SIGKILL after 2s.
     signal("SIGTERM");
-    killTimer ??= setTimeout(() => signal("SIGKILL"), 2000);
+    killTimer ??= setTimeout(() => { signal("SIGKILL"); release?.(); }, 2000);
   };
   let timedOut = false; // SUITE-TIMEOUT: the caller learns the kill was the timer, not the program's own exit
-  if (opts.timeoutMs && opts.timeoutMs > 0) timer = armTimer(() => { timedOut = true; stop(); }, opts.timeoutMs); // NO-DEFAULT-BUDGET: Infinity arms nothing
+  if (deadline) timer = armTimer(() => { timedOut = true; stop(); }, timeout);
   const silenceMs = opts.silenceMs ?? (opts.timeoutMs !== undefined && !Number.isFinite(opts.timeoutMs) ? cmdSilenceS() * 1000 : undefined);
   let lastByte = Date.now(), seen = 0, silent = false, hung: HungInfo | undefined; const touch = (n: number): void => { lastByte = Date.now(); seen += n; };
   // HUNG-NOT-SLOW: the judge reads the recorded group (opts.group). A hung command is stopped; an unsure reading (no recorded group, or a wait Loki cannot judge) is stopped only by the old silence limit; one that works is never stopped.
@@ -143,14 +153,22 @@ export async function run(
   if (opts.signal) { if (opts.signal.aborted) stop(); else opts.signal.addEventListener("abort", stop, { once: true }); }
 
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
+    const out: Capture = { text: "" }, err: Capture = { text: "" };
+    const done = Promise.all([
       // v7.77.0 (W77-D LOW): bounded read so a runaway child cannot OOM the
       // parent. Timeout behavior above is preserved -- the cap is independent.
-      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(text.length); opts.onStdout?.(text); } : undefined),
-      quiet || opts.onStderr ? readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, undefined, (text) => { touch(text.length); opts.onStderr?.(text); }) : new Response(proc.stderr).text(),
+      readStreamCapped(proc.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES, opts.onFirstStdout, quiet || opts.onStdout ? (text) => { touch(text.length); opts.onStdout?.(text); } : undefined, out),
+      readStreamCapped(proc.stderr as ReadableStream<Uint8Array>, quiet || opts.onStderr ? MAX_STDOUT_BYTES : Infinity, undefined,
+        quiet || opts.onStderr ? (text) => { touch(text.length); opts.onStderr?.(text); } : undefined, err),
       proc.exited,
     ]);
-    return { stdout, stderr, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}), ...(hung ? { hung } : {}) };
+    const result = await (deadline ? Promise.race([done, deadline]) : done);
+    if (!result) {
+      // Do not wait on cancel either. Preserve the output already received and never promote a partial run.
+      out.cancel?.(); err.cancel?.(); proc.unref();
+    }
+    const exitCode = timedOut && !result?.[2] ? 124 : result?.[2] ?? 137;
+    return { stdout: out.text, stderr: err.text, exitCode, ...(timedOut ? { timedOut: true } : {}), ...(silent ? { silent: true } : {}), ...(hung ? { hung } : {}) };
   } finally {
     timer?.clear(); quiet?.();
     if (killTimer) clearTimeout(killTimer);

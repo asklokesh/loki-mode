@@ -4744,6 +4744,23 @@ try {
   res("G5 the full-suite-only stop fires from round 2 only when the suite's new failing ids did not shrink: falling ids get the next round, flat or rising ids stop, round 1 is never stopped here", !mc.suiteOnlyStop(2, true, 3, 5) && mc.suiteOnlyStop(2, true, 5, 5) && mc.suiteOnlyStop(3, true, 6, 5) && !mc.suiteOnlyStop(1, true, 5, 5) && !mc.suiteOnlyStop(2, false, 5, 5));
   const ck = bc.resolveCap(null, d, { ANTHROPIC_API_KEY: "x" }), cs = bc.resolveCap(null, d, {}), cbad = bc.resolveCap(null, d, { LOKI_BUDGET_LIMIT: "lots" }), cflag = bc.resolveCap("5", d, { ANTHROPIC_API_KEY: "x" });
   res("NO-DEFAULT-BUDGET no default dollar cap with an API key; the start line says how to set one; a user cost limit is kept and an unusable one fails closed", "usd" in ck && ck.usd === 0 && bc.capNote(ck.usd, ck.source) === bc.NO_COST_LIMIT_NOTE && "usd" in cs && cs.usd === 0 && "error" in cbad && "usd" in cflag && cflag.usd === 5);
+  // A process that already exited may never deliver EOF or its exit notification.
+  // An isolated Bun.spawn double exercises both cases without leaving a child running.
+  const spawn = Bun.spawn;
+  try {
+    let cancelled = false;
+    const stream = (s: string, stuck: boolean) => new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode(s)); if (!stuck) c.close(); },
+      cancel() { cancelled = true; return new Promise<void>(() => {}); },
+    });
+    Bun.spawn = (({cmd}: {cmd: string[]}) => ({ exitCode: 0, exited: cmd[0] === "exit" ? new Promise(() => {}) : Promise.resolve(0),
+      stdout: stream("partial", cmd[0] === "out"), stderr: stream("diagnostic", cmd[0] === "err"), kill() {}, unref() {} })) as typeof Bun.spawn;
+    const forced = await Promise.race([
+      Promise.all(["out","err","exit"].map((name) => sh.run([name], {timeoutMs: 50}))),
+      new Promise<never>((_, reject) => setTimeout(() => reject(Error("command drain stalled")), 5000).unref()),
+    ]);
+    res("COMMAND-DRAIN stuck stdout, stderr or exit cannot outlive a timed command or return success", cancelled && forced.every(r => r.exitCode !== 0 && r.timedOut && r.stdout === "partial" && r.stderr === "diagnostic"));
+  } finally { Bun.spawn = spawn; }
   const t0 = Date.now(), quiet = await sh.run(["sh", "-c", "sleep 20"], { timeoutMs: Infinity, silenceMs: 300 });
   const chatty = await sh.run(["sh", "-c", "for i in 1 2 3 4 5 6 7 8; do echo $i; sleep 0.1; done"], { timeoutMs: Infinity, silenceMs: 400 });
   const prevSil = process.env.LOKI_E10_CMD_SILENCE_S; process.env.LOKI_E10_CMD_SILENCE_S = "0.3"; const tImp = Date.now(), implied = await sh.run(["sh", "-c", "sleep 20"], { timeoutMs: Infinity }); if (prevSil === undefined) delete process.env.LOKI_E10_CMD_SILENCE_S; else process.env.LOKI_E10_CMD_SILENCE_S = prevSil;
@@ -4795,7 +4812,7 @@ try {
 TS
 out="$(cd "$ROOT/loki-ts" && bun "$T/nobudget.ts" "$ROOT" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$out" || { bad "no-default-budget unit script crashed or exited non-zero"; printf '%s\n' "$out" | tail -8 | sed 's/^/    | /'; }
-[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 28 ] || bad "no-default-budget unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 28"
+[ "$(printf '%s\n' "$out" | grep -c '^OK ')" = 29 ] || bad "no-default-budget unit script produced $(printf '%s\n' "$out" | grep -c '^OK ') passing legs, want 29"
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }" ;; "NO "*) bad "${line#NO }" ;; esac
 done <<< "$out"
