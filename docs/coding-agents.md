@@ -22,6 +22,24 @@ Run `loki start owner/repo#123` with Claude Code signed in. With only
 `ANTHROPIC_API_KEY` set and no CLI login, `--provider claude` uses the Claude
 Agent SDK.
 
+### Small source edits
+
+In a clean Git repository, try one tool-free Claude Code request with
+
+    LOKI_EDIT_MODEL=haiku loki edit --bounded "Explain the exact change here"
+
+This opt-in mode sends eligible tracked source and test files to the selected
+Claude endpoint through Loki's masking step. Use only on projects approved for
+that endpoint. It accepts up to 64 source files and 32 KiB including their
+paths. It refuses larger projects. The response must identify exact, unique
+replacements in existing source files. Ambiguous or overlapping edits, changed
+checkouts and edits under test directories are refused as a group.
+
+Read the JSON result and inspect the diff. `PATCH_APPLIED_UNVERIFIED` requires
+your own checks. This mode does not commit, open a pull request, retry, run
+tests or produce a verification receipt. Use the regular workflow for broader
+issues or other coding providers. A missing reported price stays unknown.
+
 ## opencode
 
 Install the opencode CLI, build the sandbox image and set the API key for the

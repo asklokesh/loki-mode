@@ -325,7 +325,17 @@ grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are ena
 # test moved into _loki_telemetry_enabled (G4); funnel.ts sending build_verified for exit 0 again (G5).
 echo "TEST: air gap keeps every report on the machine"
 # The seal hook refuses a sender under a folder that others can write to, so G is closed to them whatever umask the machine has.
-G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; chmod 700 "$G"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
+G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; chmod 700 "$G"
+# Concurrent reporters can interleave a shell printf after its first buffer.
+# Append each captured call with one write so the JSON reader sees whole records.
+cat > "$G/bin/curl" <<'CURL'
+#!/usr/bin/env python3
+import os, sys
+line = (" ".join(sys.argv[1:]) + "\n").encode()
+with open(os.path.join(os.environ["HOME"], "calls"), "ab", buffering=0) as log:
+    assert log.write(line) == len(line)
+CURL
+chmod +x "$G/bin/curl"
 printf '#!/usr/bin/env bash\nloki_emit_seal_hook_decision() { : > "$HOME/sealed-sent"; }\n' > "$G/stub.sh"; chmod 700 "$G/stub.sh"
 ghome() { mkdir -p "$G/$1/.loki"; printf 'TELEMETRY_ENABLED=true\nANALYTICS_ENABLED=true\n' > "$G/$1/.loki/config"; : > "$G/$1/calls"; }
 genv() { local h="$G/$1" a="$2"; shift 2; env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS -u LOKI_DIR HOME="$h" PATH="$G/bin:$PATH" LOKI_AIRGAP="$a" LOKI_NO_COMPLETIONS=1 LOKI_TTY_INTERACTIVE=1 "$@"; }
@@ -460,7 +470,7 @@ for v in usage_only analytics_only alias_off opt_out gap debug VERIFIED ALREADY_
           if (mode === "VERIFIED") { r.checks = [{result:"pass"}]; r.cost = {total_sessions:0}; }
           if (["FAILED","unsealed","changed"].includes(mode)) {
             r.checks = ["pass","pass","fail","not_run"].map(result => ({result, name:"private-canary", detail:"private-canary"}));
-            r.cost = {total_sessions: 3}; r.provider = "codex";
+            r.cost = {total_sessions: 3}; r.provider = "pi";
             r.task = "private-canary";
           }
           const hash = receiptSha256(r);
@@ -540,7 +550,7 @@ for row in [start, end]:
     assert row["$geoip_disable"] is True
 counts = {"checks_passed", "checks_failed", "checks_other", "session_count"}
 assert not (counts | {"failure_kind","failure_stage","stack","evidence"}) & start.keys()
-expect(end, evidence="bound", provider="codex", verdict="FAILED", failure_stage="verify", failure_kind="check",
+expect(end, evidence="bound", provider="pi", verdict="FAILED", failure_stage="verify", failure_kind="check",
        checks_passed=2, checks_failed=1, checks_other=1, session_count=3, stack="node",
        github_label="needs", label_upsert="failed", pr_label="read_failed", issue_label="edit_failed")
 status = run_event("status","command_finished")

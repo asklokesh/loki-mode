@@ -16,6 +16,7 @@ _loki_edit_usage() {
     echo "  loki edit --verify --commit src/a.ts src/b.ts \"add null checks\""
     echo ""
     echo "Options:"
+    echo '  --bounded [--json] "request"   One tool-free Claude edit in a clean small repository. Prints JSON, no verification or commit.'
     echo "  --verify     Run the fast verify (loki verify --fast) after the edit"
     echo "  --receipt    Write an unsigned edit receipt to .loki/edit-receipts/"
     echo "  --commit     Commit the result with a generated message (stages only touched files)"
@@ -34,6 +35,14 @@ _loki_edit_usage() {
 # Run the edit, then print the unified run summary (autonomy/lib/run-summary.sh).
 # --quiet hides the diff and per-step lines; --json prints only the JSON summary.
 cmd_edit() {
+    if [ "${1:-}" = --bounded ]; then
+        shift
+        local _bounded_dir _bounded_provider
+        _bounded_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || return 2
+        _bounded_provider="$(. "$_bounded_dir/../providers/loader.sh"; loki_resolve_provider "")" || return 2
+        LOKI_PROVIDER="$_bounded_provider" python3 -IB "$_bounded_dir/lib/bounded-edit.py" "$@"
+        return $?
+    fi
     local _q=false _j=false _a _t0 _sha _rc _lib _out _cost
     for _a in "$@"; do
         case "$_a" in --quiet|-q) _q=true ;; --json) _j=true ;; --) break ;; esac
