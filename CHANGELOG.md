@@ -5,6 +5,17 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.151.0 - Clearer requirements and more reliable checks
+
+### Keep the original request intact
+
+- When an issue describes a fault, Loki keeps the original wording and shows its interpretation separately. A proposed explanation cannot add a requirement to the issue.
+
+### More reliable checks
+
+- The checker now gets instructions on its first attempt to recreate any helpers it needs in a clean workspace, exercise changed branches and check observable effects.
+- Loki matches repeated test names individually. A test that moves or changes its name can account for only one original test. This helps catch missing tests and avoids reporting lost assertions when two suites use the same name.
+
 ## v13.150.0 - Reviews cost less to start, and the checker writes checks that count
 
 ### Lower cost for the same checks
