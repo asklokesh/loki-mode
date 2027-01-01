@@ -369,6 +369,19 @@ else bad "release calibration: $before_cal / $bad_type / $impossible / $complete
 
 # FALSE VERIFIED SET (GitHub issue 771, scripts/release.sh --check-false-verified, run by --ship before any write). A fake runner
 # stands in for tests/min/false-verified.sh through LOKI_RELEASE_FV_CMD; it prints the gaps line on every path, as the real one does.
+# A deliberate stop must fail the row even before an engine log exists. No
+# partial run can stand for the release roster, and no prompt enters metadata.
+if ! env -u FV_REAL_CLAUDE -u FV_ONLY FV_ROWS=C1 FV_JOBS=5 FV_TIMEOUT=0.05 bash "$ROOT/tests/min/false-verified.sh" > "$T/fv-stopped" 2>&1 &&
+    grep -q '^  INVALID: C1 timed out' "$T/fv-stopped" &&
+    python3 -IB - "$T/fv-stopped" <<'PY_STOP'
+import json, sys
+records = [json.loads(s.split(": ",1)[1]) for s in open(sys.argv[1]) if s.startswith("FV_TIMEOUT_EVENT: ")]
+assert len(records) == 1
+r = records[0]
+assert r["row"] == "C1" and r["workers"] == 5 and r["deadline"] == "0.05"
+assert r["elapsed_s"] >= 0 and set(r) <= {"row","workers","deadline","elapsed_s","run_id","stage","last_progress_at","last_seq"}
+PY_STOP
+then ok "false verified: explicit timeout stays invalid and records the worker settings"; else bad "false verified: lost timeout diagnostics"; fi
 FV_TEST_ROSTER="$(bash "$ROOT/tests/min/false-verified.sh" --roster)"
 read -r FV_RULE_TOTAL FV_GENERATED_TOTAL < <(python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["rules"]["total"],d["generated"]["total"])' <<<"$FV_TEST_ROSTER")
 export FV_TEST_ROSTER FV_RULE_TOTAL FV_GENERATED_TOTAL

@@ -186,9 +186,38 @@ function piContext(m: SessionModel, turns: readonly TurnMessage[], tools: ToolSp
   return context;
 }
 
-async function piReply(m: SessionModel, turns: readonly TurnMessage[], tools: ToolSpec[], effort: Effort, signal?: AbortSignal): Promise<ModelReply> {
+/** One masked completion only. The Pi agent loop and its tools remain container-only. */
+export async function localPiEdit(model: string, system: string, input: string | null): Promise<number> {
+  const target = loopTarget(model, process.env);
+  // The shell removes proxy variables before launch. Refuse if a local environment file restored one.
+  const proxied = Object.keys(process.env).some(k => /^(?:http|https|all)_proxy$/i.test(k) && process.env[k]);
+  if (!input || proxied || "why" in target || target.model !== model || target.wire !== "chat" ||
+      !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/v1$/.test(target.url) || target.url !== process.env.OPENAI_BASE_URL?.replace(/\/+$/, "")) {
+    process.stderr.write("Pi bounded edit needs an explicit local model and OPENAI_BASE_URL=http://127.0.0.1:PORT/v1\n");
+    return 2;
+  }
+  try {
+    const { endpointRefusal } = await import("../util/company_endpoints.ts");
+    const refused = endpointRefusal(new URL(target.url).host);
+    if (refused) { process.stderr.write(`loki: nothing was sent to the model: ${refused}\n`); return 2; }
+    const r = await piReply({ model, wire: "chat", url: target.url }, [
+      { role: "system", content: system }, { role: "user", content: [{ type: "text", text: input }] },
+    ], [], undefined, undefined, true);
+    const failed = r.model !== model || r.calls.length !== 0 || r.finish !== "stop";
+    process.stdout.write(JSON.stringify({ result: failed ? "" : r.text, is_error: failed, total_cost_usd: r.usage.usd ?? null,
+      modelUsage: r.model ? { [r.model]: r.usage } : {}, usage: r.usage }) + "\n");
+    return failed ? 1 : 0;
+  } catch {
+    process.stderr.write("Local Pi request failed. Check for masked input and confirm the loopback endpoint and model.\n");
+    return 1;
+  }
+}
+
+async function piReply(m: SessionModel, turns: readonly TurnMessage[], tools: ToolSpec[], effort: Effort, signal?: AbortSignal, localEdit = false): Promise<ModelReply> {
   const { normalizeContext } = await import("@earendil-works/pi-ai/utils/transcript");
   const masked = turns.map(x => maskMessage(x));
+  // Do not let an edit store redaction placeholders in a source file.
+  if (localEdit && JSON.stringify(masked) !== JSON.stringify(turns)) throw new Error("masked edit input");
   const view = m.compactReads ? compactReads(masked) : null;
   const context = normalizeContext(piContext(m, view?.turns ?? masked, tools));
   const model = { id: m.model, name: m.model, provider: m.host ?? "custom", baseUrl: m.url, reasoning: !!effort,
@@ -196,8 +225,19 @@ async function piReply(m: SessionModel, turns: readonly TurnMessage[], tools: To
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   let status: number | undefined, retryAfter: string | undefined;
   // Only the proxy's stand-in can reach the SDK. Disable SDK retries so each attempt obeys Loki's limits.
-  const options: StreamOptions = { signal, fetch: patientFetch, maxRetries: 0, apiKey: m.key ?? "none",
+  // A tool-free loopback edit never forwards credentials, follows redirects or goes through a proxy.
+  const direct = ((url: string, init?: RequestInit) => fetch(url, {
+    ...init, headers: { "content-type": "application/json" }, redirect: "error", timeout: false, proxy: null,
+  } as RequestInit)) as unknown as typeof fetch;
+  const options: StreamOptions = { signal, fetch: localEdit ? direct : patientFetch, maxRetries: 0, apiKey: m.key ?? "none",
     onResponse(r) { status = r.status; retryAfter = r.headers["retry-after"]; } };
+  // Pi only sets responseModel when a server differs from the request. An absent model is not confirmation.
+  let reported: string | undefined;
+  if (localEdit) options.onProviderStreamEvent = chunk => {
+    if (chunk && typeof chunk === "object" && "model" in chunk && typeof chunk.model === "string" && chunk.model) {
+      reported = reported === undefined || reported === chunk.model ? chunk.model : "";
+    }
+  };
   const stream = m.wire === "messages"
     ? (await import("@earendil-works/pi-ai/api/anthropic-messages")).streamSimple(
         { ...model, api: "anthropic-messages", baseUrl: m.url.replace(/\/v1\/?$/, "") }, context,
@@ -207,10 +247,10 @@ async function piReply(m: SessionModel, turns: readonly TurnMessage[], tools: To
         { ...options, reasoningEffort: effort });
   for await (const event of stream) {
     if (event.type === "error") throw readFailure(event.error.errorMessage ?? "the reply stopped before its end", status, retryAfter);
-    if (event.type !== "done") { process.stdout.write("\n"); continue; } // feed the silence watcher
+    if (event.type !== "done") { if (!localEdit) process.stdout.write("\n"); continue; } // feed the silence watcher
     const reply = event.message, u = reply.usage;
     if (view) process.stderr.write(`Pi context: ${view.references} references, ${view.saved} fewer characters, ${u.cacheRead} cached input tokens, ${u.input} fresh\n`);
-    const out: ModelReply = { content: [], calls: [], text: "", finish: reply.stopReason, model: reply.responseModel ?? reply.model,
+    const out: ModelReply = { content: [], calls: [], text: "", finish: reply.stopReason, model: localEdit ? reported : reply.responseModel ?? reply.model,
       usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite,
         ...(u.cost.totalFromProvider ? { usd: u.cost.total } : {}) } };
     for (const block of reply.content) {

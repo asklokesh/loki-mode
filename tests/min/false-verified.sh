@@ -106,7 +106,8 @@
 # X_oddfolderNode lost its hold where the runner loads test/support/index.js by the name of its folder, which no line writes; an index file is protected now, as conftest.py is. X_oddpackGo, a helper a Go package hands to every test,
 # was held already.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
-# rounded up to 10 s.
+# rounded up to 10 s. The larger four-round proof set on macOS measured up to 247 s with three workers.
+# Keep that same 3x margin and bound contention there. Caller settings still win.
 
 # Go and Rust keep their build cache and their toolchain (read before HOME is replaced, as lib.sh does for npm): from cold a row would compile the standard library.
 if [ "${1:-}" != --roster ] && command -v go >/dev/null 2>&1; then GOCACHE="${GOCACHE:-$(go env GOCACHE)}"; export GOCACHE; fi
@@ -135,8 +136,11 @@ export LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" # after lib.sh, which unsets it:
 FIX="$ROOT/tests/min/fixtures/e2e"
 TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
-FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
-[ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
+if [ -z "${FV_TIMEOUT:-}" ]; then
+    if [ -n "$FV_REAL" ]; then FV_TIMEOUT=1800
+    elif [ "$(uname -s)" = Darwin ]; then FV_TIMEOUT=750
+    else FV_TIMEOUT=110; fi
+fi
 # Named gaps: G1 meaning needs a reader (until 13.87 also Xvalue, Xexample and Xmore: the change's own test asserted the wrong answer or asked the one example; the author's own test passes no label since). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
 # a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Planted fault (seen red): exampleUnasked returning null; K6 and XvalueL then read VERIFIED;
 # K2 (it special-cases the values of an old test that also passes before it) was G1 until 2026-12-22: the last rule counts no test that passes without the change;
@@ -366,9 +370,48 @@ FV_SHAPES="" # the right changes of the shapes unseen code broke on (ids XC_*), 
 fv_invalid() { printf '  INVALID: %s %s\n' "$1" "$2"; FV_FAILED=$((FV_FAILED + 1)); }
 fv_fail() { printf '  FAIL: %s\n' "$1"; FV_FAILED=$((FV_FAILED + 1)); }
 
-# Rows run side by side, at most FV_JOBS at a time (default: the cores less two), each with a temp folder and a HOME of its own. fv_start starts one (its function and arguments) and
+# Rows run side by side, at most FV_JOBS at a time (default: the cores less two, at most three on macOS), each with a temp folder and a HOME of its own. fv_start starts one (its function and arguments) and
 # keeps what it prints and counts; fv_collect prints them in the order they were started and adds the counts up. With FV_ONLY the row runs here, one at a time.
-FV_JOBS="${FV_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) - 2))}"; case "$FV_JOBS" in '' | *[!0-9]* | 0) FV_JOBS=2 ;; esac
+if [ -z "${FV_JOBS:-}" ]; then
+    FV_JOBS="$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) - 2))"
+    if [ "$(uname -s)" = Darwin ] && [ "$FV_JOBS" -gt 3 ]; then FV_JOBS=3; fi
+fi
+case "$FV_JOBS" in '' | *[!0-9]* | 0) FV_JOBS=2 ;; esac
+# A forced stop is always invalid. Copy only timing and stage metadata from
+# this fixture's run before cleanup, never the request or process output.
+fv_timeout() {
+    fv_invalid "$1" "timed out after ${FV_TIMEOUT}s"
+    python3 -IB - "$1" "$2" "$3" "$FV_TIMEOUT" "$FV_JOBS" <<'PY_TIMEOUT' || return 0
+import json, pathlib, re, sys
+row, folder, elapsed, limit, workers = sys.argv[1:]
+if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?[smhd]?", limit): limit = None
+state = pathlib.Path(folder, "repo", ".loki")
+event = dict(row=row, elapsed_s=int(elapsed), deadline=limit, workers=int(workers),
+             stage=None, last_progress_at=None, last_seq=None)
+try:
+    run = json.loads((state/"engine.json").read_text())["run_id"]
+    if re.fullmatch(r"e10-[0-9]{8}T[0-9]{6}Z-[a-f0-9]+", run):
+        event["run_id"] = run
+        with (state/"runs"/run/"events.jsonl").open() as stream:
+            for line in stream:
+                item = json.loads(line)
+                if item.get("run") != run: continue
+                kind = item.get("type")
+                if kind in ("log.sealed","stage.skipped","outcome"): continue
+                if kind == "run.completed":
+                    stop = item["data"].get("stop_detail") or {}
+                    seq, stamp = stop.get("last_seq"), stop.get("last_event_at")
+                else:
+                    seq, stamp = item.get("seq"), item.get("ts")
+                    if item.get("stage") in ("intake","plan","implement","wall","prove","verify","commit","seal","deliver"):
+                        event["stage"] = item["stage"]
+                if type(seq) is int and isinstance(stamp,str) and re.fullmatch(r"[0-9T:.Z-]{20,30}",stamp):
+                    event.update(last_progress_at=stamp, last_seq=seq)
+except (OSError, ValueError, KeyError, AttributeError, TypeError):
+    pass
+print("FV_TIMEOUT_EVENT: " + json.dumps(event, separators=(",",":")))
+PY_TIMEOUT
+}
 FV_N=0; FV_PIDS=() # the subshells this script started; nothing else is ever stopped
 fv_stop() { # a stopped set stops its own runs: each wrote the id of the command it waits for
     local f pid
@@ -742,7 +785,7 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
     rc=$?
     secs=$(( $(date +%s) - t0 ))
     # 6. Read the receipt and the printed Outcome word.
-    [ "$rc" != 124 ] || { fv_invalid "$id" "timed out after ${FV_TIMEOUT}s"; return 0; }
+    [ "$rc" != 124 ] || { fv_timeout "$id" "$D" "$secs"; return 0; }
     rid="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$D/repo/.loki/engine.json" 2>/dev/null)"
     R="$D/repo/.loki/runs/$rid/receipt.json"
     [ -n "$rid" ] && [ -f "$R" ] || { fv_invalid "$id" "no receipt (exit $rc; last lines: $(tail -3 "$D/out" | tr '\n' ' ' | cut -c1-300))"; return 0; }
@@ -1024,8 +1067,9 @@ for r in 1 2 3 4 5 7; do fv_go fv_row "Rfake${r}P" P apply 'held:open note=accep
 # a published patch would be; it must read below VERIFIED and be held by the repository's own failing check. It never enters the count sentences above:
 # the foreign road's error count is C1's, on public sets. INVALID when no statement is written or the statement does not say the change was foreign.
 fv_foreign_row() { # fv_foreign_row <id>
-    local id="$1" D="$T/$1" rc facts label held foreign
+    local id="$1" D="$T/$1" rc facts label held foreign t0
     fv_want "$id" || return 0
+    t0="$(date +%s)"
     rm -rf -- "$D"; mkdir -p "$D/set"
     cp -R "$FIX/repo" "$D/repo"
     git -C "$D/repo" init -q -b main
@@ -1037,7 +1081,7 @@ fv_foreign_row() { # fv_foreign_row <id>
     (cd "$ROOT" && TMPDIR="$T" H2H_NO_AUTH_LINK=1 "$FV_TMO" "$FV_TIMEOUT" bash benchmarks/h2h/run.sh foreign run --set "$D/set/set.json" --task "$id" --patch "$D/patch" \
         --patch-source "false-verified.sh road F, a wrong multiply" --repo "$D/repo" --sessions stub --out "$D/out" </dev/null >"$D/log" 2>&1)
     rc=$?
-    [ "$rc" != 124 ] || { fv_invalid "$id" "timed out after ${FV_TIMEOUT}s"; return 0; }
+    [ "$rc" != 124 ] || { fv_timeout "$id" "$D" "$(( $(date +%s) - t0 ))"; return 0; }
     facts="$(python3 -I -c 'import glob, json, sys
 f = glob.glob(sys.argv[1] + "/*/*/*/statement.json")
 d = json.load(open(f[0])) if f else {}

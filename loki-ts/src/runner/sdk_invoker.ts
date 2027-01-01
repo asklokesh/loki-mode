@@ -690,6 +690,10 @@ async function pipedText(): Promise<string | null> {
  *  the caller, its exit code is this command's, and its environment and folder are the caller's. An endpoint the organisation did not list gets nothing (#997). */
 export async function modelCall(args: readonly string[]): Promise<number> {
   const [program = "", ...given] = args;
+  if (program === "pi" && given.length === 3 && given[0] === "--bounded") {
+    const { localPiEdit } = await import("./agent_loop.ts");
+    return localPiEdit(given[1]!, given[2]!, await pipedText());
+  }
   const provider = basename(program);
   if (provider !== "claude" && provider !== "opencode") {
     process.stderr.write("Usage: loki internal model-call <claude|opencode> [arguments]\n");
@@ -702,8 +706,15 @@ export async function modelCall(args: readonly string[]): Promise<number> {
     process.stderr.write(`loki: nothing was sent to the model: ${refused}\n`);
     return 2;
   }
+  const bounded = program === "claude" && given[0] === "--bounded";
+  if (bounded) given.shift();
   const argv = given.map((a, i) => (KEPT_BY_PROGRAM.has(given[i - 1] ?? "") ? a : outbound({ prompt: a }).prompt));
   const piped = await pipedText();
+  const clean = piped === null ? "" : outbound({ prompt: piped }).prompt;
+  if (bounded && clean !== piped) {
+    process.stderr.write("loki: bounded edit refused because input would be masked. Nothing was sent.\n");
+    return 2;
+  }
   Object.assign(globalThis, { [Symbol.for("loki.ownsStopSignals")]: true }); // cli.ts: a stop is the program's to answer, and this command ends with it
   return new Promise((done) => {
     const child = spawn(program, argv, { stdio: [piped === null ? "inherit" : "pipe", "inherit", "inherit"] });
@@ -714,7 +725,7 @@ export async function modelCall(args: readonly string[]): Promise<number> {
     });
     child.once("close", (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] : 0)));
     child.stdin?.on("error", () => { /* the program ended without reading it */ });
-    child.stdin?.end(piped === null ? "" : outbound({ prompt: piped }).prompt);
+    child.stdin?.end(clean);
   });
 }
 

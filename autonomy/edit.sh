@@ -26,6 +26,9 @@ _loki_edit_usage() {
     echo "  --help, -h   Show this help"
     echo ""
     echo "Leading arguments that are existing files or directories scope the edit to them."
+    echo "One tool-free edit in a clean small project (no verification or commit):"
+    echo '  loki edit --bounded [--create relative/path.py] "change"'
+    echo "Uses Claude Code by default. Local Pi requires a loopback OPENAI_BASE_URL and explicit model."
     echo "Environment: LOKI_EDIT_MODEL overrides the model."
     echo "Exit codes: 0 done, 1 provider or verify failure, 2 usage or setup error."
     echo ""
@@ -50,8 +53,13 @@ cmd_edit() {
     case " $* " in *" --help "*|*" -h "*) _cmd_edit_run "$@"; return $? ;; esac
     _t0="$(date +%s)"
     _sha="$(git rev-parse HEAD 2>/dev/null || true)"
+    local _LOKI_EDIT_COST_FILE _before _models=""
     _LOKI_EDIT_COST_FILE="$(mktemp 2>/dev/null || true)"
-    export _LOKI_EDIT_COST_FILE
+    _before="$(mktemp 2>/dev/null || true)"
+    if [ -n "$_before" ] && ! git ls-files --others --exclude-standard -z -- . ':(exclude).loki/' >"$_before" 2>/dev/null; then
+        rm -f "$_before"
+        _before=""
+    fi
     # autonomy/loki runs with errexit: a failed pass is read here, so it must not end the shell before its message and summary.
     if [ "$_q" = true ] || [ "$_j" = true ]; then
         _out="$(_cmd_edit_run "$@" 2>&1)" && _rc=0 || _rc=$?
@@ -62,10 +70,11 @@ cmd_edit() {
     fi
     _cost=""
     if [ -n "${_LOKI_EDIT_COST_FILE:-}" ]; then
-        [ -s "$_LOKI_EDIT_COST_FILE" ] && _cost="$(head -n1 "$_LOKI_EDIT_COST_FILE")"
+        if [ -s "$_LOKI_EDIT_COST_FILE" ]; then
+            { IFS= read -r _cost && IFS= read -r _models; } <"$_LOKI_EDIT_COST_FILE" || true
+        fi
         rm -f "$_LOKI_EDIT_COST_FILE"
     fi
-    unset _LOKI_EDIT_COST_FILE
     # Usage and setup errors (exit 2) never ran a pass: no summary.
     if [ "$_rc" -ne 2 ]; then
         _lib="${_LOKI_SCRIPT_DIR:-$(dirname "${BASH_SOURCE[0]}")}/lib/run-summary.sh"
@@ -74,12 +83,14 @@ cmd_edit() {
             source "$_lib" 2>/dev/null || true
             if command -v loki_run_summary >/dev/null 2>&1; then
                 _LOKI_SUMMARY_PRINTED=0
+                LOKI_SUMMARY_BEFORE="$_before" LOKI_SUMMARY_MODELS="$_models" \
                 LOKI_SUMMARY_WORKTREE=1 LOKI_SUMMARY_COST="$_cost" SESSION_START_EPOCH="$_t0" \
                 LOKI_SUMMARY_JSON="$([ "$_j" = true ] && echo 1 || echo 0)" \
                 TARGET_DIR="." loki_run_summary "$_rc" "$_sha" || true
             fi
         fi
     fi
+    [ -z "$_before" ] || rm -f "$_before"
     return "$_rc"
 }
 
@@ -175,32 +186,44 @@ _cmd_edit_run() {
 
     local parsed
     parsed="$(printf '%s' "$out" | python3 -c '
-import json,sys
+import json,math,sys
 raw=sys.stdin.read()
 try:
     d=json.loads(raw)
 except Exception:
     print("0|1|"+raw.strip()[:400].replace("\n"," ")); sys.exit(0)
-c=d.get("total_cost_usd",d.get("cost_usd",0)) or 0
+c=d.get("total_cost_usd",d.get("cost_usd"))
+if type(c) not in (float,int) or not math.isfinite(c) or c < 0:
+    c=""
+usage=d.get("modelUsage")
+models=sorted(usage) if isinstance(usage,dict) and usage else None
+if sys.argv[1]:
+    try:
+        with open(sys.argv[1],"w") as f:
+            print(c, file=f)
+            print(json.dumps(models), file=f)
+    except OSError:
+        pass
 err=1 if d.get("is_error") else 0
 print("%s|%s|%s" % (c,err,(d.get("result") or "").strip().replace("\n"," ")[:400]))
-' 2>/dev/null)"
+' "${_LOKI_EDIT_COST_FILE:-}" 2>/dev/null)"
     local cost="0" iserr="1" msg="" rest=""
     case "$parsed" in
         *'|'*'|'*) cost="${parsed%%|*}"; rest="${parsed#*|}"; iserr="${rest%%|*}"; msg="${rest#*|}" ;;
         *) msg="$parsed" ;;
     esac
 
-    [ -n "${_LOKI_EDIT_COST_FILE:-}" ] && printf '%s\n' "$cost" > "$_LOKI_EDIT_COST_FILE" 2>/dev/null
     if [ "$rc" -ne 0 ] || [ "$iserr" = "1" ]; then
         echo "loki edit: provider pass failed (exit $rc)" >&2
         [ -n "$msg" ] && echo "$msg" >&2
         return 1
     fi
 
+    local display_cost="unknown"
+    [ -z "$cost" ] || display_cost="\$$cost"
     if [ "$dry" = true ]; then
         [ -n "$msg" ] && echo "$msg"
-        printf 'dry-run: no files changed | cost $%s | %ss\n' "$cost" "$elapsed"
+        printf 'dry-run: no files changed | cost %s | %ss\n' "$display_cost" "$elapsed"
         return 0
     fi
 
@@ -218,7 +241,7 @@ print("%s|%s|%s" % (c,err,(d.get("result") or "").strip().replace("\n"," ")[:400
 
     if [ -z "$touched" ]; then
         echo "No changes made. ${msg}"
-        printf 'cost $%s | %ss\n' "$cost" "$elapsed"
+        printf 'cost %s | %ss\n' "$display_cost" "$elapsed"
         return 0
     fi
 
@@ -240,7 +263,7 @@ print("%s|%s|%s" % (c,err,(d.get("result") or "").strip().replace("\n"," ")[:400
         git diff | python3 -c '
 import hashlib,json,sys
 d=sys.stdin.buffer.read()
-json.dump({"kind":"edit-receipt","signed":False,"task":sys.argv[1],"base":sys.argv[2],"diff_sha256":hashlib.sha256(d).hexdigest(),"cost_usd":float(sys.argv[3] or 0),"elapsed_s":int(sys.argv[4]),"verify_exit":int(sys.argv[5])},open(sys.argv[6],"w"),indent=2)
+json.dump({"kind":"edit-receipt","signed":False,"task":sys.argv[1],"base":sys.argv[2],"diff_sha256":hashlib.sha256(d).hexdigest(),"cost_usd":float(sys.argv[3]) if sys.argv[3] else None,"elapsed_s":int(sys.argv[4]),"verify_exit":int(sys.argv[5])},open(sys.argv[6],"w"),indent=2)
 ' "$change" "$before_head" "$cost" "$elapsed" "$vrc" "$rf"
         echo "receipt: $rf (unsigned)"
     fi
@@ -260,7 +283,7 @@ json.dump({"kind":"edit-receipt","signed":False,"task":sys.argv[1],"base":sys.ar
         fi
     fi
 
-    printf 'cost $%s | %ss\n' "$cost" "$elapsed"
+    printf 'cost %s | %ss\n' "$display_cost" "$elapsed"
     [ "$vrc" -eq 0 ] || return 1
     return 0
 }

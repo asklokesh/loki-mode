@@ -89,6 +89,28 @@ if bun --no-env-file --config=/dev/null -e '
 ' "$T"; then ok "replayed probe binds only the exported checkout alias to the new copy"; else bad "probe root alias replay"; fi
 
 
+# The normalized argv in the step log must be identical to the argument vector
+# in the proof record, including embedded line breaks and empty arguments.
+(
+    . "$HP"
+    export LOKI_PROOF_LOG="$T/argv.log" LOKI_STEP_LOG="$T/argv.steps"
+    loki_call 1 printf '%s' $'a|b\nc' '' 'last'
+    loki_value 2 $'line|one\nline two' '{"is":42}' printf '%s' 42
+)
+if python3 -I - "$T" <<'PY'
+from pathlib import Path
+from base64 import b64decode
+import json, sys
+p = Path(sys.argv[1])
+a, b = [json.loads(s.split(" CALL ")[1]) for s in (p/"argv.log").read_text().splitlines()]
+assert b64decode(a["argv"]) == b"printf\0%s\0a|b\nc\0\0last\0"
+assert "call "+a["argv"] in (p/"argv.steps").read_text().splitlines()
+assert b64decode(a["out"]) == b"a|b\nclast"
+assert b64decode(b["what"]) == b"line/one line two"
+assert b64decode(b["out"]) == b"42"
+PY
+then ok "probe and value replay preserve argv and normalized labels"; else bad "probe encoding"; fi
+
 # W1: nothing listening -> returns 1 within 5 s, stderr names the wait, stdout has no LOKI-PROOF; a server-backed leg returns 0
 FP="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 { for i in $(seq 1 25); do echo "wait-log-line-$i"; done; } > "$T/wait.log"

@@ -29,16 +29,43 @@ In a clean Git repository, try one tool-free Claude Code request with
     LOKI_EDIT_MODEL=haiku loki edit --bounded "Explain the exact change here"
 
 This opt-in mode sends eligible tracked source and test files to the selected
-Claude endpoint through Loki's masking step. Use only on projects approved for
+model endpoint through Loki's masking step. Use only on projects approved for
 that endpoint. It accepts up to 64 source files and 32 KiB including their
 paths. It refuses larger projects. The response must identify exact, unique
 replacements in existing source files. Ambiguous or overlapping edits, changed
 checkouts and edits under test directories are refused as a group.
 
+For one new source file, name its path relative to the repository root.
+
+    loki edit --bounded --create src/report.py "Write the report module"
+
+The directory must already contain eligible tracked source. The target must
+be absent and unignored. This option creates only the named file and leaves
+it unstaged. Check it with Git status, since Git diff omits untracked files.
+Run your tests before adding the file to a commit. The regular edit command
+reports newly created source files and any model IDs provided by Claude.
+Its optional unsigned receipt hashes the unstaged Git diff only. That hash
+excludes untracked files and cannot attest to a new module.
+
 Read the JSON result and inspect the diff. `PATCH_APPLIED_UNVERIFIED` requires
 your own checks. This mode does not commit, open a pull request, retry, run
 tests or produce a verification receipt. Use the regular workflow for broader
-issues or other coding providers. A missing reported price stays unknown.
+issues or OpenCode. A missing reported price stays unknown.
+
+For an experimental local Pi edit, start your own OpenAI-compatible streaming
+server on this machine. Local inference has no automatic deadline. If the server
+stops responding, interrupt the command with Ctrl+C and inspect Git status.
+Supply its exact model ID and port. For example, if
+the server reports Qwen3-4B-Instruct-2507-4bit on port 8080, run
+
+    OPENAI_BASE_URL=http://127.0.0.1:8080/v1 LOKI_PROVIDER=pi LOKI_EDIT_MODEL=Qwen3-4B-Instruct-2507-4bit loki edit --bounded "Explain the exact change here"
+
+This option uses the Pi SDK without tools. It accepts only an explicit
+numeric loopback address in the form shown. The endpoint must allow requests
+without credentials, report the requested model in the stream and finish
+normally. Proxy forwarding and redirects are disabled. Masked input, tool
+requests and model mismatches stop the edit. Verify the result independently.
+The regular Pi agent still runs in its container.
 
 ## opencode
 

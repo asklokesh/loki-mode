@@ -211,8 +211,10 @@ _lrun() {
   shift
   _LR_RC=0; _LR_LATE=""; _LR_HUNG=""; _LR_WAIT=""
   if [ -n "$lim" ] && awk -v l="$lim" 'BEGIN{exit !(l ~ /^[0-9]+(\\.[0-9]+)?$/ && l + 0 > 0)}'; then max="$(awk -v l="$lim" 'BEGIN{printf "%d", l * 5 + 0.999}')"; fi
-  stretch="$(awk -v s="$watch" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 120; printf "%d", s * 5 + 0.5 }')"
-  per="$(awk -v s="$samp" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 10; p = int(s * 5 + 0.5); if (p < 1) p = 1; print p }')"
+  # Defaults in 200 ms ticks. Only custom settings need decimal conversion.
+  stretch=600; per=50
+  [ "$watch" = 120 ] || stretch="$(awk -v s="$watch" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 120; printf "%d", s * 5 + 0.5 }')"
+  [ "$samp" = 10 ] || per="$(awk -v s="$samp" 'BEGIN{ if (s !~ /^[0-9]+(\\.[0-9]+)?$/ || s + 0 <= 0) s = 10; p = int(s * 5 + 0.5); if (p < 1) p = 1; print p }')"
   case $- in *m*) was=1 ;; *) was=0 ;; esac
   set -m  # job control gives the background command its own process group (its pid is the group id)
   if [ -t 0 ]; then "$@" </dev/null >"$of" 2>&1 & else "$@" <&0 >"$of" 2>&1 & fi
@@ -415,23 +417,24 @@ _lcall() {
     if [ "$bound" = yes ]; then set -- env "$@"; fi
   fi
   local -x ${Object.entries(PLAIN_OUT).map(([k, v]) => `${k}=${v}`).join(" ")}
-  what="\${what//|//}"; what="$(printf '%s' "$what" | tr '\\n' ' ')"
-  local of rc t0 lim="\${LOKI_STEP_MAX_S:-}" extra="" line cmdline
-  cmdline="$(printf '%s ' "$@" | tr '\\n' ' ')"; cmdline="\${cmdline//|/%7C}"
+  what="\${what//|//}"; what="\${what//$'\\n'/ }"
+  local of rc t0 lim="\${LOKI_STEP_MAX_S:-}" extra="" line cmdline encoded
   of="$(mktemp "\${TMPDIR:-/tmp}/lpc.XXXXXX")" || return 1
   t0="$(date +%s)"; _lstep "start $n $t0 \${what:-call}"
   local _LR_MARK="$of.hung"; export -n _LR_MARK; _lrun "$of" _lsplit "$of.err" "$@" </dev/null; rc="$_LR_RC"
   if [ -z "$_LR_HUNG" ] && [ "$rc" = 125 ] && [ -f "$_LR_MARK" ]; then { read -r _LR_HUNG; read -r _LR_WAIT; } < "$_LR_MARK"; fi
-  rm -f "$_LR_MARK"; _LR_MARK=""
+  [ ! -f "$_LR_MARK" ] || rm -f "$_LR_MARK"; _LR_MARK=""
   _lstep "end $n $rc $(( $(date +%s) - t0 ))"
   if [ -n "$_LR_HUNG$_LR_LATE" ]; then
     rm -f "$of" "$of.err"
     [ "$kind" = v ] || return 0
+    printf -v cmdline '%s ' "$@"; cmdline="\${cmdline//$'\\n'/ }"; cmdline="\${cmdline//|/%7C}"
     if [ -n "$_LR_HUNG" ]; then _lp NOTRUN "$n" "$what | stopped: no output, no processor time, no child at work for $_LR_HUNG s | waiting on: \${_LR_WAIT:-nothing Loki could see} | cmd: $cmdline"; else _lp FAILED "$n" "$what | exit $rc | cmd: $cmdline| no result after $lim s"; fi
     return 1
   fi
-  if [ "$kind" != c ]; then extra=",\\"what\\":\\"$(printf '%s' "$what" | _lb64)\\",\\"rule\\":\\"$(printf '%s' "$rule" | _lb64)\\""; [ "$kind" = v ] || extra="$extra,\\"again\\":true"; else _lstep "call $(printf '%s\\0' "$@" | _lb64)"; fi
-  line="LOKI-PROOF \${LOKI_PROOF_TOKEN:-session} CALL {\\"item\\":\\"$n\\",\\"exit\\":$rc,\\"cwd\\":\\"$(pwd | _lb64)\\",\\"argv\\":\\"$(printf '%s\\0' "$@" | _lb64)\\",\\"out\\":\\"$(_lb64 < "$of")\\",\\"err\\":\\"$(_lb64 < "$of.err")\\"$extra}"
+  encoded="$(printf '%s\\0' "$@" | _lb64)"
+  if [ "$kind" != c ]; then extra=",\\"what\\":\\"$(printf '%s' "$what" | _lb64)\\",\\"rule\\":\\"$(printf '%s' "$rule" | _lb64)\\""; [ "$kind" = v ] || extra="$extra,\\"again\\":true"; else _lstep "call $encoded"; fi
+  line="LOKI-PROOF \${LOKI_PROOF_TOKEN:-session} CALL {\\"item\\":\\"$n\\",\\"exit\\":$rc,\\"cwd\\":\\"$(pwd | _lb64)\\",\\"argv\\":\\"$encoded\\",\\"out\\":\\"$(_lb64 < "$of")\\",\\"err\\":\\"$(_lb64 < "$of.err")\\"$extra}"
   rm -f "$of" "$of.err"
   if [ -n "\${LOKI_PROOF_LOG:-}" ]; then printf '%s\\n' "$line" >> "$LOKI_PROOF_LOG" 2>/dev/null; else printf '%s\\n' "$line"; fi
   return 0

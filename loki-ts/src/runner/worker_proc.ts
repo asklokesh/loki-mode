@@ -609,7 +609,10 @@ export const withScratchMarker = (s: SessionScratch, argv: readonly string[]): s
 function holdsFile(pids: number[], file: string): Set<number> {
   const out = new Set<number>(); if (!pids.length) return out;
   if (existsSync("/proc/self/fd")) { for (const pid of pids) { try { for (const f of readdirSync(`/proc/${pid}/fd`)) { try { if (readlinkSync(`/proc/${pid}/fd/${f}`) === file) { out.add(pid); break; } } catch { /* closed meanwhile */ } } } catch { /* gone, or not ours */ } } return out; }
-  const want = new Set(pids), r = spawnSync("lsof", ["-Fp", "--", file], { encoding: "utf8", timeout: 4000 });
+  // Each proof copy closes its own scratch. Intersect the marker lookup with
+  // the same eligible PIDs we would keep, so lsof need not inspect every
+  // descriptor on the machine once per copy. Retain the result filter.
+  const want = new Set(pids), r = spawnSync("lsof", ["-nPw", "-a", "-p", pids.join(","), "-Fp", "--", file], { encoding: "utf8", timeout: 4000 });
   for (const l of (r.stdout ?? "").split("\n")) if (l.startsWith("p") && want.has(Number(l.slice(1)))) out.add(Number(l.slice(1)));
   return out;
 }

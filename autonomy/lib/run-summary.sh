@@ -35,6 +35,34 @@ loki_run_summary() {
         [ -z "$files" ] && files=0
         [ -z "$ins" ] && ins=0
         [ -z "$del" ] && del=0
+        # Git diff omits new unstaged files. Compare NUL-delimited names
+        # without modifying the user's index or attributing prior files.
+        if [ "${LOKI_SUMMARY_WORKTREE:-0}" = 1 ] && [ -n "${LOKI_SUMMARY_BEFORE:-}" ]; then
+            local extra
+            extra="$(python3 -IB - "$LOKI_SUMMARY_BEFORE" <<'PYFILES'
+import os, stat, subprocess, sys
+with open(sys.argv[1], "rb") as f:
+    before = set(f.read().split(b"\0"))
+after = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).loki/"])
+files = added = 0
+for name in set(after.split(b"\0")) - before:
+    try:
+        if not stat.S_ISREG(os.lstat(name).st_mode):
+            continue
+    except FileNotFoundError:
+        continue
+    diff = subprocess.run(["git", "diff", "--no-ext-diff", "--no-index", "--numstat", "--", "/dev/null", name], stdout=subprocess.PIPE)
+    if diff.returncode in (0, 1):
+        files += 1
+        n = diff.stdout.split(b"\t", 1)[0]
+        if n.isdigit():
+            added += int(n)
+print(files, added)
+PYFILES
+)" || extra="0 0"
+            files=$((files + ${extra% *}))
+            ins=$((ins + ${extra#* }))
+        fi
     fi
 
     # LOKI_SUMMARY_COST: exact cost from the caller (loki edit reads it from the provider). Without it: not measured.
@@ -67,9 +95,9 @@ except Exception:
     if [ "$elapsed" -lt 60 ]; then elapsed_h="${elapsed}s"; else elapsed_h="${mm}m$(printf '%02d' "$ss")s"; fi
 
     if [ "${LOKI_SUMMARY_JSON:-0}" = "1" ]; then
-        printf '{"result":"%s","files_changed":%s,"insertions":%s,"deletions":%s,"cost_usd":%s,"cost_estimated":%s,"elapsed_s":%s,"receipt":%s,"next":"%s"}\n' \
+        printf '{"result":"%s","files_changed":%s,"insertions":%s,"deletions":%s,"cost_usd":%s,"cost_estimated":%s,"elapsed_s":%s,"receipt":%s,"next":"%s","models":%s}\n' \
             "$result" "${files:-null}" "${ins:-null}" "${del:-null}" "${cost:-null}" "$([ "$cost_exact" = true ] && echo false || echo true)" "$elapsed" \
-            null "$next"
+            null "$next" "${LOKI_SUMMARY_MODELS:-null}"
         return 0
     fi
 
