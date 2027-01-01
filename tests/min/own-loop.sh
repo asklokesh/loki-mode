@@ -6,6 +6,12 @@
 need bun
 need git
 
+choices="$(cd "$ROOT/loki-ts" && bun -e '
+  const { nextProviders } = await import("./src/runner/provider_failover.ts");
+  const pick = (list) => nextProviders("pi", {LOKI_FAILOVER_PROVIDERS:list}, () => true);
+  console.log(JSON.stringify([pick(""),pick("opencode,codex,gemini,loki,pi")]))')"
+[ "$choices" = '[[],["opencode"]]' ] && ok "Pi cannot fail over to an unrequested CLI" || bad "Pi fallback choices: $choices"
+
 mkdir -p "$T/repo"
 git -C "$T/repo" init -q -b main
 printf 'x%.0s' $(seq 1 20000) > "$T/repo/big.txt"
@@ -30,8 +36,8 @@ const server = Bun.serve({
     const step: Step = notes ? { say: "MY NOTES" } : script.shift() ?? { say: "DONE" };
     if (step.tooLong) return Response.json({ error: { message: "maximum context length exceeded" } }, { status: 400 });
     const calls = step.calls ?? [];
-    const tool_calls = calls.map(([name, input], index) => ({ index, id: `t${asked.length}_${index}`, type: "function", function: { name, arguments: JSON.stringify(input) } }));
-    const base = { id: "c", object: "chat.completion.chunk", created: 1, model: "m1" };
+    const tool_calls = calls.map(([name, input], index) => ({ index, id: `call_${asked.length}_${index}`, type: "function", function: { name, arguments: JSON.stringify(input) } }));
+    const base = { id: `chatcmpl-${asked.length}`, object: "chat.completion.chunk", created: 1, model: "m1" };
     const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 };
     return new Response(`${event({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: step.say ?? "", ...(calls.length ? { tool_calls } : {}) }, finish_reason: null }] })}${event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }], usage })}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
   },
@@ -42,7 +48,7 @@ process.env["_LOKI_LOOP_MODEL"] = JSON.stringify({ wire: "chat", model: "m1", ur
 const run = async (steps: Step[]): Promise<{ exitCode: number; output: string }> => {
   script = steps;
   asked.length = 0;
-  return loopTurn({ provider: "loki", tier: "development", prompt: "THE TASK", cwd: process.env["LP_REPO"]!, sandbox: "container" });
+  return loopTurn({ provider: "pi", tier: "development", prompt: "THE TASK", cwd: process.env["LP_REPO"]!, sandbox: "container" });
 };
 const paired = (b: Body): boolean => {
   const open = new Set<string>();
@@ -96,10 +102,30 @@ r = await run(Array.from({ length: 6 }, () => ({ calls: [["bash", { command: "ex
 print(`failing command: exit ${r.exitCode}, asked ${asked.length}\n`);
 const long = `${'<|channel|>commentary to=functions.read <|constrain|>json<|message|>{"filePath":"a"}<|call|>\n'.repeat(1500)}${"\n".repeat(40000)}I am done.`, at = performance.now(), none = callAsText(long, names) === null;
 print(`long reply: read as words ${none}, in time ${performance.now() - at < 2000}\n`);
+// Replay actual requests on the wire, including the tool result IDs. No model is billed.
+const readBig: Step = { calls: [["read", { filePath: "big.txt" }]] };
+const original = process.env["_LOKI_LOOP_MODEL"]!;
+const valueAt = (i: number) => String(asked.at(-1)!.messages.filter(m => m.role === "tool")[i]?.content);
+window = 100_000;
+await run([readBig, readBig, readBig]);
+const third = valueAt(2), fullSize = valueAt(1).length, originalSize = JSON.stringify(asked).length;
+process.env["_LOKI_LOOP_MODEL"] = JSON.stringify({ ...JSON.parse(original), compactReads: true });
+await run([readBig, readBig, readBig]);
+const compactSize = valueAt(1).length;
+print(`projection: ${fullSize > 10000 && fullSize > compactSize * 10 && valueAt(1).includes("call_1_0") && valueAt(2) === third && third.startsWith(valueAt(0)) && asked.every(paired)}, result ${fullSize} to ${compactSize}, all request chars ${originalSize} to ${JSON.stringify(asked).length}\n`);
+const priorBody = asked[2]!.messages;
+print(`stable: ${JSON.stringify(priorBody) === JSON.stringify(asked.at(-1)!.messages.slice(0, priorBody.length))}\n`);
+await run([readBig, { calls: [["bash", { command: "echo z >>big.txt" }]] }, readBig]);
+print(`updated: ${valueAt(2).length > 10000 && valueAt(2) !== valueAt(0) && valueAt(2).includes("z")}\n`);
+process.env["_LOKI_LOOP_MODEL"] = original;
 server.stop(true);
 process.exit(0);
 TS
 out="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" LP_REPO="$T/repo" bun "$T/drive.ts" 2>"$T/err")"
+echo "$out" | grep '^projection:'
+has "Pi references a visible duplicate at least ten times more compactly and restores a requested reread" "$out" "projection: true"
+has "appending a read leaves every previous model message intact" "$out" "stable: true"
+has "a changed file is read again in full" "$out" "updated: true"
 has "a tool call written as text is asked again and runs" "$out" "text call: exit 0, asked 3, told true"
 has "one that stays text never counts as finished" "$out" "text call for ever: exit 1, asked 4, the model server returns the call of bash as text"
 has "the written forms are seen, and words about a call are not" "$out" "forms: 7/7, plain words taken 0"

@@ -1,6 +1,5 @@
 // Provider invocation module. Port of providers/loader.sh + the per-provider
-// shell configs (claude.sh, opencode.sh), plus the agents reached through the Agent
-// Client Protocol (runner/provider_acp.ts) and Loki's own loop (runner/agent_loop.ts), which have no shell config.
+// shell configs (claude.sh, opencode.sh), plus Pi SDK (runner/agent_loop.ts).
 //
 // Bash sources (the single source of truth -- keep references current when
 // the shell side changes):
@@ -65,9 +64,8 @@ import { agentModelVar, endpointHostOf } from "./types.ts";
 import { createAdapter } from "./agent_adapter.ts";
 import { isClaudeModel, agentPins, PROVIDER_DEFAULT_MODEL, canonicalSessionPin, catalogModelIds, claudeContextWindow, claudeEffortLevels, explicitSetupModel, resolveClaudeModel } from "../util/claude_model.ts";
 import { applyAliasPin, effortArgv, modelRouteEnv, modelRouteModel, otelPassthroughEnv } from "../providers/model_routes.ts";
-import { opencodeAdapter } from "./provider_opencode.ts";
-import { agentAccess, PROTOCOL_AGENTS, protocolAdapter } from "./provider_acp.ts";
-import { loopAdapter } from "./agent_loop.ts";
+import { opencodeAdapter, opencodeAccess, opencodeModel, type AgentAccess } from "./provider_opencode.ts";
+import { loopAdapter, loopAccess, loopModel } from "./agent_loop.ts";
 import { AGENT_SEEN_ENV, type AgentSeen, type PinState } from "../supply/supply_guard.ts";
 import { LOGIN_OUTSIDE, standInLogin, type ModelAccess } from "./container_network.ts";
 import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
@@ -129,10 +127,7 @@ export async function resolveAdapter(name: ProviderName): Promise<AgentAdapter> 
       return claudeCliAdapter();
     case "opencode":
       return opencodeAdapter();
-    case "codex":
-    case "gemini":
-      return protocolAdapter(PROTOCOL_AGENTS[name]);
-    case "loki":
+    case "pi":
       return loopAdapter();
     default: {
       // Defensive: TS exhaustiveness should make this unreachable, but a
@@ -602,6 +597,12 @@ export function containerRuntimeProblem(env: Readonly<Record<string, string | un
   return c.ok || c.imageMissing ? null : `${c.why}; ${c.fix ?? "start Docker"} and run again`;
 }
 /** What a container session of this provider is given to reach its model, or why it cannot be given it. */
+export function agentAccess(provider: string, env: NodeJS.ProcessEnv = process.env): AgentAccess | { why: string } {
+  if (provider === "pi") return loopAccess(env);
+  if (provider === "opencode") return opencodeAccess(env);
+  return { why: `unsupported agent provider '${provider}'` };
+}
+export const agentModel = (provider: string, env: NodeJS.ProcessEnv): string => provider === "pi" ? loopModel(env) : provider === "opencode" ? opencodeModel(env) : "";
 export const containerAccess = (provider: string, env: NodeJS.ProcessEnv): ModelAccess | { why: string } => provider === "claude" ? claudeAccess(env) : agentAccess(provider, env);
 /** Claude Code's own endpoint and login for a container session. A login that is a header (an API key, a setup token, a gateway or route token) stays with
  *  the proxy outside: the session holds a stand-in the proxy exchanges on the way to the model. A cloud that signs each request needs its keys inside. */

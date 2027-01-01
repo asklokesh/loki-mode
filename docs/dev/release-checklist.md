@@ -40,22 +40,13 @@ bun loki-ts/scripts/conformance.ts --adapter all --real --write   # release only
 bun loki-ts/scripts/conformance.ts --adapter all --runner         # what a runner's worker gets: time bound and canaries, no spend
 ```
 
-Loki's own loop is part of Loki, so it always runs. Its version is `LOOP_VERSION` in `loki-ts/src/runner/agent_loop.ts` and
-`agent_pins.loki`: raise both when its prompt, its tools or its loop change. Its result file says no case has run until the
-nightly run of `.github/workflows/agent-pins.yml` (also startable by hand, `workflow_dispatch`) has run the 20 cases in real containers on the
-stand-in model, with no key and no paid call. That run uploads the record as the artifact `conformance-loki`; the workflow commits nothing.
-A run on a pull request uploads none. Download it from a green run on main (`gh run download <run id> -n conformance-loki -D providers/conformance`), check that `adapter` is `loki`,
-`agent_version` is the pin and `boundary` starts with `container`, and commit the file. Never write the loop's record from
-`tests/min/providers-supported.sh` or with the stand-in docker on PATH: it would claim a boundary nobody ran. Only after a committed run do
-the README and the formula name the loop.
-
-Codex and Gemini CLI are skipped unless their programs are on PATH. Put the pinned ones there for the run, without
-installing anything for the machine; the first run replaces the result files that say no case has run:
-
-```bash
-(cd docker/agents && npm ci --ignore-scripts)    # the versions and checksums the image gets
-PATH="$PWD/docker/agents/node_modules/.bin:$PATH" bun loki-ts/scripts/conformance.ts --adapter codex,gemini --write
-```
+For Pi, check the loop version in `loki-ts/src/runner/agent_loop.ts` against
+`agent_pins.pi` in the catalog and the Pi library version against the lockfile.
+Run the conformance suite in real containers before updating the published
+results. Check that the record identifies `pi`, that `agent_version` matches the
+pin and that `boundary` starts with `container`. A stand-in Docker executable
+cannot verify the container boundary. A stand-in model cannot verify model
+quality or cost.
 
 When a new model ships, add its row to `providers/model_catalog.json` and its price to `loki-ts/data/model-pricing.json`, then move
 `cli_aliases` to it. Helpers follow. `label_models` in the same catalog names the models the label calls run on (line check, judge,

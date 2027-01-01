@@ -9,7 +9,7 @@ import { BOLD, CYAN, GREEN, YELLOW, RED, DIM, NC } from "../util/colors.ts";
 import { lokiDir } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { agentPins } from "../util/claude_model.ts";
-import { IMAGE_PROVIDERS, LOOP_PROVIDER, PROVIDERS, REMOVED_PROVIDERS, VALID_PROVIDERS, isProtocolProvider, removedProviderMessage, removedSavedProviderHint, type ProviderName } from "../runner/types.ts";
+import { IMAGE_PROVIDERS, LOOP_PROVIDER, PROVIDERS, REMOVED_PROVIDERS, VALID_PROVIDERS, DEFAULT_PROVIDER, removedProviderMessage, removedSavedProviderHint, type ProviderName } from "../runner/types.ts";
 
 type Provider = ProviderName;
 
@@ -35,7 +35,7 @@ function readSavedProvider(): string {
 }
 
 function defaultProvider(positional: string | undefined, saved: string): string {
-  return positional || process.env["LOKI_PROVIDER"] || saved || "claude";
+  return positional || process.env["LOKI_PROVIDER"] || saved || DEFAULT_PROVIDER;
 }
 
 export function runProviderShow(positional?: string): number {
@@ -66,8 +66,7 @@ export function runProviderShow(positional?: string): number {
       break;
     default:
       // Match bash: no status line for unknown providers.
-      if (isProtocolProvider(current)) process.stdout.write(`${GREEN}Status:${NC}   In a container, through the Agent Client Protocol (limited; docs/coding-agents.md)\n`);
-      if (current === LOOP_PROVIDER) process.stdout.write(`${GREEN}Status:${NC}   Loki's own loop, any model, in a container (docs/coding-agents.md)\n`);
+      if (current === LOOP_PROVIDER) process.stdout.write(`${GREEN}Status:${NC}   Pi SDK, compatible models, in a container (docs/coding-agents.md)\n`);
       break;
   }
 
@@ -102,14 +101,14 @@ export async function runProviderListJson(): Promise<number> {
       return { name, tier: PROVIDER_TIER[name], installed, version };
     }),
   );
-  const inImage = imageAgents().map(({ name, version }) => ({ name, tier: name === LOOP_PROVIDER ? "loop" : "protocol", installed: false, version, in_image: true }));
+  const inImage = imageAgents().map(({ name, version }) => ({ name, tier: "loop", installed: false, version, in_image: true }));
   process.stdout.write(`${JSON.stringify({ providers: [...providers, ...inImage] }, null, 2)}\n`);
   return 0;
 }
 
 export async function runProviderList(): Promise<number> {
   const saved = readSavedProvider();
-  const current = process.env["LOKI_PROVIDER"] || saved || "claude";
+  const current = process.env["LOKI_PROVIDER"] || saved || DEFAULT_PROVIDER;
 
   process.stdout.write(`${BOLD}Available Providers${NC}\n`);
   process.stdout.write(`\n`);
@@ -135,7 +134,7 @@ export async function runProviderList(): Promise<number> {
 
   for (const { name, version } of imageAgents()) {
     const marker = current === name ? ` ${CYAN}(current)${NC}` : "";
-    const what = name === LOOP_PROVIDER ? "Loki's own loop, any model behind an API" : "in a container, Agent Client Protocol";
+    const what = "Pi SDK, compatible models in a container";
     process.stdout.write(`  ${name.padEnd(8)} - ${what}  ${DIM}in the sandbox image${version ? ` (${version})` : ""}${NC}${marker}\n`);
   }
 
@@ -180,6 +179,7 @@ export function printProviderHelp(): number {
   process.stdout.write(`Examples:\n`);
   process.stdout.write(`  loki provider show\n`);
   process.stdout.write(`  loki provider set claude\n`);
+  process.stdout.write(`  loki provider set pi\n`);
   process.stdout.write(`  loki provider set opencode\n`);
   process.stdout.write(`  loki provider list\n`);
   process.stdout.write(`  loki provider list --json\n`);

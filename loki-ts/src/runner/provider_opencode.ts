@@ -41,7 +41,7 @@ export function buildOpencodeArgv(prompt: string, env: Record<string, string | u
 
 /** READ PATH (ADR-0007 section 5): opencode reads AGENTS.md and CLAUDE.md from its working folder itself, which Loki does not control. When the work
  *  branch's copy differs from the default branch's at the run's base (added, changed or removed there), the base copies ride at the front of the prompt
- *  as the authoritative text, with one line saying the work branch's files are unreviewed data. names: the files the agent reads by itself (provider_acp.ts asks for its own agents); always: an agent that reads none by itself gets the base copies every time. "" when they match or outside a repository: no change. */
+ *  as the authoritative text, with one line saying the work branch's files are unreviewed data. names: the files the agent reads by itself ; always: an agent that reads none by itself gets the base copies every time. "" when they match or outside a repository: no change. */
 export function opencodeBaseGuidance(cwd: string, env: NodeJS.ProcessEnv = process.env, names: readonly string[] = ["AGENTS.md", "CLAUDE.md"], always = false): string {
   try {
     const ref = instructionRef(cwd, env); if (!ref) return "";

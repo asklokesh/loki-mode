@@ -16,14 +16,12 @@ import { standInHost } from "../../../../../loki-ts/src/runner/providers.ts";
 import { resolveModelPolicy } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../../../../../loki-ts/src/util/claude_model.ts";
 import { cleanRule, listed, saidYesIn, sayYes, yesKept } from "../../../../../loki-ts/src/util/company_endpoints.ts";
-import { IMAGE_PROVIDERS, LOOP_READY_VARS, PROTOCOL_KEYS, PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
+import { DEFAULT_PROVIDER, LOOP_PROVIDER, LOOP_READY_VARS, PROVIDERS, VALID_PROVIDERS, inSandboxImage } from "../../../../../loki-ts/src/runner/types.ts";
 
-const ORDER = PROVIDERS; // the CLI's one list (loki-ts/src/runner/types.ts)
 const AUTH_ENV: Record<string, readonly string[]> = {
   claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"],
   opencode: ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"],
-  ...PROTOCOL_KEYS,
-  loki: LOOP_READY_VARS,
+  [LOOP_PROVIDER]: LOOP_READY_VARS,
 };
 const DEFAULT_TIMEOUT_MS = 3000;
 
@@ -87,9 +85,8 @@ export async function listProviders(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unk
   const { agentRows } = await import("../../../../../loki-ts/src/commands/doctor.ts");
   const cannot = new Map<string, string[]>((await agentRows(async () => null)).map((r) => [r.name, r.cannot]));
   const cat = loadCatalog(providersDir());
-  const agents: readonly string[] = IMAGE_PROVIDERS, names = [...ORDER, ...agents];
-  const rows = await Promise.all(names.map(async (name) => {
-    const inImage = agents.includes(name); // in the sandbox image at its pinned version, never on this machine's PATH
+  const rows = await Promise.all([...VALID_PROVIDERS].map(async (name) => {
+    const inImage = inSandboxImage(name); // in the sandbox image at its pinned version, never on this machine's PATH
     const probe: ProbeResult = inImage ? { installed: false, version: cat.providers[name]?.agent_pins?.[name] ?? null, probe: "not_found" } : await probeCli(name, timeoutMs);
     const envNames = AUTH_ENV[name] ?? [];
     const envSet = envNames.filter((n) => (process.env[n] ?? "") !== "");
@@ -156,12 +153,12 @@ export function mount(ctx: RouteCtx): void {
     const ms = t > 0 ? t : DEFAULT_TIMEOUT_MS;
     const read = (await cached(String(ms), () => listProviders(ms))) as { providers: { id: string }[] } & Record<string, unknown>;
     // the machine's probe is shared; what the runs show is the caller's own organisation's, so it is added here and never cached
-    const a = currentActor(), use = providerUse(ctx.db.$client, a && a.kind !== "owner" ? a.orgId : null, process.env["LOKI_PROVIDER"] || "claude");
+    const a = currentActor(), use = providerUse(ctx.db.$client, a && a.kind !== "owner" ? a.orgId : null, process.env["LOKI_PROVIDER"] || DEFAULT_PROVIDER);
     return c.json({ ...read, providers: read.providers.map((p) => ({ ...p, use: use[p.id] ?? null })) });
   });
   const orgOf = (c: Context): string | null => { const a = currentActor(); return a && a.kind !== "owner" ? a.orgId : c.req.query("org") || ownerOrg(ctx.db) || null; };
   const answer = (org: string | null): StandInsAnswer => {
-    const adapter = process.env["LOKI_PROVIDER"] || "claude";
+    const adapter = process.env["LOKI_PROVIDER"] || DEFAULT_PROVIDER;
     const m = resolveModelPolicy({ env: process.env, adapter, runModel: PROVIDER_DEFAULT_MODEL, repoDir: ctx.repoDir });
     const can = maySayYes(), hosts = [...new Set([...standInYes(ctx.db, org), ...(org ? [] : yesKept())])];
     if ("error" in m) return { from: "", when_stops: whenStops(false), can_say_yes: can, error: m.error, roles: [], also: hosts };

@@ -805,11 +805,9 @@ export const FEATURES: readonly FeatureSpec[] = [
   feat("The agent a run starts is held to the version and checksum its adapter was tested with, and the statement names it", "loki start (--allow-unpinned-agent); adapter_version and adapter_pin in the receipt's ran_under", NO_EVIDENCE),
   feat("A person can cap the child sessions of a session", "LOKI_MAX_CHILD_SESSIONS", NO_EVIDENCE),
   feat("The model's login is held by a proxy outside the session where it is a header, and the statement says where it was", "loki start; model_login in the receipt's ran_under", NO_EVIDENCE),
-  feat("Codex builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider codex", codeOnly("the protocol client passes the conformance cases on a stub agent; Codex itself has not been run")),
-  feat("Gemini CLI builds a run in a container, through the Agent Client Protocol, with the same checks and record", "loki start --provider gemini", codeOnly("the protocol client passes the conformance cases on a stub agent; Gemini CLI itself has not been run")),
-  feat("Loki's own loop builds a run on any model behind an OpenAI-style or Anthropic-style API, your own server included, in a container and with no agent program installed", "loki start --provider loki --model <id>", codeOnly("shown on a stand-in model only; its conformance cases have not been run, and no run on a real model has been finished")),
-  feat("A repo check that fails when the agent says it is done goes back into the same session, on every agent that can go on with a session", "loki start --provider opencode, codex, gemini or loki; LOKI_E10_STOP_CHECKS=0 turns it off", codeOnly("unproven on these agents: stub legs only, not run yet; no real session of theirs has been sent a failed check")),
-  feat("Loki's own loop makes an edit that differs from the file only in spaces, quotes or Unicode forms, and tells the model of a third identical failure and of a call cut at its length limit", "loki start --provider loki", codeOnly("unproven: stand-in model legs only, not run yet; no real model has been given these answers")),
+  feat("Pi SDK builds a run on any model behind an OpenAI-style or Anthropic-style API, your own server included, in a container and with no agent program installed", "loki start --provider pi --model <id>", codeOnly("shown on a stand-in model only; its conformance cases have not been run, and no run on a real model has been finished")),
+  feat("A repo check that fails when the agent says it is done goes back into the same session, on every agent that can go on with a session", "loki start --provider opencode or pi; LOKI_E10_STOP_CHECKS=0 turns it off", codeOnly("unproven on these agents: stub legs only, not run yet; no real session of theirs has been sent a failed check")),
+  feat("Pi SDK makes an edit that differs from the file only in spaces, quotes or Unicode forms, and tells the model of a third identical failure and of a call cut at its length limit", "loki start --provider pi", codeOnly("unproven: stand-in model legs only, not run yet; no real model has been given these answers")),
   feat("Reading a pull request's comments and sorting issues before a run are held to the model endpoints an organisation allows, as a run is", "loki verify-pr respond (loki address); loki issues run --triage", codeOnly("Tested with a made-up organisation. No company has used it yet.")),
   feat("What the Loki verify check would have said about the last merged pull requests of a repository: its wrong-hold rate and its NOT PROVEN rate", "loki verify-pr --history N", codeOnly("Tested on three made-up pull requests. No repository's history has been replayed yet.")),
   feat("How many wrong versions of a repository's own merged changes its tests and the Loki verify check let through", "loki verify-pr --history planted N", codeOnly("Made-up repositories only. No real repository has been run yet.")),
@@ -1032,7 +1030,7 @@ export const FEATURES: readonly FeatureSpec[] = [
  *  docs/environment-variables.md is generated from this list (bun loki-ts/scripts/gen-command-lists.ts settings), and tests/min/cli-entrypoints.sh
  *  fails when the page differs, when a name here is read by no code, or when the count of names the code reads moves without this list being looked at. */
 export const SETTINGS: readonly SettingSpec[] = [
-  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...IMAGE_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. loki is Loki's own loop, on any model behind an API. opencode, codex, gemini and loki are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
+  { name: "LOKI_PROVIDER", flag: "--provider", type: "enum", values: ["claude", "opencode", ...IMAGE_PROVIDERS], unset: "the provider saved with loki provider set, else claude", desc: "Which coding provider runs the work. loki is Pi SDK, on any model behind an API. opencode, codex, gemini and loki are unproven: no run of them has been finished and priced. Any other name exits 2 with the replacement.", group: "run" },
   { name: "LOKI_SESSION_MODEL", flag: "--session-model", type: "enum", values: ["small", "medium", "high"], unset: "medium: a Claude run uses Sonnet", desc: "Pin every session to one tier; each provider supplies its own latest model in that class. opus, sonnet and haiku are also accepted.", group: "models" },
   { name: "LOKI_PRD_FILE", type: "path", unset: "no file", desc: "Path to a spec file, in place of the argument to loki start.", group: "run" },
   { name: "LOKI_NO_RESUME", flag: "--fresh", type: "bool", unset: "a stopped run goes on from where it stopped", desc: "Set to 1 to start a new run instead.", group: "run" },
@@ -1102,8 +1100,9 @@ export const SETTINGS: readonly SettingSpec[] = [
   { name: "LOKI_MODEL_ROUTE", type: "string", unset: "the Claude models", desc: "Route the Claude harness to another model: kind is openrouter, ollama, lmstudio, llamacpp, vllm or custom.", group: "models" },
   { name: "LOKI_MODEL_BASE_URL", type: "string", unset: "none", desc: "The base URL a custom route needs.", group: "models" },
   { name: "LOKI_MODEL_OVERRIDE", type: "string", unset: "the provider's own choice", desc: "Use this model for every session. A route such as ollama/qwen3-coder works too.", group: "models" },
-  { name: "LOKI_ACP_MODEL", flag: "--model", type: "string", unset: "the first model the catalog lists for that agent", desc: "The model id for codex, gemini and Loki's own loop, for example openrouter/deepseek/deepseek-v3.2 (docs/coding-agents.md).", group: "models" },
-  { name: "OPENAI_BASE_URL", type: "string", unset: "OpenAI's own address", desc: "Your own model server, with its /v1, for --provider loki and codex. A model id that names no provider goes there; its key, if it has one, is OPENAI_API_KEY.", group: "models" },
+  { name: "LOKI_PI_COMPACT_READS", type: "bool", unset: "off", desc: "Set to 1 to reference identical long Pi file reads still visible in the current context. Every read still runs.", group: "models" },
+  { name: "LOKI_PI_MODEL", flag: "--model", type: "string", unset: "the first model the catalog lists for that agent", desc: "The model id for Pi SDK, for example openrouter/deepseek/deepseek-v3.2 (docs/coding-agents.md).", group: "models" },
+  { name: "OPENAI_BASE_URL", type: "string", unset: "OpenAI's own address", desc: "Your own model server, with its /v1, for --provider pi. A model id that names no provider goes there; its key, if it has one, is OPENAI_API_KEY.", group: "models" },
   { name: "LOKI_OPENCODE_MODEL", flag: "--model", type: "string", unset: "opencode's own choice", desc: "The model id passed to opencode, for example openrouter/deepseek/deepseek-v3.2.", group: "models" },
   { name: "LOKI_ALLOW_AGENT_GITHUB_TOKEN", type: "bool", unset: "off: the GitHub tokens in your environment are withheld from the agent", desc: "Set to 1 to give the agent those tokens.", group: "safety" },
   { name: "LOKI_GITHUB_ACCESS", type: "string", unset: "off: how far the sign-in reaches is not checked before work", desc: "Set to repo to refuse work on a GitHub repository when the gh sign-in is known to reach further than that repository, or its reach cannot be read.", group: "safety" },
@@ -1199,9 +1198,7 @@ const TOPICS: Record<string, string> = {
   providers: `Providers
 
 Supported providers: claude (Claude Code CLI, or an Anthropic API key through
-the Agent SDK), opencode (any model, including OpenRouter), codex and gemini
-(in a container, through the Agent Client Protocol), and loki (Loki's own loop,
-any model behind an API, in a container). No run of any but claude has been
+the Agent SDK), opencode (any model, including OpenRouter), and pi (Pi SDK in a container). No run of any but claude has been
 finished and priced here yet. docs/coding-agents.md says what each one needs.
   loki provider list           Providers and install status
   loki provider set opencode   Switch provider (${[...VALID_PROVIDERS].join(", ")})`,

@@ -24,8 +24,7 @@ const NO_RUN_LOG: Record<string, string> = {
 const OUTSIDE_RUN = "the iteration runner's provider turn (runner/): its events go to .loki/events.jsonl, not an engine10 run log, so it records no session.started and no model.call";
 const NO_SPAN: Record<string, string> = {
   "loki-ts/src/runner/provider_opencode.ts buildOpencodeArgv": OUTSIDE_RUN,
-  "loki-ts/src/runner/provider_acp.ts protocolTurn": OUTSIDE_RUN,
-  "loki-ts/src/runner/agent_loop.ts askModel": OUTSIDE_RUN,
+  "loki-ts/src/runner/agent_loop.ts piReply": OUTSIDE_RUN,
   "loki-ts/src/runner/providers.ts claudeTurn": OUTSIDE_RUN,
   "loki-ts/src/runner/providers.ts sdkTurn": OUTSIDE_RUN,
   "loki-ts/src/runner/providers.ts roundTripArgv": "the fixed sentence of loki doctor's provider check: one word each way, no run",

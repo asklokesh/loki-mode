@@ -53,12 +53,8 @@ A flag Loki 10 does not support (for example `--simple`, `--parallel`,
 `--github`, `--sandbox`, `--max-iterations`) is refused with exit 2 and a line
 naming its replacement. A provider Loki does not know, or a
 machine with no working bun, also exits 2 with the fix. The removed providers
-(cline, aider) exit 2 with one line, from `--provider` or
-`LOKI_PROVIDER`, for every command:
-
-```
-loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
-```
+(`cline`, `aider`, `codex`, `gemini` and `loki`) exit 2 with migration instructions.
+See [coding agents](../coding-agents.md) for setup.
 
 The previous loop (run.sh) was removed. `--engine legacy` and
 `LOKI_ENGINE=legacy` are refused with one stderr line saying what to do
@@ -739,14 +735,13 @@ receipt with no signing key configured (or a key that failed to load) reads
 |----------|---------------|--------------------|----------------|------------------------|
 | claude   | yes (provider-reported) | yes | native | yes |
 | opencode | estimated from the tokens it reports | no; a wall clock limit applies only when you set one | yes | no |
+| pi | provider-reported or estimated when prices are available | no | yes | no |
 
-codex, gemini and loki (Loki's own loop) are early and run only in a container.
-Claude Code is the default and the only Tier-1 provider. It runs through the
-`claude` CLI, or, for API-key users, through the Anthropic Agent SDK
-(`@anthropic-ai/claude-agent-sdk`) with `ANTHROPIC_API_KEY`; both are
-`--provider claude`. opencode is the optional model-agnostic provider. Select
-one with `--provider <name>` or `LOKI_PROVIDER`. cline and aider
-were removed.
+Claude Code is the default. `--provider claude` uses the CLI or, for API-key users,
+the Anthropic Agent SDK. Both `opencode` and `pi` run in a container. Set
+`--provider <name>` or `LOKI_PROVIDER`. Pi keeps Loki in charge of tools
+and verification and uses the Pi SDK for model calls. Set `LOKI_PI_MODEL`
+or pass `--model` with `--provider pi`.
 
 ### Guardrails on non-Claude providers
 

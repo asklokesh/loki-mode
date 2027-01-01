@@ -1013,12 +1013,6 @@ await leg("words out of files are marked as data", async () => {
     ok(marks[tool].includes(key), `${tool} hands over ${key} as if Loki had written it`);
 });
 
-await leg("an agent's protocol error keeps its reason", async () => {
-  const { errorSaid } = await src("runner/provider_acp.ts");
-  ok(errorSaid(Object.assign(new Error("Internal error"), { data: { details: "key refused" } })) === 'Internal error: {"details":"key refused"}', "the data was dropped");
-  ok(errorSaid(new Error("closed")) === "closed", "an error with no data changed");
-});
-
 // ---- Wrong, refused, expired and offline: each is an error that says which ----
 await leg("a Hub that is not set, not answering or refusing is an error with its own code, and an answer is never blamed on who is signing in", async () => {
   const cp = await src("mcp/tools_cp.ts"), work = await src("mcp/tools_work.ts"), { legacyErrorPayload } = await src("mcp/contract.ts");

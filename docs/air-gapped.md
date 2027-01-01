@@ -80,18 +80,18 @@ With a non-claude provider selected, engine side-calls never prompt the
 let you point at a model you host. Only a local-weights provider clears the
 required line: opencode with an `ollama/` or `lmstudio/` model
 id in its own variable (for example
-`LOKI_OPENCODE_MODEL=ollama/qwen2.5-coder`), or Loki's own loop pointed at a
+`LOKI_OPENCODE_MODEL=ollama/qwen2.5-coder`), or Pi pointed at a
 server on this machine. An Ollama cloud model (a `:cloud`
 or `-cloud` tag) runs on ollama.com and is still reported as required. The
 verdict comes from the model id; the audit does not read where your Ollama or
-LM Studio endpoint listens, so confirm that yourself. Loki's own loop needs no agent program and no opencode settings: point it at your
+LM Studio endpoint listens, so confirm that yourself. Pi needs no separate agent CLI. Point it at your
 server and name the model as the server does. This is the whole setup on a machine
 that has Docker and the sandbox image (`loki sandbox build` needs the network; build
 the image where there is one and load it here with `docker load`):
 
 ```sh
 export OPENAI_BASE_URL=http://localhost:8000/v1    # vLLM, llama.cpp, LM Studio, Ollama
-export LOKI_PROVIDER=loki LOKI_ACP_MODEL=my-coder
+export LOKI_PROVIDER=pi LOKI_PI_MODEL=my-coder
 export LOKI_TELEMETRY=off LOKI_NO_UPDATE_CHECK=1
 loki doctor --airgap                               # the model line then reads "your own server on this machine"
 loki start --no-pr "add a --json flag to the export command"
@@ -153,7 +153,7 @@ than one that declines.
 - **The five mutating healing phases need a provider.** Only `--assess` is
   genuinely zero-dependency.
 - **Not measured here:** a full disconnected build against a local-weights
-  provider, through opencode or Loki's own loop. The commands above were measured; that one was not, and this page
+  provider, through opencode or Pi. The commands above were measured; that one was not, and this page
   does not claim it.
 
 See [Kubernetes air-gapped install](../deploy/helm/README.md) for the

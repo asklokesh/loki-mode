@@ -10,7 +10,7 @@ import { DataTable, type Column } from "./Table";
 import { ErrorNote, Loading, Note, NotAllowed } from "./Status";
 
 export const STAND_INS_NOT_ALLOWED = "Your sign-in may not read who steps in. Ask the person who runs this Hub.";
-export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent (claude or opencode), then build.";
+export const STAND_INS_EMPTY = "No order of models is set. To choose who steps in, name the models in order in the repository's loki.yaml, under model_policy, then the agent name, then build.";
 const YES: Record<"said" | "needed" | "not needed", string> = { said: "Yes said", needed: "Needs a yes", "not needed": "No yes needed" };
 const hostOf = (endpoint: string): string => { try { return new URL(endpoint).host || endpoint; } catch { return endpoint.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? endpoint; } };
 const ORDER = ["Used first", "Takes over when the first stops", "Takes over after that"];

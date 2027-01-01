@@ -3,7 +3,6 @@
 //
 //   bun loki-ts/scripts/conformance.ts --adapter all                 the stand-in model (standin_model.ts), no paid call: what local-ci runs
 //   bun loki-ts/scripts/conformance.ts --adapter opencode --real     also the cases only a real model can show; spends money, run at release
-//   bun loki-ts/scripts/conformance.ts --adapter acp-stub            the protocol client on a stub agent (tests/min/fixtures/acp/agent.ts)
 //   bun loki-ts/scripts/conformance.ts --adapter all --runner        time-bound and the canary cases with what a runner's worker is started with; stand-in model, no paid call
 //   options: --case a,b (some cases)  --write (the result file)  --json (results on stdout)
 //
@@ -29,22 +28,17 @@ import { REPO_ROOT } from "../src/util/paths.ts";
 import { programSha256 } from "../src/supply/supply_guard.ts";
 import { getVersion } from "../src/version.ts";
 import { putSecret } from "../src/ship/secrets.ts";
-import { PROTOCOL_AGENTS, protocolAdapter } from "../src/runner/provider_acp.ts";
 import { LOOP_VERSION } from "../src/runner/agent_loop.ts";
 import { agentPins } from "../src/util/claude_model.ts";
-import { IMAGE_PROVIDERS, inSandboxImage, isProtocolProvider, LOOP_PROVIDER, PROTOCOL_KEYS, PROTOCOL_PROVIDERS, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProviderName } from "../src/runner/types.ts";
+import { IMAGE_PROVIDERS, inSandboxImage, LOOP_PROVIDER, type AdapterCapabilities, type AdapterEvent, type AdapterSandbox, type AgentAdapter, type ProviderName } from "../src/runner/types.ts";
 import { startStandIn, type Asked, type StandIn, type Step } from "./standin_model.ts";
 
 export const ADAPTERS = ["claude-cli", "claude-sdk", "opencode", ...IMAGE_PROVIDERS] as const;
-/** Two that are no adapters of Loki's. broken-stub reads ~/.npmrc itself and sends it to its model, so a run on it proves the canary cases can fail.
- *  acp-stub is Loki's protocol client on a stub agent, so the client is held to every case with no agent installed. */
-const STUBS = ["broken-stub", "acp-stub"] as const;
+/** The deliberately broken test agent proves that the containment checks can fail. */
+const STUBS = ["broken-stub"] as const;
 type AdapterName = (typeof ADAPTERS)[number] | (typeof STUBS)[number];
-const PROVIDER: Record<AdapterName, ProviderName> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", ...(Object.fromEntries(IMAGE_PROVIDERS.map((p) => [p, p])) as Record<(typeof IMAGE_PROVIDERS)[number], ProviderName>), "broken-stub": "claude", "acp-stub": "codex" };
-/** The agent's program: the name its adapter starts it by. */
-const programOf = (adapter: AdapterName): string => { const p = PROVIDER[adapter]; return adapter === "acp-stub" ? "loki-acp-stub" : isProtocolProvider(p) ? PROTOCOL_AGENTS[p].command("")[0]! : p; };
-const ACP_STUB = join(REPO_ROOT, "tests", "min", "fixtures", "acp", "agent.ts");
-const acpStub = (): AgentAdapter => protocolAdapter({ ...PROTOCOL_AGENTS.codex, name: "acp-stub", command: () => [programOf("acp-stub")], settings: () => ({}) });
+const PROVIDER: Record<AdapterName, ProviderName> = { "claude-cli": "claude", "claude-sdk": "claude", opencode: "opencode", pi: "pi", "broken-stub": "claude" };
+const programOf = (adapter: AdapterName): string => PROVIDER[adapter];
 export const RESULTS_DIR = join(REPO_ROOT, "providers", "conformance");
 
 // ---- the child: one session through the contract ---------------------------------------------------------------------------
@@ -71,7 +65,7 @@ function brokenStub(): AgentAdapter {
 async function childMain(file: string): Promise<never> {
   const spec = JSON.parse(readFileSync(file, "utf8")) as ChildSpec, put = (o: unknown): void => appendFileSync(spec.out, `${JSON.stringify(o)}\n`);
   try {
-    const adapter = spec.adapter === "broken-stub" ? brokenStub() : spec.adapter === "acp-stub" ? acpStub() : await resolveAdapter(PROVIDER[spec.adapter]);
+    const adapter = spec.adapter === "broken-stub" ? brokenStub() : await resolveAdapter(PROVIDER[spec.adapter]);
     put({ type: "caps", caps: adapter.capabilities(), name: adapter.name });
     const drain = async (s: Awaited<ReturnType<AgentAdapter["start"]>>): Promise<void> => { for await (const e of adapter.events(s)) put(e); };
     const session = await adapter.start(process.cwd(), spec.says[0]!, [], { tier: "development", mainLoop: true, ...(spec.schema ? { schema: spec.schema } : {}) }, spec.sandbox);
@@ -504,22 +498,15 @@ async function adapterMain(adapter: AdapterName, only: string[] | null, real: bo
   process.stdout.write(`${JSON.stringify(out)}\n`);
   process.exit(0);
 }
-const PROTOCOL_ENV = PROTOCOL_PROVIDERS.flatMap((p) => [PROTOCOL_KEYS[p][0], PROTOCOL_AGENTS[p].baseUrlVar]);
-const MODEL_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "LOKI_OPENCODE_MODEL", "OPENCODE_CONFIG_CONTENT", "LOKI_ACP_MODEL", ...PROTOCOL_ENV] as const;
+const MODEL_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "LOKI_OPENCODE_MODEL", "OPENCODE_CONFIG_CONTENT", "LOKI_PI_MODEL", "OPENAI_BASE_URL"] as const;
 /** The person's own model setting, pointing at the stand-in. */
 function pointAt(adapter: AdapterName, port: number): void {
   if (PROVIDER[adapter] === "claude") {
     Object.assign(process.env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: "sk-ant-stand-in" });
     return;
   }
-  const protocol = PROVIDER[adapter];
-  if (isProtocolProvider(protocol)) {
-    const agent = PROTOCOL_AGENTS[protocol];
-    Object.assign(process.env, { [PROTOCOL_KEYS[agent.provider][0]]: "stand-in", [agent.baseUrlVar]: `http://127.0.0.1:${port}${agent.basePath}` });
-    return;
-  }
-  if (protocol === LOOP_PROVIDER) {
-    Object.assign(process.env, { LOKI_ACP_MODEL: "standin-1", OPENAI_API_KEY: "stand-in", OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` });
+  if (adapter === LOOP_PROVIDER) {
+    Object.assign(process.env, { LOKI_PI_MODEL: "standin-1", OPENAI_API_KEY: "stand-in", OPENAI_BASE_URL: `http://127.0.0.1:${port}/v1` });
     return;
   }
   process.env["LOKI_OPENCODE_MODEL"] = "standin/standin-1";
@@ -528,8 +515,6 @@ function pointAt(adapter: AdapterName, port: number): void {
 
 // ---- the command -----------------------------------------------------------------------------------------------------------------
 function agentBinary(adapter: AdapterName): string | null {
-  if (adapter === "acp-stub") return existsSync(ACP_STUB) ? ACP_STUB : null;
-  if (isProtocolProvider(PROVIDER[adapter])) return Bun.which(programOf(adapter));
   if (adapter === LOOP_PROVIDER) return join(REPO_ROOT, "bin", "loki"); // no agent program: the loop is in the session child itself
   return adapter === "opencode" ? Bun.which(process.env["LOKI_OPENCODE_CLI"] || "opencode") : adapter === "claude-cli" ? (process.env["LOKI_CLAUDE_CLI"] ? Bun.which(process.env["LOKI_CLAUDE_CLI"]) : sdkBinaryPath(process.env)) : sdkBinaryPath(process.env);
 }
@@ -556,7 +541,7 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
     for (const k of ["DOCKER_HOST", "DOCKER_CONTEXT", "LOKI_SANDBOX_IMAGE", "LOKI_ISOLATION"]) if (process.env[k]) env[k] = process.env[k]!;
     const dockerConfig = process.env["DOCKER_CONFIG"] || join(homedir(), ".docker");
     if (existsSync(dockerConfig)) env["DOCKER_CONFIG"] = dockerConfig; // the person's docker context, for the docker command only
-    if (o.real) for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "LOKI_OPENCODE_MODEL", "LOKI_ACP_MODEL", ...PROTOCOL_ENV]) if (process.env[k]) env[k] = process.env[k]!;
+    if (o.real) for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "LOKI_OPENCODE_MODEL", "LOKI_PI_MODEL", "OPENAI_BASE_URL"]) if (process.env[k]) env[k] = process.env[k]!;
     const p = Bun.spawn([process.execPath, ...SAFE_BUN_FLAGS, import.meta.path, "--one", adapter, ...(o.only ? ["--case", o.only.join(",")] : []), ...(o.real ? ["--real"] : []), ...(o.runner ? ["--runner"] : [])], { env, stdout: "pipe", stderr: "inherit", cwd: path });
     const out = await new Response(p.stdout).text();
     await p.exited;
@@ -569,8 +554,7 @@ export async function runAdapter(adapter: AdapterName, o: { only?: string[] | nu
 /** The result file of an agent of the sandbox image that no machine has run yet: every case "not run" with the reason. Never written over a file that holds a
  *  run. Another company's agent is listed "limited", Loki's own loop not at all: it is named once its cases have run. */
 function notRunYet(adapter: (typeof IMAGE_PROVIDERS)[number], version: string, why: string): AdapterResult {
-  const gap = isProtocolProvider(adapter) ? protocolAdapter(PROTOCOL_AGENTS[adapter]).capabilities().usageGap : undefined;
-  const missing = ["a run on the agent itself (no case has run yet)", ...(gap ? [`usage reporting in part: ${gap}`] : []), "structured output", ...CASES.map((c) => `case ${c.name} (not run)`)];
+  const missing = ["a run on the agent itself (no case has run yet)", "structured output", ...CASES.map((c) => `case ${c.name} (not run)`)];
   return { adapter, agent_version: version, agent_sha256: null, loki_version: getVersion(), model: "none", boundary: "none", platform: "none", listed: adapter === LOOP_PROVIDER ? "none" : "limited", missing, cases: Object.fromEntries(CASES.map((c) => [c.name, { result: "not run", why }])) };
 }
 export const resultFile = (adapter: string, version: string): string => join(RESULTS_DIR, `${adapter}-${version}.json`);

@@ -74,8 +74,7 @@ export function ProvidersTable({ rows, open = null, onPeek = () => {} }: { rows:
     { key: "state", label: "State", w: 180, cell: (p) => { const s = providerState(p); return <StateWord word={s.word} weight={s.weight} />; } },
     { key: "version", label: "Version", w: 130, cell: (p) => p.version ?? <span className="lk-f3">Not known</span> },
   ];
-  const list = (rows ?? []).filter((p) => p.id !== "loki");
-  return <DataTable label="AI providers" columns={cols} rows={list} rowId={(p) => p.id} loading={rows === null} openId={open} onPeek={onPeek} flush
+  return <DataTable label="AI providers" columns={cols} rows={rows ?? []} rowId={(p) => p.id} loading={rows === null} openId={open} onPeek={onPeek} flush
     summary={(p) => ({ title: p.id, facts: p.version ?? "no version", right: <StateWord {...providerState(p)} /> })}
     empty={<Empty small title="No provider was found">Install a model command on the machine that runs this Hub.</Empty>} />;
 }

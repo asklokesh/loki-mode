@@ -114,7 +114,7 @@ A live `loki start` needs a model. It can fetch from Git, install project depend
 
 Claude Code (`claude`) is the default provider. `loki chat` calls its CLI directly. With only `ANTHROPIC_API_KEY` set, a build can use the Claude Agent SDK. Loki includes the SDK code. Without a compatible installed executable, first use can fetch a pinned platform binary through npm (about 400 MB), even after a slim install.
 
-The other providers are `loki` (Loki's own loop: any model behind an API, your own server included, with no agent program; in a container, not yet proven on a real model: [coding-agents.md](coding-agents.md)), `codex` and `gemini` (optional, in a container, no case run on either yet: [coding-agents.md](coding-agents.md)) and `opencode` (optional and unproven: no opencode run has been finished and priced yet; any model, including OpenRouter via `OPENROUTER_API_KEY`). cline and aider were removed and exit 2 with a migration line.
+The other providers are `opencode` and `pi`. Both run in a container. Build the sandbox image with `loki sandbox build`. Pi uses Loki's tools and a bundled library for model calls. See [coding agents](coding-agents.md) for setup, migration and test coverage.
 
 Use Bun 1.3+ and Bash (4+ recommended). Python 3.8+ supports deep scans, Python projects, group runs and the delivery tour. A single brief can run without Python. Some status and fallback commands use `jq`.
 
@@ -212,8 +212,9 @@ See [control-plane-migration.md](control-plane-migration.md) and [control-plane-
 |----------|-------|
 | `claude` | Default (Tier 1). Full feature set. |
 | `opencode` | Sequential only. Supported in engine10 (`--provider opencode`); cost estimated from the tokens it reports. Install with `npm install -g opencode-ai`; model via `LOKI_OPENCODE_MODEL=provider/model` or `--model`; OpenRouter models are `openrouter/<vendor>/<model>` with `OPENROUTER_API_KEY` set. |
+| `pi` | Use `--provider pi --model <id>` or set `LOKI_PI_MODEL`. With an OpenRouter key, use `openrouter/<vendor>/<model>`. For a local OpenAI-compatible server, set `OPENAI_BASE_URL` and its model ID. |
 
-When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki config set provider`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
+When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki provider set <name>`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
 
 ### Model routes and local models
 

@@ -18,7 +18,7 @@ import os
 import sys
 
 LISTED = ("full", "limited")
-SHOWN = {"claude-cli": "Claude Code", "claude-sdk": "the Claude Agent SDK", "loki": "Loki's own loop"}
+SHOWN = {"claude-cli": "Claude Code", "claude-sdk": "the Claude Agent SDK", "pi": "Pi SDK"}
 
 
 def pins(root):

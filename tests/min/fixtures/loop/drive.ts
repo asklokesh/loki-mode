@@ -1,12 +1,13 @@
 import "../home-guard.ts";
-// Loki's own loop (loki-ts/src/runner/agent_loop.ts) through the adapter contract, on an endpoint of its own that answers both wire formats and calls each
+// The Pi loop (loki-ts/src/runner/agent_loop.ts) through the adapter contract, on an endpoint of its own that answers both wire formats and calls each
 // tool by name. Prints one line for each thing it shows; tests/min/providers-supported.sh compares them. LP_REPO: the repository; LP_WINDOW: the context
 // window the endpoint names. New file: the suite's stand-in model knows only what every agent has, not this loop's own tools, its notes or a busy endpoint.
 import { loopAdapter, loopTurn } from "../../../../loki-ts/src/runner/agent_loop.ts";
 import type { AdapterEvent, AdapterSession } from "../../../../loki-ts/src/runner/types.ts";
 
 interface Call { name: string; input: object }
-type Body = { tools?: unknown[]; messages: { role: string; content: unknown }[] };
+type Body = { stream?: boolean; model: string; tools?: unknown[]; messages: { role: string; content: unknown; tool_call_id?: string }[] };
+let pathWanted = "";
 const asked: Body[] = [];
 let script: Call[][] = [];
 let refuse = 0;
@@ -19,7 +20,7 @@ const event = (o: object, type?: string): string => `${type ? `event: ${type}\n`
 const stream = (s: string): Response => new Response(s, { headers: { "content-type": "text/event-stream" } });
 
 function messagesReply(text: string, calls: Call[], n: number): Response {
-  const start = { id: "m", type: "message", role: "assistant", model: "m1", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 90, output_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 } };
+  const start = { id: `msg_${n}`, type: "message", role: "assistant", model: "m1", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 90, output_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 0 } };
   let out = event({ message: start }, "message_start");
   out += event({ index: 0, content_block: { type: "text", text: "" } }, "content_block_start");
   out += event({ index: 0, delta: { type: "text_delta", text } }, "content_block_delta");
@@ -27,8 +28,9 @@ function messagesReply(text: string, calls: Call[], n: number): Response {
   const cut = calls.length > 0 && cutCall-- > 0;
   const bad = calls.length > 0 && badJson-- > 0;
   calls.forEach((c, i) => {
-    out += event({ index: i + 1, content_block: { type: "tool_use", id: `t${n}_${i}`, name: c.name, input: {} } }, "content_block_start");
-    out += event({ index: i + 1, delta: { type: "input_json_delta", partial_json: args(c.input, cut, bad) } }, "content_block_delta");
+    out += event({ index: i + 1, content_block: { type: "tool_use", id: `toolu_${n}_${i}`, name: c.name, input: {} } }, "content_block_start");
+    const json = args(c.input, cut, bad);
+    for (const partial_json of [json.slice(0, 1), json.slice(1)]) out += event({ index: i + 1, delta: { type: "input_json_delta", partial_json } }, "content_block_delta");
     out += event({ index: i + 1 }, "content_block_stop");
   });
   if (cutOff-- > 0) return stream(out);
@@ -36,14 +38,20 @@ function messagesReply(text: string, calls: Call[], n: number): Response {
   return stream(out + event({}, "message_stop"));
 }
 function chatReply(text: string, calls: Call[], n: number): Response {
-  const base = { id: "c", object: "chat.completion.chunk", created: 1, model: "m1" };
+  const base = { id: `chatcmpl-${n}`, object: "chat.completion.chunk", created: 1, model: "m1" };
   const cut = calls.length > 0 && cutCall-- > 0;
   const bad = calls.length > 0 && badJson-- > 0;
-  const tool_calls = calls.map((c, index) => ({ index, id: `t${n}_${index}`, type: "function", function: { name: c.name, arguments: args(c.input, cut, bad) } }));
-  const said = event({ ...base, choices: [{ index: 0, delta: { role: "assistant", content: text, ...(calls.length ? { tool_calls } : {}) }, finish_reason: null }] });
+  const chunk = (delta: object) => event({ ...base, choices: [{ index: 0, delta, finish_reason: null }] });
+  let said = chunk({ role: "assistant", content: text });
+  calls.forEach((c, index) => {
+    // Only the first delta identifies the call. Subsequent argument fragments have just its index.
+    const json = args(c.input, cut, bad);
+    said += chunk({ tool_calls: [{ index, id: `call_${n}_${index}`, type: "function", function: { name: c.name, arguments: json.slice(0, 1) } }] });
+    said += chunk({ tool_calls: [{ index, function: { arguments: json.slice(1) } }] });
+  });
   if (cutOff-- > 0) return stream(said);
   const usage = { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 10 } };
-  return stream(`${said}${event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: cut ? "length" : calls.length ? "tool_calls" : "stop" }], usage })}data: [DONE]\n\n`);
+  return stream(`${said}${event({ ...base, choices: [{ index: 0, delta: {}, finish_reason: cut ? "length" : calls.length ? "tool_calls" : "stop" }] })}${event({ ...base, choices: [], usage })}data: [DONE]\n\n`);
 }
 const server = Bun.serve({
   port: 0,
@@ -51,6 +59,7 @@ const server = Bun.serve({
     const path = new URL(req.url).pathname;
     if (path.endsWith("/models")) return Response.json({ data: [{ id: "m1", max_model_len: Number(process.env["LP_WINDOW"]) }] });
     const body = JSON.parse(await req.text()) as Body;
+    if (path !== pathWanted || body.stream !== true || body.model !== "m1") return Response.json({ error: { message: "unexpected Pi stream request" } }, { status: 400 });
     const n = asked.push(body);
     if (refuse-- > 0) return Response.json({ error: { message: "busy" } }, { status: 503, headers: { "retry-after": "0.01" } });
     if (tooLong-- > 0) return Response.json({ type: "error", error: { type: "invalid_request_error", message: "input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000" } }, { status: 400 });
@@ -68,7 +77,10 @@ const err = process.stderr.write.bind(process.stderr);
 process.stderr.write = ((s: string) => { errs.push(String(s)); return err(s); }) as typeof process.stderr.write;
 const repo = process.env["LP_REPO"]!;
 const adapter = loopAdapter();
-const point = (wire: string): void => { process.env["_LOKI_LOOP_MODEL"] = JSON.stringify({ wire, model: "m1", url: `http://127.0.0.1:${server.port}/v1`, key: "k" }); };
+const point = (wire: string): void => {
+  pathWanted = wire === "chat" ? "/v1/chat/completions" : "/v1/messages";
+  process.env["_LOKI_LOOP_MODEL"] = JSON.stringify({ wire, model: "m1", url: `http://127.0.0.1:${server.port}/v1`, key: "k" });
+};
 const start = (say: string): Promise<AdapterSession> => adapter.start(repo, say, [], { tier: "development" }, "container");
 const word = (e: AdapterEvent): string => {
   if (e.type === "tool_call") return e.tool;
@@ -91,8 +103,15 @@ for (const wire of ["chat", "messages"]) {
     [{ name: "edit", input: { filePath: "a.txt", oldString: "two", newString: wire } }, { name: "write", input: { filePath: `${wire}/b.txt`, content: "b" } }],
     [{ name: "bash", input: { command: `echo out ${token}; exit 7` } }, { name: "mcp__sums__add", input: { a: 2, b: 3 } }, { name: "nope", input: {} }],
   ];
+  const ids = script.flatMap((calls, i) => calls.map((_, j) => `${wire === "chat" ? "call" : "toolu"}_${i + 1}_${j}`));
   asked.length = 0;
   print(`${wire}: ${await run(await start(`change it with ${token}`))}\n`);
+  const returned = asked.at(-1)!.messages.flatMap((m) => {
+    if (m.role === "tool") return [m.tool_call_id];
+    if (m.role !== "user" || !Array.isArray(m.content)) return [];
+    return m.content.filter((part) => part.type === "tool_result").map((part) => part.tool_use_id);
+  });
+  print(`${wire}: tool result IDs match ${returned.sort().join() === ids.sort().join()}\n`);
   const sent = lastBody();
   const missing = ["tone", "a.txt:2:two", "Changed ", "exit code 7", "sum 5", "there is no tool nope"].filter((x) => !sent.includes(x));
   const told = asked.map((b) => JSON.stringify(b.messages.filter((m) => m.role !== "assistant"))).join("\n"); // the model's own calls go back as it wrote them
@@ -134,7 +153,7 @@ print(`limit: ${await run(await start("x"))}\n`);
 process.env["LOKI_E10_MAX_TURNS"] = "2";
 const count = { n: 0 }; // one turn and the fix rounds agent_adapter.ts adds to it
 const exits: number[] = [];
-for (let i = 0; i < 3; i++) exits.push((await loopTurn({ provider: "loki", tier: "development", prompt: "x", cwd: repo, sandbox: "container", asked: count })).exitCode);
+for (let i = 0; i < 3; i++) exits.push((await loopTurn({ provider: "pi", tier: "development", prompt: "x", cwd: repo, sandbox: "container", asked: count })).exitCode);
 print(`limit over fix rounds: ${exits.join(" ")}\n`);
 delete process.env["LOKI_E10_MAX_TURNS"];
 

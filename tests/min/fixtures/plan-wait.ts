@@ -86,6 +86,32 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) await leg(`a ${signal} befo
   } finally { clearTimeout(timeout); }
 });
 
+await leg("Pi program parts bind their model and endpoint across resume and remote work", async () => {
+  const { preparePart } = await import(join(LK, "commands/queue.ts"));
+  const source = repo(), dir = join(T, "pi-worker"), origin = join(T, "pi-origin.git");
+  const model = "openai/coder:free", driver = { LOKI_PI_MODEL: model, OPENAI_BASE_URL: "https://models.example.invalid/v1" };
+  ok(dr.programModelHash(driver) !== dr.programModelHash({ ...driver, LOKI_PI_MODEL: "openai/other" }), "model pin lost on resume");
+  const pin = dr.piPartPin(model, driver);
+  eq(pin.model, model, "the requested Pi model");
+  ok(!JSON.stringify(pin).includes("example.invalid"), "the endpoint stays on each machine");
+  const request = { origin, run_id: "e10-20261230T000000Z-00e1", provider: "pi", slice: "do it", issue: { title: "One", body: "Do one" }, ...pin };
+  const worker = { ...process.env, ...driver, LOKI_PI_MODEL: "openai/other" };
+  const prepare = (change = {}, env = worker) => preparePart({ id: "pi", ref: "part:0123456789abcdef:one:a1", request: { ...request, ...change } }, dir, env);
+  for (const change of [{ model: undefined }, { model: "a\nb" }, { model: "openai/other" }, { pi_target_sha256: undefined }])
+    ok((await prepare(change)).fail?.includes("Pi"), "bad pin refused before cloning");
+  ok((await prepare({}, { ...worker, OPENAI_BASE_URL: "https://different.example.invalid/v1" })).fail?.includes("Pi"), "custom endpoint mismatch refused");
+  ok(!existsSync(dir), "refusals leave no worker checkout");
+  g(source, "init", "-q", "--bare", origin);
+  g(source, "push", "-q", origin, "HEAD:refs/heads/loki/p-0123456789abcdef/one/a1");
+  const clone = join(dir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
+  mkdirSync(dirname(clone), { recursive: true });
+  g(source, "clone", "-q", "--no-checkout", origin, clone);
+  g(clone, "config", "user.name", "Fixture");
+  g(clone, "config", "user.email", "fixture@example.invalid");
+  const part = await prepare();
+  eq([part.env?.LOKI_PROVIDER, part.env?.LOKI_PI_MODEL], ["pi", model], part.fail ?? "remote part keeps the driver's Pi model");
+});
+
 await leg("customer examples require separate review and lose approval on edit", async () => {
   const goal = "Orders\nCustomer examples:\n- normal order => accepted\n- returned order => refunded";
   const orders = () => {

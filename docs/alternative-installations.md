@@ -169,7 +169,7 @@ opencode: replaces the claude CLI and reaches any model, including OpenRouter.
 
 ### opencode with OpenRouter
 
-Supported providers are Claude Code (`--provider claude`, the default; API-key users run it through the Anthropic Agent SDK with no CLI) and opencode (`--provider opencode`). opencode reaches OpenRouter directly:
+Claude Code (`--provider claude`) is the default. Both opencode and [Pi](coding-agents.md) support OpenRouter. To use the opencode CLI, run
 
 ```bash
 npm install -g opencode-ai

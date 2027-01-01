@@ -1,39 +1,30 @@
-// Shared provider types: the agent contract providers.ts, provider_opencode.ts, provider_acp.ts and agent_loop.ts implement,
+// Shared provider types: the agent contract providers.ts, provider_opencode.ts, and agent_loop.ts implement,
 // and the provider and tier names start.ts and engine10 read.
 
 // The one provider list (selection order: providers/loader.sh SUPPORTED_PROVIDERS and auto_detect_provider). Dependency-free so any
 // caller (loki start, estimate, doctor, failover, the control plane) imports it instead of restating it.
 export const PROVIDERS = ["claude", "opencode"] as const;
-/** Agents Loki reaches through the Agent Client Protocol (provider_acp.ts). They live in the sandbox image, not on this machine, so they are never picked
- *  by looking at PATH: a run uses one only when it is named. Mirror of PROTOCOL_PROVIDERS in providers/loader.sh. */
-export const PROTOCOL_PROVIDERS = ["codex", "gemini"] as const;
-export type ProtocolProvider = (typeof PROTOCOL_PROVIDERS)[number];
-/** Loki's own loop (agent_loop.ts): any model behind an OpenAI-style or Anthropic-style endpoint, with no agent program. Mirror of LOOP_PROVIDER in providers/loader.sh. */
-export const LOOP_PROVIDER = "loki";
-/** What a run uses only when it is named, and only from the sandbox image: never looked for on PATH, where `loki` is this command itself. */
-export const IMAGE_PROVIDERS = [...PROTOCOL_PROVIDERS, LOOP_PROVIDER] as const;
+/** The embedded Pi SDK runs only in the isolated image, never as a CLI on PATH. */
+export const LOOP_PROVIDER = "pi";
+export const IMAGE_PROVIDERS = [LOOP_PROVIDER] as const;
 export type ProviderName = (typeof PROVIDERS)[number] | (typeof IMAGE_PROVIDERS)[number];
-export const inSandboxImage = (name: string): boolean => (IMAGE_PROVIDERS as readonly string[]).includes(name);
-export const isProtocolProvider = (name: string): name is ProtocolProvider => (PROTOCOL_PROVIDERS as readonly string[]).includes(name);
-/** The variables that may hold the person's API key for each of them, best first. The session gets the first name only. A login of the agent's own is never
- *  read: only an API key may be used by another program under the terms Loki read (docs/coding-agents.md). */
-export const PROTOCOL_KEYS: Readonly<Record<ProtocolProvider, readonly [string, ...string[]]>> = { codex: ["OPENAI_API_KEY", "CODEX_API_KEY"], gemini: ["GEMINI_API_KEY"] };
+export const DEFAULT_PROVIDER: ProviderName = "claude";
+export const inSandboxImage = (name: string): boolean => name === LOOP_PROVIDER;
 /** The variable that holds the key a run on this agent uses; undefined when none is set, and for claude and opencode. */
-export function protocolKeyName(provider: string, env: Readonly<Record<string, string | undefined>>): string | undefined {
-  if (isProtocolProvider(provider)) return PROTOCOL_KEYS[provider].find((k) => env[k]?.trim());
+export function piKeyName(provider: string, env: Readonly<Record<string, string | undefined>>): string | undefined {
   if (provider !== LOOP_PROVIDER) return undefined;
-  const target = loopTarget((env["LOKI_ACP_MODEL"] ?? "").trim(), env);
+  const target = loopTarget((env["LOKI_PI_MODEL"] ?? "").trim(), env);
   return "why" in target ? undefined : target.keyName;
 }
 /** Every name --provider and LOKI_PROVIDER take. */
 export const VALID_PROVIDERS: ReadonlySet<string> = new Set([...PROVIDERS, ...IMAGE_PROVIDERS]);
 /** The variable that carries the model id of a provider that is not Claude Code, passed to its agent as given; null for claude and an unknown name. */
-export const agentModelVar = (provider: string): "LOKI_OPENCODE_MODEL" | "LOKI_ACP_MODEL" | null => provider === "opencode" ? "LOKI_OPENCODE_MODEL" : inSandboxImage(provider) ? "LOKI_ACP_MODEL" : null;
+export const agentModelVar = (provider: string): "LOKI_OPENCODE_MODEL" | "LOKI_PI_MODEL" | null => provider === "opencode" ? "LOKI_OPENCODE_MODEL" : inSandboxImage(provider) ? "LOKI_PI_MODEL" : null;
 
-/** How Loki's own loop talks to a host: "chat" for the OpenAI-style chat API, "messages" for Anthropic's. */
+/** How Pi SDK talks to a host: "chat" for the OpenAI-style chat API, "messages" for Anthropic's. */
 export type LoopWire = "chat" | "messages";
 /** A model host Loki knows by name: a model id that starts with its name goes to url with the key in the first variable of keys that is set. Read by the opencode
- *  adapter and by Loki's own loop. wire: how the loop talks to it; absent when the loop cannot use it. chatUrl: where the chat API is, when that is another path. */
+ *  adapter and by Pi SDK. wire: how the loop talks to it; absent when the loop cannot use it. chatUrl: where the chat API is, when that is another path. */
 export interface ModelHost { url: string; keys: readonly [string, ...string[]]; wire?: LoopWire; chatUrl?: string }
 interface ModelEntry {
   host?: ModelHost;
@@ -76,9 +67,9 @@ const OWN_SERVERS = [
   { name: "openai", baseVar: "OPENAI_BASE_URL" },
   { name: "anthropic", baseVar: "ANTHROPIC_BASE_URL" },
 ] as const;
-/** Every variable that can make Loki's own loop ready to run, for a page that says whether it is. */
+/** Every variable that can make Pi SDK ready to run, for a page that says whether it is. */
 export const LOOP_READY_VARS: readonly string[] = [...new Set([...modelHostNames().flatMap((n) => { const h = modelHost(n)!; return h.wire ? h.keys : []; }), ...OWN_SERVERS.map((s) => s.baseVar)])];
-/** Where Loki's own loop sends a model's calls. */
+/** Where Pi SDK sends a model's calls. */
 export interface LoopTarget {
   wire: LoopWire;
   /** The model id as its server knows it. */
@@ -87,7 +78,7 @@ export interface LoopTarget {
   /** Absent: the server is the person's own and no key is set. */
   keyName?: string;
 }
-/** The endpoint of a model id for Loki's own loop. `openrouter/...` and the other names of the model table go there; any other id goes, whole, to the server that
+/** The endpoint of a model id for Pi SDK. `openrouter/...` and the other names of the model table go there; any other id goes, whole, to the server that
  *  OPENAI_BASE_URL (or else ANTHROPIC_BASE_URL) names. `openai/<id>` and `anthropic/<id>` go to that server too when its variable is set. */
 export function loopTarget(id: string, env: Readonly<Record<string, string | undefined>>): LoopTarget | { why: string } {
   if (id === "") return { why: "no model is named; name one with --model, for example openrouter/deepseek/deepseek-v3.2, or the id your own server gives it with OPENAI_BASE_URL set" };
@@ -98,7 +89,7 @@ export function loopTarget(id: string, env: Readonly<Record<string, string | und
   const name = named ?? own?.name;
   if (name === undefined) return { why: `the model ${id} names no provider Loki knows (${modelHostNames().filter((h) => modelHost(h)!.wire).join(", ")}), and neither OPENAI_BASE_URL nor ANTHROPIC_BASE_URL says where your own server is` };
   const host = modelHost(name)!;
-  if (!host.wire) return { why: `Loki's own loop does not reach ${name}; use --provider opencode for it` };
+  if (!host.wire) return { why: `Pi SDK does not reach ${name}; use --provider opencode for it` };
   const keyName = host.keys.find((k) => set(k) !== "");
   if (!own && !keyName) return { why: `no API key for ${name} is here; export ${host.keys[0]}` };
   const given = own ? set(own.baseVar).replace(/\/+$/, "") : host.chatUrl ?? host.url;
@@ -107,10 +98,10 @@ export function loopTarget(id: string, env: Readonly<Record<string, string | und
 }
 
 /** Providers that were supported once; each is refused with one migration line. Mirror of REMOVED_PROVIDERS in providers/loader.sh. */
-export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["cline", "aider"]);
+export const REMOVED_PROVIDERS: ReadonlySet<string> = new Set(["cline", "aider", "codex", "gemini", "loki"]);
 /** Byte-identical to loki_removed_provider_message in providers/loader.sh (tests/min/providers-supported.sh compares them). */
 export const removedProviderMessage = (name: string): string =>
-  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n`;
+  `loki: provider '${name}' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and pi (Pi AI SDK in a container). Switch with --provider claude, --provider opencode or --provider pi, or unset LOKI_PROVIDER.\n`;
 /** Byte-identical to loki_removed_saved_provider_hint in providers/loader.sh: the second line when the removed name came from .loki/state/provider. */
 export const removedSavedProviderHint = (name: string): string =>
   `loki: this project saved provider '${name}' in .loki/state/provider; switch it with: loki provider set claude\n`;
@@ -123,7 +114,7 @@ export type SessionTier = "planning" | "development" | "fast" | string;
 // --- The agent contract -----------------------------------------------------------------------------------------------------
 // Every coding agent Loki can run is reached through this one interface. The core (engine10, the checker, the record, deploy) calls nothing else, so a
 // new agent is a new adapter and no change anywhere else. Implemented in providers.ts (Claude Code CLI, Claude Agent SDK), provider_opencode.ts,
-// provider_acp.ts (every agent that speaks the Agent Client Protocol) and agent_loop.ts (Loki's own loop), over the session mechanics they share (agent_adapter.ts).
+// agent_loop.ts (Pi SDK), over the session mechanics they share (agent_adapter.ts).
 
 /** Where a session runs, as its adapter needs to know it. */
 export type AdapterSandbox = "process" | "os-sandbox" | "container";
@@ -179,7 +170,7 @@ export interface AdapterSession {
 }
 
 export interface AgentAdapter {
-  /** "claude-cli", "claude-sdk", "opencode", "codex", "gemini", "loki": the name records and result files use. */
+  /** "claude-cli", "claude-sdk", "opencode", "pi": the name records and result files use. */
   readonly name: string;
   readonly provider: ProviderName;
   capabilities(): AdapterCapabilities;

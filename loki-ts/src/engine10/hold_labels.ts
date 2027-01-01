@@ -728,7 +728,7 @@ export const isSignInStep = (o: { command?: unknown; next?: unknown } | null | u
 /** The step after a refused sign-in or an empty account, in the words of the agent the run used. */
 export function signInNext(provider: string): { say: string; command: string | null } {
   if (provider === "claude") return { say: `${SIGN_IN_SAY}, then start it again`, command: "claude auth login" };
-  const fix = provider === "opencode" ? "opencode auth login, or export OPENROUTER_API_KEY" : provider === "codex" ? "check OPENAI_API_KEY" : provider === "gemini" ? "check GEMINI_API_KEY" : "loki doctor says how";
+  const fix = provider === "opencode" ? "opencode auth login, or export OPENROUTER_API_KEY" : "loki doctor says how";
   return { say: `${SIGN_IN_SAY} for ${provider} (${fix}), then start it again`, command: provider === "opencode" ? "opencode auth login" : null };
 }
 /** Whose turn it is and the one step they take. Exactly one command, or none when the step is a person's reading. */

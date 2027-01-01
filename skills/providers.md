@@ -34,34 +34,19 @@ Loki plans, checks and signs. One of these writes the code:
 |------|------------|------------------------|
 | `claude` (default) | Claude Code (`claude` CLI, logged in or with `ANTHROPIC_API_KEY`), or the Claude Agent SDK for API-key users | this machine or a container |
 | `opencode` | opencode, with any model it can reach, OpenRouter included | a container only |
-| `codex` | Codex, through the Agent Client Protocol (program `codex-acp`) | a container only |
-| `gemini` | Gemini CLI, through the Agent Client Protocol (`gemini --acp`) | a container only |
-| `loki` | no agent program: Loki's own loop on any model behind an OpenAI-style or Anthropic-style API | a container only |
+| `pi` | Loki manages tools and verification. Pi calls an OpenAI-compatible or Anthropic-compatible API. | a container only |
 
-**How one is chosen.** `--provider <name>`, else `LOKI_PROVIDER`, else the choice saved in the repository with `loki provider set <name>`, else `claude`. `codex`, `gemini` and `loki` are used only when named.
+**Provider selection.** `--provider <name>` takes precedence over `LOKI_PROVIDER`, then the repository choice saved with `loki provider set <name>`. The default is `claude`. Pi runs only when explicitly selected.
 
-**Model.** `loki start --model <id>` sets `LOKI_OPENCODE_MODEL` for opencode and `LOKI_ACP_MODEL` for `codex`, `gemini` and `loki`. Without it, `codex` and `gemini` take the first model the catalog lists for them.
+**Model selection.** `loki start --model <id>` sets `LOKI_OPENCODE_MODEL` for opencode or `LOKI_PI_MODEL` for Pi. Build the container image with `loki sandbox build`. With `OPENROUTER_API_KEY` set, try
 
-**Protocol agents run only in a container** (build the image with `loki sandbox build`). Loki says yes to every permission request they make, because the container is the boundary. The files they changed are read from git after each turn, not from their own reports. A run is refused when the image or the key is missing.
-
-**Keys.** A protocol agent's own login is never read. `codex` needs `OPENAI_API_KEY` or `CODEX_API_KEY`; the key stays with a proxy outside the session. `gemini` needs `GEMINI_API_KEY`, and that key is inside the session. `OPENAI_BASE_URL` (codex) and `GOOGLE_GEMINI_BASE_URL` (gemini) move the endpoint.
-
-**What each cannot do.**
-
-| Name | Limits |
-|------|--------|
-| `claude` | the CLI path reports no token usage and no structured output to the adapter; the Agent SDK path reports both |
-| `opencode` | no structured output; no child sessions |
-| `codex`, `gemini` | one token total for each turn and none for a turn that fails; no dollars; no structured output, no MCP servers, no child sessions |
-| `loki` | no structured output; no child sessions (it does start the MCP servers of the default branch's `.mcp.json`) |
-
-`opencode`, `codex`, `gemini` and `loki` are unproven: no run of them has been finished and priced. Any agent other than `claude` is refused where a host command guard is required. Setup and terms: [docs/coding-agents.md](../docs/coding-agents.md).
-
-cline and aider were removed. Selecting one (`--provider cline`, `LOKI_PROVIDER=aider`, ...) exits 2 with one line:
-
+```bash
+loki start --provider pi --model openrouter/deepseek/deepseek-v3.2 ./prd.md
 ```
-loki: provider 'cline' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.
-```
+
+For a custom server, set `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL` and provide the model ID served there. A proxy outside the Pi session adds the model key. Pi uses the command-based MCP servers configured on the default branch and starts no child sessions.
+
+**Migration.** The names `cline`, `aider`, `codex`, `gemini` and `loki` exit 2 with migration instructions. To keep using Loki's own loop, choose `pi` and move the model setting to `LOKI_PI_MODEL`. See [coding agents](../docs/coding-agents.md) for setup and conformance results.
 
 ## Provider Comparison
 
@@ -88,7 +73,7 @@ for another.
 
 ```bash
 # Via environment variable
-export LOKI_PROVIDER=claude  # or opencode, codex, gemini, loki
+export LOKI_PROVIDER=claude  # or opencode, pi
 
 # Via CLI flag
 loki start --provider opencode ./prd.md
@@ -270,9 +255,10 @@ PROVIDER_DEGRADED=false
 | Full autonomous capability | Claude |
 | Parallel agent execution | Claude |
 | An Anthropic API key, no CLI login | Claude (Agent SDK path) |
-| OpenRouter or any non-Claude model | opencode (or Claude with a model route) |
+| OpenRouter | opencode, Pi or Claude with a model route |
+| Your own model endpoint with no separate agent CLI | Pi |
 | Provider registry or custom endpoint | opencode |
-| Local models (Ollama, free) | opencode |
+| Local models (Ollama) | opencode or Pi |
 
 ---
 

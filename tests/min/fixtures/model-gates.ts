@@ -12,8 +12,7 @@ const GATES: Record<string, string> = {
   "loki-ts/src/runner/providers.ts reviewArgv": "mask",
   "loki-ts/src/runner/sdk_invoker.ts toolLessViaCli": "masks the whole request first (outbound)",
   "loki-ts/src/runner/provider_opencode.ts buildOpencodeArgv": "mask",
-  "loki-ts/src/runner/provider_acp.ts protocolTurn": "the prompt protocolPrompt builds, which masks it",
-  "loki-ts/src/runner/agent_loop.ts askModel": "every message goes through maskMessage, which masks it",
+  "loki-ts/src/runner/agent_loop.ts piReply": "every message goes through maskMessage, which masks it",
   "loki-ts/src/runner/sdk_invoker.ts sendJudge": "called by runJudge with the masked request (outbound)",
   "loki-ts/src/runner/sdk_invoker.ts measurePromptTokens": "called by runJudge with the masked request (outbound)",
   "loki-ts/src/runner/sdk_invoker.ts toolLessViaAgentSdk": "called by toolLessCall with the masked request (outbound)",
@@ -24,7 +23,7 @@ const GATES: Record<string, string> = {
   "loki-ts/src/runner/compact_card.ts createCompactCardHook": "mask",
   "packages/control-plane/src/ask/invoke.ts buildInvocation": "the prompt goes in on stdin, from ask/prompt.ts buildPrompt, which masks it",
 };
-const MASKS: [file: string, fn: string, mask: string][] = [["loki-ts/src/runner/agent_loop.ts", "askModel", "maskMessage("], ["loki-ts/src/runner/agent_loop.ts", "maskMessage", "maskForModel("], ["loki-ts/src/runner/provider_acp.ts", "protocolPrompt", "maskForModel("], ["loki-ts/src/runner/provider_acp.ts", "protocolTurn", "text: protocolPrompt("], ["loki-ts/src/runner/sdk_invoker.ts", "runJudge", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessCall", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessViaCli", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "outbound", "maskForModel("], ["loki-ts/src/runner/sdk_invoker.ts", "modelCall", "outbound("],
+const MASKS: [file: string, fn: string, mask: string][] = [["loki-ts/src/runner/agent_loop.ts", "piReply", "maskMessage("], ["loki-ts/src/runner/agent_loop.ts", "maskMessage", "maskForModel("], ["loki-ts/src/runner/sdk_invoker.ts", "runJudge", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessCall", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "toolLessViaCli", "outbound("], ["loki-ts/src/runner/sdk_invoker.ts", "outbound", "maskForModel("], ["loki-ts/src/runner/sdk_invoker.ts", "modelCall", "outbound("],
   ["loki-ts/src/runner/providers.ts", "projectGuidance", "maskForModel("], ["packages/control-plane/src/ask/prompt.ts", "buildPrompt", "maskForModel("]];
 /** The one call each builder ends in; every one of them passes a gate above. */
 const BUILDS = /(?:^|\.)(?:sessions\.run|runner\.run|toolLessCall|judge|judgeTextOutcome|judgeJsonOutcome|reviewArgv|buildOpencodeArgv|consultCallFor)$/;
@@ -47,6 +46,7 @@ for (const f of files) {
       const callee = n.expression.getText(sf); let a = n.arguments[0];
       while (a && (ts.isAsExpression(a) || ts.isParenthesizedExpression(a) || ts.isSatisfiesExpression(a))) a = a.expression;
       if (/(?:^|\.)messages\.(?:create|stream|countTokens)$/.test(callee)) sink(n);
+      if (callee.includes("@earendil-works/pi-ai/api/") && /\.stream(?:Simple)?$/.test(callee)) sink(n);
       if (/(?:^|\.)do(?:Stream|Generate)$/.test(callee)) sink(n); // a provider package's model
       if (/(?:^|\.)(?:q|query|sdkQuery|queryFn)$/.test(callee) && a && ts.isObjectLiteralExpression(a) && a.properties.some((p: any) => p.name?.getText(sf) === "prompt")) sink(n);
       if (/(?:^|\.)request$/.test(callee) && /(?:^|\.)session\.prompt$/.test(a?.getText(sf) ?? "")) sink(n);
@@ -167,7 +167,7 @@ leg(`every claude or opencode a shell or Python command starts is behind the mas
   // The host a person is asked about is the host the calls really go to: their own server, not the name in front of the id; and a host nobody can name still waits.
   const pr = await import(src("loki-ts/src/runner/providers.ts")), bare = { HOME: home, PATH: process.env.PATH ?? "" };
   const own8 = { ...bare, OPENAI_BASE_URL: "https://llm.corp.example:8443/v1" };
-  const hostOn = (m: string, e: Record<string, string>): string | null => pr.standInHost?.("loki", m, e) ?? ty.endpointHostOf(m);
+  const hostOn = (m: string, e: Record<string, string>): string | null => pr.standInHost?.("pi", m, e) ?? ty.endpointHostOf(m);
   leg("a bare model id on the person's own server, and openai/x sent there, both wait for a yes to that server; an id with no known host waits too", hostOn("my-model", own8) === "llm.corp.example:8443" && hostOn("openai/x", own8) === "llm.corp.example:8443" && hostOn("openrouter/a/b", { ...bare, OPENROUTER_API_KEY: "k" }) === "openrouter.ai" && hostOn("my-model", bare) !== null && (pr.standInHost?.("claude", "opus", bare) ?? null) === null, JSON.stringify([hostOn("my-model", own8), hostOn("openai/x", own8), hostOn("my-model", bare)]));
   // A yes taken back in the Hub: its empty answer still replaces the machine's own file, while the Hub is away too.
   const later: Record<string, string | undefined> = { HOME: home };

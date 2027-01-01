@@ -2,7 +2,7 @@
 // reset time and the stage goes to the next configured ones in order. Code goes to a new host only after a yes for it, on every route. A code failure is never an outage; a removed provider is never chosen. LOKI_FAILOVER=0 leaves the runner untouched.
 import type { SessionResult, SessionRunOptions, SessionRunner } from "../engine10/types.ts";
 import type { PolicyRole } from "./router/policy.ts";
-import { PROVIDERS } from "./types.ts";
+import { LOOP_PROVIDER, PROVIDERS } from "./types.ts";
 import { LOST_CONNECTION, QUOTA_WAIT_BASE_MS, QUOTA_WAIT_MAX_MS, usageResetAtMs } from "./retry_class.ts";
 import { parseRetryAfter } from "./budget.ts";
 import { modelEndpoint } from "./providers.ts";
@@ -51,6 +51,8 @@ export function failoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 /** The providers to try after `current`: LOKI_FAILOVER_PROVIDERS in order, else every installed non-deprecated provider in loader order. */
 export function nextProviders(current: string, env: NodeJS.ProcessEnv, installed: (p: string) => boolean): string[] {
   const listed = (env["LOKI_FAILOVER_PROVIDERS"] ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  // Selecting the embedded SDK does not authorize launching another coding program on an outage.
+  if (current === LOOP_PROVIDER && !listed.length) return [];
   const order = listed.length > 0 ? listed : DEFAULT_ORDER;
   return [...new Set(order)].filter((p) => p !== current && ALLOWED.has(p) && installed(p));
 }

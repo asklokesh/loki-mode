@@ -11,19 +11,10 @@ SUPPORTED_PROVIDERS=("claude" "opencode")
 # Mirror of REMOVED_PROVIDERS / removedProviderMessage in
 # loki-ts/src/runner/types.ts (tests/min/providers-supported.sh
 # checks the two messages are byte-identical).
-REMOVED_PROVIDERS=("cline" "aider")
+REMOVED_PROVIDERS=("cline" "aider" "codex" "gemini" "loki")
 
-# Agents the engine reaches through the Agent Client Protocol, in the sandbox image.
-# They have no shell config here and are never auto-detected: a run uses one only
-# when it is named. Mirror of PROTOCOL_PROVIDERS in loki-ts/src/runner/types.ts.
-PROTOCOL_PROVIDERS=("codex" "gemini")
-
-# Loki's own loop: any model behind an API, with no agent program. Mirror of LOOP_PROVIDER in
-# loki-ts/src/runner/types.ts.
-LOOP_PROVIDER="loki"
-
-# Everything that runs only from the sandbox image, and only when it is named.
-IMAGE_PROVIDERS=("${PROTOCOL_PROVIDERS[@]}" "$LOOP_PROVIDER")
+# Pi uses the bundled SDK only in a container and is never auto-detected.
+IMAGE_PROVIDERS=("pi")
 
 # loki_is_image_provider NAME -- 0 when NAME is one of them.
 loki_is_image_provider() {
@@ -36,7 +27,7 @@ loki_is_image_provider() {
 
 # loki_removed_provider_message NAME -- the one line a removed provider prints.
 loki_removed_provider_message() {
-    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), codex and gemini (in a container, through the Agent Client Protocol), and loki (Loki's own loop, any model behind an API, in a container). Switch with --provider claude or --provider opencode, or unset LOKI_PROVIDER.\n" "$1"
+    printf "loki: provider '%s' is no longer supported. Supported providers: claude (Claude Code CLI, or an Anthropic API key through the Agent SDK), opencode (any model, including OpenRouter via OPENROUTER_API_KEY), and pi (Pi AI SDK in a container). Switch with --provider claude, --provider opencode or --provider pi, or unset LOKI_PROVIDER.\n" "$1"
 }
 
 # loki_removed_saved_provider_hint NAME -- the second line when NAME came from the
@@ -82,6 +73,14 @@ loki_otel_passthrough_export() {
     return 0
 }
 
+# loki_resolve_provider FLAG_VALUE: the provider a run would use (flag, LOKI_PROVIDER, .loki/state/provider, else claude).
+loki_resolve_provider() {
+    local p="$1"
+    if [ -z "$p" ]; then p="${LOKI_PROVIDER:-}"; fi
+    if [ -z "$p" ] && [ -f "${PWD}/.loki/state/provider" ]; then p="$(sed -n '1p' "${PWD}/.loki/state/provider" 2>/dev/null || true)"; p="${p%"${p##*[![:space:]]}"}"; fi # trailing whitespace, a CRLF line's CR included
+    printf '%s' "${p:-$DEFAULT_PROVIDER}"
+}
+
 # Validate provider name
 validate_provider() {
     local provider="$1" p
@@ -105,10 +104,15 @@ loki_supported_providers_joined() {
 load_provider() {
     local provider="${1:-$DEFAULT_PROVIDER}"
 
+    if loki_is_removed_provider "$provider"; then
+        loki_removed_provider_message "$provider" >&2
+        return 2
+    fi
+
     # SECURITY: Validate provider name before sourcing to prevent path traversal
     if ! validate_provider "$provider"; then
         echo "ERROR: Unknown provider: $provider" >&2
-        echo "Supported providers: ${SUPPORTED_PROVIDERS[*]}" >&2
+        echo "Supported providers: $(loki_supported_providers_joined)" >&2
         return 1
     fi
 

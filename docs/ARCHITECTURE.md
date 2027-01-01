@@ -28,8 +28,8 @@ The system is built around a few load-bearing principles:
   was skipped. Every build emits an Evidence Receipt that a skeptic can
   re-derive independently.
 - **Provider-agnostic execution.** The same workflow runs on Claude Code (the
-  CLI, or the Anthropic Agent SDK with an API key) and opencode (any model,
-  including OpenRouter), with failover: an agent on another host takes over only
+  CLI or the Anthropic Agent SDK with an API key), opencode or Pi.
+  During failover, an agent on another host takes over only
   after a person says yes to that host. Feature richness degrades
   gracefully by provider rather than failing.
 - **Filesystem as the system bus.** Components do not share memory. They
@@ -143,7 +143,7 @@ A representative end-to-end flow:
 2. **Intake and plan.** The engine reads the task (a goal, a PRD or an issue),
    writes its acceptance lines and sizes the work.
 3. **Implement.** A provider session (`loki-ts/src/runner/providers.ts`) makes
-   the change: Claude Code with subagents and MCP, or opencode.
+   the change using Claude Code, opencode or Pi.
 4. **Verify and prove.** The repository's own checks run, and the change's own
    proof is run against the old and the new code.
 5. **Review.** Reviewer sessions read the diff; open findings hold the label.
@@ -402,7 +402,7 @@ Claude Code session of a run (`loki-ts/src/providers/mcp_config.ts`
 - **Model Context Protocol (MCP)** as a first-class integration surface
   (`loki-ts/src/mcp`, `loki mcp`): tools, resources, and prompts, plus an LSP proxy (`loki mcp lsp`) for
   code intelligence (references, definitions, symbols).
-- **Provider CLIs** (Claude Code, opencode) and the Anthropic Agent SDK as the model
+- **Provider CLIs** (Claude Code, opencode) and the Anthropic and Pi SDKs as the model
   execution layer, abstracted behind shell-sourceable provider configs and the
   TS providers module.
 - **Docker / Docker Compose** for distribution and for the multi-service,

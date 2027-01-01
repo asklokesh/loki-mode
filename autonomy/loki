@@ -906,7 +906,7 @@ cmd_start() {
                 echo "  --brief \"TEXT\"        Run TEXT as a goal, never as a ref or a file (the single-word escape hatch)"
                 echo ""
                 echo "Options:"
-                echo "  --provider NAME       AI provider: claude (default) or opencode"
+                echo "  --provider NAME       AI provider: claude (default), opencode or pi (container only)"
                 echo "  --model ID            Model tier or id (small, medium, high, opus, sonnet, haiku, ollama/qwen3-coder,"
                 echo "                        openrouter/<id>); a route can also be set with LOKI_MODEL_ROUTE"
                 echo "  --session-model TIER  Pin every session of the run: small, medium, high, or opus, sonnet, haiku"
@@ -1959,12 +1959,8 @@ cmd_provider_set() {
         exit 1
     fi
 
-    # Check if CLI is installed. An agent reached through the Agent Client Protocol is in the sandbox image, never on this machine.
-    if [ "$new_provider" = "$LOOP_PROVIDER" ]; then
-        echo "$new_provider is Loki's own loop: it runs in Loki's sandbox image (loki sandbox build), on the model --model names. It needs that model's API key, or OPENAI_BASE_URL for your own server: docs/coding-agents.md"
-        echo ""
-    elif loki_is_image_provider "$new_provider"; then
-        echo "$new_provider runs in Loki's sandbox image (loki sandbox build) and needs its API key in the environment: docs/coding-agents.md"
+    if loki_is_image_provider "$new_provider"; then
+        echo "$new_provider uses the Pi AI SDK in Loki's sandbox image (loki sandbox build). Set --model and its API key, or OPENAI_BASE_URL for your own server. See docs/coding-agents.md."
         echo ""
     elif ! command -v "$new_provider" &> /dev/null; then
         echo -e "${YELLOW}Warning: '$new_provider' CLI not found in PATH${NC}"
@@ -1993,6 +1989,11 @@ cmd_provider_set() {
 
 cmd_provider_info() {
     local provider="${1:-${LOKI_PROVIDER:-claude}}"
+
+    if loki_is_removed_provider "$provider"; then
+        loki_removed_provider_message "$provider" >&2
+        exit 2
+    fi
 
     echo -e "${BOLD}Provider: $provider${NC}"
     echo ""
@@ -2027,33 +2028,9 @@ cmd_provider_info() {
             echo ""
             echo "Status:      Model-agnostic mode"
             ;;
-        codex)
-            echo "Name:        Codex"
-            echo "Vendor:      OpenAI"
-            echo "Program:     codex-acp, in Loki's sandbox image (loki sandbox build)"
-            echo "Protocol:    Agent Client Protocol, version 1"
-            echo ""
-            echo "Needs:"
-            echo "  - Docker, and OPENAI_API_KEY in the environment (its own login is not used)"
-            echo "  - A model id: --model <id>, else the first in the catalog"
-            echo ""
-            echo "Status:      Limited: see docs/coding-agents.md"
-            ;;
-        gemini)
-            echo "Name:        Gemini CLI"
-            echo "Vendor:      Google"
-            echo "Program:     gemini --acp, in Loki's sandbox image (loki sandbox build)"
-            echo "Protocol:    Agent Client Protocol, version 1"
-            echo ""
-            echo "Needs:"
-            echo "  - Docker, and GEMINI_API_KEY in the environment (its own login is not used)"
-            echo "  - A model id: --model <id>, else the first in the catalog"
-            echo ""
-            echo "Status:      Limited: see docs/coding-agents.md"
-            ;;
-        loki)
-            echo "Name:        Loki's own loop"
-            echo "Program:     none: it is part of Loki, in Loki's sandbox image (loki sandbox build)"
+        pi)
+            echo "Name:        Pi AI SDK"
+            echo "Program:     Bundled SDK in Loki's sandbox image (loki sandbox build)"
             echo "Speaks:      the OpenAI-style chat API and the Anthropic-style messages API"
             echo ""
             echo "Needs:"
@@ -2061,7 +2038,7 @@ cmd_provider_info() {
             echo "  - A model: --model openrouter/<vendor>/<model> with OPENROUTER_API_KEY, or another provider's name and key"
             echo "  - For your own server: OPENAI_BASE_URL (or ANTHROPIC_BASE_URL) and --model <the id it serves>"
             echo ""
-            echo "Status:      New: no conformance case has been recorded yet; see docs/coding-agents.md"
+            echo "Status:      Container only. See docs/coding-agents.md"
             ;;
         *)
             echo -e "${RED}Unknown provider: $provider${NC}"
@@ -2163,6 +2140,10 @@ cmd_provider_models() {
 
         echo ""
     done
+
+    # Pi has no local CLI or tier aliases. Its model is chosen inside the container.
+    echo -e "  ${BOLD}Provider: pi${NC}"
+    echo "    Model: ${LOKI_PI_MODEL:-set --model, or use the catalog default with OPENROUTER_API_KEY} (container only)"
 }
 
 # One dashboard backend: the Control Plane (packages/control-plane, `loki control`).
@@ -5103,30 +5084,24 @@ _loki_airgap_audit() {
                 model_note="Remote model gateway. Set $model_var to an ollama/ model id for zero-egress inference."
             fi
             ;;
-        codex)
-            model_host="${OPENAI_BASE_URL:-https://api.openai.com}"
-            model_note="Codex inference, from a container that can reach only this host and the package registries."
-            ;;
-        gemini)
-            model_host="${GOOGLE_GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}"
-            model_note="Gemini inference, from a container that can reach only this host and the package registries."
-            ;;
-        loki)
-            # Loki's own loop sends a model id that starts with a provider's name to that provider, and any other id to the server the
-            # person named (loopTarget in loki-ts/src/runner/types.ts).
+        pi)
+            # Pi uses the named model host, or a configured server for a bare model id.
             model_host="${OPENAI_BASE_URL:-${ANTHROPIC_BASE_URL:-}}"
-            case "${LOKI_ACP_MODEL:-}" in
-                openrouter/*|google/*|deepseek/*|xai/*|groq/*|mistral/*) model_host="the API of ${LOKI_ACP_MODEL%%/*}" ;;
+            case "${LOKI_PI_MODEL:-}" in
+                # A local server alone cannot establish local inference. The dev role
+                # or catalog may select a remote API when no model is pinned.
+                "") model_host="the API selected by the dev role or catalog (set LOKI_PI_MODEL to audit a specific endpoint)" ;;
+                openrouter/*|google/*|deepseek/*|xai/*|groq/*|mistral/*) model_host="the API of ${LOKI_PI_MODEL%%/*}" ;;
                 openai/*) model_host="${OPENAI_BASE_URL:-https://api.openai.com}" ;;
                 anthropic/*) model_host="${ANTHROPIC_BASE_URL:-https://api.anthropic.com}" ;;
             esac
-            if printf '%s' "$model_host" | grep -qE '^https?://' && loki_remote_is_local_host "$model_host" && ! printf '%s' "${LOKI_ACP_MODEL:-}" | grep -qiE '[:-]cloud$'; then
+            if printf '%s' "$model_host" | grep -qE '^https?://' && loki_remote_is_local_host "$model_host" && ! printf '%s' "${LOKI_PI_MODEL:-}" | grep -qiE '[:-]cloud$'; then
                 model_host="your own server on this machine"
                 model_required="no"
-                model_note="Inference by Loki's own loop, from a container that can reach only this server and the package registries."
+                model_note="Inference by the Pi AI SDK, from a container that can reach only this server and the package registries."
             else
                 [ -n "$model_host" ] || model_host="the API of the model you name (OPENAI_BASE_URL is not set)"
-                model_note="Inference by Loki's own loop, from a container that can reach only this host and the package registries. Set OPENAI_BASE_URL to a server on this machine for zero-egress inference."
+                model_note="Inference by the Pi AI SDK, from a container that can reach only this host and the package registries. For local inference set OPENAI_BASE_URL to a server on this machine and LOKI_PI_MODEL to the model id it serves."
             fi
             ;;
         *)

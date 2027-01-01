@@ -36,9 +36,10 @@ Flags the engine accepts on this path:
 | `--no-pr` | Build and verify without opening a pull request |
 | `--max-cost N` | Cost cap in USD (default: none; the run stops when done or making no progress) |
 | `--max-time DUR` | Outer time limit, seconds or `90m` / `2h` |
-| `--provider opencode` | Use opencode instead of Claude Code |
+| `--provider opencode` | Run the opencode CLI in a container |
+| `--provider pi` | Run Loki's loop in a container with Pi calling the model |
 
-The engine refuses `--model` and `--parallel` with exit 2 (by default a run works in its own git worktree, leaving the user's checkout untouched, with Claude Code's sessions on this machine; `--isolation checkout` works in the checkout, `--isolation container` runs the sessions and checks in containers). Use only the flags above unless the user names another one; check it with `loki route start` first.
+For opencode or Pi, pass `--model` to `loki start` with the provider. The launcher sets the corresponding model variable. The engine itself refuses a raw `--model` or `--parallel` with exit 2 (by default a run works in its own git worktree, leaving the user's checkout untouched, with Claude Code's sessions on this machine; `--isolation checkout` works in the checkout, `--isolation container` runs the sessions and checks in containers). Use only the flags above unless the user names another one; check it with `loki route start` first.
 
 **MCP alternative.** When the loki-mode MCP server is connected, `loki_v10_run(ref, repo_path)` starts the same engine in the background (it runs `loki <ref>` in `repo_path`, which must be inside the server's project root) and returns `run_id`, `pid` and `log_path` without blocking. `ref` is task text or an issue ref (`owner/repo#N` or an issue URL); a PRD file is not accepted there, so start a PRD with `loki start --detach ./prd.md`.
 
@@ -88,7 +89,9 @@ Run outcomes and receipt verdicts are two vocabularies: the receipt seals one of
 
 ## Providers
 
-Claude Code (the `claude` CLI) is the default. With only `ANTHROPIC_API_KEY` set and no CLI login, the same `--provider claude` runs on the bundled Anthropic Agent SDK. `--provider opencode` runs opencode, which reaches any model, including OpenRouter: set `LOKI_OPENCODE_MODEL=openrouter/<vendor>/<model>` and `OPENROUTER_API_KEY`. To keep the Claude harness on another endpoint, set `LOKI_MODEL_ROUTE=<kind>/<id>`. cline and aider were removed and exit 2 with a migration line. Details: `skills/providers.md`.
+Claude Code (`--provider claude`) is the default. With only `ANTHROPIC_API_KEY` set and no CLI login, the same option runs the bundled Anthropic Agent SDK. To use Claude Code on another endpoint, set `LOKI_MODEL_ROUTE=<kind>/<id>`.
+
+Use `--provider opencode` for the opencode CLI or `--provider pi` for Loki's loop with Pi making model calls. Both use a container. Build the sandbox image with `loki sandbox build`. For OpenRouter, set `OPENROUTER_API_KEY` and use `--model openrouter/<vendor>/<model>`. To persist the model choice in your environment, set `LOKI_OPENCODE_MODEL` or `LOKI_PI_MODEL`, respectively. The retired provider names `cline`, `aider`, `codex`, `gemini` and `loki` exit 2 with migration instructions. See `skills/providers.md`.
 
 The previous bash loop was removed: `--engine legacy` and `LOKI_ENGINE=legacy` are refused with one line, and every input runs on Loki 10.
 

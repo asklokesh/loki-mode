@@ -107,7 +107,7 @@ esac
 doc_out="$(run bin/loki doctor --json)"
 doc_ver="$(printf '%s' "$doc_out" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["loki_mode_version"])' 2>/dev/null)"
 [ "$doc_ver" = "$VERSION_NOW" ] && ok "loki doctor --json is valid JSON at $VERSION_NOW" || bad "doctor --json version '$doc_ver' (want $VERSION_NOW)"
-printf '%s' "$doc_out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if [a["name"] for a in d["agents"]]==["claude","opencode","codex","gemini","loki"] else 1)' 2>/dev/null && ok "doctor --json names the agents Loki can drive" || bad "doctor --json agents rows"
+printf '%s' "$doc_out" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if [a["name"] for a in d["agents"]]==["claude","opencode","pi"] else 1)' 2>/dev/null && ok "doctor --json names the agents Loki can drive" || bad "doctor --json agents rows"
 
 has "loki mcp --help" "$(run bin/loki mcp --help)" "Usage: loki mcp"
 
@@ -2586,7 +2586,7 @@ pb="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { runResultOf } = await 
 [ "$pb" = "true false" ] && ok "a provider's unsafe characters do not reach Left" || bad "provider bytes in Left: $pb"
 
 # Plants: engine10/hold_labels.ts signInNext answering "claude auth login" for every agent.
-sn="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { signInNext } = await import("./src/engine10/hold_labels.ts"); console.log(["claude", "opencode", "gemini"].map((p) => signInNext(p).command).join(","))' 2>&1)"
+sn="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { signInNext } = await import("./src/engine10/hold_labels.ts"); console.log(["claude", "opencode", "pi"].map((p) => signInNext(p).command).join(","))' 2>&1)"
 [ "$sn" = "claude auth login,opencode auth login," ] && ok "a refused sign-in names the step of the agent the run used" || bad "sign-in step: $sn"
 
 # A learnings file that cannot be read is said, never counted as 0: a damaged one with no line left that parses, and one that is a folder. A file that is

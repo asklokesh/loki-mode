@@ -2,14 +2,14 @@
 // No new gate, reviewer or evidence format: only defaults (provider, publish mode, the exact next command) for inputs a person left out.
 import { claudeSdkReady } from "../commands/doctor.ts";
 import { CLI_ENV_VAR } from "../engine10/preflight.ts";
-import { PROVIDERS } from "../runner/types.ts";
+import { DEFAULT_PROVIDER, PROVIDERS } from "../runner/types.ts";
 import { BAD_GH_HOST, ghHost, loginCommand, pageRe } from "./code_host.ts";
 import { githubRepoFromUrl } from "./engine_origin.ts";
 export const PROVIDER_ORDER = PROVIDERS; // providers/loader.sh auto_detect_provider order
 const installed = (p: string, env: Record<string, string | undefined>): boolean => !!Bun.which((env[CLI_ENV_VAR[p]!] ?? "").trim() || p, { PATH: env.PATH ?? process.env.PATH ?? "" });
 /** The provider to use when the user named none: claude when its CLI resolves or a key can run it on the bundled SDK (L034), else the first installed supported CLI. Null keeps the caller's default (and its install hint). */
 export function inferProvider(env: Record<string, string | undefined>, named: boolean): { provider: string; note: string } | null {
-  if (named || installed("claude", env) || claudeSdkReady(env)) return null;
+  if (named || DEFAULT_PROVIDER !== "claude" || installed("claude", env) || claudeSdkReady(env)) return null;
   const p = PROVIDER_ORDER.find((x) => installed(x, env));
   return p ? { provider: p, note: `provider: claude is not installed, using ${p} (the first supported CLI on PATH; pick another with --provider or LOKI_PROVIDER)` } : null;
 }

@@ -108,6 +108,39 @@ const hub = (o: { loopback?: boolean; repoDir?: string; more?: Record<string, un
   return { ...made, dir, ask, ship, person };
 };
 
+await leg("Hub providers: Pi runs in the image and uses its own model setting", async () => {
+  const { listProviders } = await import(join(CP, "server/routes/providers.ts"));
+  const { runFlags } = await import(join(CP, "server/spawn.ts"));
+  const saved = { PATH: process.env.PATH, OPENAI_BASE_URL: process.env.OPENAI_BASE_URL };
+  try {
+    process.env.PATH = ""; // never probe the host's CLIs
+    process.env.OPENAI_BASE_URL = "https://models.example.invalid/v1";
+    const { providers } = await listProviders();
+    eq(providers.map((p: any) => p.id), ["claude", "opencode", "pi"], "selected agents");
+    const pi = providers[2];
+    ok(pi.in_image && !pi.installed && pi.auth_env_set.includes("OPENAI_BASE_URL"), "Pi with a custom endpoint needs no local CLI");
+    ok(!JSON.stringify(pi).includes("models.example.invalid"), "the probe exposes environment names only");
+    const { ProvidersTable } = await view("Settings.tsx");
+    ok(/\bpi\b/.test(text(draw(ProvidersTable, { rows: providers }))), "Pi appears in Settings");
+    const { ModelField } = await view("RunChoices.tsx");
+    const field = draw(ModelField, { role: "dev", name: "Build model", value: { provider: "pi", roles: {} }, onChange: () => {} });
+    ok(field.includes("openrouter/vendor/model"), "Pi prompts for a model id");
+    const model = "openrouter/vendor/model:free";
+    const start = runFlags({ provider: "pi", model });
+    ok(start.ok, "Pi accepts an OpenRouter model id");
+    eq(start.env, { LOKI_PI_MODEL: model }, "Pi model routing");
+    for (const provider of ["codex", "gemini", "loki"]) {
+      const old = runFlags({ provider });
+      ok(!old.ok && old.error.includes("no longer supported"), `migration message for ${provider}`);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
 // ---- #925: the public proof page ----
 {
   const { publicProof, publicText, publicLink, proofHtml } = await import(join(CP, "server/routes/proof_page.ts"));
@@ -1377,7 +1410,7 @@ await leg("hub fix needs: items over all pages, the total, counts.needs and Wait
   eq(waitingOf({ ...refused, verdict: "TAMPERED" }).waiting.on, "check", "an edited record comes first");
   // Plants: routes/work.ts waitingOf or routes/needs.ts signInSteps knowing a refused sign-in by claude's command alone.
   const { signInNext } = await import("../../../loki-ts/src/engine10/hold_labels.ts"), { signInSteps } = await import(join(CP, "server/routes/needs.ts"));
-  for (const agent of ["opencode", "codex", "gemini"]) {
+  for (const agent of ["opencode", "pi"]) {
     const n = signInNext(agent), run = { who: "you", command: n.command, ended: "finished", next: n.say, label: "FAILED" };
     ok(waitingOf({ ...refused, outcome: run }).waiting.why.startsWith("Your AI provider did not take the sign-in."), `a refused sign-in of ${agent}`);
     ok(!signInSteps("then", run).join(" ").includes("claude"), `the steps for ${agent} never name claude's command`);

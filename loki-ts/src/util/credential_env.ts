@@ -14,7 +14,7 @@ import { blindPaths } from "./withheld.ts";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { protocolKeyName } from "../runner/types.ts";
+import { piKeyName } from "../runner/types.ts";
 import { escapeRegex } from "./regex_escape.ts";
 import secretPaths from "../../../autonomy/lib/secret-paths.json" with { type: "json" };
 
@@ -141,7 +141,7 @@ const truthy = (v: string | undefined): boolean => /^(1|true|yes|on)$/i.test((v 
 export function providerAuthName(name: string, provider: string, env: NodeJS.ProcessEnv, routeVars: readonly string[] = []): boolean {
   if (routeVars.includes(name)) return true;
   if (provider === "opencode") return (MODEL_PROVIDER_KEY_VARS as readonly string[]).includes(name);
-  if (provider !== "claude") return name === protocolKeyName(provider, env);
+  if (provider !== "claude") return name === piKeyName(provider, env);
   if (CLAUDE_AUTH.test(name)) return true;
   if (truthy(env["CLAUDE_CODE_USE_BEDROCK"]) && /^AWS_[A-Z0-9_]+$/.test(name)) return true;
   if (truthy(env["CLAUDE_CODE_USE_FOUNDRY"]) && /^AZURE_[A-Z0-9_]+$/.test(name)) return true;

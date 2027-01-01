@@ -16,6 +16,7 @@ import { receiptDollars } from "../util/child_ledger.ts";
 import { chooseSessionModel } from "../util/claude_model.ts";
 import { groupEnv, ledgerSum, planHold } from "../e10ext/budget_cap.ts";
 import { judgeOff } from "../features/opus_consult.ts";
+import { LOOP_PROVIDER, loopTarget } from "../runner/types.ts";
 import { USAGE_POLL_MS, USAGE_RESET_SLACK_MS } from "../runner/retry_class.ts";
 import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { labelWords } from "../engine10/output.ts";
@@ -70,8 +71,16 @@ function primaryPath(path: string, root?: string): boolean {
   }
   return true;
 }
+/** The worker resolves its own endpoint and credentials. Only the model id and a digest of the intended route travel with the part. */
+export function piPartPin(model: unknown, env: NodeJS.ProcessEnv): { model: string; pi_target_sha256: string } | { error: string } {
+  if (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/:~-]{0,127}$/.test(model) || model.includes("//") || model.endsWith("/"))
+    return { error: "a remote Pi part needs a valid model id" };
+  const target = loopTarget(model, env);
+  if ("why" in target) return { error: "the Pi model endpoint is unavailable. Check the model, server address and key on this machine" };
+  return { model, pi_target_sha256: sha256(JSON.stringify([model, target.wire, target.url, target.model])) };
+}
 export const programModelHash = (env: NodeJS.ProcessEnv): string => sha256(JSON.stringify(Object.keys(env).sort()
-  .filter(k => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|ACP_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k))
+  .filter(k => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|PI_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k))
   .map(k => [k, env[k]])));
 // The record is record.ts's (.loki/milestones/<goal sha>.json); the planner is planner.ts planRound. Fleet lane 1: the person's
 // checkout is never touched. The program branch loki/prog-<key> is created without being checked out anywhere and moves only by compare-and-swap
@@ -670,7 +679,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       return await programAccount({ ...o, noPr: !retryPr }, hb, p, { stopped: null, sealed, assignmentCurrent, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
     }
     let hub: import("../commands/queue.ts").Cp | null = null;
+    let partPin: { model: string; pi_target_sha256: string } | undefined;
     if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
+      if (o.provider === LOOP_PROVIDER) {
+        const pin = piPartPin((await import("../runner/agent_loop.ts")).loopModel(env), env);
+        if ("error" in pin) return refuse(pin.error);
+        partPin = pin;
+      }
       const out = p.rec.waves.flatMap((w) => Object.values(w.parts)).find((x) => x.state === "started" && x.remote), was = p.rec.remote?.hub;
       const rs = await remoteSetup(o.repoDir, env, d.hubFetch ?? fetch, out && was ? { hub: was, part: out.id } : null);
       if ("error" in rs) { d.out(`loki: program ${progId}: remote parts refused: ${rs.error}. Nothing was enqueued and no part ran on this machine.\n`); return 2; }
@@ -1347,7 +1362,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const pushed = await gi.pushAttemptBase(c.dir, place.origin, tip, names.branch, env);
         if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
         x.given = given; // what this item carries, written before it is sent: an attempt taken up again keeps the words and the pack its worker got
-        const request = { origin: place.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, ...(cap > 0 ? { budget: Math.max(0.01, left).toFixed(2) } : {}) };
+        const request = { origin: place.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, ...partPin, slice: x.slice, ...(cap > 0 ? { budget: Math.max(0.01, left).toFixed(2) } : {}) };
         const issue = await makeIssue(request);
         const paused = boundary(x.id); if (paused) return paused;
         rg.writeProgram(p!.path, p!.rec);

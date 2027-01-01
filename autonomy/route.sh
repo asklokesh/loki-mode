@@ -40,15 +40,6 @@ _route_refusal_hint() {
 
 _route_has() { case "$1" in *" $2 "*) return 0 ;; esac; return 1; }
 
-# _route_provider FLAG_VALUE: the provider a run would use (flag, LOKI_PROVIDER, .loki/state/provider, else claude).
-_route_provider() {
-    local p="$1"
-    if [ -z "$p" ]; then p="${LOKI_PROVIDER:-}"; fi
-    if [ -z "$p" ] && [ -f "${PWD}/.loki/state/provider" ]; then p="$(sed -n '1p' "${PWD}/.loki/state/provider" 2>/dev/null || true)"; p="${p%"${p##*[![:space:]]}"}"; fi # trailing whitespace, a CRLF line's CR included
-    printf '%s' "${p:-claude}"
-}
-
-
 # _route_optval_consumes FLAG NEXT: whether an optional-value flag takes the next token as its value.
 _route_optval_consumes() {
     [ -n "$2" ] && [ "${2#--}" = "$2" ]
@@ -370,7 +361,7 @@ loki_route_resolve() {
     fi
 
     # Provider and model (display only; engine10 resolves its own at run time).
-    R_PROVIDER="$(_route_provider "$provider_flag")"
+    R_PROVIDER="$(loki_resolve_provider "$provider_flag")"
     # A removed provider gets the one migration line on every engine. bin/loki already refused one from
     # --provider or LOKI_PROVIDER, so a removed name here is the project's saved choice: add how to clear it.
     if loki_is_removed_provider "$R_PROVIDER"; then
@@ -381,7 +372,9 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         fi
         return 0
     fi
-    if [ -n "$session_model" ]; then
+    if loki_is_image_provider "$R_PROVIDER"; then
+        R_MODEL="${LOKI_PI_MODEL:-the dev role or first pi catalog model with a configured key}"
+    elif [ -n "$session_model" ]; then
         R_MODEL="$session_model"
     elif [ -n "${LOKI_SESSION_MODEL:-}" ]; then
         R_MODEL="$LOKI_SESSION_MODEL"
@@ -393,8 +386,6 @@ $(loki_removed_saved_provider_hint "$R_PROVIDER")"
         R_MODEL="$LOKI_OPENCODE_MODEL"
     elif [ "$R_PROVIDER" = "opencode" ]; then
         R_MODEL="opencode default (unreported)"
-    elif loki_is_image_provider "$R_PROVIDER"; then
-        R_MODEL="${LOKI_ACP_MODEL:-the first $R_PROVIDER model in the catalog}"
     elif [ "$R_PROVIDER" = "claude" ] && [ -n "${LOKI_CLAUDE_MODEL_DEVELOPMENT:-}${LOKI_MODEL_DEVELOPMENT:-}${LOKI_CLAUDE_MODEL_PLANNING:-}${LOKI_MODEL_PLANNING:-}${LOKI_CLAUDE_MODEL_FAST:-}${LOKI_MODEL_FAST:-}" ]; then
         R_MODEL="${LOKI_CLAUDE_MODEL_DEVELOPMENT:-${LOKI_MODEL_DEVELOPMENT:-claude (provider default)}}"
     elif [ "$R_PROVIDER" = "claude" ]; then
@@ -509,10 +500,8 @@ _route_adapter_and_diffs() {
         opencode)
             R_CAPDIFF+=("provider $R_PROVIDER has no Claude Code Task-tool subagents (providers/$R_PROVIDER.sh)") ;;
         *)
-            if [ "$R_PROVIDER" = "$LOOP_PROVIDER" ]; then
-                R_CAPDIFF+=("provider $R_PROVIDER is Loki's own loop: it runs in a container, on the model you name, with no Claude Code Task-tool subagents (docs/coding-agents.md)")
-            elif loki_is_image_provider "$R_PROVIDER"; then
-                R_CAPDIFF+=("provider $R_PROVIDER runs in a container, through the Agent Client Protocol, with no Claude Code Task-tool subagents (docs/coding-agents.md)")
+            if loki_is_image_provider "$R_PROVIDER"; then
+                R_CAPDIFF+=("provider $R_PROVIDER runs the Pi AI SDK in a container, on the model you name, with no Claude Code Task-tool subagents (docs/coding-agents.md)")
             else
                 R_CAPDIFF+=("provider $R_PROVIDER has no engine10 invoker")
             fi

@@ -135,9 +135,9 @@ async function call(a: App, method: string, path: string, token: string, body?: 
   // The commands that ask a model with no run of their own, and Loki's own loop.
   const { holdToEndpoints } = await import(`${ts}/e10ext/budget_cap.ts`);
   const hold = async (provider: string, more: Record<string, string> = {}): Promise<string | null> => (await holdToEndpoints(repo, { HOME, PATH: process.env.PATH, LOKI_CONTROL_URL: "http://127.0.0.1", LOKI_CONTROL_TOKEN: tokens.bob!, ...more }, { fetchImpl, provider })).refused;
-  const ownServer = { LOKI_ACP_MODEL: "coder", OPENAI_BASE_URL: "https://llm.red.example:8443/v1" };
-  const heldTo = [await hold("claude"), await hold("loki", ownServer), await hold("loki", { ...ownServer, OPENAI_BASE_URL: "https://elsewhere.example/v1" }), (await start(tokens.bob!, "loki", { LOKI_ACP_MODEL: "openrouter/a/b", OPENROUTER_API_KEY: "k" })).rc];
-  say("E9 a command with no run is held to the list, and Loki's own loop starts only on a listed server", heldTo[0]!.includes("is not an endpoint red sends code to") && heldTo[1] === null && heldTo[2]!.startsWith("elsewhere.example is not") && heldTo[3] === 3, heldTo);
+  const ownServer = { LOKI_PI_MODEL: "coder", OPENAI_BASE_URL: "https://llm.red.example:8443/v1" };
+  const heldTo = [await hold("claude"), await hold("pi", ownServer), await hold("pi", { ...ownServer, OPENAI_BASE_URL: "https://elsewhere.example/v1" }), (await start(tokens.bob!, "pi", { LOKI_PI_MODEL: "openrouter/a/b", OPENROUTER_API_KEY: "k" })).rc];
+  say("E9 a command with no run is held to the list, and Pi SDK starts only on a listed server", heldTo[0]!.includes("is not an endpoint red sends code to") && heldTo[1] === null && heldTo[2]!.startsWith("elsewhere.example is not") && heldTo[3] === 3, heldTo);
   const { issuesRun } = await import(`${ts}/commands/issues_run.ts`);
   let triaged = 0, told = "";
   const listed1 = JSON.stringify([{ number: 1, title: "t", body: "b", labels: [] }]);

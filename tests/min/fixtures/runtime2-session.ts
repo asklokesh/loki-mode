@@ -336,7 +336,7 @@ try {
   { // Review read of a run by its own provider (engine10/stages/xreview.ts), through a box. Plant: drop the copy's "!/<reply>" ignore line, or stop rewriting paths in env values.
     const { crossReview } = await import(src("engine10/stages/xreview.ts"));
     delete process.env["LOKI_REVIEW_PROVIDER"]; delete process.env["LOKI_XVENDOR_DEFAULT"];
-    for (const provider of ["codex", "gemini", "loki"]) {
+    for (const provider of ["pi"]) {
       const dir = repo(join(work, `repo-review-${provider}`)), baseSha = git(dir, "rev-parse", "HEAD"), s = standIn("container", []), clk = clockFor();
       writeFileSync(join(dir, ".gitignore"), ".loki/\n*.md\n");
       writeFileSync(join(dir, "tracked.txt"), "work\n");

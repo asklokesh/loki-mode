@@ -238,8 +238,9 @@ Claude is the default provider and the only CLI pre-installed in this image.
 |----------|------|---------------|-------|
 | Claude Code | Tier 1 (default) | Yes | Full feature support (subagents, parallel, Task tool, MCP) |
 | opencode | Model-agnostic | No | Any model, including OpenRouter. Install the CLI in a derived image. |
+| Pi | Model-agnostic | Sandbox image | Build the sandbox with `loki sandbox build` on the worker. Pi needs no separate CLI. See [coding agents](coding-agents.md). |
 
-cline and aider were removed; `LOKI_PROVIDER` set to one of them exits 2 with a migration line.
+Setting `LOKI_PROVIDER` to a retired provider (`cline`, `aider`, `codex`, `gemini` or `loki`) exits 2 with migration instructions.
 
 To use opencode, build a derived image that installs its CLI, then set `LOKI_PROVIDER` and the relevant API key. Example skeleton:
 
@@ -292,14 +293,15 @@ docker run -it \
 | Variable | Description |
 |----------|-------------|
 | `ANTHROPIC_API_KEY` | Anthropic API key (Auth Method 1, default for Claude provider) |
-| `OPENROUTER_API_KEY` | OpenRouter key (for the opencode provider with an `openrouter/...` model, in a derived image) |
+| `OPENROUTER_API_KEY` | OpenRouter key for Pi or opencode with an `openrouter/...` model |
 | `GITHUB_TOKEN` | GitHub personal access token |
 
 ### Settings the image reads
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `LOKI_PROVIDER` | AI provider: `claude` or `opencode` | `claude` |
+| `LOKI_PROVIDER` | Coding provider (`claude`, `opencode` or `pi`) | `claude` |
+| `LOKI_PI_MODEL` | Model ID for Pi, for example `openrouter/deepseek/deepseek-v3.2` | See [coding agents](coding-agents.md) |
 | `LOKI_BUDGET_LIMIT` | Per-run limit on reported spend in USD. Active calls can exceed it. `--max-cost` takes precedence. | unset (no cap) |
 | `LOKI_DASHBOARD` | `true` asks for the dashboard and its API (the container wrappers set it) | unset |
 | `LOKI_DASHBOARD_PORT` | Host port for a container's dashboard (`loki docker`, compose); the Control Plane listens on 47821 inside | `47822` |
@@ -344,7 +346,7 @@ them. The settings Loki supports are in
 ### Start Options
 
 ```
---provider NAME     AI provider: claude (default) or opencode
+--provider NAME     AI provider: claude (default), opencode or pi
 --parallel K        With --label or several issue refs: K issues at once
 --bg, --background  Run in background (same as --detach)
 --budget USD        Set cost budget limit

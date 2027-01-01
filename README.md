@@ -48,7 +48,7 @@ We think every company will own a software factory like this, one that takes an 
 npm install -g loki-mode
 ```
 
-Works with Claude Code, the Claude Agent SDK and opencode.
+Works with Claude Code, the Claude Agent SDK, opencode and Pi SDK.
 <!-- /generated:install -->
 
 **2. See a finished result**
@@ -201,8 +201,8 @@ Claude Code is the default, and the one with every feature. With only an `ANTHRO
 |---|---|
 | A local model | `LOKI_MODEL_ROUTE=ollama/qwen3-coder loki start spec.md` |
 | A model on OpenRouter | `LOKI_MODEL_ROUTE=openrouter/deepseek/deepseek-v3.2 loki start spec.md` |
-| opencode, Codex or Gemini CLI | `--provider opencode`, `codex` or `gemini` (early, in a container) |
-| Loki's own loop, no agent program | `--provider loki` (early, in a container) |
+| opencode in a container | `--provider opencode --model openrouter/vendor/model` |
+| Pi in a container, with Loki managing the tools and checks | `--provider pi --model openrouter/vendor/model` |
 
 What was shown to work with each one is on the [coding agents page](docs/coding-agents.md).
 

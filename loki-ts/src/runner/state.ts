@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { VALID_PROVIDERS, removedSavedProviderHint, unsupportedProviderMessage } from "./types.ts";
+import { DEFAULT_PROVIDER, VALID_PROVIDERS, removedSavedProviderHint, unsupportedProviderMessage } from "./types.ts";
 import { lokiDir } from "../util/paths.ts";
 import { fsyncParentDir, withFileLockSync } from "../util/atomic.ts";
 
@@ -180,7 +180,7 @@ export function resolveRunProvider(flag: string | undefined, env: Record<string,
   if (flag) return { provider: flag, source: "flag" };
   if (env["LOKI_PROVIDER"]) return { provider: env["LOKI_PROVIDER"], source: "env" };
   const saved = readProviderName({ lokiDirOverride: join(repoDir, ".loki") });
-  if (saved === null) return { provider: "claude", source: "default" };
+  if (saved === null) return { provider: DEFAULT_PROVIDER, source: "default" };
   return VALID_PROVIDERS.has(saved) ? { provider: saved, source: "saved" }
     : { provider: saved, source: "saved", refusal: unsupportedProviderMessage("loki", "saved provider", saved) + removedSavedProviderHint(saved) };
 }

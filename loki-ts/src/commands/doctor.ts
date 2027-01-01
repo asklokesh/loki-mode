@@ -40,8 +40,7 @@ import { askHost, hostReady, OTHER_HOSTS, otherHostFor } from "../integrations/o
 import { remoteParts } from "../integrations/git_plain.ts";
 import { loopAdapter, loopModel } from "../runner/agent_loop.ts";
 import { opencodeAdapter } from "../runner/provider_opencode.ts";
-import { PROTOCOL_AGENTS, protocolAdapter } from "../runner/provider_acp.ts";
-import { IMAGE_PROVIDERS, isProtocolProvider, LOOP_PROVIDER, loopTarget, PROTOCOL_KEYS, protocolKeyName, PROVIDERS, type ProviderName } from "../runner/types.ts";
+import { IMAGE_PROVIDERS, LOOP_PROVIDER, loopTarget, PROVIDERS, type ProviderName } from "../runner/types.ts";
 import { containerRuntimeProblem } from "../runner/providers.ts";
 
 // ---------- Setup requirements per execution path -----------------------------
@@ -1098,17 +1097,15 @@ async function requirementsSection(): Promise<RequirementsReport & { first_task_
 }
 
 /** What a run on the agent LOKI_PROVIDER names needs on this machine, when that agent is in the sandbox image and not on PATH: its API key, or
- *  for Loki's own loop a model it can reach. null for any other provider. The container itself is checked when a run starts. */
+ *  for Pi SDK a model it can reach. null for any other provider. The container itself is checked when a run starts. */
 export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boolean; detail: string } | null {
   const provider = env["LOKI_PROVIDER"] ?? "";
   if (provider === LOOP_PROVIDER) {
     const id = loopModel(env), to = loopTarget(id, env);
-    if ("why" in to) return { ok: false, detail: `Loki's own loop has no model to run on: ${to.why}` };
-    return { ok: true, detail: `Loki's own loop runs in Loki's sandbox image on ${id}, at ${URL.canParse(to.url) ? new URL(to.url).host : to.url}, ${to.keyName ? `with the key in ${to.keyName}` : "with no key"}` };
+    if ("why" in to) return { ok: false, detail: `Pi SDK has no model to run on: ${to.why}` };
+    return { ok: true, detail: `Pi SDK runs in Loki's sandbox image on ${id}, at ${URL.canParse(to.url) ? new URL(to.url).host : to.url}, ${to.keyName ? `with the key in ${to.keyName}` : "with no key"}` };
   }
-  if (!isProtocolProvider(provider)) return null;
-  const key = protocolKeyName(provider, env);
-  return key ? { ok: true, detail: `${provider} runs in Loki's sandbox image, with the key in ${key}` } : { ok: false, detail: `No API key for ${provider}. Fix: export ${PROTOCOL_KEYS[provider][0]}` };
+  return null;
 }
 
 /** The "Container runtime" failure when the agent a run would use works only in a container and none can start here, else null. That agent is the one
@@ -1116,7 +1113,7 @@ export function imageAgentCheck(env: NodeJS.ProcessEnv = process.env): { ok: boo
 export function containerRuntimeRow(rows: readonly ToolCheck[], env: NodeJS.ProcessEnv = process.env, problem: (e: NodeJS.ProcessEnv) => string | null = containerRuntimeProblem): string | null {
   const has = (cmd: string): boolean => rows.some((c) => c.command === cmd && c.found && c.problem !== "failed");
   const provider = env["LOKI_PROVIDER"] || (has("opencode") && !has("claude") && !claudeSdkReady(env) ? "opencode" : "claude");
-  if (provider !== "opencode" && provider !== LOOP_PROVIDER && !isProtocolProvider(provider)) return null;
+  if (provider !== "opencode" && provider !== LOOP_PROVIDER) return null;
   const why = problem(env);
   return why === null ? null : `${provider} sessions run only in a container, but ${why}`;
 }
@@ -1141,28 +1138,22 @@ export type AgentRow = { name: string; program: string | null; on_path: boolean 
 async function agentCannot(name: ProviderName): Promise<string[]> {
   // Claude Code is the full path; asking its command line for capabilities would start it.
   if (name === "claude") return [];
-  const caps = isProtocolProvider(name) ? protocolAdapter(PROTOCOL_AGENTS[name]).capabilities() : name === "opencode" ? opencodeAdapter().capabilities() : loopAdapter().capabilities();
+  const caps = name === "opencode" ? opencodeAdapter().capabilities() : loopAdapter().capabilities();
   const out = ["run outside a container"];
   if (!caps.mcp) out.push("use MCP servers");
   if (!caps.subagents) out.push("start subagents");
   if (!caps.structuredOutput) out.push("give structured output");
-  if (isProtocolProvider(name)) {
-    const def = PROTOCOL_AGENTS[name];
-    out.push("use its own login (an API key only)");
-    if (def.usageGap) out.push(`report all usage (${def.usageGap})`);
-    if (def.keyInside) out.push("keep the key outside its session");
-  }
   return out;
 }
 
 export async function agentRows(onPath: (cmd: string) => Promise<string | null> = commandExists): Promise<AgentRow[]> {
   return Promise.all(
     [...PROVIDERS, ...IMAGE_PROVIDERS].map(async (name) => {
-      // Loki's own loop has no agent program, and `loki` on PATH is this command itself.
-      const program = name === LOOP_PROVIDER ? null : isProtocolProvider(name) ? PROTOCOL_AGENTS[name].command("")[0]! : name;
+      // Pi SDK has no agent program, and `loki` on PATH is this command itself.
+      const program = name === LOOP_PROVIDER ? null : name;
       const chosen = name === "claude" ? "the default, or --provider claude"
         : name === "opencode" ? "--provider opencode, or picked when Claude Code is not on PATH"
-        : name === LOOP_PROVIDER ? "only when named: --provider loki --model <id>; runs from the sandbox image"
+        : name === LOOP_PROVIDER ? "only when named: --provider pi --model <id>; runs from the sandbox image"
         : `only when named: --provider ${name}; runs from the sandbox image, not from this machine's PATH`;
       return { name, program, on_path: program === null ? null : (await onPath(program)) !== null, chosen, cannot: await agentCannot(name) };
     }),
@@ -1410,13 +1401,13 @@ export function providerAuthPath(provider: string, env: Record<string, string | 
     return "why" in to || !to.keyName ? "none" : `api_key:${to.keyName}`;
   }
   const home = env.HOME || homedir(); const set = (k: string) => !!env[k]?.trim();
-  const own = provider === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] : isProtocolProvider(provider) ? PROTOCOL_KEYS[provider] : PROVIDER_API_KEY_VARS;
+  const own = provider === "claude" ? ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] : PROVIDER_API_KEY_VARS;
   const v = own.find(set); if (v) return `${v === "CLAUDE_CODE_OAUTH_TOKEN" ? "oauth_token" : "api_key"}:${v}`;
   if (provider === "opencode" && existsSync(join(env.XDG_DATA_HOME || join(home, ".local", "share"), "opencode", "auth.json"))) return "cli_login:opencode";
   return provider === "claude" ? "cli_login:claude" : "none";
 }
 export function providerAuthRows(env: Record<string, string | undefined> = process.env): ProviderAuthRow[] {
-  return PROVIDERS.map((provider) => ({ provider, auth_path: providerAuthPath(provider, env) }));
+  return [...PROVIDERS, ...IMAGE_PROVIDERS].map((provider) => ({ provider, auth_path: providerAuthPath(provider, env) }));
 }
 
 // v7.104.2 parity with bash doctor: the durable login signal is `claude auth

@@ -4,7 +4,7 @@
 // line for /.loki-knowledge/, and the loki/** ruleset guidance in the body. Nothing happens unless the user runs it. It writes through the
 // GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
 // Plain `loki onboard` inspects the current folder before any host or provider setup.
-import { IMAGE_PROVIDERS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
+import { IMAGE_PROVIDERS, piKeyName, PROVIDERS } from "../runner/types.ts";
 import { execFile, spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
@@ -108,7 +108,7 @@ export async function localPreflight(git: boolean) {
     }
   }
   const modelHint = !!process.env.ANTHROPIC_API_KEY?.trim() || PROVIDERS.some(p => Bun.which(p)) ||
-    IMAGE_PROVIDERS.some(p => protocolKeyName(p, process.env));
+    IMAGE_PROVIDERS.some(p => piKeyName(p, process.env));
   const next = [
     ...(missing_tools.length ? [`Make ${missing_tools.join(", ")} available on PATH.`] : []),
     ...(daemon === "unsupported_context" ? ["Select the default local Docker context with a Unix socket."] :

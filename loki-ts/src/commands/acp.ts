@@ -1,14 +1,17 @@
 // `loki acp`: Loki as an agent for an editor, over the Agent Client Protocol on stdio (docs/acp-editors.md). stdout carries protocol messages only.
 // Each prompt runs `loki quick "<prompt>"` in the session's folder, sends its output back as it comes and ends with one of the four labels.
-// New file: runner/provider_acp.ts is the other end of the protocol (Loki driving an agent), and no command module owns this one. It takes the place of
-// autonomy/acp-agent.py.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
-import { agent, methods, RequestError, type AgentContext, type AnyMessage, type ContentBlock, type PromptResponse, type Stream } from "@agentclientprotocol/sdk";
-import { ACP_VERSION, stdioStream } from "../runner/provider_acp.ts";
+import { agent, methods, ndJsonStream, RequestError, type AgentContext, type AnyMessage, type ContentBlock, type PromptResponse, type Stream } from "@agentclientprotocol/sdk";
+import { Readable, Writable } from "node:stream";
+
+const ACP_VERSION = 1;
+export function stdioStream(out: Writable, input: Readable): Stream {
+  return ndJsonStream(Writable.toWeb(out) as WritableStream<Uint8Array>, Readable.toWeb(input) as unknown as ReadableStream<Uint8Array>);
+}
 import { REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 

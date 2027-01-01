@@ -6,7 +6,7 @@ purpose, key files, public interface, and dependencies on other components.
 Loki Mode is an autonomous spec-to-product system. It takes a spec (PRD, GitHub
 issue, OpenAPI/JSON/YAML, or one-line brief) to a deployed product through the
 RARV-C closure loop (Reason - Act - Reflect - Verify - Close), with verify
-checks, proof, cross-review and a seal deciding the label. It runs on Claude Code (CLI or Anthropic Agent SDK) and opencode (any model, including OpenRouter).
+checks, proof, cross-review and a seal deciding the label. It supports Claude Code (CLI or Anthropic Agent SDK), opencode and Pi.
 
 ## Component Map
 
@@ -97,17 +97,17 @@ provider abstraction, and metrics.
 Multi-provider support. Shell-sourceable provider configs and a model registry
 shared by both the bash route and loki-ts.
 
-**Purpose:** Abstract over Claude Code and opencode.
+**Purpose:** Select Claude Code, opencode or Pi.
 
 **Key files:**
 - `claude.sh` - Claude Code (Tier 1: full features).
 - `opencode.sh` - opencode (model-agnostic, sequential; OpenRouter via `OPENROUTER_API_KEY`).
+- `loki-ts/src/runner/agent_loop.ts` runs the container session and calls models through Pi.
 - Non-Claude engine10 sessions run under `loki-ts/src/providers/provider_guard.ts` (timeout, budget stop, post-iteration diff scan with revert).
 - `loader.sh` - Provider loader utility.
 - `models.sh`, `model_catalog.json` - Model name registry and catalog.
 
-Note: cline and aider were removed; selecting one exits 2 with a
-one-line migration message (`loki_removed_provider_message` in `loader.sh`).
+Selecting a retired provider exits 2 with [migration instructions](coding-agents.md).
 
 **Public interface:**
 - `--provider <name>` flag, `LOKI_PROVIDER` env var.
