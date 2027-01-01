@@ -32,7 +32,7 @@ import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn,
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { VALUE_STEP } from "../../util/gauge.ts"; import { runProofAuthor, runValueAsk, type ProofAuthorRun } from "./prove.ts"; import { type AskedCall, outsideGaps, PROBE_SCRIPT, type ProductCall, tellingCalls, valueLine, valueParts, valueSteps, withValueSteps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts"; import { bytecodeRemovals, sweepRunBytecode } from "../../features/runner_config.ts";
-import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { briefBlock } from "../../brief/brief.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
+import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { briefBlock, reportNote } from "../../brief/brief.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
  *  A title stand-in (proof_rerun.ts fallbackLines source "title") is not a line, so a request with nothing stated keeps the full route. */
 export const statedLineCount = (intake: Record<string, unknown> | undefined, plan: unknown, env: NodeJS.ProcessEnv = process.env): number => { const own = issueAcceptanceOf(intake).length; if (own) return own; const f = fallbackLines(plan, intake, env); return f.source === "promise" ? f.lines.length : 0; };
@@ -416,10 +416,11 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   // CONTINUE-FIX: a fix run runs the previous attempt's proof script (its recorded hash checked) in place of a new prover session; one that cannot start falls back
   let reused = d.fresh ? null : reusePriorProof(ctx.runDir, sd.dir), reuseFailed: string | null = null, pr1: ProofRerun | null = null, pb1: ProofBase | null = null;
   if (reused && !signal.aborted) { ({ pr: pr1, pb: pb1 } = await measure()); if (reusedProofDidNotStart(pr1)) { rmSync(join(sd.dir, PROOF_SCRIPT), { force: true }); dropWithheld(ctx.runDir, PROOF_SCRIPT); reuseFailed = reused.from; reused = null; pr1 = null; pb1 = null; } }
+  const reports = reportNote(readUnderstand(ctx.runDir)?.answer?.acceptance);
   const specProof = ctx.outputs().intake?.spec_sha256
     ? "For a specification, use a distinct command for each criterion. " + SPEC_EXAMPLE_CHECK + " Add boundary cases in their own steps."
     : "";
-  const pa1: ProofAuthorRun | null = reused ? null : await runProofAuthor(ctx, { ...base, extra: specProof }); if (pa1) note(pa1); let rounds = pa1 ? 1 : 0;
+  const pa1: ProofAuthorRun | null = reused ? null : await runProofAuthor(ctx, { ...base, extra: [specProof, reports].filter(Boolean).join("\n\n") }); if (pa1) note(pa1); let rounds = pa1 ? 1 : 0;
   // T2: Loki keeps its own copy of the prover's script and runs it; the base comparison when it passes in full
   let independent = !!pa1?.script && !signal.aborted && keepProofScript(sd.dir, ctx.runDir);
   if (independent) ({ pr: pr1, pb: pb1 } = await measure());
@@ -564,7 +565,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
       close.length ? `No check of yours and no call in ${PROBE_SCRIPT} tells the program from one that ${close.join(", or from one that ")}. Add to ${PROBE_SCRIPT} calls with inputs for which the two give different results, and state no expected value.` : "",
     ].filter(Boolean).join("\n\n");
     try { writeFileSync(join(sd.dir, PROOF_SCRIPT), valueParts(read(kept)).author, { mode: 0o700 }); } catch { /* the prover rewrites it */ } // Loki's own copy, for a script that was reused too, without the readers' steps
-    const was = inScratch(), pa2 = await runProofAuthor(ctx, { ...base, extra, ...(last1 ? { prior: { opts: last1.opts, session: last1.session }, suffix: turns === 0 ? "-r" : `-r${turns + 1}` } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
+    const was = inScratch(), pa2 = await runProofAuthor(ctx, { ...base, extra: last1 ? extra : [extra, reports].filter(Boolean).join("\n\n"), ...(last1 ? { prior: { opts: last1.opts, session: last1.session }, suffix: turns === 0 ? "-r" : `-r${turns + 1}` } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
     if (!pa2.ran) break;
     note(pa2); rounds++; turns++; last1 = pa2;
     const same = inScratch() === was;

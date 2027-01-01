@@ -317,7 +317,7 @@ export interface UnderstandQuestion { question: string; choices: string[]; defau
 /** The checked answer (check P1's validator, scripts/understand_schema.py, ported). */
 export interface Understanding {
   size: "small" | "normal" | "large"; title: string;
-  acceptance: { line: string; source: AcceptanceSource; from: string }[];
+  acceptance: { line: string; source: AcceptanceSource; from: string; /** the request's sentence this implied line reads, when that sentence may only report the fault (brief/brief.ts) */ reports?: string }[];
   assumptions: { assumption: string; evidence: string }[];
   contradictions: { between: string; detail: string }[];
   questions: UnderstandQuestion[];

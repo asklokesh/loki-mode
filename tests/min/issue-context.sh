@@ -905,5 +905,24 @@ const { saysNoMore } = await import("./src/brief/brief.ts"), say = (t: string, q
 const a = "Export the invoices to CSV from the billing page.", b = "Never delete old records when importing.";
 console.log(say("Export the invoices to CSV", "Export the invoices to CSV", a), say("Export the invoices to CSV and email admins", "Export the invoices to CSV", a), say("Delete old records when importing", "Delete old records when importing", b));' 2>&1)"
 [ "$br" = "true false false" ] && ok "BR1 an added clause and a dropped negation are not the requester's words" || bad "BR1: $br"
+# A sentence that may only report the fault stays the line as it was said; what Loki took to be wanted is an assumption beside it, and the session that writes the
+# checks is shown which is which. An opposite, an invented extra and a mark the model made up never become a line. Mutations: give `instead` Loki's reading, or drop
+# turnsRound, or the `reports` of storedAnswer, or `reports` from the prover's extra; BR2, BR3, BR4 or BR5 must fail.
+br2="$(cd "$ROOT/loki-ts" && SCR="$T" bun --no-env-file --config=/dev/null -e '
+const { withBrief, reportNote, REPORT_LEAD } = await import("./src/brief/brief.ts"), { readUnderstand } = await import("./src/engine10/stages/plan.ts"), { proofAuthorBrief } = await import("./src/engine10/stages/prove.ts"), { assumptionLines } = await import("./src/util/intent_card.ts");
+const run = (request: string, line: string, from: string, words?: string) => { const a = { line, source: "stated", from }, raw = { acceptance: [{ ...a, ...(words ? { words } : {}) }], brief: { want: { text: "x", from: "" } } };
+  return withBrief({ size: "small", title: "t", acceptance: [a], assumptions: [], contradictions: [], questions: [], not_here: null } as never, raw, { request, sources: [], own: [] }); };
+const stated = (u: any) => u.acceptance.filter((l: any) => l.source === "stated").map((l: any) => l.line).join("|"), one = (u: any, line: string) => u.acceptance.find((l: any) => l.line === line);
+const fault = "The export button is broken.", want = "The export button writes the file", mail = "The export button emails the admins", never = "Never delete old records when importing.";
+const f = run(fault, want, fault, "today"), m = run(fault, mail, fault, "today"), n = run(never, "Delete old records when importing", never, "today"), p = run(never, "Old records are deleted when importing", never, "today"), q = run(fault, want, fault);
+console.log("BR2", stated(f) === fault && stated(m) === fault && one(f, want).source === "implied" && one(m, mail).source === "implied" && !/^Reported/.test(stated(f)));
+console.log("BR3", stated(n) === never && stated(p) === never && [n, p].every((u) => reportNote(u.acceptance) === "" && !u.acceptance.some((l: any) => l.reports)) && reportNote(q.acceptance) === "");
+require("fs").writeFileSync(process.env.SCR + "/understand.json", JSON.stringify({ v: 1, task_sha256: "x", outcome: "answered", tries: 1, files: [], answer: m }));
+const note = reportNote(readUnderstand(process.env.SCR!)!.answer!.acceptance), brief = proofAuthorBrief(fault, null, null, true, note, {}, true, true), at = brief.indexOf(REPORT_LEAD);
+console.log("BR4", at > 0 && brief.indexOf(`the item: "${fault}"`) > at && brief.indexOf(`assumption: ${mail}`) > at && brief.slice(0, at).indexOf(mail) < 0);
+console.log("BR5", assumptionLines(m).some((l) => l.includes(mail) && l.includes("may only report the fault")) && /extra: \[specProof, reports\]/.test(require("fs").readFileSync("src/engine10/stages/implement.ts", "utf8")));' 2>&1)"
+for r in "BR2 a fault and an invented extra leave the requester's line as it was said" "BR3 an opposite, or a line without the mark, is never tied to the line as its wanted result" "BR4 the checks' writer sees the item, and Loki's assumption apart from it" "BR5 the builder is told which reading rests on a report"; do
+  grep -qx "${r%% *} true" <<<"$br2" && ok "$r" || bad "$r: $br2"
+done
 
 finish
