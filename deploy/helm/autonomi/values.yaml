@@ -223,8 +223,8 @@ worker:
   #
   #   job        -- run-to-completion batch Job: ONE `loki start` build on the
   #                 /workspace volume (worker.spec), then exit. It takes nothing
-  #                 from the Hub's queue. A `helm upgrade` that changes any value
-  #                 or the image starts a new Job, because Kubernetes does not
+  #                 from the Hub's queue. A `helm upgrade` that changes the image
+  #                 or pod settings starts a new Job, because Kubernetes does not
   #                 let a Job's pod be changed. Best for: one build per release.
   #
   # Resource gating by mode:
@@ -256,11 +256,10 @@ worker:
   # template fails the Job immediately on exit 20. See exitCodes below.
   backoffLimit: 6
 
-  # Hard upper bound on a single build's wall-clock time, in seconds (24h).
-  # This replaces the old liveness probe, which could not detect a wedged build:
-  # `pgrep -f loki` matched both a hung process and the probe's own shell, so a
-  # stuck build never restarted. activeDeadlineSeconds bounds it deterministically.
-  activeDeadlineSeconds: 86400
+  # Optional time limit across all attempts of a Job (job and serverless modes).
+  # Zero omits the Kubernetes deadline. Set a positive number of seconds to
+  # enforce a limit even if the worker is still making progress.
+  activeDeadlineSeconds: 0
 
   # Process-exit contract: with LOKI_DURABLE_STATE=1 (set by the worker
   # templates) `loki start` exits 20 on any deterministic failure

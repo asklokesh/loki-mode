@@ -4144,6 +4144,29 @@ for d in open(sys.argv[1]).read().split("\n---\n"):
     jn() { helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode=job "$@" | sed -n '/^kind: Job/,/^spec:/s/^  name: //p'; }
     j1="$(jn)"; j2="$(jn)"; j3="$(jn --set image.tag=99.0.0)"
     [ -n "$j1" ] && [ "$j1" = "$j2" ] && [ "$j1" != "$j3" ] && ok "job mode: the same values keep the Job, and a new image makes a new one (Kubernetes refuses a changed pod in the same Job)" || bad "job mode names: '$j1' '$j2' '$j3'"
+    [ -n "$j1" ] && [ "$j1" = "$(jn --set worker.activeDeadlineSeconds=86400)" ] && ok "removing the legacy default keeps the same Job against its workspace" || bad "removing the 24-hour default replaces the Job"
+    for mode in job serverless; do
+        if [ "$mode" = job ]; then target=job-worker; indent="  "; else target=keda-scaledjob; indent="    "; fi
+        render=(helm template rel "$H" --set secrets.controlToken=E3PINNED --set worker.mode="$mode" --show-only "templates/$target.yaml")
+        for seconds in default 0 1 86400 1209600; do
+            option=()
+            if [ "$seconds" != default ]; then option=(--set worker.activeDeadlineSeconds="$seconds"); fi
+            if ! t="$("${render[@]}" "${option[@]}" 2>&1)" || ! grep -q 'name: LOKI_DURABLE_STATE$' <<< "$t"; then
+                bad "$mode deadline $seconds lost the durable worker: $(head -c 150 <<< "$t")"
+                continue
+            fi
+            if [ "$seconds" = default ] || [ "$seconds" = 0 ]; then
+                ! grep -q 'activeDeadlineSeconds:' <<< "$t" && ok "$mode deadline $seconds lets a healthy build continue" || bad "$mode deadline $seconds still caps builds"
+                if [ "$mode" = job ]; then has "batch worker keeps its workspace with deadline $seconds" "$t" "claimName: rel-autonomi-checkpoints"; fi
+            else
+                [ "$(grep 'activeDeadlineSeconds:' <<< "$t")" = "${indent}activeDeadlineSeconds: $seconds" ] && ok "$mode honors activeDeadlineSeconds=$seconds" || bad "$mode dropped or changed its $seconds second limit"
+            fi
+        done
+        for invalid in -1 0.5 9223372036854775808; do
+            t="$(printf 'worker:\n  activeDeadlineSeconds: %s\n' "$invalid" | "${render[@]}" -f - 2>&1)"; rc=$?
+            [ "$rc" -ne 0 ] && grep -q 'activeDeadlineSeconds' <<< "$t" && ok "$mode refused deadline $invalid" || bad "$mode did not reject deadline $invalid at the setting"
+        done
+    done
     t="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true 2>&1)"; t2="$(helm template rel "$H" --set secrets.controlToken=E3PINNED --set keda.enabled=true --set keda.minReplicaCount=1 2>&1)"
     grep -q 'selectPolicy: Disabled' <<< "$t" && ! grep -q 'selectPolicy: Disabled' <<< "$t2" && ok "queue scaling: with minReplicaCount 0 no single pod is removed while others build; with 1 or more it can scale in" || bad "queue scaling: scale-in rules are wrong"
     k1="$(helm template rel "$H" --set secrets.controlToken=E3ONE | grep 'checksum/token')"; k2="$(helm template rel "$H" --set secrets.controlToken=E3TWO | grep 'checksum/token')"

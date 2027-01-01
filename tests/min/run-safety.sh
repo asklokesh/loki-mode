@@ -449,7 +449,7 @@ run_case failed wrong ""
 check_case failed 'FAILED|STALLED'
 run_case sigterm done TERM
 check_case sigterm Stopped
-grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+the run was stopped before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
+grep -Eq '^Who:[[:space:]]+you$' <<< "$OUT" && grep -Eq '^Left:[[:space:]]+the run was stopped before it finished$' <<< "$OUT" && [ "$RC" != 0 ] && python3 -I -c 'import glob, json, sys; e = [json.loads(l) for f in glob.glob(sys.argv[1] + "/.loki/runs/*/events.jsonl") for l in open(f) if l.strip()]; d = [x["data"] for x in e if x["type"] == "run.completed"]; sys.exit(0 if d and d[-1].get("outcome") == "CANCELLED" and d[-1]["stop_detail"]["signal"] == "SIGTERM" and d[-1]["stop_detail"]["trigger"] == "signal" and [x["data"] for x in e if x["type"] == "outcome"][-1]["cause"] is None else 1)' "$R" && ok "sigterm: the screen says Stopped, whose turn it is and what is left; the log keeps CANCELLED and the exit code is not 0" || bad "sigterm: rows, log or exit code: rc $RC $(grep -E '^(Outcome|Left|Who):' <<< "$OUT" | tr '\n' '|')"
 has "sigterm: the summary names the branch holding the run's work" "$OUT" "the run's work is on branch loki/"
 }
 
@@ -2754,6 +2754,11 @@ EOS
 import glob, json, subprocess, sys
 runs = glob.glob(sys.argv[1] + "/.loki/runs/e10-*")
 r = json.load(open(runs[-1] + "/receipt.json"))
+events = [json.loads(line) for line in open(runs[-1] + "/events.jsonl") if line.strip()]
+if r["resumed"]:
+    resume = next(e for e in events if e["type"] == "run.resumed")
+    prior = resume["data"]["previous_stop"]
+    assert prior["trigger"] == "missing_completion" and prior["last_stage"] and prior["last_seq"] < resume["seq"]
 files = subprocess.run(["git", "-C", sys.argv[1], "diff", "--name-only", r["base_sha"], r["head_sha"]], capture_output=True, text=True).stdout.split()
 print(len(runs), r["verdict"], str(r["resumed"]).lower(), ",".join(files) or "none")
 PY

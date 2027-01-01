@@ -95,7 +95,7 @@
           "description": "LOAD-BEARING. Templates branch on this exact string (deployment-worker.yaml, hpa-worker.yaml, job-worker.yaml). A typo such as 'Deployment' or 'jobs' renders NO worker at all and the chart still installs cleanly, so the failure is silent until nothing processes the queue."
         },
         "backoffLimit": { "type": "integer", "minimum": 0 },
-        "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807, "description": "Maximum seconds per Job including retries. Zero omits the deadline." },
         "replicas": { "type": "integer", "minimum": 0 },
         "resources": { "type": "object" },
         "exitCodes": { "type": "object" },

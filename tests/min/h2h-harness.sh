@@ -360,6 +360,40 @@ has "wilson: 0/10 and 5/10" "$verdict_out" "wilson [0.0, 0.2775] [0.2366, 0.7634
 has "accepted: count, Wilson interval, \$ per accepted task and its interval" "$verdict_out" "accepted 2 4 [0.15, 0.85] 0.06 [0.0353, 0.2]"
 has "accepted: test-edit runs counted, \$ per pass unchanged" "$verdict_out" "1 0.04"
 
+# The benchmark can stop a contestant after the fix but before its proof completes.
+check "h2h deadlines: retain a passing patch, never accept an interrupted run" python3 -I - "$T" <<'DEADLINEPY'
+import pathlib, sys
+sys.path.insert(0, "benchmarks/h2h")
+import h2h as h
+work=pathlib.Path(sys.argv[1])
+def trial(limit, pause):
+    def cmd(c,task):
+        return [sys.executable,"-I","-c", """import json, pathlib, shutil, sys, time
+shutil.copytree(sys.argv[1], ".", dirs_exist_ok=True)
+d=pathlib.Path(".loki/runs/bench-id")
+d.mkdir(parents=True)
+(d/"events.jsonl").write_text(json.dumps({"type":"heartbeat","stage":"prove","ts":"2027-01-01T10:00:00Z"})+"\\n{")
+time.sleep(float(sys.argv[2]))
+""",str(task["dir"]/"solution"),str(pause)]
+    h.contestant_cmd=cmd
+    return h.run_one("loki-default",h.load_task("ts-paginate-fix"),1,work,limit,False)
+done=trial(None, 0.05)
+stopped=trial(1, 60)
+for r in [done,stopped]:
+    print({k:r.get(k) for k in ("accepted","pass","timed_out","timeout_s","stop_cause","run_id","last_stage")})
+assert done["pass"] == done["accepted"] == 1 and not done["timed_out"]
+assert stopped["pass"] == 1 and stopped["timed_out"] and not stopped["accepted"]
+assert stopped["timeout_s"] == 1 and stopped["stop_cause"] == "benchmark_timeout"
+assert stopped["run_id"] == "bench-id" and stopped["last_stage"] == "prove"
+assert not h.first_pass(stopped)
+assert stopped["last_event_type"] == "heartbeat" and stopped["last_event_at"] == "2027-01-01T10:00:00Z"
+assert done["timeout_s"] is None and done["stop_cause"] is None
+assert h.trial_status(143, 1, True, 1)["stop_cause"] == "benchmark_timeout"
+assert h.trial_status(-9, 1, False, None)["stop_cause"] == "signal"
+assert h.trial_status(0, 1, True, 1)["stop_cause"] == "benchmark_timeout"
+assert h.summarize([dict(stopped, accepted=1)], ["loki-default"])[0]["accepted"] == 0
+DEADLINEPY
+
 # Accounting and budget dispatch on synthetic records only. No contestant, auth command or task is run.
 check "h2h costs: preserve known charges, stop on unpriced work, and resume only complete sequences" python3 -I - "$T" <<'COSTPY'
 import json, pathlib, sys, tempfile
@@ -380,6 +414,9 @@ assert positive["cost_usd"] == 3.5 and positive["sessions"] == 2
 assert h.loki_metrics(root,{"toy"})["run_id"] is None  # a failed step must not claim its predecessor's bill
 (root/".loki/engine.json").write_text(json.dumps({"run_id":"toy"}))
 assert h.loki_metrics(root,{"toy"})["cost_usd"] is None
+(run/"events.jsonl").unlink()
+empty = h.loki_metrics(root)
+assert empty["run_id"] == "toy" and empty["last_stage"] is None and empty["cost_usd"] is None
 (run/"events.jsonl").write_text(json.dumps(dict(type="cost",stage="build",data={"usd":1.5})))
 partial = h.loki_metrics(root)
 assert partial["cost_usd"] is None and partial["known_cost_usd"] == 3.5
@@ -426,15 +463,22 @@ def invoke(*args):
         return ex.code, {}
     return rc, json.loads(out.read_text())
 prices = [1,2,3]
+assert invoke("--timeout","none")[1]["timeout_s"] is None
+assert invoke("--timeout","900")[1]["timeout_s"] == 900
+for limit in ["-1","0","NaN"]:
+    assert invoke("--timeout",limit)[0] == 2 and not started
 assert invoke("--reps","3","--budget","1")[1]["stopped"] and started == [1]
 assert invoke("--reps","3","--budget","7","--resume",str(root/"out.json"))[0] == 0 and started == [2,3]
 for limit in ["-1","nan","inf"]:
     assert invoke("--budget",limit)[0] == 2 and not started
 def timeout(c,task,rep,*args):
     started.append(rep)
-    return dict(record(c,rep,1.5),timed_out=True,exit_code=143)
+    return dict(record(c,rep,1.5),run_id="critical-run",last_stage="implement",**h.trial_status(143,900,True,900))
 h.run_one = timeout
-rc, doc = invoke("--reps","3","--budget","10")
+rc, doc = invoke("--reps","3","--budget","10","--ledger",str(root/"deadline-ledger"))
+charge = json.loads((root/"deadline-ledger").read_text())
+assert charge["run_id"] == "critical-run" and charge["last_stage"] == "implement"
+assert charge["stop_cause"] == "benchmark_timeout" and charge["timeout_s"] == 900 and charge["timed_out"]
 assert rc == 5 and started == [1] and doc["spend"]["total_cost_usd"] is None and doc["spend"]["known_cost_usd"] == 1.5
 assert invoke("--budget","10","--resume",str(root/"out.json"))[0] == 5 and not started
 h.run_one = fake

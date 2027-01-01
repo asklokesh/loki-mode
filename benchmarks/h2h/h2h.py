@@ -2,7 +2,7 @@
 """B1 head-to-head benchmark runner: raw Claude Code vs Loki on hidden-test tasks.
 
 Invoked through benchmarks/h2h/run.sh. For every config x task x rep it copies a
-fresh task repo into a run-owned temp dir, runs the contestant under a timeout,
+fresh task repo into a run-owned temp dir, runs the contestant with an optional deadline,
 then restores the protected test paths, copies the hidden tests in and lets only
 the hidden tests decide pass or fail. Contestants never see the hidden tests:
 they live in tasks/<id>/hidden, outside the copied repo, and are copied in only
@@ -465,6 +465,22 @@ def kill_group(pgid):
             time.sleep(0.2)
 
 
+def contestant_timeout(value):
+    if value == "none":
+        return None
+    if not re.fullmatch("[0-9]+", value) or int(value) < 1:
+        raise argparse.ArgumentTypeError("expected positive seconds or none")
+    return int(value)
+
+
+def trial_status(rc, secs, timed_out, timeout_s):
+    # A child can translate SIGTERM to a cancellation, or even exit 0 during cleanup.
+    # The party that enforced the cap is known independently of the final exit code.
+    cause = "benchmark_timeout" if timed_out else "signal" if rc < 0 else "cancelled" if rc in (130, 143) else None
+    return {"seconds": round(secs, 2), "exit_code": rc, "timed_out": timed_out, "timeout_s": timeout_s,
+            "stop_cause": cause}
+
+
 def run_contestant(cmd, cwd, env, timeout_s, out_path, err_path):
     t0 = time.monotonic()
     with open(out_path, "wb") as out, open(err_path, "wb") as err:
@@ -724,8 +740,9 @@ def loki_metrics(repo, prior=()):
     eng = repo / ".loki" / "engine.json"
     run_dir = None
     try:
-        rid = json.loads(eng.read_text()).get("run_id")
-        if rid and rid not in prior and (runs / rid).is_dir():
+        state = json.loads(eng.read_text())
+        rid = state.get("run_id") if isinstance(state, dict) else None
+        if isinstance(rid, str) and rid not in ("", ".", "..") and Path(rid).name == rid and rid not in prior and (runs / rid).is_dir():
             run_dir = runs / rid
     except (OSError, ValueError):
         pass
@@ -733,14 +750,19 @@ def loki_metrics(repo, prior=()):
         cands = sorted((p for p in runs.iterdir() if p.name not in prior and (p / "events.jsonl").is_file()), key=lambda p: p.stat().st_mtime)
         run_dir = cands[-1] if cands else None
     if run_dir is None:
-        return {"cost_usd": None, "sessions": 0, "fix_rounds": 0, "run_id": None, "stages": {}, "verdict": None, "models": []}
+        return {"cost_usd": None, "sessions": 0, "fix_rounds": 0, "run_id": None, "stages": {}, "verdict": None,
+                "models": [], "last_stage": None, "last_event_at": None, "last_event_type": None, "engine_stop_cause": None}
     try:
         receipt = json.loads((run_dir / "receipt.json").read_text())
         receipt = receipt if isinstance(receipt, dict) else {}
     except (OSError, ValueError):
         receipt = {}
     events, damaged = [], 0
-    for line in (run_dir / "events.jsonl").read_text().splitlines():
+    try:
+        log = (run_dir / "events.jsonl").read_bytes()
+    except OSError:  # interruption between creating the run and writing the first event
+        log, damaged = b"", 1
+    for line in log.splitlines():
         if not line.strip():
             continue
         try:
@@ -827,6 +849,11 @@ def loki_metrics(repo, prior=()):
         "unpriced_sessions": unpriced,
         "sessions": sum(s["sessions"] for s in stages.values()) + child_n,
         "run_id": rid,
+        "last_stage": next((e["stage"] for e in reversed(events) if e.get("stage")), None),
+        "last_event_at": events[-1].get("ts") if events else None,
+        "last_event_type": events[-1].get("type") if events else None,
+        "engine_stop_cause": next(((e.get("data") or {}).get("cause") for e in reversed(events)
+                                   if e.get("type") == "outcome"), None),
         "verdict": cdata.get("verdict"),
         # One fix.round event per fix session the engine ran (engine10/stages/fix.ts).
         "fix_rounds": sum(1 for e in events if e.get("type") == "fix.round"),
@@ -917,10 +944,11 @@ def run_one(config, task, rep, work, timeout_s, keep_dir):
         m = {"cost_usd": 0.0, "sessions": 0}
     restore_protected(task, repo, base)
     passed, tail = score(task, repo, env, d / "hidden.log")
+    rec.update(trial_status(rc, secs, timed_out, timeout_s))
     rec.update({
-        "pass": passed, "seconds": round(secs, 2), "exit_code": rc, "timed_out": timed_out,
-        # Accepted without edit: the hidden tests pass on the tree as left, and it weakens no existing test.
-        "test_edits": edits, "test_weakened": weakened, "accepted": int(bool(passed) and not weakened),
+        # Score even an interrupted patch, but never count it as an accepted delivery.
+        "pass": passed, "test_edits": edits, "test_weakened": weakened,
+        "accepted": int(bool(passed) and not weakened and not rec["stop_cause"]),
         "test_diff": test_diff,
         "files_changed": len(files), "files": files, "hidden_leaked_before_scoring": leaked,
         "scored_branch": branch, "hidden_tail": tail if not passed else "", **m,
@@ -1069,7 +1097,7 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1, checkpoint
         for dest in st["hidden"].values():
             (repo / dest).unlink(missing_ok=True)
         commit_step_state(repo, i)
-        rec.update({"pass": passed, "seconds": round(secs, 2), "exit_code": rc, "timed_out": timed_out,
+        rec.update({"pass": passed, **trial_status(rc, secs, timed_out, timeout_s),
                     "files_changed": len(files), "files": files, "hidden_leaked_before_scoring": leaked,
                     "scored_branch": branch, "hidden_tail": tail if not passed else "", **m})
         recs.append(rec)
@@ -1112,9 +1140,9 @@ def summarize_sequences(results, configs):
 
 
 def first_pass(r):
-    """Right on the first attempt. Loki: hidden tests pass with zero fix rounds. Raw Claude Code has no repair
-    loop (one `claude -p` call), so for a raw arm first-pass is the pass itself."""
-    return bool(r["pass"]) and (not r["config"].startswith("loki") or not (r.get("fix_rounds") or 0))
+    """A passing, uninterrupted attempt. For Loki there must also be zero fix rounds."""
+    return (bool(r["pass"]) and not r.get("timed_out") and not r.get("stop_cause")
+            and (not r["config"].startswith("loki") or not (r.get("fix_rounds") or 0)))
 
 
 def _cost(r):
@@ -1528,7 +1556,8 @@ def summarize(results, configs):
         }
         scored = [r for r in rs if "accepted" in r]  # results written before accepted-without-edit existed lack it
         if scored:
-            acc = sum(r["accepted"] for r in scored)
+            # Historical rows may say accepted=1 even after the benchmark stopped the run.
+            acc = sum(r["accepted"] for r in scored if not r.get("timed_out") and not r.get("stop_cause"))
             ci = wilson(acc, len(scored))
             cost = amounts(scored)[2]
             per_task = cost / len(scored) if cost is not None else None
@@ -1675,6 +1704,7 @@ class Spend:
             try:
                 with self.path.open("a") as fh:
                     fh.write(json.dumps({"config": row["config"], "task": row["task"], "rep": row["rep"],
+                                         **{k: row.get(k) for k in ("run_id", "last_stage", "stop_cause", "timeout_s", "timed_out")},
                                          "cost_usd": _cost(row), "known_cost_usd": subtotal(row),
                                          "at": dt.datetime.now().isoformat()}) + "\n")
             except OSError:
@@ -1700,7 +1730,8 @@ def main(argv=None):
                     "calibration sets 2 and 3")
     ap.add_argument("--tasks", default="", help="comma list of task ids from the suite (default: all)")
     ap.add_argument("--reps", type=int, default=1)
-    ap.add_argument("--timeout", type=int, default=600, help="contestant timeout in seconds (default 600)")
+    ap.add_argument("--timeout", type=contestant_timeout, default=600,
+                    help="positive contestant timeout in seconds (benchmark default 600), or none for no outer deadline")
     ap.add_argument("--budget", type=float, default=None, help="check completed runs or learning steps against this USD limit before starting another. "
                     "Timeouts and unknown prices stop dispatch with exit 5. Without --ledger count this invocation and resumed results.")
     ap.add_argument("--ledger", default=os.environ.get("H2H_LEDGER", ""), help="single-writer JSONL spend history, one row per completed run or learning step. "

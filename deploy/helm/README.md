@@ -372,7 +372,7 @@ See `values.yaml` for the full list of configurable parameters.
 | Section | Description |
 |---------|-------------|
 | `controlplane` | Dashboard/API Deployment (replicas, resources, probes). Serves traffic. One replica on a SQLite file; more need `controlplane.database.existingSecret`. |
-| `worker` | The pods that build. `mode`, `replicas`, `hubQueue`, `autoscaling`, resources; `spec`, `backoffLimit` and `activeDeadlineSeconds` for job mode. |
+| `worker` | The pods that build. `mode`, `replicas`, `hubQueue`, `autoscaling`, resources; `spec` for job mode, `backoffLimit` and `activeDeadlineSeconds` for job and serverless modes. |
 | `persistence` | PVC settings for the job-mode worker `/workspace` volume and the control-plane volumes |
 | `ingress` | Ingress with TLS and cert-manager support |
 | `config` | Non-secret environment variables (log level, provider, etc.) |
@@ -429,11 +429,29 @@ per-Job dynamic claims are future work.
 > GitHub. An init-container that clones the repo is future work, not implemented
 > here.
 
+## Running a build for days or weeks
+
+In job and serverless modes, the chart omits the Kubernetes Job deadline by
+default. Set `worker.activeDeadlineSeconds=1209600` for a two-week limit across
+all attempts, or set it to `0` to remove the limit. A positive limit stops even
+a healthy build. Check cluster policy and any separate run, provider or budget
+limits. Monitor progress and investigate stalls independently of elapsed time.
+
+Before upgrading, check for a saved value of `86400` from older releases.
+An explicit value still applies. With the same image and other values, removing
+that old default preserves the batch Job name. Changing the image or other
+settings can replace the Job, so plan upgrades around running builds.
+
+Keep `persistence.checkpoints.enabled=true` for a batch Job and verify that
+the replacement pod can mount the same claim. This preserves files. Restarting
+the Job command does not by itself guarantee continuation at the last step.
+Queue workers need the Hub's persistent record for recovery.
+
 ## When a worker pod is lost
 
 **Job mode** (`worker.mode=job`). The worker is a run-to-completion
-batch Job with `restartPolicy: Never`, `backoffLimit` (default 6),
-`activeDeadlineSeconds` (default 86400 = 24h) and a `podFailurePolicy`. The
+batch Job with `restartPolicy: Never`, `backoffLimit` (default 6)
+and a `podFailurePolicy`. The
 worker env sets `LOKI_DURABLE_STATE=1`, which makes `loki start` exit `20` on any
 deterministic failure (`loki-ts/src/engine10/output.ts`, `exitCodeOf`).
 
@@ -460,9 +478,8 @@ serverless ScaledJob carries the same `podFailurePolicy` as the job-mode Job.
 - **Empty PVC on fresh install:** the chart does not clone the repo or place the
   PRD. Pre-seed `/workspace`, or use an issue ref. See "Triggering a build".
 - **A Job's `spec.template` is immutable.** Changing the image, resources,
-  `worker.spec`, or env on an existing release makes `helm upgrade` fail with a
-  "field is immutable" error. To change a build, ship a new release name or delete
-  the completed Job first. There is no in-place upgrade of a running build.
+  `worker.spec` or environment changes the generated Job name. Wait for the build
+  to finish or use a separate release with its own workspace.
 - **Single build per release:** one Job plus one ReadWriteOnce `/workspace` PVC.
   Concurrent independent builds need separate releases; per-Job dynamic claims are
   future work.
@@ -578,7 +595,7 @@ The script itself is tested against a real Hub with a stand-in for the cluster. 
   |  Worker, job mode -- batch/v1 Job                 |
   |  command: loki start [worker.spec]                |
   |  restartPolicy: Never  backoffLimit: 6 (default)  |
-  |  activeDeadlineSeconds: 86400 (24h, default)      |
+  |  Optional Job deadline, off by default            |
   |                                                   |
   |  podFailurePolicy:                                |
   |    exit 20  -> FailJob now (terminal, no retry)   |

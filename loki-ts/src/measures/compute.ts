@@ -423,7 +423,15 @@ const WHOSE: readonly Whose[] = ["the task", "the setup", "the change", "a perso
 /** Why a piece was not delivered, and whose that is, from the run's outcome record and its label. "Not known" is always an answer. */
 export function causeOf(outcome: Record<string, unknown> | null, label: string): { cause: string; whose: Whose } {
   const l = label.toUpperCase().replace(/ /g, "_");
-  if (l === "CANCELLED" || l === "STOPPED") return { cause: "A person stopped it", whose: "a person" };
+  if (l === "CANCELLED" || l === "STOPPED") {
+    const detail = outcome?.["stop_detail"] as Record<string, unknown> | undefined;
+    if (detail?.trigger === "provider_limit") return { cause: "Provider usage limit reached", whose: "the setup" };
+    if (detail?.signal === "SIGTERM" || detail?.signal === "SIGHUP")
+      return { cause: `The runner received ${detail.signal}`, whose: "not known" };
+    if (outcome?.["cause"] === "environment") return { cause: "The run was interrupted", whose: "the setup" };
+    if (outcome?.["cause"] === null) return { cause: "The run was interrupted", whose: "not known" };
+    return { cause: "A person stopped it", whose: "a person" };
+  }
   const given = typeof outcome?.["cause"] === "string" ? (outcome["cause"] as string).replace(/\s+/g, " ").trim().slice(0, 160) : "";
   if (given) {
     const w = outcome?.["whose"], layer = outcome?.["layer"];

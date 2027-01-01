@@ -272,7 +272,14 @@ async function privateGoalWorker(): Promise<void> {
     ok(!messages.join("").includes(scopedToken) && !messages.join("").includes(leaseToken), "worker messages never include credentials");
     return { rc, calls };
   };
-  const full = await play("full");
+  // Advance any blanket deadline immediately. Individual HTTP calls must still have timeouts.
+  const timeout = AbortSignal.timeout, deadlines: number[] = [];
+  AbortSignal.timeout = (ms) => {
+    deadlines.push(ms);
+    return ms >= 900_000 ? AbortSignal.abort() : timeout.call(AbortSignal, ms);
+  };
+  const full = await play("full").finally(() => { AbortSignal.timeout = timeout; });
+  ok(deadlines.includes(10_000) && deadlines.every(ms => ms < 900_000), "only individual requests have deadlines while the lease renews");
   eq(full.rc, 0, "exact committed readback proves output after an ambiguous response");
   ok(full.calls[0]?.path.endsWith("/goal/status"), "read exact status before asking for a lease");
   const first = full.calls.find(c => c.path.endsWith("/lease"))!.body;

@@ -2200,8 +2200,8 @@ async function workGoal(args: readonly string[], d: QueueDeps, ci: ControlInject
   if (url.hostname === "localhost") url.hostname = "127.0.0.1";
   const { repeatedName } = await import("../util/receipt_signer.ts");
   const stop = new AbortController(), stopped = () => stop.abort();
-  const quitting = ci.stop ? AbortSignal.any([stop.signal, ci.stop]) : stop.signal;
-  const signal = AbortSignal.any([quitting, AbortSignal.timeout(15 * 60_000)]);
+  // A healthy assignment can outlive any one lease. Bound each request and stop on cancellation or lost ownership.
+  const signal = ci.stop ? AbortSignal.any([stop.signal, ci.stop]) : stop.signal;
   const lifetime = signal.aborted ? Promise.resolve() :
     new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
   const pause = () => ci.sleep ? Promise.race([ci.sleep(2000), lifetime]) : delay(2000, undefined, { signal });
@@ -2248,7 +2248,7 @@ async function workGoal(args: readonly string[], d: QueueDeps, ci: ControlInject
   };
   const held = (reason: string) => {
     d.err(`loki queue work-goal: ${reason} Check the original assignment in Hub.\n`);
-    return quitting.aborted ? 130 : 1;
+    return signal.aborted ? 130 : 1;
   };
   if (signal.aborted) return held("Stopped before leasing.");
   process.once("SIGINT", stopped);

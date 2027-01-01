@@ -149,7 +149,7 @@ print(`edit tolerant: once ${lastBody().includes("it matched once after spaces")
 const two = "say(\u201chi\u201d) now\nsay(\u201chi\u201d)\tnow\n";
 const twice = await edit("twice.txt", two);
 print(`edit tolerant twice: old error ${lastBody().includes("oldString is not in the file") && twice === two}\n`);
-script = [[{ name: "bash", input: { command: "printf 'split-\\303'; sleep 0.3; printf '\\251-end'" } }]]; // one character in two writes
+script = [[{ name: "bash", input: { timeout: 30 * 86400, command: "printf 'split-\\303'; sleep 0.3; printf '\\251-end'" } }]]; // one character in two writes, with a 30-day timer that must not overflow
 await run(await start("x"));
 print(`split character: whole ${lastBody().includes("split-\u00e9-end")}\n`);
 

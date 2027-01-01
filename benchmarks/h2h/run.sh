@@ -36,7 +36,9 @@
 # (what the user types), hidden/ (acceptance tests, copied in only after the contestant
 # exits), solution/ (a reference overlay used by the oracle config) and meta.json.
 # Every contestant gets a fresh git copy, a throwaway HOME (only the Claude credential
-# store is linked) and a 600s timeout. Results: results/<date>-<shortsha>.json plus a
+# store is linked) and a 600s benchmark timeout. Pass --timeout none for long runs.
+# Hidden tests still grade interrupted patches, which cannot count as accepted.
+# Results: results/<date>-<shortsha>.json plus a
 # markdown table on stdout. Needs python3, git, bun, pytest, go and cargo; real configs need
 # a logged-in claude CLI; replay and hard tasks need network on first use (to github.com).
 set -euo pipefail

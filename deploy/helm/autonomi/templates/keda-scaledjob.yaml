@@ -23,7 +23,9 @@ spec:
   maxReplicaCount: {{ .Values.keda.maxReplicaCountScaledJob }}
   jobTargetRef:
     backoffLimit: {{ .Values.worker.backoffLimit }}
-    activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
+    {{- with int64 (default 0 .Values.worker.activeDeadlineSeconds) }}
+    activeDeadlineSeconds: {{ . }}
+    {{- end }}
     # Same rules as the job-mode Job: exit 20 is a deterministic failure (fail
     # now); a pod disruption (eviction, preemption, node drain) does not count
     # against backoffLimit. Needs restartPolicy: Never (Kubernetes 1.31+).

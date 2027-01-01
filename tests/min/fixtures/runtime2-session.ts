@@ -208,6 +208,34 @@ try {
     const r = await runInBox(s.d, plan(dir), io);
     check("reused disk: an untracked file left in the box is not brought back", r.state === "exited" && r.exit === 0 && !existsSync(join(dir, "stale.txt")), JSON.stringify(r));
   }
+  // A one-minute lease starts at create, includes setup and must survive a transient renewal failure.
+  for (const mode of ["retry", "outage", "stale"]) {
+    const dir = repo(join(work, "repo-lease-" + mode)), s = standIn("container", []), rows: any[] = [];
+    const { put, run, status } = s.d, calls: number[] = [];
+    const start = Date.parse("2030-01-01T00:00:00Z");
+    let t = start, session = "", beforeLaunch = 0;
+    s.d.put = async (...args: any[]) => { await put(...args); t += mode === "stale" ? 61_000 : 25_000; };
+    s.d.run = async (id: string, cmd: string[]) => {
+      const job = await run(id, cmd);
+      if (cmd[3] === "loki-session") { session = job.id; beforeLaunch = calls.length; }
+      return job;
+    };
+    s.d.status = async (job: { id: string }) => job.id === session && t < start + 100_000 ? { state: "running", exit_code: null } : status(job);
+    s.d.renew = async () => {
+      calls.push(t - start);
+      if (mode === "outage" || calls.length === 1) throw new Error("transient failure");
+    };
+    const r = await runInBox(s.d, plan(dir, { endMinutes: 1 }), {
+      signal: new AbortController().signal, store: null, out: () => {}, err: () => {}, now: () => t,
+      sleep: async () => { t += 10_000; await new Promise((resolve) => setTimeout(resolve, 10)); }, note: (x: any) => rows.push(x),
+    });
+    const detail = JSON.stringify({ r, calls, beforeLaunch });
+    if (mode === "retry") {
+      check("renewal: setup counts, retry before expiry, continue beyond original lease", beforeLaunch === 1 && calls[1]! < 60_000 && r.exit === 0 && rows.some(x => x.type === "box.renewal_failed") && rows.some(x => x.type === "box.renewed"), detail);
+    } else {
+      check("renewal: " + mode + " cannot revive an expired lease", r.state === "lost" && calls.every(t => t < 60_000) && rows.filter(x => x.type === "box.expired").length === 1 && (mode === "stale" ? !session : calls.length > 1), detail);
+    }
+  }
   // (d) abort
   {
     const dir = repo(join(work, "repo-d")), log: string[] = [], ac = new AbortController(), s = standIn("container", log), clk = clockFor();

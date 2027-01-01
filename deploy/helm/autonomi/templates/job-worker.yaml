@@ -15,12 +15,16 @@ have wrongly rendered alongside the serverless ScaledJob.
 {{- fail (printf "worker.engine=v10 runs one modernize unit and needs worker.mode=job, got %q" .Values.worker.mode) }}
 {{- end }}
 {{- if eq (include "autonomi.workerMode" .) "job" }}
+{{- $deadline := int64 (default 0 .Values.worker.activeDeadlineSeconds) }}
+{{- /* Removing the former default must not create a second Job against the same
+workspace on upgrade. Normalize only the name input, never the rendered spec. */}}
+{{- $identity := deepCopy .Values }}
+{{- if not $deadline }}{{- $_ := set $identity.worker "activeDeadlineSeconds" 86400 }}{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # A pod template of a Job cannot be changed, so an upgrade that kept the name would be refused by Kubernetes. The name is a digest of the image and
-  # the values, so the same values keep the same Job and a change replaces it with a new one.
-  name: {{ include "autonomi.fullname" . }}-worker-{{ printf "%s %s" (include "autonomi.image" .) (toJson .Values) | sha256sum | trunc 8 }}
+  # The Job name tracks the image and values because its pod template is immutable.
+  name: {{ include "autonomi.fullname" . }}-worker-{{ printf "%s %s" (include "autonomi.image" .) (toJson $identity) | sha256sum | trunc 8 }}
   labels:
     {{- include "autonomi.labels" . | nindent 4 }}
     app.kubernetes.io/component: worker
@@ -28,10 +32,9 @@ spec:
   # backoffLimit bounds retries of a CRASHED build. A deterministic terminal
   # failure (exit 20) is failed immediately by podFailurePolicy below, not retried.
   backoffLimit: {{ .Values.worker.backoffLimit }}
-  # Hard wall-clock ceiling on a single build. Replaces the old liveness probe,
-  # which could never detect a wedged build (pgrep -f loki matched the hung
-  # process and the probe shell itself).
-  activeDeadlineSeconds: {{ .Values.worker.activeDeadlineSeconds }}
+  {{- with $deadline }}
+  activeDeadlineSeconds: {{ . }}
+  {{- end }}
   # Enforce the process-exit contract cluster-side (`loki start` with
   # LOKI_DURABLE_STATE=1 exits 20 on a deterministic failure). Without this a Job
   # retries ANY nonzero exit, so a deterministically-failing build (exit 20)

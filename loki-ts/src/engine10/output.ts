@@ -85,6 +85,13 @@ export function outcomeOf(recorded: Verdict, capHit: boolean, stop: string | nul
 export const shownOutcome = (r: RunResult, raw: Outcome): Outcome => r.label === "ALREADY_SATISFIED" ? r.label : raw === "VERIFIED" && r.label !== "VERIFIED" ? "NOT_PROVEN" : raw;
 /** The events of this attempt only: from the last run.started or run.resumed on, so a resumed run never reads a stop an earlier attempt recorded. */
 export const currentAttempt = (ev: readonly EventEnvelope[]): EventEnvelope[] => ev.slice(Math.max(0, ev.findLastIndex((e) => e.type === "run.started" || e.type === "run.resumed")));
+/** Evidence for one attempt only. A missing terminal event cannot distinguish a crash from an external kill. */
+export function stopDetail(attempt: readonly EventEnvelope[], trigger: string) {
+  const last = attempt.at(-1);
+  return { trigger, attempt_seq: attempt[0]?.seq ?? null, last_seq: last?.seq ?? null,
+    last_stage: attempt.findLast(e => e.stage != null)?.stage ?? null, last_event_at: last?.ts ?? null,
+    last_heartbeat_at: attempt.findLast(e => e.type === "heartbeat")?.ts ?? null };
+}
 /** USAGE-LIMIT: the provider usage limit this attempt stopped on (the worker's escalated usage_limit stop, machine.ts USAGE_LIMIT_STOP), or null. */
 export function usageLimitOfRun(ev: readonly EventEnvelope[]): { stage: string; line: string; resets: string | null } | null {
   const d = currentAttempt(ev).findLast((e) => e.type === "escalated" && e.data.stop === "usage_limit")?.data.usage_limit as Record<string, unknown> | undefined;

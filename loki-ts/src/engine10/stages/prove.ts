@@ -7,7 +7,7 @@
 // THIN-WRAP (#712): runProofAuthor below is the independent proof session of the implement stage's thin route; implement imports it, so the same rule
 // keeps this file from importing implement.ts back.
 import { checkerPin } from "../../runner/router/policy.ts";
-import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
+import { armTimer, cmdSilenceS, defaultBudgetsOn, noProgressRounds } from "../types.ts";
 import { createHash } from "node:crypto";
 import { maskFilesIn } from "../session.ts";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -274,7 +274,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
   const live: LivePass = { pgid: proc.pid, dir, root, tmp, out, env, before: files, scratch, values }; LIVE.add(live);
   let cut = false, endpoints: PassResult["endpoints"] = [], skipped: string | null = null, done = false;
   const stop = (): void => { cut = true; killGroup(proc.pid, "SIGKILL"); };
-  const timer = setTimeout(stop, Math.min(MAX_TIMER_MS, Math.max(1, passS) * 1000)); // a pass with no limit (Infinity) waits the longest a timer can (Bun fires a longer delay at once)
+  const timer = armTimer(stop, Math.max(1, passS) * 1000);
   if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
   void proc.exited.then(() => { done = true; });
   try {
@@ -287,7 +287,7 @@ export async function runPass(root: string, dir: string, out: string, ids: strin
       writeFileSync(join(out, "go"), skipped ? "skip\n" : "run\n");
     }
     await proc.exited;
-  } finally { clearTimeout(timer); signal.removeEventListener("abort", stop); killGroup(proc.pid, "SIGKILL"); }
+  } finally { timer.clear(); signal.removeEventListener("abort", stop); killGroup(proc.pid, "SIGKILL"); }
   if (!existsSync(join(out, "driver.done")) && !existsSync(join(out, "teardown.exit"))) { // teardown always runs, even after a cut or an abort
     const t = Bun.spawn(withScratchMarker(scratch, ["bash", "-c", DRIVER, "loki-prove-driver", "teardown", out, ...limArgs(teardownS), dir]), { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true });
     const tt = setTimeout(() => killGroup(t.pid, "SIGKILL"), (teardownS + 5) * 1000);

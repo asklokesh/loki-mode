@@ -687,7 +687,7 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
   if (o.tampered) return item("log changed", "something other than Loki changed this run's log, so nothing in it can be trusted", "environment");
   if (o.ended === "unfinished") return item("no end recorded", "the run ended without saying why", "loki");
   const none = o.outcome === "VERIFIED" ? null : noModelItem(o.events);
-  if (o.ended === "stopped") { const u = usageLimitOfRun(o.events); return u && none?.kind === NEEDS_YES ? none : u ? item("usage limit", `your AI provider's usage limit stopped it${u.resets ? `; it resets ${u.resets}` : ""}`, "environment") : item("stopped", `${personStopped(o.events) ? "you stopped it" : "the run was stopped"} before it finished`, "person"); }
+  if (o.ended === "stopped") { const u = usageLimitOfRun(o.events), person = personStopped(o.events); return u && none?.kind === NEEDS_YES ? none : u ? item("usage limit", `your AI provider's usage limit stopped it${u.resets ? `; it resets ${u.resets}` : ""}`, "environment") : item("stopped", `${person ? "you stopped it" : "the run was stopped"} before it finished`, person ? "person" : null); }
   if (o.outcome === "BLOCKED") return item("spec conflict", "one question for you", "person", firstSentence(questionOf(o.events)?.summary ?? conflictReasonOf(o.events) ?? "see the pull request", 400));
   const cap = o.events.findLast((e) => e.type === "cap.hit")?.data;
   if (cap && o.outcome !== "VERIFIED") {
@@ -841,7 +841,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const beside = label === "ALREADY_SATISFIED" && Array.isArray(facts.preflightStop?.unrun) ? (facts.preflightStop!.unrun as { check?: unknown; command?: unknown }[]).flatMap((x) => (typeof x?.check === "string" ? [{ check: clean(x.check), command: typeof x.command === "string" ? clean(x.command) : null }] : [])) : [], unmade = pr ? null : notOpenedWhy(np);
   const checked = checkedWords(o.receipt, label), holdsFor = holdsForWords(o.receipt, label);
   return {
-    v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
+    v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? why.cause : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : left.some((i) => i.kind === MISSING_SCRIPT) ? "Loki could not verify the requirements independently" : doneOf(facts.acceptance ?? lastProofRows(o.events), PROVEN_LABELS.includes(label)), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
     ...(Array.isArray(o.receipt?.["pages_seen"]) ? { pages_seen: (o.receipt["pages_seen"] as unknown[]).map((x) => clean(String(x))) } : {}), ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}), ...(checked ? { checked: clean(checked) } : {}), ...(holdsFor ? { holds_for: clean(holdsFor) } : {}),

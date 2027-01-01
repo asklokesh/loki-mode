@@ -33,7 +33,7 @@ export interface BoxSessionPlan { run: string; attempt: string; org: string; ses
   repo?: string;
   /** Keep this run's environment (the Hub's switch saved_env); asked of the Hub when absent. */
   keep?: boolean }
-export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "env.kept" | "env.keep_failed" | "box.created" | "box.probed" | "box.renewed" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
+export interface BoxRow { v: 1; type: "env.restored" | "env.fallback" | "env.kept" | "env.keep_failed" | "box.created" | "box.probed" | "box.renewed" | "box.renewal_failed" | "box.expired" | "box.ended" | "checkpoint.saved" | "checkpoint.held"; run: string; session: string; at: string; data: Record<string, unknown> }
 /** head: the commit whose files are now in the work folder (the last bundle's, else the last checkpoint's); null when none came back. */
 export interface BoxSessionResult { exit: number | null; state: "exited" | "lost" | "stopped" | "refused"; why: string | null; head: string | null; box: string }
 export const boxKey = (p: Pick<BoxSessionPlan, "run" | "attempt" | "sessionId">): string => `${p.run}/${p.attempt}/${p.sessionId}`;
@@ -230,10 +230,13 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   const result = (state: BoxSessionResult["state"], exit: number | null, why: string | null, head: string | null): BoxSessionResult => ({ exit, state, why, head, box: id });
   const bareDir = p.runDir ? join(p.runDir, "box", `import-${id.slice(-20)}.git`) : mkdtempSync(join(tmpdir(), "loki-box-import-"));
   const hide = (p.hide ?? []).map((x) => resolve(x));
-  let created = false;
+  let created = false, expired = false;
+  let timer: ReturnType<typeof setInterval> | undefined, renewing: Promise<void> | undefined;
   let runtime: { url: string; report: WorkerRuntimeReport } | undefined;
   let toKeep: { store: EnvStore; repo: string; commit: string } | null = null;
   const finish = async (r: BoxSessionResult): Promise<BoxSessionResult> => {
+    clearInterval(timer);
+    await renewing;
     if (created) {
       if (runtime) await tellRuntime(runtime.url, runtime.report, "ended");
       note("box.ended", { box: id, state: r.state, exit: r.exit });
@@ -289,9 +292,6 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   } catch (e) {
     return await finish(result("refused", null, plain(e), null));
   }
-  const endMs = p.endMinutes * 60_000;
-  const endTime = iso(now() + endMs);
-  note("box.created", { box: id, driver: d.name, isolation, key, end_time: endTime });
   // the session's environment: a path under the work folder or the scratch folder becomes the box's own path, also inside a longer value, and a file it names
   // goes in with the work; any other host path is dropped and named
   const real = ((): string => { try { return realpathSync(workDir); } catch { return workDir; } })();
@@ -358,6 +358,11 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     }
     if (keeps && !fresh) toKeep = { store: envs, repo, commit: base };
   }
+  // The lease covers setup as well as execution. Restoring a large image before create must not eat into it.
+  const endMs = p.endMinutes * 60_000, start = now(), retryMs = Math.min(30_000, endMs / 12);
+  let expires = start + endMs, nextRenew = start + endMs / 3;
+  const endTime = iso(expires);
+  note("box.created", { box: id, driver: d.name, isolation, key, end_time: endTime });
   try {
     await d.create({ key, image, size: p.size ?? { cpu: 2, memory_mb: 4096 }, cpu_kind: cpu, labels: { install: installId(), org: p.org, run: p.run, attempt: p.attempt, role: "box" }, end_time: endTime, env, network: p.network });
     created = true;
@@ -365,6 +370,41 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
     created = true; // the box may exist even though the answer was lost; the end below stops and deletes it by id
     return await finish(result("refused", null, plain(e), null));
   }
+  // Renew independently of slow uploads, log reads and checkpoint transfers. Never revive an expired lease.
+  const leaseLost = "the box lease expired before it could be renewed";
+  const expiredAt = (at: number): boolean => {
+    if (!expired && at >= expires) {
+      expired = true;
+      note("box.expired", { box: id, end_time: iso(expires) });
+    }
+    return expired;
+  };
+  const renew = (): Promise<void> | undefined => {
+    if (renewing) return renewing;
+    const at = now();
+    if (io.signal.aborted || expiredAt(at) || at < nextRenew || io.mayApply?.() === false) return;
+    const end = iso(at + endMs);
+    renewing = (async () => {
+      try {
+        await withLimit(d.renew(id, end), Math.min(15_000, expires - at));
+        if (expiredAt(now())) return;
+        expires = at + endMs;
+        nextRenew = at + endMs / 3;
+        note("box.renewed", { box: id, end_time: end });
+      } catch (e) {
+        nextRenew = Math.min(expires, now() + retryMs);
+        note("box.renewal_failed", { box: id, end_time: iso(expires), retry_at: iso(nextRenew) });
+        expiredAt(now());
+        io.err(`the box's end time could not be moved: ${plain(e)}`);
+      }
+    })().finally(() => { renewing = undefined; });
+    return renewing;
+  };
+  timer = setInterval(() => { void renew(); }, retryMs);
+  timer.unref?.();
+  try {
+  await renew();
+  if (expired) return await finish(result("lost", null, leaseLost, null));
   if (io.signal.aborted) return await finish(result("stopped", null, null, null)); // a stop during the setup starts nothing more in the box
   // c. the wall probes: recorded and printed, never a reason to refuse yet
   try {
@@ -394,6 +434,8 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   };
   try {
     await d.put(id, packed.tar, BOX_IN);
+    await renew();
+    if (expired) return await finish(result("lost", null, leaseLost, null));
     const c = await step(CLONE, [BOX_IN, snap, base, ...[...folders].sort().map((f) => `./${f}`)], 5 * 60_000);
     if (c.code !== 0) return await finish(result("refused", null, `the box could not take the work: ${c.out.trim().split("\n").pop()?.slice(0, 160) || "its setup step failed"}`, null));
   } catch (e) {
@@ -408,14 +450,16 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       if (checked.code === 0 && head === base && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
         const { commit, ref, store } = restored;
         const report: WorkerRuntimeReport = { kind: "worker_runtime", environment: "worker_box", repo, box: id, run: p.run,
-          head, observed_at: new Date().toISOString(), expires_at: endTime, saved: { commit, ref, store } };
+          head, observed_at: new Date().toISOString(), expires_at: iso(expires), saved: { commit, ref, store } };
         runtime = { url: observerHub, report };
         await tellRuntime(observerHub, report, "observed");
       }
     } catch { /* Missing post-checkout evidence leaves the Hub without a worker observation. */ }
   }
   // e. the session: never started after a stop, which arrives as a flag nothing else reads before the watch below
+  await renew();
   if (io.signal.aborted) return await finish(result("stopped", null, null, null));
+  if (expired) return await finish(result("lost", null, leaseLost, null));
   let job: Job;
   try {
     job = await d.run(id, ["sh", "-c", WRAP, "loki-session", ...p.command], true);
@@ -424,10 +468,10 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   }
   const alternates = ((): string | undefined => { const o = gitOut(workDir, ["rev-parse", "--path-format=absolute", "--git-path", "objects"]); return o ?? undefined; })();
   let offset = 0, lastCommit: string | null = null, n = 0, ck: { job: Job; dir: string } | null = null, bad = 0, lostSeen = 0, nextPulse = now() + PULSE_MS;
-  const renewEveryMs = Math.max(1, p.endMinutes / 3) * 60_000;
-  let nextRenew = now() + renewEveryMs, nextCk = p.checkpointEveryMs > 0 ? now() + p.checkpointEveryMs : Infinity;
+  let nextCk = p.checkpointEveryMs > 0 ? now() + p.checkpointEveryMs : Infinity;
   const drain = async (last = false): Promise<void> => {
     for (;;) {
+      if (!last && (io.signal.aborted || expired)) return;
       const l = await d.logs(job, offset, last);
       if (l.text === "") return;
       io.out(l.text);
@@ -460,7 +504,9 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   };
   let state: BoxSessionResult["state"] = "exited", exit: number | null = null;
   for (;;) {
+    await renew();
     if (io.signal.aborted) { state = "stopped"; break; }
+    if (expired) { state = "lost"; break; }
     try {
       await drain();
       const s = await d.status(job);
@@ -470,17 +516,6 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
       else if (++lostSeen >= 3) { state = "lost"; break; } // one failed look at the box is not a lost box
     } catch (e) {
       if (++bad >= 5) { io.err(`the box stopped answering: ${plain(e)}`); state = "lost"; break; }
-    }
-    if (now() >= nextRenew) {
-      try {
-        const end = iso(now() + endMs);
-        await d.renew(id, end);
-        note("box.renewed", { box: id, end_time: end });
-        nextRenew = now() + renewEveryMs;
-      } catch (e) {
-        io.err(`the box's end time could not be moved: ${plain(e)}`);
-        nextRenew = now() + 60_000;
-      }
     }
     try {
       if (ck) {
@@ -517,6 +552,7 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   }
   let head: string | null = null, whyNot: string | null = null;
   try {
+    if (expired) throw new Error(leaseLost);
     const dir = `${BOX_OUT}/last`;
     const r = await withLimit((async () => {
       const t = await step(SNAP, [dir, base, `${BOX_OUT}/idx-last`, snap], LAST_SNAPSHOT_MS);
@@ -557,8 +593,10 @@ export async function runInBox(d: BoxDriver, p: BoxSessionPlan, io: BoxIo): Prom
   } catch (e) {
     io.err(`the session's own files could not be fetched: ${plain(e)}`);
   }
+  if (expired) return await finish(result("lost", null, leaseLost, head));
   const why = state === "lost" ? whyNot ?? "the box or its job was lost" : whyNot;
   return await finish(result(state, state === "exited" ? (exit === 0 && whyNot ? 1 : exit) : null, why, head));
+  } finally { clearInterval(timer); }
 }
 
 /** `loki engine10 box-session`: the plan is JSON in the file named by LOKI_BOX_PLAN_FILE (mode 600, removed by the caller). Exits with the job's code,

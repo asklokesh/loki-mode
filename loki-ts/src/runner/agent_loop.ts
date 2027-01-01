@@ -11,6 +11,7 @@ import { appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync, statS
 import { dirname, join, resolve } from "node:path";
 import { APICallError, type LanguageModelV4, type LanguageModelV4FunctionTool, type LanguageModelV4Message, type LanguageModelV4StreamPart, type LanguageModelV4ToolCallPart, type LanguageModelV4ToolResultPart, type LanguageModelV4Usage } from "@ai-sdk/provider";
 import { filesAtRef, instructionRef } from "../e10ext/knowledge_facts.ts";
+import { armTimer } from "../engine10/types.ts";
 import { effortArgv } from "../providers/model_routes.ts";
 import { catalogLimits, catalogModelIds, roleModel } from "../util/claude_model.ts";
 import { secretShapedName } from "../util/credential_env.ts";
@@ -278,7 +279,7 @@ async function runProgram(file: string, args: string[], cwd: string, o: { timeou
   child.stderr.setEncoding("utf8").on("data", take);
   const end = (): void => { void endProcesses(child.pid ? [child.pid, ...processesBelow(child.pid)] : []); };
   let late = false;
-  const timer = o.timeoutS ? setTimeout(() => { late = true; end(); }, o.timeoutS * 1000) : undefined;
+  const timer = o.timeoutS ? armTimer(() => { late = true; end(); }, o.timeoutS * 1000) : undefined;
   o.signal?.addEventListener("abort", end, { once: true });
   const code = await new Promise<string>((done) => {
     child.on("error", (e) => done(`none (${e.message})`));
@@ -286,7 +287,7 @@ async function runProgram(file: string, args: string[], cwd: string, o: { timeou
     child.on("exit", (n, sig) => { setTimeout(() => done(String(n ?? sig)), 300); });
   });
   reading = false;
-  clearTimeout(timer);
+  timer?.clear();
   o.signal?.removeEventListener("abort", end);
   const cut = dropped > 0 ? `\n[${dropped} characters left out here]\n` : "";
   return { code: late ? `none: stopped after ${o.timeoutS} seconds` : code, output: `${head}${cut}${tail}` };

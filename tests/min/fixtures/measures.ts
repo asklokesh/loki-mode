@@ -110,6 +110,7 @@ leg("M7 time to delivered: median 8 hours, slowest tenth over 2.1 days", fig("ti
   leg("M8b a wait with no recorded start says so, and the first sentence never says that the oldest has waited not measured", JSON.stringify(got) === JSON.stringify([["since when is not recorded", false, false], ["oldest 2 days", true, false]]), got);
 }
 leg("M8 waiting is 2 and the oldest has waited 2 days", fig("waiting").n === 2 && fig("waiting").note === "oldest 2 days", fig("waiting"));
+leg("external termination is not attributed to a person", C.causeOf({ cause: null, stop_detail: { trigger: "signal", signal: "SIGTERM" } }, "CANCELLED").whose === "not known", {});
 leg("M9 not delivered is 6, none without a cause, a stop is a person's", fig("not_delivered").n === 6 && rows("not_delivered").every((r: any) => r.result.length > 0) && rows("not_delivered").some((r: any) => r.result === "A person stopped it"), rows("not_delivered").map((r: any) => r.result));
 const five = { ...facts, pieces: [["done", "VERIFIED", null, null], ["failed", "FAILED", null, null], ["not_now", "FAILED", null, { since: "2026-12-20T09:00:00Z", why: "Not now." }], ["held", "FAILED", { on: "held", since: "2026-12-20T09:00:00Z", why: "Held." }, null], ["unknown", "VERIFIED", { on: "unknown", since: "2026-12-20T10:00:00Z", why: "Cannot tell." }, null]]
   .map(([id, label, waiting, later]: any) => ({ ...pieces[9], id, waiting, later, tries: [{ ...pieces[9].tries[0], run_id: id, label, ended_at: "2026-12-20T09:00:00Z" }] })) };
