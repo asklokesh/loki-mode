@@ -520,6 +520,37 @@ const policy = (leave: string, owner = false) => async (p: any): Promise<void> =
 };
 const INCIDENTS = { "/v1/knowledge?view=incidents&days=30": { status: "complete", incidents: [{ id: "INC-7", service: "pay", opened_at: ago(5), open: true, resolved_at: null, url: null }], why: [], read_at: ago(0) } };
 const ITEM = "q-12345678-1234-4234-8234-123456789abc";
+// Supply the listing only. The real review POST must reach the stand-in so tryField can check it.
+const appId = "km-123456789012", appToken = "a".repeat(64), scopeRef = "hub/demo/" + appId;
+const starter = `schemaVersion: 0.2.0
+name: acme
+repositories:
+  - owner: acme
+    name: shop
+networkPolicy: {}
+workerDefaults: { model: unbound }
+x-autonomi:
+  profile: 1
+  scopeRef: ${scopeRef}
+  autonomy: { requestedMode: observe }
+`;
+const editedYaml = starter + "# " + LINE + "\n";
+const applicationListing = async (p: any) => {
+  const place = "https://github.com/acme";
+  const id = appId, review_token = appToken;
+  const listing = { id, place, review_token, kind: "owner", listed: 1, need_kb: 1, free_kb: 2000, done_at: null,
+    rows: [{ name: "acme/shop", address: place + "/shop", state: "to_add", size_kb: 1 }],
+    factory: { id, name: "acme", scopeRef, repositories: ["acme/shop"], yaml: starter, requestedMode: "observe", effectiveMode: "observe",
+      warnings: [], revision: "b".repeat(64), previous_revision: null, review_token, state: "preview", order: ["acme/shop"], edges: [] } };
+  await serve(p, { "/v1/knowledge/connect*": { open: [], new: [], looked_at: null, factories: [] }, ["/v1/knowledge/connect/" + id + "*"]: listing });
+  await p.route("**/v1/knowledge/connect", (r: any) => r.request().method() === "POST" && r.request().postDataJSON()?.place === place
+    ? r.fulfill({ json: listing }) : r.fallback());
+  await p.click('button:text-is("Applications")');
+  await p.fill('dialog >> role=textbox[name="Checkout folder or organisation address"i]', place);
+  await p.click('dialog button:text-is("Review repositories")');
+};
+const reviewed = (yaml: string): Field["sends"] => ({ path: "/v1/knowledge/connect", pick: b => [b.id, b.review_token, b.factory, b.yaml], want: [appId, appToken, "preview", yaml] });
+
 export const FIELDS: readonly Field[] = [
   { name: "What to build, started", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: START, sends: { path: "/v1/start", pick: (b) => b.target, want: sent } },
   { name: "What to build, its promise first", file: "StartBox.tsx", at: "#all", reach: startBox, box: 'dialog[open] textarea', typed: WORDS, press: 'dialog button:has-text("See what it promises")', sends: { path: "/v1/contract", pick: (b) => b.input, want: sent } },
@@ -703,6 +734,8 @@ export const FIELDS: readonly Field[] = [
   { name: "A group of the company sign-in", file: "Org.tsx", at: "#settings/access", reach: then((p) => serve(p, SSO), (p) => p.click('button:has-text("Add a group")')), box: 'role=textbox[name="Group"s]', typed: `Platform "core" (EU), on-call`, press: 'section[aria-label="Company sign-in"] button:text-is("Save")', sends: { path: "/v1/org/sign-in", pick: (b) => b.group_roles, want: { [`Platform "core" (EU), on-call`]: "member" } } },
   { name: "E-mail domains of the company sign-in", file: "Org.tsx", at: "#settings/access", reach: (p) => serve(p, SSO), box: 'role=textbox[name="E-mail domains"i]', typed: "example.com, @Example.org", keys: true, press: 'button:text-is("Save domains")', sends: { path: "/v1/org/sign-in", pick: (b) => b.domains, want: ["example.com", "example.org"] } },
   { name: "Where many repositories are", file: "ReposAddMany.tsx", at: "#repos", reach: async (p) => { await serve(p, { "/v1/knowledge/connect*": { open: [], new: [], looked_at: null } }); await p.click('button:text-is("Add a repository")'); await p.click('button:text-is("Add many at once")'); }, box: 'dialog >> role=textbox[name="Checkout folder or organisation address"i]', typed: "/Users/ana/My Code (work)/acme's", press: 'dialog button:text-is("Review repositories")', sends: { path: "/v1/knowledge/connect", pick: (b) => b.place, want: "/Users/ana/My Code (work)/acme's" } },
+  { name: "Application name", file: "ReposAddMany.tsx", at: "#repos", reach: applicationListing, box: 'dialog >> role=textbox[name="Application name"i]', typed: LINE, press: 'dialog button:text-is("Review changes")', sends: reviewed(starter.replace("name: acme", "name: " + JSON.stringify(LINE))) },
+  { name: "Application YAML", file: "ReposAddMany.tsx", at: "#repos", reach: then(applicationListing, p => p.click('dialog button:has-text("Configuration and source")')), box: 'dialog >> role=textbox[name="factory.yaml"i]', typed: editedYaml, press: 'dialog button:text-is("Review changes")', sends: reviewed(editedYaml) },
   { name: "Why everything is stopped, typed to confirm", file: "Runners.tsx", at: "#settings/runners", reach: async (p) => { await p.click('button[aria-label="More runner actions"]'); await p.click('[role=menuitem]:has-text("Stop everything")'); await p.fill('role=textbox[name="Why are you stopping everything?"i]', LINE); }, box: 'role=textbox[name="Type stop everything to confirm"i]', typed: "stop everything", keys: true, press: 'button:text-is("Stop everything now")', sends: { path: "/v1/stop", pick: (b) => b.reason, want: LINE } },
   { name: "Text a repository that needs a change holds", file: "StartBox.tsx", at: "#all", reach: wideStart, box: 'role=textbox[name="Text to look for (optional)"i]', typed: `oldlog.write("a", 'b') && x<y`, press: 'dialog button:has-text("Find the repositories")', sends: { path: "/v1/wide", pick: (b) => b.signs[0].query, want: `oldlog.write("a", 'b') && x<y` } },
   { name: "An example done by hand", file: "StartBox.tsx", at: "#all", reach: wideStart, box: 'role=textbox[name="Repository and commit"i]', typed: "payments@3f2a9c1", press: 'dialog button:has-text("Find the repositories")', sends: { path: "/v1/wide", pick: (b) => b.example, want: { kind: "commit", ref: "payments@3f2a9c1" } } },
@@ -771,6 +804,7 @@ export const SAME: Readonly<Record<string, number>> = { "Goals.tsx": 1 };
 
 /** Text boxes of the source that nobody types into, with the reason: the count of the 814 row leaves out this many of a file. */
 export const NOT_TYPED: readonly { file: string; n: number; why: string }[] = [
+  { file: "ApplicationOverview.tsx", n: 1, why: "read only: the ticket preview to copy" },
   { file: "Goals.tsx", n: 1, why: "a file chooser: a report is picked from disk, no words are typed (control-goals.ts picks one)" },
   { file: "Admin.tsx", n: 1, why: "read only: a link or a command to copy" },
   { file: "Org.tsx", n: 1, why: "read only: the invite link to copy" },
