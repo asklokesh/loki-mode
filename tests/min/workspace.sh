@@ -233,7 +233,7 @@ else bad "factory CLI plan or readback failed"; fi
 mkdir -p "$T/factory-before"
 for part in api web; do cp -R "$R/$part" "$T/factory-before/$part"; done
 printf 'const a = row.name\n' > "$T/factory-before/web/src/view.ts"
-git -C "$T/factory-before/web" commit -qm baseline -- src/view.ts
+git -C "$T/factory-before/web" -c maintenance.auto=false commit -qm baseline -- src/view.ts
 cat > "$T/factory-check.sh" <<PROBE
 exec "$(command -v python3)" -IB - <<'PY'
 import json, os, pathlib
@@ -263,7 +263,7 @@ base = root/"factory-before"
 probe = root/"factory-check.sh"
 command = ["bun", sys.argv[1], "workspace", "compare", root/"factory.yaml", "--before", base]
 def git(repo, *args):
-    subprocess.run(["git", *args], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "maintenance.auto=false", *args], cwd=repo, check=True)
 def candidate(name, content):
     path = shutil.copytree(base, root/("trial-" + name))
     (path/"web/src/view.ts").write_text(content)
@@ -284,7 +284,8 @@ def compare(*choices, code=0, check=probe, flags=(), reason=""):
 
 tiny = candidate("tiny", "")
 target = candidate("target", "const a = row.customer_id\n")
-wide = shutil.copytree(target, root/"trial-wide")
+# Derive both candidates from the untouched baseline. Never copy an active commit's transient Git locks.
+wide = candidate("wide", "const a = row.customer_id\n")
 git(wide/"api", "mv", "src/identity.ts", "src/moved.ts")
 git(wide/"api", "commit", "-qm", "also rename")
 choices = [("wide", wide), ("tiny", tiny), ("target", target)]
@@ -313,6 +314,7 @@ assert none["decision"] == "no-eligible-candidate" and none["preferred"] == []
 assert all(not r["eligible"] and "No outcome assertion" in r["reasons"][0] for r in none["candidates"])
 
 compare(("same", target), ("same", tiny), code=2)
+compare(("one", target), ("two", target), code=2, reason="separate")
 compare(*choices, flags=("--before", base), code=2)
 drift = root/"moving-check.sh"
 drift.write_text("echo changed >> moving-check.sh\n" + probe.read_text())

@@ -61,7 +61,7 @@ function measure(base: ReturnType<typeof versions>, candidate: ReturnType<typeof
 export async function compareCandidates(options: Options) {
   const { before, probe, candidates, read, raw, snapshot, expect } = options;
   const script = readStableEvidence(probe);
-  if (!isAbsolute(probe) || realpathSync(probe) !== probe) throw new Error("Choose an absolute operator check outside all checkouts.");
+  if (!isAbsolute(probe) || realpathSync(probe) !== probe) throw new Error("Use the canonical absolute path to the operator check, without symlinks.");
   const checkout = (root: string) => {
     const state = snapshot(root);
     for (const dir of Object.values(state.dirs)) {
@@ -71,8 +71,12 @@ export async function compareCandidates(options: Options) {
     return { root, state, commits: versions(state) };
   };
   const original = checkout(before);
+  const seen = new Set<string>();
   const rows = Array.from(candidates.keys()).sort().map(name => {
     const input = checkout(candidates.get(name)!);
+    const paths = JSON.stringify(input.state.dirs);
+    if (seen.has(paths)) throw new Error("Use separate checkout sets for each candidate.");
+    seen.add(paths);
     return { name, input, size: measure(original.commits, input.commits, input.state.dirs) };
   });
   const runtime = { platform: process.platform, arch: process.arch, bun: Bun.version, shell: "/bin/sh", path: "/usr/bin:/bin" };
@@ -117,7 +121,7 @@ export async function compareCandidates(options: Options) {
     ...results.map((r, i) => {
       const verdict = !r.files ? "no files changed, untested" : !r.eligible ? "ineligible" :
         !preferred.includes(r.name) ? "passed" : preferred.length > 1 ? "passed, tied" : "passed, least churn";
-      return `C${i + 1} | ${verdict} | ${r.lines} lines, ${r.files} files, ${r.repositories} repositories`;
+      return `C${i + 1} | ${verdict} | lines ${r.lines}, files ${r.files}, repositories ${r.repositories}`;
     }),
     "C numbers follow the report order. Local checks only. No approval granted.",
     "Comparison inputs " + digest,

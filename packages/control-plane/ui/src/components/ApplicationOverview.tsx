@@ -10,7 +10,7 @@ import { Loading, Note } from "./Status";
 import { NEW_WORK } from "./Shell";
 
 const freshness: Record<OverviewRepository["freshness"], string> = {
-  indexed: "Matches baseline", changed: "Changed since baseline", missing: "Missing index", stale: "Index needs refresh", unknown: "Comparison unavailable",
+  indexed: "Matches baseline", changed: "Changed since baseline", missing: "Missing index", stale: "Review source", unknown: "Comparison unavailable",
 };
 
 function OrderedRows({ rows }: { rows: OverviewRepository[] }) {
@@ -115,7 +115,7 @@ function TicketReview({ policy, view }: { policy: ApplicationPolicy; view: Overv
       : busy ? <Loading what="Checking the snapshot and access" rows={1} />
       : preview ? <div className="lk-sect">
         <TextArea label="Plain text preview" readOnly rows={9} value={preview} spellCheck={false}
-          help="R1 is the first affected repository above. Names are omitted. Check the revisions before sharing." />
+          help="R1 is the first affected repository above. Names are omitted. Check revisions before sharing. Switching tabs clears this preview." />
         <div className="lk-acts">
           <Button small icon="copy" onClick={() => void review(true)}>Copy review</Button>
           <span className="lk-sm lk-f2">You can also select the text. Nothing is posted.</span>

@@ -249,12 +249,14 @@ export function applicationOverview(db: Db, repoDir: string, store: KnowledgeSto
     if (!grouped.has(repo)) grouped.set(repo, []);
     grouped.get(repo)!.push(service);
   }
+  let sourceChanged = false;
   const repositories = order.map(repository => {
     const member = byName.get(repository);
     if (!member) throw new ScopeChanged();
     const location = locationOf(store, member);
     const source = location ? sources.get(location) : undefined;
     const pinned = savedByRepo.get(repository);
+    if (pinned && source && pinned.id !== source.id) sourceChanged = true;
     const saved = pinned?.sha ?? null;
     const indexed = commit(source?.commit_sha);
     const freshness = !source ? "missing" : !live.has(source.location) || (member.state !== "already" && member.state !== "added")
@@ -273,7 +275,8 @@ export function applicationOverview(db: Db, repoDir: string, store: KnowledgeSto
     return { repository, indexed, saved, freshness, startRepo, services, work: work?.get(repository.toLowerCase()) ?? null };
   });
   if (state === "running") next.push("Wait for the import to complete before comparing commits.");
-  if (repositories.some(r => r.freshness === "missing" || r.freshness === "stale"))
+  if (sourceChanged) next.push("An indexed source was replaced. Review a new application selection before comparing these repositories.");
+  else if (repositories.some(r => r.freshness === "missing" || r.freshness === "stale"))
     next.push("Review missing or stale sources and refresh their index before relying on this plan.");
   if (baseline_token && repositories.some(r => !r.saved || r.freshness === "changed"))
     next.push("Review all indexed commits to update the comparison baseline. Your application settings stay in place.");
