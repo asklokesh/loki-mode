@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.156.0 - Find affected repositories and compare candidate fixes
+
+### Follow a change through an application
+
+- In Hub, open Repositories > Applications, reopen a saved application and select a changed repository. Review declared consumers, indexed revisions, configured checks and visible work. For a matching local checkout, New work rechecks the selection and opens the existing form.
+- Preview one unresolved question for your existing ticket or PR. Copy review checks the indexed snapshot again. The CLI comparison also returns a `reviewBrief` for a team decision. Both omit repository names. Nothing is posted automatically.
+- Migration 0071 preserves the initial indexed commits for newly completed imports. Administrators can review and confirm all indexed commits for older applications or after changes, keeping the YAML and revision history. A YAML edit cannot silently reset the baseline.
+
+### Compare fixes against the same outcome
+
+- Use `loki workspace compare` with an operator-owned probe, a baseline and two to six candidate checkout sets. Only changes that reproduce the failing outcome and pass every declared check are ranked. The report shows measured changes per file, keeps ties and can return no eligible fix.
+- Add `--isolate-changes` to a local factory replay to replace each changed repository with its earlier version one at a time. Review changes that appear unnecessary before removing them. Separate reversions do not prove that several changes can be removed together.
+- The comparisons run trusted local code. They grant no merge or deployment permission. For examples and limits, see docs/FACTORY-REPLAY.md.
+
+### Save a project provider
+
+- The installation guide and settings help now show the working command, `loki config set provider NAME`. An explicit flag or environment setting still takes precedence.
+
 ## v13.155.0 - Connect an application and compare a historical incident
 
 ### Connect repositories together
