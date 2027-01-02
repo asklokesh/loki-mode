@@ -471,13 +471,23 @@ out="$(env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.exam
 [ "$rc" -eq 2 ] && ok "R6 an unwritable --out is refused (exit 2) before the page opens" || bad "R6 exit $rc"
 case "$out" in *"Open http://"*) bad "R6 the page opened anyway" ;; *) ok "R6 no page was served" ;; esac
 # R7 stopping the script before GitHub answered leaves no empty file behind
+# A new child may not have opened its output yet when the parent first checks readiness.
 for sig in INT TERM; do
-    env GH_HOST="$HOST_URL" python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bun "$APP/src/register.ts" --url https://svc.example --out "$T/stop.env" >"$T/stop.out" 2>&1 & # a background job starts with SIGINT ignored
-    SP=$!; PIDS+=("$SP"); wait_for grep -q 'Open http://127.0.0.1:' "$T/stop.out"; was=no; [ -e "$T/stop.env" ] && was=yes
+    stop_log="$T/stop-$sig.out"
+    stop_file="$T/stop-$sig.env"
+    env GH_HOST="$HOST_URL" python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bun "$APP/src/register.ts" --url https://svc.example --out "$stop_file" >"$stop_log" 2>&1 & # a background job starts with SIGINT ignored
+    SP=$!; PIDS+=("$SP")
+    if ! wait_for grep -q 'Open http://127.0.0.1:' "$stop_log"; then
+        bad "R7 registration did not become ready for SIG$sig"
+        _min_signal_job "$SP" || :
+        _min_reap_stopped "$SP"
+        finish; exit 1
+    fi
+    was=no; [ -e "$stop_file" ] && was=yes
     _min_signal_job "$SP" "$sig" && wait_for _min_job_done "$SP" || { bad "R7 could not stop registration with SIG$sig"; finish; exit 1; }
     wait "$SP"; rc=$?
-    [ "$rc" -eq 130 ] && [ "$was" = yes ] && [ ! -e "$T/stop.env" ] && ok "R7 SIG$sig: exit 130 and the empty credentials file is removed" || bad "R7 SIG$sig: exit $rc, file made $was, left $([ -e "$T/stop.env" ] && echo yes || echo no)"
-    rm -f "$T/stop.env"
+    [ "$rc" -eq 130 ] && [ "$was" = yes ] && [ ! -e "$stop_file" ] && ok "R7 SIG$sig: exit 130 and the empty credentials file is removed" || bad "R7 SIG$sig: exit $rc, file made $was, left $([ -e "$stop_file" ] && echo yes || echo no)"
+    rm -f "$stop_file"
 done
 cp "$T/creds.env" "$T/creds.before"
 env GH_HOST="$HOST_URL" bun "$APP/src/register.ts" --url https://svc.example --out "$T/creds.env" >/dev/null 2>"$T/reg2.err"; rc=$?

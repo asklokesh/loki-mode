@@ -71,6 +71,69 @@ if (mode === "hammer") {
 }
 
 const T = process.argv[3]!;
+// Each group owns its home, checkout tree and database paths. The Postgres preload
+// derives each database name from its path. Keep one wall deadline for all groups.
+const END_S = process.env.LOKI_TEST_PG ? 900 : 240;
+const groups = ["base", "single", "writer", "receiver"] as const;
+type Group = typeof groups[number];
+const part = process.argv[4];
+if (part === "--parallel") {
+  const preload = process.env.LOKI_TEST_PG ? ["--preload", join(import.meta.dir, "on-postgres.ts")] : [];
+  const start = performance.now();
+  const launch = (group: Group) => {
+    const dir = join(T, group), home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    // A grandchild holding stdout open must not delay the deadline or the result.
+    const log = join(dir, "queue.log");
+    const child = Bun.spawn([process.execPath, ...preload, import.meta.path, ROOT, dir, group], {
+      env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), TMPDIR: dir },
+      stdout: Bun.file(log), stderr: "inherit", stdin: "ignore", detached: true,
+    });
+    return { group, child, log };
+  };
+  const jobs: ReturnType<typeof launch>[] = [];
+  const reap = ({ child }: ReturnType<typeof launch>) => {
+    try { process.kill(-child.pid, "SIGKILL"); }
+    catch { if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL"); }
+  };
+  const stop = () => jobs.forEach(job => { if (job.child.exitCode === null && !job.child.signalCode) reap(job); });
+  process.on("exit", stop);
+  process.on("SIGINT", () => process.exit(130));
+  process.on("SIGTERM", () => process.exit(143));
+  for (const group of groups) jobs.push(launch(group));
+  let expired = false;
+  const timer = setTimeout(() => { expired = true; stop(); }, END_S * 1000 - (performance.now() - start));
+  const results = await Promise.all(jobs.map(async (job) => {
+    const { group, child, log } = job;
+    const rc = await child.exited, ms = Math.round(performance.now() - start);
+    reap(job);
+    return { group, rc, ms, lines: readFileSync(log, "utf8").trimEnd().split("\n") };
+  }));
+  clearTimeout(timer);
+  let failed = expired, complete = !expired, total = 0;
+  if (expired) console.log(`FAIL queue: exceeded the shared ${END_S} s deadline`);
+  const completed: string[] = [];
+  for (const { group, rc, ms, lines } of results) {
+    const done = lines.at(-1)?.match(/^QUEUE_DONE (\d+) (\d+)$/);
+    if (done) lines.pop(); else complete = false;
+    const passes = lines.filter(l => l.startsWith("PASS ")).map(l => l.slice(5));
+    completed.push(...passes);
+    if (done && !total) total = Number(done[1]);
+    for (const line of lines) if (!line.startsWith("QUEUE_ACTIVE ")) console.log(line);
+    console.log(`TIME queue ${group}: ${ms} ms, ${passes.length} passed, exit ${rc}`);
+    if (rc || !done || Number(done[1]) !== total || !passes.length || Number(done[2]) !== passes.length) {
+      console.log(`FAIL queue ${group}: incomplete or failed after ${ms} ms (exit ${rc}, limit ${END_S} s), ${lines.filter(l => l.startsWith("QUEUE_ACTIVE ")).at(-1) ?? "during startup"}`);
+      failed = true;
+    }
+  }
+  if (!total || completed.length !== total || new Set(completed).size !== total) {
+    console.log(`FAIL queue coverage: ${new Set(completed).size} distinct passes, ${completed.length} passes, expected ${total}`);
+    failed = true;
+  }
+  if (process.env.LOKI_TEST_PG && complete) console.log("PG_FIXTURE_COMPLETE");
+  process.exit(results.find(r => r.rc >= 128)?.rc ?? (failed ? 1 : 0));
+}
+if (part && !groups.some(g => g === part)) throw new Error("unknown queue fixture group");
 const Q = await import(join(CP, "server/routes/queue.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
@@ -83,13 +146,24 @@ const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
 // FAIL for the leg still running, and the driver exits 1.
 const running = new Set<string>();
-const END_S = process.env.LOKI_TEST_PG ? 900 : 240; // on Postgres every store is a database made and migrated for its leg: 238 s for the whole file on a busy machine
 setTimeout(() => { for (const l of out) console.log(l); console.log(`FAIL ${[...running].join("; ")}: did not finish within ${END_S} s`); process.exit(1); }, END_S * 1000).unref();
 // LOKI_LEG runs only the legs whose name matches it (a regular expression), to work on one; unset, every leg runs.
 const ONLY = new RegExp(process.env.LOKI_LEG ?? "");
 // A SQLite error also prints its extended code and where it was thrown: "disk I/O error" alone does not say which file operation failed.
 const why = (e: Error & { code?: string }): string => `${e.message}${e.code?.startsWith("SQLITE_") ? ` [${e.code}] ${e.stack?.split("\n").slice(1, 6).map((l) => l.trim()).join(" <- ")}` : ""}`;
-const leg = (name: string, f: () => void | Promise<void>) => !ONLY.test(name) ? Promise.resolve() : Promise.resolve().then(() => { running.add(name); }).then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${why(e)}`)).finally(() => running.delete(name));
+let known = 0, selected = 0;
+const reportLeg = (line: string) => { if (part) console.log(line); else out.push(line); };
+const active = () => { if (part) console.log(`QUEUE_ACTIVE ${[...running].join("; ")}`); };
+let failedLeg = false;
+const leg = async (name: string, f: () => void | Promise<void>, group: Group = "base") => {
+  known++;
+  if (part ? part !== group : !ONLY.test(name)) return;
+  selected++;
+  running.add(name); active();
+  try { await f(); reportLeg(`PASS ${name}`); }
+  catch (e) { failedLeg = true; reportLeg(`FAIL ${name}: ${why(e as Error)}`); }
+  finally { running.delete(name); active(); }
+};
 const eq = (a: unknown, b: unknown, w: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${w}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`); };
 const ok = (c: unknown, w: string) => { if (!c) throw new Error(w); };
 const captured: string[] = [];
@@ -5334,7 +5408,7 @@ fi
       else process.env[name] = value;
     }
   }
-});
+}, receiverCase ? "receiver" : writerRoster ? "writer" : "single");
 await leg("C1 switch off: loki queue add, list, remove, clear, run and work make no request and keep the file queue's output", async () => {
   const a = mk({ queue: true }), d = checkout("c1");
   const c = cli(a, d, { LOKI_QUEUE: undefined });
@@ -7338,5 +7412,6 @@ await leg("FS2 an idle report leases, sweeps and ticks nothing; a Hub that does 
 
 for (const l of out) console.log(l);
 // a leg that failed early may leave a timer or a worker loop behind; the legs are printed, so end here, non-zero when any leg failed (review S8)
-if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
-process.exit(out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);
+if (part) console.log(`QUEUE_DONE ${known} ${selected}`);
+else if (process.env.LOKI_TEST_PG) console.log("PG_FIXTURE_COMPLETE");
+process.exit(failedLeg || out.some((l) => l.startsWith("FAIL ")) ? 1 : 0);

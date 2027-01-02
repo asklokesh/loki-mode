@@ -980,7 +980,9 @@ await leg("814 every field: each text field of the Hub's source is in the list t
   const found: Record<string, number> = {};
   for (const f of readdirSync(dir).filter((x) => x.endsWith(".tsx"))) {
     // the parts TextField and TextArea are how most pages draw a box; a bare input or textarea counts too
-    const n = [...readFileSync(join(dir, f), "utf8").matchAll(/<(?:textarea|input|TextField|TextArea)\s(?![^>]*type="(?:checkbox|radio)")/g)].length
+    const source = readFileSync(join(dir, f), "utf8");
+    if (f === "ApplicationOverview.tsx") ok(/<TextArea\s[^>]*label="Plain text preview"[^>]*\sreadOnly\s/.test(source), "only the read-only ticket preview is excluded");
+    const n = [...source.matchAll(/<(?:textarea|input|TextField|TextArea)\s(?![^>]*type="(?:checkbox|radio)")/g)].length
       - NOT_TYPED.filter((x) => x.file === f).reduce((sum, x) => sum + x.n, 0);
     if (n) found[f] = n;
   }
