@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.155.0 - Connect an application and compare a historical incident
+
+### Connect repositories together
+
+- In Hub, open Repositories > Applications. Review the repositories visible to the signed-in host, then connect the eligible selection in one action. The Hub records the shared configuration and indexed commits. It leaves the repositories unchanged.
+- Review, edit and download factory.yaml. Configuration revisions belong to the reviewed selection. Stale or conflicting revisions need a new review. This release adds database migration 0070 for application records.
+
+### Inspect what a change affects
+
+- Use `loki workspace factory factory.yaml --root ./checkouts --changed owner/repo` to see declared service dependencies alongside local evidence. Supply the previous digest with `--expect` to detect drift.
+- Add `--replay incident.json` to compare supplied baseline and candidate checks against the current checkout revisions. Missing, skipped and inconsistent checks hold the comparison. See docs/FACTORY-REPLAY.md.
+- The supported Open Factory Spec 0.2.0 root subset is for observation and planning. It grants no writes. Replay compares supplied records and does not itself establish test provenance, authorize merges or change live services.
+
+### Run local checks and review rollout options
+
+- Use an explicitly chosen local operator script with `--before DIR --probe /absolute/path/check.sh` to run the same assertions on two checkout sets. Only run trusted code. The profile cannot choose the executable. The supplied-record mode remains available separately.
+- Use `--qualify FILE` to compare matched model trials including retries and failed spend. Use `--delivery FILE` to check reported consumer coverage and intermediate release and reversal states. These reports do not change model settings or deploy software.
+
 ## v13.154.0 - New files, local Pi edits and verification diagnostics
 
 ### Make a focused edit
