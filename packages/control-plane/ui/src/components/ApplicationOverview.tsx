@@ -1,10 +1,11 @@
 // Saved applications require live reads and a final checkout check. Keep those separate from the editable import and YAML preview.
 import { useEffect, useRef, useState } from "react";
 import { authToken, base, getWorkCaps, HttpError } from "../api";
-import { canReviewBaseline, getOverview, workDestination, type ApplicationPolicy, type Overview, type OverviewRepository } from "../lib/connect_many";
+import { canReviewBaseline, getOverview, ticketReview, workDestination, type ApplicationPolicy, type Overview, type OverviewRepository } from "../lib/connect_many";
 import { moneyText } from "../lib/model";
 import { href } from "../lib/router";
-import { Button } from "./Controls";
+import { copyText } from "../lib/touch";
+import { Button, Fold, TextArea } from "./Controls";
 import { Loading, Note } from "./Status";
 import { NEW_WORK } from "./Shell";
 
@@ -27,7 +28,7 @@ function OrderedRows({ rows }: { rows: OverviewRepository[] }) {
           {r.indexed ? <span className="lk-mono"> {r.indexed.slice(0, 8)}</span> : null}
           {r.freshness === "changed" && r.saved ? <> (was <span className="lk-mono">{r.saved.slice(0, 8)}</span>)</> : null}
           <div className="lk-f2">
-            {!work ? "Work unavailable" : !work.all ? "No work recorded" : <>
+            {!work ? "Work unavailable" : !work.all ? "No matching work" : <>
               {attention ? <><a href={href.state("needs", { repo: r.repository })}>{attention} need attention</a> · </> : null}
               <a href={href.state("all", { repo: r.repository })}>{work.all} total</a>
               {work.running ? ` · ${work.running} running` : ""}{work.queued ? ` · ${work.queued} queued` : ""}
@@ -70,6 +71,59 @@ function BaselineReview({ view, onConfirm, disabled }: { view: Overview; onConfi
   </section>;
 }
 
+/** Re-read on both explicit actions. Never replace a reviewed snapshot with newer commits while copying. */
+function TicketReview({ policy, view }: { policy: ApplicationPolicy; view: Overview }) {
+  const [preview, setPreview] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const turn = useRef(0);
+  const clear = () => { ++turn.current; setPreview(""); setBusy(false); setError(false); };
+  useEffect(() => {
+    clear();
+    window.addEventListener("storage", clear);
+    document.addEventListener("visibilitychange", clear);
+    return () => {
+      ++turn.current;
+      window.removeEventListener("storage", clear);
+      document.removeEventListener("visibilitychange", clear);
+    };
+  }, [policy, view]);
+  const review = async (copy: boolean) => {
+    const request = ++turn.current, token = authToken(), hub = base();
+    const current = () => request === turn.current && token === authToken() && hub === base();
+    setBusy(true);
+    try {
+      const fresh = await getOverview(policy, view.changed);
+      if (!current()) return;
+      const text = ticketReview(policy, fresh);
+      if (!text || text !== ticketReview(policy, view) || (copy && text !== preview)) {
+        setPreview(""); setError(true);
+      } else if (copy) await copyText(text);
+      else setPreview(text);
+    } catch {
+      if (current()) { setPreview(""); setError(true); }
+    } finally {
+      if (request === turn.current) {
+        setBusy(false);
+        if (!current()) { setPreview(""); setError(true); }
+      }
+    }
+  };
+  return <>
+    <Fold label="Review for a ticket or PR" open={!!preview || error || busy} onToggle={preview || error || busy ? clear : () => void review(false)} />
+    {error ? <Note tone="warn">Could not confirm the snapshot or access. Refresh the application and review again.</Note>
+      : busy ? <Loading what="Checking the snapshot and access" rows={1} />
+      : preview ? <div className="lk-sect">
+        <TextArea label="Plain text preview" readOnly rows={9} value={preview} spellCheck={false}
+          help="R1 is the first affected repository above. Names are omitted. Check the revisions before sharing." />
+        <div className="lk-acts">
+          <Button small icon="copy" onClick={() => void review(true)}>Copy review</Button>
+          <span className="lk-sm lk-f2">You can also select the text. Nothing is posted.</span>
+        </div>
+      </div> : null}
+  </>;
+}
+
 export function OverviewDetails({ view, policy, onStart, checking, onBaseline, folderImport }: {
   view: Overview; policy: ApplicationPolicy; onStart?: () => void; checking: boolean;
 } & Omit<OverviewControls, "onStart">) {
@@ -97,6 +151,7 @@ export function OverviewDetails({ view, policy, onStart, checking, onBaseline, f
     {folderImport && view.repositories.some(r => !r.work) ? <p className="lk-sm lk-f2">Work counts require a verified Git host. A folder alone cannot establish the origin.</p> : null}
     <p className="lk-sm lk-f2">Commits come from the Hub index. Live branches, deployments and undeclared consumers are unverified. Counts and costs cover visible work.</p>
     <p className="lk-sm">{view.checks.length ? `${checks.size} required by change type · ${view.checks.length} declared checks. See release rules below. No checks ran here.` : "No outcome checks declared. Add them in the configuration before relying on this plan."}</p>
+    <TicketReview policy={policy} view={view} />
   </div>;
 }
 

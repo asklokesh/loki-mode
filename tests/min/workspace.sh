@@ -290,6 +290,10 @@ git(wide/"api", "commit", "-qm", "also rename")
 choices = [("wide", wide), ("tiny", tiny), ("target", target)]
 report = compare(*choices)
 assert report["preferred"] == ["target"] and report["decision"] == "lowest-churn-passing"
+brief = report["reviewBrief"]
+assert "C1 | passed, least churn" in brief and "C2 | ineligible" in brief and "C3 | passed |" in brief
+assert report["digest"] in brief and "No approval granted" in brief and brief.count("?") == 1
+assert all(x not in brief for x in ("target", "tiny", "wide", "acme", "src/", str(root)))
 rows = {r["name"]:r for r in report["candidates"]}
 assert not rows["tiny"]["eligible"] and rows["tiny"]["lines"] == 1
 assert rows["target"]["eligible"] and rows["target"]["lines"] == 2
@@ -299,10 +303,12 @@ assert rows["target"]["checks"]["after"]["checks"][0]["status"] == "pass"
 
 other = candidate("other", "const a = Number(row.customer_id)\n")
 tie = compare(("z", other), ("a", target))
+assert tie["reviewBrief"].count("passed, tied") == 2 and "decide the tie?" in tie["reviewBrief"]
 assert tie["decision"] == "tied" and tie["preferred"] == ["a", "z"]
 green = root/"always-green.sh"
 green.write_text("""echo '{"view":"pass"}'\n""")
 none = compare(("green", target), ("tiny", tiny), check=green, code=1)
+assert none["reviewBrief"].count("ineligible") == 2 and "different fix?" in none["reviewBrief"]
 assert none["decision"] == "no-eligible-candidate" and none["preferred"] == []
 assert all(not r["eligible"] and "No outcome assertion" in r["reasons"][0] for r in none["candidates"])
 

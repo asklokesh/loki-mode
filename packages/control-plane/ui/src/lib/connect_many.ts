@@ -81,7 +81,43 @@ export async function getOverview(policy: ApplicationPolicy, changed: string): P
   return answer;
 }
 
-const commit = (s: string | null) => !!s && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s) && !/^0+$/.test(s);
+const commit = (s: string | null) => typeof s === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s) && !/^0+$/.test(s);
+
+/** Plain text only. Even repository names can contain private folder names. R1 is the first affected row. */
+export function ticketReview(policy: ApplicationPolicy, view: Overview): string | null {
+  if (!reviewedOverview(policy, view.changed, view) || !commit(view.revision) || view.revision.length !== 64) return null;
+  const repos = new Map(view.repositories.map(r => [r.repository, r]));
+  const rows = view.impact.map(repo => repos.get(repo)!);
+  const affected = new Set(view.impact);
+  const checks = view.checks.filter(c => affected.has(c.repo));
+  const required = new Set(Object.values(policy.planning?.changes ?? {}).flatMap(c => c.proofRefs));
+  const unresolved = rows.findIndex(r => !commit(r.indexed) || r.freshness === "missing" || r.freshness === "stale");
+  const unknown = rows.findIndex(r => !commit(r.saved) || r.freshness === "unknown");
+  const moved = rows.findIndex(r => r.saved !== r.indexed || r.freshness === "changed");
+  const question = unresolved >= 0 ? `Which commit should R${unresolved + 1} show after refreshing its index?`
+    : view.state !== "done" ? "Who can finish the import and confirm the indexed commits?"
+    : unknown >= 0 ? `Which commit should be the comparison baseline for R${unknown + 1}?`
+    : moved >= 0 ? `Should the indexed change in R${moved + 1} be included in the comparison baseline?`
+    : !checks.length ? "Which outcome check should demonstrate that this change works?"
+    : rows.length === 1 && view.order.length > 1 ? "Which downstream consumers, if any, need to be added to this review?"
+    : "Where is the evidence that the declared checks passed on these commits?";
+  const hash = (value: string | null) => commit(value) ? value : "unknown";
+  const revisions = rows.map((r, i) => {
+    const state = r.freshness === "stale" ? "stale" : r.freshness === "missing" ? "missing" :
+      !commit(r.indexed) || !commit(r.saved) || r.freshness === "unknown" ? "unknown" :
+      r.saved === r.indexed && r.freshness === "indexed" ? "matches" : "changed";
+    return `R${i + 1} (${state})  ${hash(r.saved)} -> ${hash(r.indexed)}`;
+  });
+  return [
+    question,
+    `Declared impact of R${view.impact.indexOf(view.changed) + 1}: ${rows.length} of ${view.order.length} repositories in dependency order.`,
+    `Checks in scope: ${checks.length} declared, ${checks.filter(c => required.has(c.id)).length} required for at least one change type. None run by this review.`,
+    `Application revision: ${view.revision}`,
+    "Comparison baseline -> indexed commit",
+    ...revisions,
+    "Hub index snapshot only. Live branches, deployments and undeclared consumers are unverified. No approval granted.",
+  ].join("\n");
+}
 
 /** The Hub binds this token to the entire application, including repositories outside the changed subset. */
 export function canReviewBaseline(policy: ApplicationPolicy, view: Overview): boolean {

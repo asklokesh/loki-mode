@@ -435,11 +435,12 @@ export function repoCounts(db: Db, q: Pick<IndexQuery, "view" | "folded">): Repo
 
 /** Counts for an explicit application roster. Never infer an origin from a folder or include another tenant's work. */
 export function applicationWork(db: Db, tenant: string, hosts: ReadonlyMap<string, string>) {
-  type Totals = { all: number; waiting: number; running: number; ready: number; queued: number; costUsd: number | null };
+  type Totals = { all: number; unattributed: number; waiting: number; running: number; ready: number; queued: number; costUsd: number | null };
   const by = new Map<string, Totals>();
   const names = [...hosts.keys()];
   if (!names.length) return by;
   syncWork(db);
+  for (const repo of names) by.set(repo, { all: 0, unattributed: 0, waiting: 0, running: 0, ready: 0, queued: 0, costUsd: 0 });
   const local = !tenant;
   const view = local ? undefined : { orgs: [tenant], repos: names };
   const cost = sql<number | null>`case when count(${workIndex.costUsd}) = count(*) and min(${workIndex.costUsd}) >= 0 then sum(${workIndex.costUsd}) else null end`;
@@ -449,15 +450,16 @@ export function applicationWork(db: Db, tenant: string, hosts: ReadonlyMap<strin
       local ? sql`${runs.orgId} is null` : eq(runs.orgId, tenant), sql`lower(${runs.originRepo}) = lower(${workIndex.originRepo})`))
     .groupBy(workIndex.originRepo, workIndex.state, runs.originHost).all();
   for (const row of rows) {
-    if (!row.repo || !row.host || row.host !== hosts.get(row.repo.toLowerCase())) continue;
+    if (!row.repo) continue;
     const repo = row.repo.toLowerCase();
-    const sum: Totals = by.get(repo) ?? { all: 0, waiting: 0, running: 0, ready: 0, queued: 0, costUsd: 0 };
+    const sum = by.get(repo);
+    if (!sum) continue;
+    if (!row.host || row.host !== hosts.get(repo)) { sum.unattributed += row.n; continue; }
     sum.all += row.n;
     const state = row.state;
     if (state === "waiting" || state === "running" || state === "ready" || state === "queued") sum[state] += row.n;
     sum.costUsd = sum.costUsd === null || row.cost === null || !Number.isFinite(row.cost) || row.cost < 0
       ? null : Math.round((sum.costUsd + row.cost) * 1e6) / 1e6;
-    by.set(repo, sum);
   }
   return by;
 }

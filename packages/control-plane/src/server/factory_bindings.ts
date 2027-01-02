@@ -109,7 +109,7 @@ export function persistFactory(store: KnowledgeStore, b: Binding, rec: ManyRecor
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (tenant, list_id, generation) do nothing returning generation`)
       .get(store.tenant, b.list_id, b.generation, b.revision, b.previous_revision, b.review_token, b.selection, b.name, b.repo_count, b.yaml, b.saved_at, b.saved_by, b.generation === 1 ? "pending" : b.indexed_snapshot ?? null);
     if (!saved) throw new ScopeChanged();
-    if (b.generation === 1) pinFactory(store, rec);
+    if (b.generation === 1 && rec.done_at) pinFactory(store, rec);
     recordAction(store.db, { kind: b.indexed_snapshot ? "knowledge.factory.baseline" : "knowledge.factory.apply", org: store.tenant || null, target: b.list_id, result: "ok", detail: b.revision });
   })();
 }
@@ -137,11 +137,16 @@ function snapshot(store: KnowledgeStore, rec: ManyRecord, sources: Locations) {
 
 // Never permanently pin a partial set. A stale first import can later be accepted only as a new, reviewed generation.
 export function pinFactory(store: KnowledgeStore, rec: ManyRecord) {
-  const row = latestFactory(store, rec.id);
-  if (row?.generation !== 1 || row.indexed_snapshot !== "pending" || row.selection !== selectionOf(rec)) return;
-  const value = snapshot(store, rec, applicationSources(store));
-  if (value) store.db.query(`update knowledge_factories set indexed_snapshot = ? where tenant = ? and list_id = ? and selection = ?
-    and generation = 1 and indexed_snapshot = 'pending'`).run(value, store.tenant, rec.id, row.selection);
+  // A resume can have new YAML generations. Only fill an outstanding first import, never a legacy or accepted comparison.
+  try {
+    store.db.transaction(() => {
+      const row = latestFactory(store, rec.id);
+      if (!row || row.selection !== selectionOf(rec) || baseline(store, row) !== "pending") return;
+      const value = snapshot(store, rec, applicationSources(store));
+      if (value) store.db.query(`update knowledge_factories set indexed_snapshot = ? where tenant = ? and list_id = ? and selection = ?
+        and generation = 1 and indexed_snapshot = 'pending'`).run(value, store.tenant, rec.id, row.selection);
+    })();
+  } catch { /* Keep the completed import and require explicit review of its pending comparison. */ }
 }
 
 function readPinned(store: KnowledgeStore, row: Binding, value: string | null) {
@@ -273,6 +278,7 @@ export function applicationOverview(db: Db, repoDir: string, store: KnowledgeSto
   if (baseline_token && repositories.some(r => !r.saved || r.freshness === "changed"))
     next.push("Review all indexed commits to update the comparison baseline. Your application settings stay in place.");
   if (repositories.some(r => r.work && (r.work.waiting || r.work.ready))) next.push("Open Needs you to review outstanding work.");
+  if (repositories.some(r => r.work?.unattributed)) next.push("Work with an unknown or different Git host is excluded from these counts.");
   if (repositories.some(r => r.work)) next.push("Counts include only work with a matching Git host. Work links filter by owner and name across hosts.");
   if (order.length > 1 && !edges.length) next.push("Declare service contracts and consumers before relying on impact.");
   if (!checks.length) next.push("Define verification checks against the protected base.");

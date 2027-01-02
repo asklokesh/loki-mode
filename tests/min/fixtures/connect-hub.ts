@@ -11,6 +11,7 @@ import "./home-guard.ts";
 // Needs the scope rows of routes/knowledge.ts in auth.ts (GET and POST /v1/knowledge/connect, GET /v1/knowledge/connect/:id: machine, and org:admin on a Hub people sign in to), and
 // knowledge/connect_many.ts placeKind for the C3 folder leg.
 // Plants (each restored): the clean() in routes/knowledge.ts removed -> C2; the headOf test in knownToKnowledge removed -> C4; the org:admin rows removed -> C3.
+import { Database } from "bun:sqlite";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -346,6 +347,19 @@ let retainedRevision = "";
     (await post({ ...approve, review_token: generated.review_token })).status === 409 &&
     (await post({ ...approve, baseline_token: "a".repeat(64) })).status === 409 &&
     (await post({ ...approve, yaml: saved.yaml })).status === 400, { drift, blocked });
+  const lock = new Database(join(scratch, "mine.db"));
+  const timeout = mine.db.$client.query("pragma busy_timeout").get().timeout;
+  try {
+    mine.db.$client.exec("pragma busy_timeout=5");
+    lock.exec("begin immediate");
+    const busy = await post(approve);
+    say("B8 concurrent writer returns a retryable conflict without leaking a database error",
+      busy.status === 409 && busy.body.code === "factory_busy" && !busy.text.includes(scratch), busy.body);
+  } finally {
+    lock.exec("rollback");
+    lock.close();
+    mine.db.$client.exec("pragma busy_timeout=" + timeout);
+  }
   const accepted = await post(approve), repeat = await post(approve);
   const refreshed = await overview(id);
   say("B2 explicit refresh keeps policy, restores New work and records a single audited generation", accepted.status === 200 &&
@@ -416,6 +430,44 @@ let retainedRevision = "";
   say("B6 healthy review appends a complete comparison without inventing history", repaired.body.repositories.every((r: any) =>
     r.freshness === "unknown" && r.saved === null) && retryBaseline.status === 200 && pendingValue() === "pending" &&
     afterRepair.body.repositories.every((r: any) => r.freshness === "indexed" && r.saved === r.indexed && r.saved), afterRepair.body);
+  const { mintBrowser } = await import(`${cp}/server/auth.ts`);
+  const browser = mintBrowser(mine.db, { label: "fixture", how: "link" }).token;
+  const viaBrowser = (data: object) => call(mine, "POST", POST, browser, data);
+  const extraPlace = join(scratch, "resumable");
+  repo(join(extraPlace, "edited"));
+  const extra = await viaBrowser({ place: extraPlace });
+  const extraId = extra.body.id;
+  const readExtra = async () => {
+    let current = await call(mine, "GET", POST + "/" + extraId, browser);
+    for (let i = 0; i < 300 && current.body.running; i++) {
+      await Bun.sleep(10);
+      current = await call(mine, "GET", POST + "/" + extraId, browser);
+    }
+    return current.body;
+  };
+  const initial = await viaBrowser({ ...apply(extra.body.factory), factory: "preview" });
+  mine.db.$client.exec("create trigger fail_pin before update of indexed_snapshot on knowledge_factories begin select raise(abort,'private fixture detail'); end");
+  const bound = await viaBrowser(apply(initial.body));
+  const finished = await readExtra();
+  mine.db.$client.exec("drop trigger fail_pin");
+  const withoutPin = await overview(extraId);
+  say("B9 browser preview and apply still complete after an optional pin failure", initial.status === 200 && bound.status === 202 &&
+    finished.factory.state === "done" && !finished.error && withoutPin.body.repositories[0].saved === null &&
+    mine.db.$client.query("select count(*) as n from local_repos where name='edited'").get()?.n === 1 &&
+    !JSON.stringify(finished).includes("private fixture detail"), {status:bound.status, state:finished.factory.state});
+  const extraPath = join(knowledgeDir(), "many", extraId + ".json");
+  const partial = JSON.parse(readFileSync(extraPath, "utf8"));
+  partial.rows[0].state = "waiting";
+  partial.done_at = null;
+  writeFileSync(extraPath, JSON.stringify(partial));
+  const paused = await readExtra();
+  const updated = await viaBrowser({ ...apply(paused.factory), factory: "preview", yaml: paused.factory.yaml + "\n# recovery" });
+  const resumedEdit = await viaBrowser(apply(updated.body));
+  const final = await readExtra();
+  const resumedView = await overview(extraId);
+  say("B10 first completed import captures the baseline after a reviewed YAML edit and resume", resumedEdit.status === 202 &&
+    final.factory.state === "done" && final.factory.revision === updated.body.revision &&
+    resumedView.body.repositories[0].freshness === "indexed", { status:resumedEdit.status, state:final.factory.state, view:resumedView.body });
   rememberRepo(mine.db, repo(join(scratch, "collision", "api")));
   const duplicated = await overview(id);
   say("O5 duplicate folder names cannot silently target another checkout", duplicated.body.repositories[0].startRepo === null, duplicated.body);
@@ -514,6 +566,9 @@ printf '%s\n' '${JSON.stringify(listing)}'
         read.body.counts.added === 2 && read.body.counts.skipped === 1 && replay.body.revision === intent.revision &&
         picker.body.factories.filter((r: any) => r.id === intent.id && r.count === 2).length === 1,
         { ack: ack.status, factory: registered, rows: read.body.rows, picker });
+      const empty = await remote("ann", overview);
+      say("O11 authorized repositories on a verified Git host distinguish no visible work from unavailable work",
+        empty.body.repositories.every((r: any) => r.work?.all === 0 && r.work.unattributed === 0), empty.body.repositories);
       const seed = net.db.$client.query(`insert into runs(source_id, run_id, org_id, origin_repo, origin_host, cost_usd, partial_usd,
         measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered, started_at)
         values ('overview', ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, ?)`);
@@ -535,7 +590,7 @@ printf '%s\n' '${JSON.stringify(listing)}'
         {held:held!.status, viewerDenied:viewerDenied!.status, otherTenant:otherTenant!.status, admin:admin!.status});
       const [api, worker] = live!.body.repositories ?? [];
       say("O9 signed-in admin sees only work tied to this tenant and Git host with no guessed costs or local controls",
-        live!.status === 200 && api?.work?.all === 1 && api.work.costUsd === 0.75 && worker?.work?.all === 1 && worker.work.costUsd === null &&
+        live!.status === 200 && api?.work?.all === 1 && api.work.unattributed === 1 && api.work.costUsd === 0.75 && worker?.work?.all === 1 && worker.work.costUsd === null &&
         live!.body.repositories.every((r: any) => r.startRepo === null && r.freshness === "indexed" && expected.get(r.repository) === r.saved) &&
         !live!.text.includes(scratch) && restricted!.status === 403 && deniedViewer!.status === 403 && foreign!.status === 404,
         {api, worker, restricted:restricted!.status, deniedViewer:deniedViewer!.status, foreign:foreign!.status});

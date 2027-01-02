@@ -437,6 +437,35 @@ await leg("Comparison baseline review requires every source and does not update 
       "ineligible comparison baseline " + JSON.stringify(patch));
   }
 });
+await leg("Ticket review uses only indexed revisions, counts and one question, with no customer text", async () => {
+  const { ticketReview } = await import(join(ui, "src/lib/connect_many.ts"));
+  const { OverviewDetails } = await import(join(ui, "src/components/ApplicationOverview.tsx"));
+  const privateText = "@someone https://example.com/private /secret token: private";
+  const order = ["a/web", "local/secret", privateText], saved = "a".repeat(40), indexed = "b".repeat(40);
+  const policy = { id: "km-000000000123", revision: "c".repeat(64), effectiveMode: "observe", state: "done", repositories: order,
+    order, warnings: [privateText], yaml: privateText, name: privateText, edges: [{ from: order[0], to: order[1], contract: privateText }],
+    planning: { changes: { feature: { proofRefs: [privateText] } } } };
+  const repositories = order.map(repository => ({ repository, startRepo: null, saved, indexed: saved, freshness: "indexed",
+    work: { all: 0, waiting: 0, ready: 0, costUsd: 187.04 } }));
+  const view = { ...policy, repositories, changed: order[0], impact: order.slice(0, 2), next: [privateText], baseline_token: privateText,
+    checks: [{ id: privateText, repo: order[0], kind: privateText, assertion: privateText }, { id: "other", repo: order[2] }] };
+  const summary = ticketReview(policy, view);
+  ok(summary.includes("2 of 3") && summary.includes("1 declared, 1 required") && summary.includes("None run by this review") &&
+    summary.includes(saved) && summary.includes(policy.revision) && summary.includes("No approval granted") &&
+    summary.includes("index snapshot only") && summary.split("?").length === 2 && !/[@/]|secret|private|187|token/.test(summary), summary);
+  const review = (patch: object) => ticketReview(policy, { ...view, repositories: [repositories[0], { ...repositories[1], ...patch }, repositories[2]] });
+  ok(review({ indexed, freshness: "changed" }).includes("indexed change in R2") &&
+    review({ saved: null, freshness: "unknown" }).includes("baseline for R2") &&
+    review({ indexed: privateText, freshness: "stale" }).includes("refreshing its index") &&
+    !review({ indexed: privateText, freshness: "stale" }).includes("@someone"), "commit or index guidance");
+  ok(ticketReview(policy, { ...view, checks: [] }).includes("Which outcome check") &&
+    ticketReview(policy, { ...view, changed: order[1], impact: [order[1]], checks: [{ id: "safe", repo: order[1] }] }).includes("downstream consumers"),
+    "check and graph ambiguity");
+  ok(ticketReview(policy, { ...view, revision: "stale" }) === null && ticketReview(policy, { ...view, impact: [order[0]] }) === null,
+    "invalid scope or version");
+  const html = draw(OverviewDetails, { policy, view });
+  ok(html.includes("No matching work") && html.includes("Review for a ticket or PR") && !html.includes("Copy review") && !html.includes(summary), "collapsed preview");
+});
 await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {
   const { parseQuery } = await import(join(ui, "src/lib/router.ts"));
   const to = "montrics?open=" + "x".repeat(400);

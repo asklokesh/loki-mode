@@ -284,7 +284,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
           access.current = { allowed: false, generation: access.current.generation + 1 };
           setAdmitted(false);
           expected.current = null; setApplications([]); setDraft(null);
-          setNews([]); setRec(null); setPhase("idle"); setPlace(""); setSelected("");
+          setNews([]); setRec(null); setPhase("idle"); setPlace(""); setSelected(""); setOpenError(null);
           setRestoring(false);
         }
         setRestoreError((e as Error).message);
@@ -298,7 +298,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
     const permitted = fence();
     openingRef.current = true;
     setSelected(id); setDraft(null); setSkipPolicy(false);
-    setOpening(true); setOpenError(null); setRec(null); setError(null); setPhase("idle");
+    setOpening(true); setOpenError(null); setRec(null); setPlace(""); setError(null); setPhase("idle");
     try {
       const v = await getMany(id);
       if (!permitted()) return;
@@ -414,6 +414,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
     const permitted = fence();
     if (!permitted()) return;
     setSelected("");
+    setOpenError(null);
     keepSelection("");
     setError(null);
     setPhase("listing");
@@ -592,7 +593,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
       </div> : null}
       {appsError ? <Note tone="warn">Saved applications could not be read. {appsError} <Button small onClick={() => refreshHistory()}>Try again</Button></Note> : null}
       {restoreError ? <Note tone="warn">Import history could not be read. {restoreError} <Button small onClick={() => refreshHistory()}>Check import history again</Button></Note> : null}
-      {!saved && (pending.length || selected || openError) ? <fieldset className="lk-sect" disabled={busy || unread}>
+      {(openError || (!saved && (pending.length || selected))) ? <fieldset className="lk-sect" disabled={busy || unread}>
         <legend>Pending imports</legend>
         {pending.length || selected ? <>
           <label htmlFor="pending-repository-import">Select an import to review</label>
@@ -655,7 +656,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
       </details> : null}
       <div className="lk-acts"><Button kind={saved && !edit ? "quiet" : "main"} type="submit" disabled={busy || (!unread && (cannotSave || !!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button>
         {saved && !edit ? <Button disabled={busy} onClick={() => {
-          setSelected(""); keepSelection(""); setRec(null); setPlace(""); setPhase("idle"); setError(null); setAnyway([]); setSkipPolicy(false); refreshHistory();
+          setSelected(""); setOpenError(null); keepSelection(""); setRec(null); setPlace(""); setPhase("idle"); setError(null); setAnyway([]); setSkipPolicy(false); refreshHistory();
         }}>Connect another application</Button> : null}
         {saved && !edit && rec ? <Button disabled={busy || unread} onClick={() => void list(rec.place, chosenAnyway(rec, anyway))}>Review as a new list</Button> : null}
       </div>

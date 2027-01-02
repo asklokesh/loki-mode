@@ -394,8 +394,8 @@ export function mount(ctx: RouteCtx): void {
           },
         });
         if (launch.state !== "running") return;
-        if (observing) pinFactory(store, rec);
         remember(k, rec);
+        if (observing) pinFactory(store, rec);
         if (!observing) await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
         audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "ok", detail: `${manyCounts(rec.rows).added} added of ${rec.listed}` });
       } catch (e) {
@@ -451,9 +451,11 @@ export function mount(ctx: RouteCtx): void {
             const accepted = acceptBaseline(store, check(), revision, baseline_token);
             check();
             return accepted;
-          })();
+          }).immediate();
           return c.json(updated);
         } catch (e) {
+          if (/^SQLITE_(BUSY|LOCKED)(_|$)/.test(String((e as { code?: string })?.code ?? "")))
+            return c.json({ error: "The index is busy. Refresh the comparison and retry.", code: "factory_busy" }, 409);
           if (e instanceof ScopeChanged) return c.json({ error: "The application or indexed commits changed. Refresh and review again.", code: "factory_changed" }, 409);
           throw e;
         }

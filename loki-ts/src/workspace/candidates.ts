@@ -108,7 +108,22 @@ export async function compareCandidates(options: Options) {
     a.lines - b.lines || a.files - b.files || a.repositories - b.repositories;
   const best = passing.sort(churn)[0];
   const preferred = best ? passing.filter(r => !churn(r, best)).map(r => r.name) : [];
-  return { schema: "autonomi.comparison/1", advisoryOnly: true, digest, ...inputs, candidates: results.map((r, i) =>
+  // A ticket can be visible outside the repository. Use stable positions in
+  // the report, never source labels, paths, repository names or check text.
+  const reviewBrief = [
+    !best ? "Which customer outcome needs a better reproduction or a different fix?" :
+      preferred.length > 1 ? "Which additional check or team priority should decide the tie?" :
+      "What risk or dependency could outweigh the smaller passing change?",
+    ...results.map((r, i) => {
+      const verdict = !r.files ? "no files changed, untested" : !r.eligible ? "ineligible" :
+        !preferred.includes(r.name) ? "passed" : preferred.length > 1 ? "passed, tied" : "passed, least churn";
+      return `C${i + 1} | ${verdict} | ${r.lines} lines, ${r.files} files, ${r.repositories} repositories`;
+    }),
+    "C numbers follow the report order. Local checks only. No approval granted.",
+    "Comparison inputs " + digest,
+    "Recorded results " + sha(JSON.stringify(results)),
+  ].join("\n");
+  return { schema: "autonomi.comparison/1", advisoryOnly: true, digest, reviewBrief, ...inputs, candidates: results.map((r, i) =>
     ({ ...r, commits: rows[i]!.input.commits })), preferred,
     decision: !best ? "no-eligible-candidate" : preferred.length > 1 ? "tied" : "lowest-churn-passing",
     ranking: ["changed lines", "changed files", "changed repositories"] };
