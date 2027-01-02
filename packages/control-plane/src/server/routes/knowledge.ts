@@ -4,7 +4,7 @@
 // organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
 // loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { applicationPreview, latestFactory, listFactories, manyReview, persistFactory, savedFactory, ScopeChanged } from "../factory_bindings.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -108,7 +108,6 @@ const MANY_ID = /^km-[0-9a-f]{12}$/;
 const MANY_PLACE_MAX = 2000;
 const WITH_SECRET = /^https?:\/\/[^/]*@/i; // the check keepClone makes: a user name or a token in an address
 const RELIST_TTL_MS = 10 * 60_000;
-const manyReview = (r: ManyRecord): string => createHash("sha256").update(JSON.stringify(["loki.connect-review/1", r])).digest("hex");
 
 /** The counts of a list's rows, as the page words them. */
 export function manyCounts(rows: readonly ManyRow[]): Record<ManyRow["state"], number> {
@@ -321,9 +320,18 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   /** A folder is a path of this machine, and the page never gets one: a row keeps its name and its address. */
-  const clean = (r: ManyRecord) => {
+  const clean = (r: ManyRecord, store: KnowledgeStore) => {
     const { add_attempt: _attempt, ...visible } = r;
-    return { ...visible, review_token: manyReview(r), rows: r.rows.map((x) => ({ ...x, folder: null })) };
+    let factory;
+    if ((r.org ?? "") === store.tenant) {
+      const saved = latestFactory(store, r.id);
+      if (saved) factory = savedFactory(store, saved, r, running.has(r.id));
+      else if (r.rows.length > 0) {
+        // Existing list support includes names outside this profile. Do not block a plain import.
+        try { factory = applicationPreview(store, r, null).view; } catch { /* Explicit preview explains invalid selections. */ }
+      }
+    }
+    return { ...visible, factory, review_token: manyReview(r), rows: r.rows.map((x) => ({ ...x, folder: null })) };
   };
   /** Who may list and add here: on this machine its owner (a person, never an agent or a run); on a Hub people sign in to, an admin of the organisation not held to some repositories. */
   const connectGate = (c: Context, write: boolean): { org: string | null; store: KnowledgeStore } | Response => {
@@ -351,22 +359,35 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   /** The rows that were added are read for search in a process of its own (an indexer takes minutes), then every added folder is a repository Start can pick. */
-  const goOn = (id: string, store: KnowledgeStore, org: string | null, review: string): "running" | "changed" | "refused" | "unconfirmed" => {
+  const goOn = (id: string, store: KnowledgeStore, org: string | null, review: string, bind?: () => void): "running" | "changed" | "refused" | "unconfirmed" => {
     const actor = currentActor();
     const launch: { state: "running" | "changed" | "refused" | "unconfirmed" } = { state: "unconfirmed" };
-    const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv() });
+    const previous = latestFactory(store, id);
+    const observing = !!bind || !!previous;
+    const checkAdmin = () => {
+      if (org !== null && (!actor || actor.kind !== "user" || !actor.userId || actor.orgId !== org ||
+          !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, org, actor.userId).repos !== null)) {
+        if (launch.state !== "running") launch.state = "refused";
+        throw new Error("Import approval is unavailable.");
+      }
+    };
+    // The selected rows are already indexed by addListed. Observation never runs fact commands or resyncs other sources.
+    const check = observing ? () => ({ ok: false, ran: false, note: "Application observation does not run checks." }) : undefined;
+    const index = new CodeIndex(dir), k = new Knowledge(store, index, { env: childEnv(), check });
     void (async () => {
       try {
-        const rec = await addListed(k, id, () => undefined, undefined, {
+        const rec = await addListed(k, id, observing ? checkAdmin : () => undefined, undefined, {
           check(current) {
-            if (org !== null && (!actor || actor.kind !== "user" || !actor.userId ||
-                !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, org, actor.userId).repos !== null)) {
-              launch.state = "refused";
-              throw new Error("Import approval is unavailable.");
+            checkAdmin();
+            if (previous && !bind) {
+              try { applicationPreview(store, current, previous); }
+              catch (e) { launch.state = "changed"; throw e; }
             }
             if (manyReview(current) !== review) { launch.state = "changed"; throw new Error("Import review has changed."); }
           },
           saved() {
+            // Still under the reviewed import lock, before the first clone. A failed CAS must start no rows.
+            if (bind) try { bind(); } catch (e) { launch.state = "changed"; throw e; }
             launch.state = "running";
             running.set(id, { org: store.tenant });
             stopped.delete(id);
@@ -374,7 +395,7 @@ export function mount(ctx: RouteCtx): void {
         });
         if (launch.state !== "running") return;
         remember(k, rec);
-        await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
+        if (!observing) await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
         audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "ok", detail: `${manyCounts(rec.rows).added} added of ${rec.listed}` });
       } catch (e) {
         if (launch.state === "running") {
@@ -393,8 +414,48 @@ export function mount(ctx: RouteCtx): void {
     const g = connectGate(c, true);
     if (g instanceof Response) return g;
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "send JSON" }, 415);
-    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown; review_token?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown; review_token?: unknown; factory?: unknown; yaml?: unknown; revision?: unknown } | null;
     if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "send a JSON object with place" }, 400);
+    if (body.factory !== undefined) {
+      c.header("Cache-Control", "no-store");
+      const apply = body.factory === "apply";
+      if ((!apply && body.factory !== "preview") || body.go !== undefined || body.place !== undefined ||
+          ((apply || body.yaml !== undefined) && typeof body.yaml !== "string"))
+        return c.json({ error: "Preview or apply an application with its reviewed list and YAML.", code: "bad_factory" }, 400);
+      const store = g.store;
+      const actor = currentActor();
+      if (g.org !== null && (!actor || actor.kind !== "user" || !actor.userId || actor.orgId !== g.org ||
+          !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, g.org, actor.userId).repos !== null))
+        return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
+      const rec = typeof body.id === "string" ? mineOf(body.id, g.org) : null;
+      if (!rec || (rec.org ?? "") !== store.tenant) return c.json({ error: "No such list.", code: "no_list" }, 404);
+      if (network && (rec.kind !== "owner" || rec.rows.some(r => r.state !== "skipped" && (r.folder !== null || !r.address || r.address.startsWith("file:")))))
+        return c.json({ error: "Review an organisation on your code host.", code: "owner_address_only" }, 403);
+      const stale = () => c.json({ error: "The list or application changed. Reload and preview the current selection.", code: "factory_changed" }, 409);
+      const previous = latestFactory(store, rec.id);
+      if (apply && previous && previous.revision === body.revision && previous.yaml === body.yaml && previous.review_token === body.review_token)
+        return c.json(savedFactory(store, previous, rec, running.has(rec.id)));
+      if (running.has(rec.id) || manyReview(rec) !== body.review_token || (!apply && previous && body.revision !== previous.revision && body.yaml !== undefined))
+        return stale();
+      let planned;
+      try { planned = applicationPreview(store, rec, previous, body.yaml as string | undefined); }
+      catch (e) {
+        if (e instanceof ScopeChanged) return stale();
+        return c.json({ error: String((e as Error).message).slice(0, 300), code: "bad_factory" }, 400);
+      }
+      const { view, binding } = planned;
+      if (!apply) return c.json(view);
+      if (binding.revision !== body.revision) return stale();
+      const bind = () => persistFactory(store, binding);
+      if (rec.done_at === null) {
+        const started = goOn(rec.id, store, g.org, binding.review_token, bind);
+        if (started === "refused") return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
+        if (started !== "running") return stale();
+      } else {
+        try { bind(); } catch (e) { if (e instanceof ScopeChanged) return stale(); throw e; }
+      }
+      return c.json(savedFactory(store, binding, mineOf(rec.id, g.org), running.has(rec.id)), 202);
+    }
     if (body.go === true) {
       const rec = typeof body.id === "string" ? mineOf(body.id, g.org) : null;
       if (!rec) return c.json({ error: typeof body.id === "string" && MANY_ID.test(body.id) ? "No such list. Press List them again." : "Press List them first; the add goes on from that list.", code: "no_list" }, typeof body.id === "string" && MANY_ID.test(body.id) ? 404 : 400);
@@ -425,7 +486,7 @@ export function mount(ctx: RouteCtx): void {
     try {
       const rec = await listPlace(new Knowledge(g.store, index, { env: childEnv() }), place, { addAnyway: anyway as string[] });
       audit(ctx.db, { kind: "knowledge.connect.list", target: rec.id, result: "ok", detail: `${rec.listed} listed` });
-      return c.json(clean(rec));
+      return c.json(clean(rec, g.store));
     } catch (e) {
       audit(ctx.db, { kind: "knowledge.connect.list", target: "-", result: "refused", detail: String((e as Error).message).slice(0, 300) });
       return c.json({ error: String((e as Error).message).slice(0, 400), code: "not_listed" }, 400);
@@ -439,6 +500,8 @@ export function mount(ctx: RouteCtx): void {
     const g = connectGate(c, false);
     if (g instanceof Response) return g;
     c.header("Cache-Control", "no-store");
+    if (c.req.query("factories") === "1")
+      return c.json({ factories: listFactories(g.store, id => mineOf(id, g.org), id => running.has(id), c.req.query("summary") === "1") });
     const open = allRecords().filter((r) => (g.org === null || r.org === g.org) && r.done_at === null).map((r) => manySummary(r, running.has(r.id)));
     if (c.req.query("pending_only") === "1") return c.json({ open, new: [], looked_at: null });
     const mem = looked.get(g.store.tenant) ?? { at: 0, found: [], asking: false };
@@ -463,7 +526,7 @@ export function mount(ctx: RouteCtx): void {
     if (g instanceof Response) return g;
     c.header("Cache-Control", "no-store");
     const rec = mineOf(c.req.param("id") ?? "", g.org);
-    return rec ? c.json({ ...clean(rec), counts: manyCounts(rec.rows), running: running.has(rec.id), error: stopped.get(rec.id) ?? null }) : c.json({ error: "No such list.", code: "no_list" }, 404);
+    return rec ? c.json({ ...clean(rec, g.store), counts: manyCounts(rec.rows), running: running.has(rec.id), error: stopped.get(rec.id) ?? null }) : c.json({ error: "No such list.", code: "no_list" }, 404);
   };
   const router = network ? ctx.app : ctx.act;
   router.post("/v1/knowledge/facts/:id/terms", async (c) => {

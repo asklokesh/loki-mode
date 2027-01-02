@@ -123,7 +123,7 @@ export function Repos({ repos, tick, onHandIn, loading = false, error = null, on
   const available = shown ?? (counted.length ? counted : null);
   const rows = (available ?? []).filter((r) => !words || r.repo.toLowerCase().includes(words));
   const failed = err ?? error;
-  const add = <Button kind="main" icon="plus" onClick={() => { setCaps(undefined); setDlg(true); }}>Add a repository</Button>;
+  const add = <><Button onClick={() => { setCaps(undefined); setMany(true); }}>Applications</Button><Button kind="main" icon="plus" onClick={() => { setCaps(undefined); setDlg(true); }}>Add a repository</Button></>;
   const retry = useCallback(() => { setErr(null); setAgain((n) => n + 1); onRetry(); }, [onRetry]);
   // an empty list holds the button itself
   const none = !!available && !failed && !rows.length && !words && !loading;

@@ -484,6 +484,13 @@
       "when": 1800284612206,
       "tag": "0069_events_by_run",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "6",
+      "when": 1800371012206,
+      "tag": "0070_knowledge_factories",
+      "breakpoints": true
     }
   ]
 }

@@ -315,6 +315,35 @@ await leg("V3: a list with nothing to add says so, and no size is claimed when n
   ok(said === "1 listed. 0 to add, 1 already here.", said);
   ok(diskText({ need_kb: 0, free_kb: 1000 }) === null, String(diskText({ need_kb: 0, free_kb: 1000 })));
 });
+await leg("The application preview belongs to this exact import, mode, revision and review", async () => {
+  const { applicationPreview, applicationSaved } = await import(join(ui, "src/lib/connect_many.ts"));
+  const { ApplicationSettings } = await import(join(ui, "src/components/ReposAddMany.tsx"));
+  const rec = { id: "km-000000000123", review_token: "reviewed" };
+  const factory = { ...rec, name: "Checkout", repositories: ["acme/order", "acme/pay"], scopeRef: "hub/tenant/list",
+    yaml: "name: Checkout", state: "preview", effectiveMode: "observe", requestedMode: "observe",
+    revision: "revision-1", previous_revision: null, warnings: [], edges: [{ from: "acme/order", to: "acme/pay", contract: "order-events" }] };
+  const listing = { ...rec, factory };
+  ok(applicationPreview(listing, null) === factory, "default preview was unavailable");
+  ok(applicationPreview(rec, null) === null, "old Hub incorrectly enabled policy actions");
+  const saved = { ...factory, state: "done" }, reviewed = { ...factory, previous_revision: saved.revision, revision: "revision-2" };
+  const current = { ...rec, factory: saved };
+  ok(applicationSaved(current, factory) && !applicationSaved(listing, factory), "an unsaved preview cannot count as a saved policy");
+  for (const patch of [{ yaml: "name: Changed" }, { revision: "other" }, { scopeRef: "other" }, { id: "other" }]) {
+    ok(!applicationSaved({ ...rec, factory: { ...saved, ...patch } }, factory), "wrong saved application accepted");
+  }
+  ok(applicationPreview(current, null) === null && applicationPreview(current, reviewed) === reviewed, "saved policy reused as a preview");
+  for (const change of [{ id: "km-other" }, { review_token: "other" }, { scopeRef: "other" }, { previous_revision: "stale" },
+    { state: "running" }, { effectiveMode: "merge" }]) {
+    ok(applicationPreview(current, { ...reviewed, ...change }) === null, "stale preview accepted " + JSON.stringify(change));
+  }
+  const view = (policy: unknown) => draw(ApplicationSettings, { policy, draft: null, disabled: false, onEdit: noop, onReset: noop });
+  const first = view(factory), done = view(saved), held = view({ ...factory, requestedMode: "merge", state: "held", error: "Missing source" });
+  ok(first.includes("Observe only") && first.includes("Generated from this list") && first.includes("2 repositories") && !first.includes("Saved in this Hub"), first);
+  ok(done.includes("Saved in this Hub") && done.includes("revision-1"), done);
+  ok(done.includes("Provides order-events to acme/pay") && done.includes("--changed acme/order"), done);
+  ok(view({ ...factory, edges: [] }).includes("Other consumers may still exist"), "an empty graph cannot imply no impact");
+  ok(held.includes("Missing source") && held.includes("import needs attention") && held.includes("requests merge"), held);
+});
 await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {
   const { parseQuery } = await import(join(ui, "src/lib/router.ts"));
   const to = "montrics?open=" + "x".repeat(400);

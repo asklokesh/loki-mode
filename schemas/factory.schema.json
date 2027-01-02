@@ -1,0 +1,709 @@
+{
+  "title": "Autonomi inventory and application planning (Open Factory Spec 0.2.0 subset)",
+  "description": "A read-only factory root. Permissions, worker execution and delivery require separate controls.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "0.2.0"
+    },
+    "name": {
+      "$ref": "#/$defs/__schema0"
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "\\S"
+    },
+    "repositories": {
+      "minItems": 1,
+      "maxItems": 1000,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema1"
+      }
+    },
+    "codeForges": {
+      "minItems": 1,
+      "maxItems": 1,
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/__schema3"
+      }
+    },
+    "workerDefaults": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "secrets": {
+          "maxItems": 0,
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema4"
+          }
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "networkPolicy": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "blueprint": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "$ref": "#/$defs/__schema5"
+        },
+        "start": {
+          "type": "object",
+          "properties": {
+            "to": {
+              "$ref": "#/$defs/__schema5"
+            }
+          },
+          "required": [
+            "to"
+          ],
+          "additionalProperties": false
+        },
+        "stages": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema5"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "worker": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "prompt": {
+                "type": "string",
+                "maxLength": 8192,
+                "pattern": "\\S"
+              },
+              "to": {
+                "$ref": "#/$defs/__schema5"
+              }
+            },
+            "required": [
+              "worker",
+              "prompt",
+              "to"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "worker",
+        "start",
+        "stages"
+      ],
+      "additionalProperties": false
+    },
+    "x-autonomi": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "type": "number",
+          "const": 1
+        },
+        "scopeRef": {
+          "type": "string",
+          "pattern": "^[a-z0-9-]{1,128}\\/[a-z0-9-]{1,128}\\/[a-z0-9-]{1,128}$"
+        },
+        "autonomy": {
+          "type": "object",
+          "properties": {
+            "requestedMode": {
+              "type": "string",
+              "enum": [
+                "observe",
+                "propose",
+                "draft-pr",
+                "merge",
+                "preview",
+                "staging",
+                "production"
+              ]
+            },
+            "approvalRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "protectedChanges": {
+              "minItems": 1,
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema5"
+              }
+            },
+            "onUnknown": {
+              "type": "string",
+              "const": "hold"
+            }
+          },
+          "required": [
+            "requestedMode"
+          ],
+          "additionalProperties": false
+        },
+        "services": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema5"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "$ref": "#/$defs/__schema6"
+              },
+              "path": {
+                "$ref": "#/$defs/__schema7"
+              },
+              "ownerRef": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "provides": {
+                "minItems": 1,
+                "maxItems": 1000,
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "consumes": {
+                "minItems": 1,
+                "maxItems": 1000,
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "branchMap": {
+                "type": "object",
+                "properties": {
+                  "integration": {
+                    "$ref": "#/$defs/__schema8"
+                  },
+                  "supported": {
+                    "maxItems": 1000,
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/__schema8"
+                    }
+                  }
+                },
+                "required": [
+                  "integration",
+                  "supported"
+                ],
+                "additionalProperties": false
+              },
+              "versionScheme": {
+                "$ref": "#/$defs/__schema9"
+              }
+            },
+            "required": [
+              "repo"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "contracts": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema5"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "openapi",
+                  "asyncapi",
+                  "protobuf",
+                  "graphql",
+                  "database",
+                  "library"
+                ]
+              },
+              "source": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "path": {
+                "$ref": "#/$defs/__schema7"
+              },
+              "compatibility": {
+                "type": "string",
+                "enum": [
+                  "backward",
+                  "forward",
+                  "full",
+                  "explicit"
+                ]
+              },
+              "replayEvidenceRef": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "coverageRef": {
+                "$ref": "#/$defs/__schema5"
+              }
+            },
+            "required": [
+              "kind",
+              "source",
+              "path",
+              "compatibility"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "changes": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/__schema5"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "proofRefs": {
+                "minItems": 1,
+                "maxItems": 1000,
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/__schema5"
+                }
+              },
+              "requireReproduction": {
+                "type": "boolean"
+              },
+              "approvalRef": {
+                "$ref": "#/$defs/__schema5"
+              }
+            },
+            "required": [
+              "proofRefs"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "branches": {
+          "type": "object",
+          "properties": {
+            "integration": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "supported": {
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema8"
+              }
+            },
+            "hotfixBase": {
+              "type": "string",
+              "const": "deployed"
+            },
+            "forwardPort": {
+              "type": "string",
+              "enum": [
+                "required",
+                "review"
+              ]
+            },
+            "backport": {
+              "type": "string",
+              "enum": [
+                "affected-only",
+                "review",
+                "disabled"
+              ]
+            }
+          },
+          "required": [
+            "integration"
+          ],
+          "additionalProperties": false
+        },
+        "versions": {
+          "type": "object",
+          "properties": {
+            "serviceVersion": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "releaseMode": {
+              "type": "string",
+              "enum": [
+                "independent",
+                "coordinated"
+              ]
+            },
+            "breakingChange": {
+              "type": "string",
+              "enum": [
+                "require-approval",
+                "hold"
+              ]
+            },
+            "artifactIdentity": {
+              "type": "string",
+              "const": "digest"
+            }
+          },
+          "required": [
+            "serviceVersion",
+            "releaseMode"
+          ],
+          "additionalProperties": false
+        },
+        "verification": {
+          "type": "object",
+          "properties": {
+            "checks": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "outcome",
+                      "compatibility",
+                      "regression",
+                      "contract",
+                      "integration",
+                      "migration",
+                      "recovery"
+                    ]
+                  },
+                  "repo": {
+                    "$ref": "#/$defs/__schema6"
+                  },
+                  "script": {
+                    "$ref": "#/$defs/__schema7"
+                  },
+                  "assertion": {
+                    "type": "string",
+                    "maxLength": 2048,
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "repo",
+                  "script",
+                  "assertion"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "checkSource": {
+              "type": "string",
+              "const": "protected-base"
+            },
+            "requireIndependentProof": {
+              "type": "boolean",
+              "const": true
+            },
+            "missingRequiredCheck": {
+              "type": "string",
+              "const": "hold"
+            },
+            "evidenceTTLSeconds": {
+              "$ref": "#/$defs/__schema10"
+            }
+          },
+          "required": [
+            "checks",
+            "checkSource"
+          ],
+          "additionalProperties": false
+        },
+        "delivery": {
+          "type": "object",
+          "properties": {
+            "inventoryRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "rollout": {
+              "minItems": 1,
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema5"
+              }
+            },
+            "strategy": {
+              "type": "string",
+              "enum": [
+                "expand-migrate-contract",
+                "rolling",
+                "canary",
+                "blue-green"
+              ]
+            },
+            "recovery": {
+              "type": "string",
+              "const": "verify-reverse-or-hold"
+            },
+            "environments": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/__schema5"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "targetRef": {
+                    "$ref": "#/$defs/__schema5"
+                  },
+                  "approvalRef": {
+                    "$ref": "#/$defs/__schema5"
+                  }
+                },
+                "required": [
+                  "targetRef"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "inventoryRef",
+            "rollout",
+            "strategy",
+            "recovery",
+            "environments"
+          ],
+          "additionalProperties": false
+        },
+        "routing": {
+          "type": "object",
+          "properties": {
+            "adapters": {
+              "minItems": 1,
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema11"
+              }
+            },
+            "objective": {
+              "type": "string",
+              "const": "cost-per-accepted-change"
+            },
+            "qualificationRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "maxAttempts": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "maxUSDPerOutcome": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "unknownPrice": {
+              "type": "string",
+              "enum": [
+                "hold",
+                "require-approved-rate"
+              ]
+            },
+            "escalationModels": {
+              "minItems": 1,
+              "maxItems": 1000,
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            }
+          },
+          "required": [
+            "adapters",
+            "objective",
+            "qualificationRef",
+            "maxAttempts",
+            "maxUSDPerOutcome",
+            "unknownPrice"
+          ],
+          "additionalProperties": false
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "poolRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "isolation": {
+              "type": "string",
+              "enum": [
+                "ephemeral",
+                "dedicated"
+              ]
+            },
+            "maxParallel": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "checkpoint": {
+              "type": "string",
+              "enum": [
+                "durable",
+                "disabled"
+              ]
+            }
+          },
+          "required": [
+            "poolRef"
+          ],
+          "additionalProperties": false
+        },
+        "integrations": {
+          "type": "object",
+          "properties": {
+            "issueTrackerRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "ciRef": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "notificationRef": {
+              "$ref": "#/$defs/__schema5"
+            }
+          },
+          "additionalProperties": false
+        },
+        "audit": {
+          "type": "object",
+          "properties": {
+            "requireSignedReceipt": {
+              "type": "boolean",
+              "const": true
+            },
+            "retentionPolicyRef": {
+              "$ref": "#/$defs/__schema5"
+            }
+          },
+          "required": [
+            "requireSignedReceipt"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "profile",
+        "scopeRef",
+        "autonomy"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "name",
+    "repositories",
+    "workerDefaults",
+    "networkPolicy",
+    "x-autonomi"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "__schema0": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "allOf": [
+        {
+          "pattern": "^\\S(.*\\S)?$"
+        },
+        {
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+        }
+      ]
+    },
+    "__schema1": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/__schema2"
+        },
+        "name": {
+          "$ref": "#/$defs/__schema2"
+        },
+        "codeForge": {
+          "type": "string",
+          "const": "github"
+        }
+      },
+      "required": [
+        "owner",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "__schema2": {
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$"
+    },
+    "__schema3": {
+      "type": "string",
+      "const": "github"
+    },
+    "__schema4": {
+      "not": {}
+    },
+    "__schema5": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,79}$"
+    },
+    "__schema6": {
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}\\/)[a-zA-Z0-9_.-]{1,128}\\/(?!\\.{1,2}$)[a-zA-Z0-9_.-]{1,128}$"
+    },
+    "__schema7": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
+    },
+    "__schema8": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(?!-)(?!.*\\.\\.)(?!.*\\.lock(?:\\/|$))(?!.*\\.(?:\\/|$))[a-zA-Z0-9_+-][a-zA-Z0-9_+.-]*(\\/[a-zA-Z0-9_+-][a-zA-Z0-9_+.-]*)*$"
+    },
+    "__schema9": {
+      "type": "string",
+      "enum": [
+        "semver",
+        "calver",
+        "customer"
+      ]
+    },
+    "__schema10": {
+      "type": "integer",
+      "exclusiveMinimum": 0,
+      "maximum": 9007199254740991
+    },
+    "__schema11": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "opencode",
+        "pi"
+      ]
+    }
+  }
+}

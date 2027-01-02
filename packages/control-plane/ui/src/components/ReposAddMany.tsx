@@ -1,14 +1,14 @@
 // Add many (Repositories page): list what a folder of checkouts or an owner's address holds, see one table, press one button. New file: Repos.tsx lists and adds
 // one repository; the list and the add of many have their own states (listing, listed, adding, stopped, done, failed). The words are in lib/connect_many.ts.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { authToken, base, HttpError, type WorkCaps } from "../api";
-import { addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
+import { authToken, base, HttpError, saveBlob, type WorkCaps } from "../api";
+import { applicationSaved, applicationPreview, applyApplication, getApplications, reviewApplication, type ApplicationPolicy, type ApplicationSummary, addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
 import { href } from "../lib/router";
-import { Button, TextField } from "./Controls";
+import { Button, Checkbox, CopyButton, Fold, Select, TextArea, TextField } from "./Controls";
 import { StateWord, type Weight } from "./LabelWord";
-import { Loading, Note } from "./Status";
+import { Loading, Note, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
 
 type Phase = "idle" | "listing" | "listed" | "starting" | "adding" | "reconciling" | "unread" | "stopped" | "done";
@@ -50,9 +50,75 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
   );
 }
 
+type Draft = { id: string; base: string; text: string; checked: ApplicationPolicy | null };
+
+/** The file declares these links. Indexed commits and observed deployment coverage are separate evidence. */
+function ApplicationImpact({ policy }: { policy: ApplicationPolicy }) {
+  const [repo, setRepo] = useState<string | null>(null);
+  const edges = policy.edges ?? [];
+  const selected = repo && policy.repositories.includes(repo) ? repo : edges[0]?.from ?? policy.repositories[0];
+  const links = edges.filter(e => e.from === selected || e.to === selected);
+  const command = "loki workspace factory factory.yaml --root ./checkouts --changed " +
+    (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(selected) ? selected : "owner/repo");
+  return <details className="lk-f2 lk-sm">
+    <summary>Declared connections ({edges.length})</summary>
+    <div className="lk-sect">
+      <Select label="Changed repository" value={selected} options={policy.repositories.map(value => ({ value, label: value }))} onChange={setRepo} />
+      {links.map(e => <p className="lk-long" key={JSON.stringify(e)}>
+        {e.from === selected ? <>Provides <strong>{e.contract}</strong> to {e.to}</> : <>Consumes <strong>{e.contract}</strong> from {e.from}</>}
+      </p>)}
+      {!links.length ? <p>No links declared for this repository. Other consumers may still exist.</p> : null}
+      <p>Download the reviewed file and place clean clones under <span className="lk-code">./checkouts</span>. Run this beside the file to check local impact.</p>
+      <p className="lk-code lk-long">{command}</p>
+      <CopyButton text={command} small label="Copy command" />
+    </div>
+  </details>;
+}
+
+export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset }: {
+  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onEdit: (text: string) => void; onReset: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const text = draft?.text ?? policy.yaml;
+  const source = draft && !draft.checked ? "Changes awaiting review" : draft ? "Reviewed changes" :
+    policy.state === "preview" ? "Generated from this list" : policy.state === "held" ? "Saved, import needs attention" :
+      policy.state === "running" ? "Saved, connecting repositories" : "Saved in this Hub";
+  return <section className="lk-sect" aria-label="Application settings">
+    <div className="lk-line"><strong className="lk-long">{policy.name}</strong><StateWord word="Observe only" weight="quiet" /></div>
+    <p className="lk-f2 lk-sm lk-long" role="status">{source} · {policy.repositories.length === 1 ? "1 repository" : `${policy.repositories.length} repositories`} · {policy.revision.slice(0, 10)}</p>
+    {policy.saved_at ? <p className="lk-f2 lk-sm lk-long">Saved by {policy.saved_by} <Time at={policy.saved_at} /></p> : null}
+    <p className="lk-f2 lk-sm">One shared configuration in this Hub. Connecting writes no files to your repositories and starts no coding runs.</p>
+    {policy.requestedMode !== policy.effectiveMode && !policy.warnings.length ? <Note tone="warn">The file requests {policy.requestedMode}. This Hub only records the application for observation.</Note> : null}
+    {policy.warnings.map((item, index) => <Note key={index} tone="warn">{item}</Note>)}
+    {policy.error ? <Note tone="warn">{policy.error}</Note> : null}
+    {draft && !draft.checked ? null : <ApplicationImpact policy={policy} />}
+    <Fold label="Configuration and source" open={open} onToggle={() => setOpen(!open)} />
+    {open ? <div className="lk-sect">
+      <p className="lk-f2 lk-sm lk-long">The Hub assigned <span className="lk-code">{policy.scopeRef}</span> to this import. Keep the scope and repositories unchanged when editing.</p>
+      {policy.connected?.length ? <details className="lk-f2 lk-sm">
+        <summary>Indexed revisions ({policy.connected.length})</summary>
+        <p>These commits were read by the Hub. Deployment status is separate.</p>
+        {policy.connected.map(row => <p className="lk-long" key={row.repository}>{row.repository} · <span className="lk-code">{row.commit_sha}</span></p>)}
+      </details> : null}
+      <div className="lk-code lk-tall"><TextArea kind="code" label="factory.yaml" value={text} rows={10} disabled={disabled} onChange={e => onEdit(e.target.value)} autoComplete="off"
+        help="Paste your settings here. Leave credentials out of this file. Review changes before saving." /></div>
+      <div className="lk-acts">
+        <Button small onClick={() => saveBlob(new Blob([text], { type: "application/yaml" }), "factory.yaml")}>Download factory.yaml</Button>
+        {draft ? <Button small disabled={disabled} onClick={onReset}>Discard edits</Button> : null}
+      </div>
+    </div> : null}
+  </section>;
+}
+
 /** Drawn on the Repositories page under Add a repository. caps: what this Hub said it can do here; onAdded: the repository list is read again. */
 export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded: () => void }) {
   const [place, setPlace] = useState("");
+  const [applications, setApplications] = useState<ApplicationSummary[]>([]);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const expected = useRef<ApplicationPolicy | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [skipPolicy, setSkipPolicy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [anyway, setAnyway] = useState<string[]>([]);
   const [rec, setRec] = useState<ManyView | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
@@ -111,6 +177,19 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     try { channel?.postMessage("refresh"); } catch { /* Other tabs can still reread on focus or their timer. */ }
   }, [channel, refreshHistory]);
 
+  // Saved applications remain accessible after an import leaves the pending list.
+  useEffect(() => {
+    if (!caps?.act) { expected.current = null; setApplications([]); setDraft(null); return; }
+    let active = true;
+    const permitted = fence();
+    void getApplications().then(items => {
+      if (active && permitted()) { setApplications(items); setAppsError(null); }
+    }).catch((e: unknown) => {
+      if (active && permitted()) { setApplications([]); setAppsError((e as Error).message); }
+    });
+    return () => { active = false; };
+  }, [caps?.act, historyRead, fence]);
+
   const taken = useCallback((v: ManyView, running: boolean): void => {
     setRec(v);
     setPhase(running ? "adding" : v.done_at ? "done" : countsOf(v.rows).added + countsOf(v.rows).failed + countsOf(v.rows).waiting > 0 ? "stopped" : "listed");
@@ -134,6 +213,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         setPending([]);
         if (importUnavailable(e)) {
           access.current.generation++;
+          expected.current = null; setApplications([]); setDraft(null);
           setNews([]); setRec(null); setPhase("idle"); setPlace(""); setSelected("");
           setRestoring(false);
         }
@@ -143,10 +223,11 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     return () => { current = false; };
   }, [caps?.act, historyRead, fence]);
 
-  const openImport = async (id: string): Promise<void> => {
-    if (!IMPORT_ID.test(id) || selected !== id || openingRef.current || addingRef.current || refreshRef.current) return;
+  const openImport = async (id: string, saved = false): Promise<void> => {
+    if (!IMPORT_ID.test(id) || (saved ? rec?.id !== id && !applications.some(a => a.id === id) : selected !== id) || openingRef.current || addingRef.current || refreshRef.current) return;
     const permitted = fence();
     openingRef.current = true;
+    setSelected(id); setDraft(null); setSkipPolicy(false);
     setOpening(true); setOpenError(null); setRec(null); setError(null); setPhase("idle");
     try {
       const v = await getMany(id);
@@ -222,8 +303,18 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         if (!current || !permitted()) return;
         if (v.id !== id) throw new Error("The Hub returned a different import. Open the selected import again.");
         taken(v, v.running === true);
+        if (expected.current?.id === id && applicationSaved(v, expected.current)) {
+          expected.current = null;
+          setDraft(null);
+        }
         if (!v.running) {
-          if (!v.done_at && phase === "reconciling") {
+          if (expected.current?.id === id) {
+            expected.current = null;
+            setDraft(d => d && { ...d, checked: null });
+            setError("The Hub did not confirm the reviewed configuration. Check the current version before saving again.");
+            notify();
+          }
+          else if (!v.done_at && phase === "reconciling") {
             setError(v.error ?? "The import is waiting. Review the recorded rows before continuing.");
           }
           else if (!v.done_at) { setPhase("stopped"); setError(v.error ?? null); }
@@ -252,6 +343,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     keepSelection("");
     setError(null);
     setPhase("listing");
+    setDraft(null); setSkipPolicy(false);
     try {
       const r = await listMany(where, also);
       if (!permitted()) return;
@@ -267,7 +359,29 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       setError((e as Error).message);
     }
   };
-  const go = async (): Promise<void> => {
+  const check = async (record: ManyView, edit: Draft): Promise<void> => {
+    if (!record.factory || addingRef.current || refreshRef.current || openingRef.current) return;
+    const permitted = fence();
+    if (!permitted()) return;
+    addingRef.current = true;
+    setChecking(true); setError(null);
+    try {
+      const response = await reviewApplication(record, edit.text);
+      if (!permitted()) return;
+      const checked = applicationPreview(record, response);
+      if (!response || response.yaml !== edit.text || !checked) throw new Error("The application changed. Refresh it before reviewing this file again.");
+      setDraft({ ...edit, text: checked.yaml, checked });
+    } catch (e) {
+      if (!permitted()) return;
+      if (importUnavailable(e)) { setDraft(null); setRec(null); setPhase("idle"); }
+      else if (e instanceof HttpError && e.status === 409) setPhase("unread");
+      setError((e as Error).message);
+    } finally {
+      addingRef.current = false;
+      if (live.current) setChecking(false);
+    }
+  };
+  const go = async (preview: ApplicationPolicy | null): Promise<void> => {
     if (!rec?.review_token || addingRef.current || refreshRef.current || openingRef.current) return;
     const permitted = fence();
     if (!permitted()) return;
@@ -282,7 +396,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       const current = await getMany(id);
       if (!permitted()) return;
       if (current.id !== id) throw new Error("The Hub returned a different import. Open the selected import again.");
-      if (current.done_at || current.running) {
+      if ((current.done_at && !preview) || current.running) {
         taken(current, current.running === true);
         if (current.done_at) {
           setPending(items => items.filter(item => item.id !== id));
@@ -297,9 +411,17 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         setError("This import changed since review. Check the updated list before continuing.");
         return;
       }
+      if (preview && (!current.factory || current.factory.revision !== rec.factory?.revision ||
+          current.factory.state !== rec.factory?.state || current.factory.scopeRef !== preview.scopeRef)) {
+        taken(current, false);
+        setError("These settings changed since review. Check the current version and review any edits again.");
+        return;
+      }
+      expected.current = preview;
       submitted = true;
-      const ack = await addMany(id, rec.review_token);
-      if (ack.id !== id || (ack.state !== "running" && ack.state !== "done")) throw new Error("The Hub has not confirmed this import.");
+      const ack = preview ? await applyApplication(preview) : await addMany(id, rec.review_token);
+      if (preview && (!("revision" in ack) || ack.revision !== preview.revision)) throw new Error("The Hub has not confirmed this configuration.");
+      if (ack.id !== id || (ack.state !== "running" && ack.state !== "done" && !(preview && ack.state === "held"))) throw new Error("The Hub has not confirmed this import.");
       if (permitted()) { setPhase("adding"); notify(); }
     } catch (e) {
       if (permitted()) {
@@ -324,12 +446,20 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const fresh = rec !== null && where === rec.place && phase !== "idle" && phase !== "listing";
   const todo = rec ? countsOf(rec.rows) : null;
   const left = todo ? todo.to_add + todo.waiting + todo.failed : 0;
-  const busy = opening || refreshing || phase === "listing" || phase === "starting" || phase === "adding" || phase === "reconciling";
+  const busy = checking || opening || refreshing || phase === "listing" || phase === "starting" || phase === "adding" || phase === "reconciling";
   const unread = phase === "unread";
   const needsReview = fresh && phase !== "done" && left > 0 && !rec?.review_token;
   const selectionUnopened = selected !== "" && selected !== rec?.id;
   const disk = rec ? diskText(rec) : null;
   const tight = rec !== null && rec.need_kb !== null && rec.need_kb > rec.free_kb;
+  const policy = fresh && rec ? rec.factory : undefined;
+  const edit = policy && !skipPolicy && draft?.id === rec?.id ? draft : null;
+  const conflict = !!edit && policy?.revision !== edit.base;
+  const creating = policy?.state === "preview" && !skipPolicy;
+  const preview = rec && policy && (creating || edit) ? applicationPreview(rec, edit ? edit.checked : null) : null;
+  const mustCheck = edit && (!edit.checked || !preview);
+  const cannotSave = conflict || !!((creating || edit) && (!rec?.review_token || (!mustCheck && !preview) || (mustCheck && !edit?.text.trim())));
+  const saved = policy && policy.state !== "preview" && phase === "done";
   const submit = (e: FormEvent): void => {
     e.preventDefault();
     if (busy || refreshRef.current || addingRef.current ||
@@ -337,14 +467,27 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     if (unread) {
       setError(null);
       setPhase("reconciling");
-    } else if (fresh && phase !== "done" && left > 0) void go();
+    } else if (cannotSave) return;
+    else if (fresh && rec && edit && mustCheck) void check(rec, edit);
+    else if (preview || (fresh && phase !== "done" && left > 0)) void go(preview);
+    else if (saved && rec) void openImport(rec.id, true);
     else void list(where, fresh ? chosenAnyway(rec, anyway) : []);
   };
-  const primary = unread || phase === "reconciling" ? "Check add progress" : phase === "listing" ? "Listing" : phase === "starting" ? "Requesting add" : phase === "adding" ? "Adding" : fresh && phase !== "done" && left > 0 ? (phase === "stopped" ? `Continue adding ${left}` : tight ? `Go on and add ${left}` : `Add ${left}`) : "Review repositories";
+  const primary = checking ? "Reviewing settings" : unread || phase === "reconciling" ? (policy ? "Refresh application" : "Check add progress") : phase === "listing" ? "Listing" : phase === "starting" ? "Requesting add" : phase === "adding" ? "Adding" :
+    mustCheck ? "Review changes" : preview ? (creating ? "Connect application" : "Save settings") : saved ? "Refresh application" : fresh && phase !== "done" && left > 0 ? (phase === "stopped" ? `Continue adding ${left}` : tight ? `Go on and add ${left}` : `Add ${left}`) : "Review repositories";
   return (
     <form className="lk-sect" onSubmit={submit}>
+      {applications.length ? <div className="lk-sect">
+        <label className="lk-label" htmlFor="saved-application">Saved applications</label>
+        <select id="saved-application" className="lk-in" value={applications.some(a => a.id === selected) ? selected : ""} disabled={busy || unread}
+          onChange={e => { if (e.target.value) void openImport(e.target.value, true); }}>
+          <option value="" disabled>Open a configuration</option>
+          {applications.map(a => <option key={a.id} value={a.id}>{a.name} ({a.count}) · {a.id}</option>)}
+        </select>
+      </div> : null}
+      {appsError ? <Note tone="warn">Saved applications could not be read. {appsError} <Button small onClick={() => refreshHistory()}>Try again</Button></Note> : null}
       {restoreError ? <Note tone="warn">Import history could not be read. {restoreError} <Button small onClick={() => refreshHistory()}>Check import history again</Button></Note> : null}
-      {pending.length || selected || openError ? <fieldset className="lk-sect" disabled={busy || unread}>
+      {pending.length || (selected && !saved) || openError ? <fieldset className="lk-sect" disabled={busy || unread}>
         <legend>Pending imports</legend>
         {pending.length || selected ? <>
           <label htmlFor="pending-repository-import">Select an import to review</label>
@@ -384,8 +527,15 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
           {phase === "done" && todo && todo.failed + todo.waiting > 0 ? <Note tone="warn" icon="alert">{todo.failed + todo.waiting} did not go in. Sign in again or free some space if a row says so, then review repositories again; what is added stays.</Note> : null}
         </div>
       ) : null}
-      {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Loki lists what is there first and adds nothing until you press Add. Repositories added by address are copied onto this machine and kept up to date.</p> : null}
-      <div className="lk-acts"><Button kind="main" type="submit" disabled={busy || (!unread && (!!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button></div>
+      {policy?.state === "preview" ? <Checkbox checked={!skipPolicy} disabled={busy || unread} onChange={v => setSkipPolicy(!v)} label="Save these repositories as an application" /> : null}
+      {conflict ? <Note tone="warn">The saved configuration changed while you were editing. Download your draft, discard edits and review the current file before saving.</Note> : null}
+      {policy && (policy.state !== "preview" || creating) ? <ApplicationSettings key={policy.id} policy={preview ?? policy} draft={edit}
+        disabled={busy || unread} onReset={() => { setDraft(null); setError(null); }}
+        onEdit={text => { setDraft({ id: policy.id, base: edit?.base ?? policy.revision, text, checked: null }); setError(null); }} /> : null}
+      {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Review the list first, then connect the repositories as one application. The Hub copies remote repositories onto this machine and keeps them up to date.</p> : null}
+      <div className="lk-acts"><Button kind="main" type="submit" disabled={busy || (!unread && (cannotSave || !!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button>
+        {saved && !edit && rec ? <Button disabled={busy || unread} onClick={() => void list(rec.place, chosenAnyway(rec, anyway))}>Review as a new list</Button> : null}
+      </div>
     </form>
   );
 }

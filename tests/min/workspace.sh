@@ -194,6 +194,42 @@ done <<< "$out"
 PRJ="$T/proj"; mkdir -p "$PRJ"; git -C "$PRJ" init -q -b main && printf 'x\n' > "$PRJ/a" && git -C "$PRJ" add -A && git -C "$PRJ" commit -q -m init
 printf 'workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: %s}\n      - {repo: acme/web, path: %s, after: [acme/api]}\n    integration: {command: "test -d \\"$LOKI_WS_DIR_ACME_API\\"", timeout_s: 30}\n' "$R/api" "$R/web" > "$PRJ/loki.yaml"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "workspace: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+for case_name in factory-profile factory-replay; do
+    if result="$(bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$case_name.ts" "$T" 2>&1)"; then
+        ok "$case_name"
+    else
+        bad "$case_name: $result"
+    fi
+done
+cat > "$T/factory.yaml" <<'YAML'
+schemaVersion: "0.2.0"
+name: shop
+repositories: [{owner: acme, name: api}, {owner: acme, name: web}]
+workerDefaults: {model: unbound}
+networkPolicy: {}
+x-autonomi:
+  profile: 1
+  scopeRef: demo/commerce/shop
+  autonomy: {requestedMode: observe}
+  services:
+    writer: {repo: acme/api, provides: [orders]}
+    reader: {repo: acme/web, consumes: [orders]}
+  contracts:
+    orders: {kind: library, source: writer, path: package.json, compatibility: backward}
+YAML
+for part in api web; do git -C "$R/$part" remote add origin "https://github.com/acme/$part.git"; done
+factory_cli() {
+    GH_HOST=github.com bun "$ROOT/loki-ts/dist/loki.js" workspace factory "$T/factory.yaml" --root "$R" --changed acme/api "$@"
+}
+if report="$(factory_cli)" && digest="$(python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["declaredImpact"]==["acme/api","acme/web"] and len(r["edges"])==1 and r["effectiveMode"]=="observe" and all(v for _,v in r["revisions"]);print(r["digest"])' <<< "$report")" &&
+    factory_cli --expect "$digest" >/dev/null; then
+    ok "packaged factory planning checks customer edges and current checkouts"
+else bad "factory CLI plan or readback failed"; fi
+printf '\n' >> "$T/factory.yaml"
+if factory_cli --expect "$digest" >/dev/null 2>&1; then bad "accepted stale plan"; else ok "stale plan refused"; fi
+git -C "$R/api" remote set-url origin https://github.com/another/api
+if factory_cli >/dev/null 2>&1; then bad "accepted swapped repository"; else ok "checkout identity mismatch refused"; fi
+for part in api web; do git -C "$R/$part" remote remove origin; done
 e2e="$(cd "$PRJ" && bun "$ROOT/loki-ts/dist/loki.js" workspace list 2>&1)"
 [ "$e2e" = "shop: acme/api, acme/web" ] && ok "loki workspace list reads the loki.yaml" || bad "workspace list: $e2e"
 printf 'workspaces:\n  shop:\n    repoz: []\n' > "$PRJ/loki.yaml"

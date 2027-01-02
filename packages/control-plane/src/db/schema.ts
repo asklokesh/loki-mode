@@ -720,6 +720,22 @@ export const runNotes = sqliteTable("run_notes", {
   refused: text("refused"),
 }, (t) => [index("run_notes_run").on(t.sourceId, t.runId)]);
 
+// Reviewed inventory bindings. Immutable generations allow a stale concurrent update to fail on either database.
+export const knowledgeFactories = sqliteTable("knowledge_factories", {
+  tenant: text("tenant").notNull(),
+  listId: text("list_id").notNull(),
+  generation: integer("generation").notNull(),
+  revision: text("revision").notNull(),
+  previousRevision: text("previous_revision"),
+  reviewToken: text("review_token").notNull(),
+  selection: text("selection").notNull(),
+  name: text("name").notNull(),
+  repoCount: integer("repo_count").notNull(),
+  yaml: text("yaml").notNull(),
+  savedAt: text("saved_at").notNull(),
+  savedBy: text("saved_by").notNull(),
+}, (t) => [primaryKey({ columns: [t.tenant, t.listId, t.generation] })]);
+
 // ---- The index service (#1027, routes/knowledge.ts and loki-ts/src/knowledge/pushes.ts). The newest commit a push event named for a connected repository.
 // Until the index has read that commit, nothing known about the repository is served as current. state: waiting | indexing | done | failed.
 export const knowledgePushes = sqliteTable("knowledge_pushes", {

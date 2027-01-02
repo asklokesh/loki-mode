@@ -246,6 +246,116 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
     readFileSync(join(dir, `${id}.json`), "utf8") === persisted, { current, history, replay });
 }
 
+// Application bindings use the same caller, approved list, generation and add lock as the legacy import.
+const apply = ({ id, review_token, yaml, revision }: { id: string; review_token: string; yaml: string; revision: string }) =>
+  ({ id, review_token, yaml, revision, factory: "apply" });
+const factories = POST + "?factories=1";
+let retainedRevision = "";
+{
+  const place = join(scratch, "app");
+  const folders = [repo(join(place, "api")), repo(join(place, "worker"))];
+  execFileSync("git", ["init", "-q", "-b", "main", join(place, "empty")]);
+  const listed = await call(mine, "POST", POST, O, { place });
+  const { factory: generated, id } = listed.body;
+  say("F1 generated application excludes skipped rows and local paths", generated?.state === "preview" && generated.review_token === listed.body.review_token &&
+    generated.previous_revision === null && generated.repositories.slice().sort().join(",") === "local/api,local/worker" && !generated.yaml.includes(scratch), listed);
+  const badScope = await call(mine, "POST", POST, O, { ...apply(generated), factory: "preview", yaml: generated.yaml.replace("name: api", "name: elsewhere") });
+  const stale = await call(mine, "POST", POST, O, { ...apply(generated), yaml: generated.yaml + "\n# unchecked" });
+  const invalid = await call(mine, "POST", POST, O, { ...apply(generated), factory: "preview", yaml: generated.yaml + "\nname: duplicate" });
+  say("F2 no change on substituted scope, stale revision or malformed YAML", badScope.status === 400 && stale.status === 409 && invalid.status === 400 &&
+    (await call(mine, "GET", factories, O)).body.factories.length === 0 && !(await call(mine, "GET", POST + "/" + id, O)).body.running, { badScope, stale, invalid });
+  const a = await call(mine, "POST", POST, O, apply(generated));
+  let current = await call(mine, "GET", POST + "/" + id, O);
+  for (let i = 0; i < 300 && current.body.running; i++) {
+    await Bun.sleep(10);
+    current = await call(mine, "GET", POST + "/" + id, O);
+  }
+  const replay = await call(mine, "POST", POST, O, apply(generated));
+  const saved = current.body.factory;
+  say("F3 one apply actually indexes both selected checkouts and replay creates no duplicate", a.status === 202 && current.body.counts.added === 2 &&
+    saved.state === "done" && replay.body.revision === generated.revision && saved.connected.length === 2 &&
+    saved.connected.every((c: any) => folders.some(folder => execFileSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() === c.commit_sha)) &&
+    (await call(mine, "GET", factories, O)).body.factories.length === 1, { a, current, replay });
+  const update = { ...apply(saved), factory: "preview" };
+  const contracts = `
+  services:
+    producer: {repo: local/api, provides: [orders]}
+    reader: {repo: local/worker, consumes: [orders]}
+  contracts:
+    orders: {kind: asyncapi, source: producer, path: events.yaml, compatibility: backward}
+`;
+  const first = await call(mine, "POST", POST, O, { ...update, yaml: saved.yaml.replace("requestedMode: observe", "requestedMode: production") + contracts });
+  const cycle = await call(mine, "POST", POST, O, { ...update, yaml: saved.yaml +
+    contracts.replace("repo: local/api", "repo: local/api, consumes: [updates]").replace("repo: local/worker", "repo: local/worker, provides: [updates]") +
+    "    updates: {kind: asyncapi, source: reader, path: updates.yaml, compatibility: backward}\n" });
+  say("F3b producer precedes its consumer and an application cycle is refused", first.body.order?.join(",") === "local/api,local/worker" &&
+    first.body.edges?.[0]?.contract === "orders" && first.body.edges[0].from === "local/api" && first.body.edges[0].to === "local/worker" &&
+    cycle.status === 400 && /cycle/i.test(cycle.body.error), { first, cycle });
+  const second = await call(mine, "POST", POST, O, { ...update, yaml: saved.yaml + "\n# alternative" });
+  const applied = await call(mine, "POST", POST, O, apply(first.body));
+  const conflict = await call(mine, "POST", POST, O, apply(second.body));
+  retainedRevision = applied.body.revision;
+  say("F4 caller intent never grants deployment, concurrent edit requires new preview", first.body.requestedMode === "production" && applied.body.effectiveMode === "observe" &&
+    applied.body.warnings.length > 0 && applied.body.previous_revision === generated.revision && conflict.status === 409 &&
+    mine.db.$client.query("select count(*) as n from knowledge_factories where list_id = ?").get(id)?.n === 2, { first, applied, conflict });
+  const next = await call(mine, "POST", POST, O, { place });
+  const joined = await call(mine, "POST", POST, O, apply(next.body.factory));
+  const picker = await call(mine, "GET", factories + "&summary=1", O);
+  say("F5 two applications share indexed sources and the picker omits YAML", next.body.done_at && joined.body.state === "done" &&
+    joined.body.connected.length === 2 && picker.body.factories.length === 2 && picker.body.factories.every((r: any) => r.count === 2 && !r.yaml), { next, joined, picker });
+  const path = join(knowledgeDir(), "many", next.body.id + ".json");
+  // A process stopped after indexing one row. Resume the rest with the same saved revision.
+  const waiting = JSON.parse(readFileSync(path, "utf8"));
+  const retryRow = waiting.rows.find((r: any) => r.state === "already");
+  retryRow.state = "waiting";
+  waiting.done_at = null;
+  writeFileSync(path, JSON.stringify(waiting));
+  const interrupted = await call(mine, "GET", POST + "/" + next.body.id, O);
+  const resumed = await call(mine, "POST", POST, O, { go: true, id: next.body.id, review_token: interrupted.body.review_token });
+  let result = await call(mine, "GET", POST + "/" + next.body.id, O);
+  for (let i = 0; i < 300 && result.body.running; i++) {
+    await Bun.sleep(10);
+    result = await call(mine, "GET", POST + "/" + next.body.id, O);
+  }
+  say("F5b interrupted import credits only completed rows and resumes without changing policy", interrupted.body.factory.state === "held" &&
+    interrupted.body.factory.connected.length === 1 && resumed.status === 202 && result.body.factory.state === "done" &&
+    result.body.factory.connected.length === 2 && result.body.factory.revision === joined.body.revision, { interrupted, resumed, result });
+  const store = new KnowledgeStore(mine.db.$client, knowledgeDir(), "", undefined, () => "test");
+  const source = joined.body.connected[0].source_id;
+  store.noteLook(source, "Read failed.");
+  const staleSource = await call(mine, "GET", POST + "/" + next.body.id, O);
+  say("F5c a failed refresh cannot advertise a stale indexed commit", staleSource.body.factory.state === "held" &&
+    staleSource.body.factory.connected.length === 1, staleSource);
+  store.noteLook(source, null);
+  const moved = JSON.parse(readFileSync(path, "utf8"));
+  moved.rows.find((r: any) => r.state === "already").folder = join(scratch, "replaced");
+  writeFileSync(path, JSON.stringify(moved));
+  const changed = await call(mine, "GET", POST + "/" + next.body.id, O);
+  say("F6 identical label with a replaced checkout is held", changed.body.factory.state === "held" && !changed.body.factory.connected.length, changed);
+}
+{
+  const id = "km-ff77ff77ff77";
+  const address = "https://host.example.test/acme/web";
+  record(id, "red", { listed: 1, done_at: "2026-12-22T09:30:00.000Z", rows: [
+    { name: "acme/web", address, folder: null, archived: false, fork: false, empty: false, size_kb: 100, state: "already", why: null },
+  ] });
+  people.setProvider(net.db, "blue", { kind: "oidc", issuer: "https://blue.example.test", client_id: "client", default_role: "viewer", base_url: "https://blue.example.test" });
+  const red = await call(net, "GET", POST + "/" + id, tok.ann!);
+  const grant = apply(red.body.factory);
+  const admin = await call(net, "POST", POST, tok.ann!, grant);
+  const viewer = await call(net, "POST", POST, tok.vic!, grant);
+  const other = await call(net, "POST", POST, tok.bo!, grant);
+  const blue = await call(net, "GET", factories, tok.bo!);
+  const redList = await call(net, "GET", factories, tok.ann!);
+  say("F7 only an unscoped organisation admin can bind their own import, a missing source is never credited", admin.status === 202 &&
+    admin.body.state === "held" && viewer.status === 403 && other.status === 404 && blue.status === 200 && blue.body.factories.length === 0 &&
+    redList.body.factories.length === 1 && redList.body.factories[0].repositories[0] === "acme/web", { admin, viewer, other, blue, redList });
+}
 mine.close();
 net.close();
+const afterRestart = createApp({ dbPath: join(scratch, "mine.db"), token: O, owner: "me", loopbackOnly: true, repoDir: scratch, startBin: "/bin/false" });
+const recovered = await call(afterRestart, "GET", factories, O);
+say("F8 restart preserves the latest reviewed revision and the exact indexed repositories", !!retainedRevision &&
+  recovered.body.factories.some((f: any) => f.revision === retainedRevision && f.state === "done" && f.connected.length === 2), recovered);
+afterRestart.close();
 process.exit(bad === 0 ? 0 : 1);

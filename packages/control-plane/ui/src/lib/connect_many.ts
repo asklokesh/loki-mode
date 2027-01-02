@@ -7,7 +7,7 @@ import { hubGet } from "./pages";
 // imported: that file reaches server code the page build does not compile.
 export type ManyState = "to_add" | "added" | "already" | "skipped" | "failed" | "waiting";
 export interface ManyRow { name: string; address: string | null; folder: null; archived: boolean; fork: boolean; empty: boolean; size_kb: number | null; state: ManyState; why: string | null }
-export interface ManyRecord { schema: 1; id: string; place: string; kind: "folder" | "owner" | "file"; org: string | null; by: string; at: string; listed: number; rows: ManyRow[]; need_kb: number | null; free_kb: number; said: string | null; done_at: string | null; review_token?: string }
+export interface ManyRecord { schema: 1; id: string; place: string; kind: "folder" | "owner" | "file"; org: string | null; by: string; at: string; listed: number; rows: ManyRow[]; need_kb: number | null; free_kb: number; said: string | null; done_at: string | null; review_token?: string; factory?: ApplicationPolicy }
 export type ManyCounts = Record<ManyState, number>;
 /** A list as the server answers it for one id: the record, its counts, and whether this Hub is adding it now. */
 export type ManyView = ManyRecord & { counts?: ManyCounts; running?: boolean; /** why the last add stopped, when it did */ error?: string | null };
@@ -20,6 +20,47 @@ export const addMany = (id: string, review_token: string): Promise<{ id: string;
   sendJson("POST", "/v1/knowledge/connect", { go: true, id, review_token });
 export const getMany = (id: string): Promise<ManyView> => hubGet(`/v1/knowledge/connect/${encodeURIComponent(id)}`, { fresh: true });
 export const getManyOpen = (pendingOnly = false): Promise<ManyOpenAnswer> => hubGet(`/v1/knowledge/connect${pendingOnly ? "?pending_only=1" : ""}`, { fresh: true });
+
+/** The Hub resolves the customer file. A preview is not permission to start work. */
+export interface ApplicationPolicy {
+  id: string; name: string; scopeRef: string; repositories: string[]; yaml: string;
+  revision: string; previous_revision: string | null; review_token: string;
+  requestedMode: string; effectiveMode: "observe"; warnings: string[];
+  state: "preview" | "running" | "done" | "held"; error?: string | null;
+  saved_by?: string; saved_at?: string;
+  edges: { from: string; to: string; contract: string }[];
+  connected?: { repository: string; source_id: string; commit_sha: string }[];
+}
+
+export type ApplicationSummary = Pick<ApplicationPolicy, "id" | "name"> & { count: number };
+export const getApplications = async (): Promise<ApplicationSummary[]> => {
+  const answer = await hubGet<{ factories?: ApplicationSummary[] }>("/v1/knowledge/connect?factories=1&summary=1", { fresh: true });
+  return Array.isArray(answer.factories) ? answer.factories : [];
+};
+
+export function applicationPreview(record: ManyRecord, checked: ApplicationPolicy | null): ApplicationPolicy | null {
+  const policy = record.factory;
+  if (!policy || policy.effectiveMode !== "observe" || !record.review_token || record.id !== policy.id || record.review_token !== policy.review_token) return null;
+  if (!checked) return policy.state === "preview" ? policy : null;
+  if (checked.effectiveMode !== "observe" || checked.state !== "preview" || checked.id !== policy.id || checked.scopeRef !== policy.scopeRef ||
+      checked.review_token !== record.review_token || checked.previous_revision !== (policy.state === "preview" ? null : policy.revision)) return null;
+  return checked;
+}
+
+/** An HTTP acknowledgement alone cannot establish that this exact application was saved. */
+export function applicationSaved(view: ManyView, expected: ApplicationPolicy): boolean {
+  const current = view.factory;
+  return !!current && current.state !== "preview" && view.id === expected.id && current.id === expected.id &&
+    current.revision === expected.revision && current.scopeRef === expected.scopeRef &&
+    current.effectiveMode === "observe" && current.yaml === expected.yaml;
+}
+
+export const reviewApplication = (record: ManyRecord, yaml: string): Promise<ApplicationPolicy> =>
+  sendJson("POST", "/v1/knowledge/connect", { id: record.id, review_token: record.review_token, factory: "preview", yaml,
+    ...(record.factory && record.factory.state !== "preview" ? { revision: record.factory.revision } : {}) });
+
+export const applyApplication = (preview: ApplicationPolicy): Promise<ApplicationPolicy> =>
+  sendJson("POST", "/v1/knowledge/connect", { id: preview.id, review_token: preview.review_token, factory: "apply", yaml: preview.yaml, revision: preview.revision });
 
 /** Tabs in the same authorized import scope exchange only an invalidation notice. */
 export async function importChannelName(): Promise<string | null> {

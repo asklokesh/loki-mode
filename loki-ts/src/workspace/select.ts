@@ -59,6 +59,11 @@ export function orderRepos(ws: Workspace): RepoEntry[] {
     const essential = proof.essential ?? [];
     if ((proof.essential && !essential.length) || new Set(essential).size !== essential.length || essential.some((id) => !names.includes(id))) throw new Error("integration.proof.essential must name distinct workspace members by owner/name");
   }
+  return orderByDependencies(entries);
+}
+
+/** Stable topological order for already validated identities and dependencies. No filesystem access. */
+export function orderByDependencies(entries: RepoEntry[]): RepoEntry[] {
   const done = new Set<string>(), ordered: RepoEntry[] = [];
   let remaining = entries;
   while (remaining.length) {
@@ -272,4 +277,27 @@ export function inferEdges(entries: RepoEntry[], roots: Record<string, string | 
     review.push(`${row.from}${row.to && row.to !== row.from ? " -> " + row.to : ""}: ${row.name}${where}`);
   }
   return { proposed, evidence, review };
+}
+
+/** Project declared service contracts to repo edges. Several services may share
+ * one checkout. Keep evidence per contract, but only one ordering edge per pair. */
+export function factoryDependencies(
+  repos: readonly string[],
+  services: Record<string, { repo: string; consumes?: readonly string[] }>,
+  contracts: Record<string, { source: string }>,
+) {
+  const deps = new Map(repos.map(repo => [repo, new Set<string>()]));
+  const uniq = new Map<string, { from: string; to: string; contract: string }>();
+  for (const { repo: to, consumes } of Object.values(services)) {
+    for (const contract of consumes ?? []) {
+      const def = Object.hasOwn(contracts, contract) && contracts[contract];
+      const from = def && Object.hasOwn(services, def.source) && services[def.source]?.repo;
+      if (!from || !deps.has(from) || !deps.has(to)) throw new Error("Unresolved application contract");
+      if (from === to) continue;
+      deps.get(to)!.add(from);
+      uniq.set(JSON.stringify([from, to, contract]), { from, to, contract });
+    }
+  }
+  const edges = [...uniq.keys()].sort().map(k => uniq.get(k)!);
+  return { edges, dependencies: Object.fromEntries(repos.map(r => [r, [...deps.get(r)!].sort()])) };
 }
