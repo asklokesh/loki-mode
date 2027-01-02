@@ -2,9 +2,9 @@ import "./home-guard.ts";
 // Paired controls exercise the same local evidence comparator as workspace factory.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { compareReplay, evaluateReplay } from "../../../loki-ts/src/workspace/replay.ts";
+import { runComparison, compareReplay, evaluateReplay } from "../../../loki-ts/src/workspace/replay.ts";
 
 const config = `schemaVersion: "0.2.0"
 name: orders
@@ -89,5 +89,30 @@ if (dir) {
     writeFileSync(file, Buffer.alloc(1024 * 1024 + 1));
     assert.ok(!evaluateReplay(file, config, heads).passed);
   } finally { unlinkSync(file); }
+}
+if (dir) {
+  const root = realpathSync(dir), file = join(root, "probe-" + randomUUID());
+  const beforeDir = file + "-old", afterDir = file + "-new";
+  mkdirSync(beforeDir); mkdirSync(afterDir);
+  const before = { dirs: { "org/api": beforeDir, "partner/worker": beforeDir }, revisions: Object.entries(proof.before.revisions) };
+  const after = { dirs: { "org/api": afterDir, "partner/worker": afterDir }, revisions: heads };
+  const execute = () => runComparison(file, config, before, after);
+  const check = `case "$LOKI_WORKSPACE_DIRS" in
+  *-old*) echo '{"once":"fail","ordinary":"pass"}' ;;
+  *) echo '{"once":"pass","ordinary":"pass"}' ;;
+esac
+`;
+  writeFileSync(file, check, { flag: "wx" });
+  try {
+    assert.equal((await execute()).passed, true);
+    await assert.rejects(() => runComparison(file, config, before, before), /identical/);
+    await assert.rejects(() => runComparison(file, config, before, { ...after, dirs: { ...after.dirs, "org/api": root } }), /outside/);
+    for (const command of ["exit 2", "echo invalid", "echo '{}'", "echo '{\"once\":\"skip\",\"ordinary\":\"pass\"}'"]) {
+      writeFileSync(file, command);
+      await assert.rejects(execute);
+    }
+    writeFileSync(file, `echo '{"once":"pass","ordinary":"pass"}'`);
+    assert.equal((await execute()).passed, false);
+  } finally { unlinkSync(file); rmdirSync(beforeDir); rmdirSync(afterDir); }
 }
 console.log(`factory replay: red-to-green comparison passed and ${cases} negative controls held${dir ? " with file checks" : ""}`);

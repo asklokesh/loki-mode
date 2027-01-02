@@ -53,7 +53,9 @@ function describe(row: Binding, parsed: ReturnType<typeof parseFactoryYaml>, rev
   // Use the same order as the CLI without resolving a caller-controlled path on the Hub.
   const { edges, dependencies } = factoryDependencies(repositories, parsed.profile.services ?? {}, parsed.profile.contracts ?? {});
   const order = orderByDependencies(repositories.map(repo => ({ repo, after: dependencies[repo] }))).map(r => r.repo);
-  return { id: row.list_id, name, scopeRef, repositories, edges, order, requestedMode, effectiveMode, warnings, yaml: row.yaml,
+  const { branches, versions, services, verification, changes } = parsed.profile;
+  const planning = { branches, versions, services, verification, changes };
+  return { id: row.list_id, name, scopeRef, repositories, edges, order, planning, requestedMode, effectiveMode, warnings, yaml: row.yaml,
     revision: row.revision, previous_revision: row.previous_revision, review_token, state, error };
 }
 type Locations = Map<string, { id: string; commit_sha: string | null }>;

@@ -21,15 +21,34 @@ export const addMany = (id: string, review_token: string): Promise<{ id: string;
 export const getMany = (id: string): Promise<ManyView> => hubGet(`/v1/knowledge/connect/${encodeURIComponent(id)}`, { fresh: true });
 export const getManyOpen = (pendingOnly = false): Promise<ManyOpenAnswer> => hubGet(`/v1/knowledge/connect${pendingOnly ? "?pending_only=1" : ""}`, { fresh: true });
 
+interface ApplicationBranches { integration: string; supported?: string[] }
+interface ApplicationPlan {
+  branches?: ApplicationBranches & { hotfixBase?: string; forwardPort?: string; backport?: string };
+  versions?: { serviceVersion: string; releaseMode: string };
+  services?: Record<string, { repo: string; path?: string; branchMap?: ApplicationBranches; versionScheme?: string }>;
+  changes?: Record<string, { proofRefs: string[]; requireReproduction?: boolean; approvalRef?: string }>;
+  verification?: { checks: Record<string, { kind: string; repo: string; assertion: string }> };
+}
+
 /** The Hub resolves the customer file. A preview is not permission to start work. */
 export interface ApplicationPolicy {
   id: string; name: string; scopeRef: string; repositories: string[]; yaml: string;
   revision: string; previous_revision: string | null; review_token: string;
   requestedMode: string; effectiveMode: "observe"; warnings: string[];
   state: "preview" | "running" | "done" | "held"; error?: string | null;
-  saved_by?: string; saved_at?: string;
+  saved_by?: string; saved_at?: string; planning?: ApplicationPlan;
   edges: { from: string; to: string; contract: string }[];
   connected?: { repository: string; source_id: string; commit_sha: string }[];
+}
+
+/** Rename only the single generated root key. A changed template or a saved file stays in the YAML editor. */
+export function namedStarter(policy: ApplicationPolicy, name: string): string | null {
+  if (policy.state !== "preview" || policy.previous_revision !== null || !policy.yaml.startsWith("schemaVersion: 0.2.0\nname: ")) return null;
+  const fields = policy.yaml.match(/^name: .*$/gm);
+  if (fields?.length !== 1 || ![policy.name, JSON.stringify(policy.name)].includes(fields[0].slice(6)) ||
+      !policy.yaml.startsWith("schemaVersion: 0.2.0\n" + fields[0] + "\nrepositories:\n")) return null;
+  if (policy.name === name) return policy.yaml;
+  return policy.yaml.replace(/^name: .*$/m, () => "name: " + JSON.stringify(name));
 }
 
 export type ApplicationSummary = Pick<ApplicationPolicy, "id" | "name"> & { count: number };

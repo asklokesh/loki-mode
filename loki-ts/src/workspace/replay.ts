@@ -96,28 +96,83 @@ export function compareReplay(raw: string, config: string, revisions: Heads): Re
   return result;
 }
 
+export function readStableEvidence(file: string): string {
+  const prior = lstatSync(file);
+  if (!prior.isFile() || prior.size > MAX_BYTES) throw new Error();
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const data = Buffer.alloc(prior.size + 1);
+    let size = 0;
+    while (size < data.length) {
+      const n = readSync(fd, data, size, data.length - size, null);
+      if (!n) break;
+      size += n;
+    }
+    if (size !== prior.size) throw new Error();
+    for (const now of [fstatSync(fd), lstatSync(file)]) {
+      if (!now.isFile() || now.dev !== prior.dev || now.ino !== prior.ino || now.size !== size ||
+          now.mtimeMs !== prior.mtimeMs || now.ctimeMs !== prior.ctimeMs) throw new Error();
+    }
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.subarray(0, size));
+    return raw;
+  } finally { closeSync(fd); }
+}
+
 export function evaluateReplay(file: string, config: string, revisions: Heads): Result {
   try {
-    const prior = lstatSync(file);
-    if (!prior.isFile() || prior.size > MAX_BYTES) throw new Error();
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    try {
-      const data = Buffer.alloc(prior.size + 1);
-      let size = 0;
-      while (size < data.length) {
-        const n = readSync(fd, data, size, data.length - size, null);
-        if (!n) break;
-        size += n;
-      }
-      if (size !== prior.size) throw new Error();
-      for (const now of [fstatSync(fd), lstatSync(file)]) {
-        if (!now.isFile() || now.dev !== prior.dev || now.ino !== prior.ino || now.size !== size ||
-            now.mtimeMs !== prior.mtimeMs || now.ctimeMs !== prior.ctimeMs) throw new Error();
-      }
-      const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data.subarray(0, size));
-      return compareReplay(raw, config, revisions);
-    } finally { closeSync(fd); }
+    return compareReplay(readStableEvidence(file), config, revisions);
   } catch {
     return { ...empty(), reasons: ["Expected one stable regular UTF-8 replay file up to 1 MiB."] };
   }
+}
+
+// The local operator supplies the check program directly. Never select a
+// program from the application profile or from either version under test.
+export async function runComparison(
+  script: string, config: string,
+  before: { dirs: Record<string, string>; revisions: Heads },
+  after: { dirs: Record<string, string>; revisions: Heads },
+) {
+  const { dirname, isAbsolute, relative, resolve, sep } = await import("node:path");
+  const { realpathSync } = await import("node:fs");
+  const { run } = await import("../util/shell.ts");
+  if (!isAbsolute(script) || realpathSync(script) !== resolve(script))
+    throw new Error("Choose an absolute, non-linked operator check outside both sets of repositories.");
+  const { profile, repositories } = parseFactoryYaml(config);
+  if (!exact(before.dirs, repositories) || !exact(after.dirs, repositories))
+    throw new Error("Incomplete checkout locations.");
+  const dirs = [...Object.values(before.dirs), ...Object.values(after.dirs)].map(d => realpathSync(d));
+  if (dirs.some(d => { const rel = relative(d, script); return rel !== ".." && !rel.startsWith(".." + sep); }))
+    throw new Error("Keep the operator check outside all checkouts.");
+  const content = readStableEvidence(script);
+  if (Buffer.byteLength(content) > 60000 || content.includes("\0")) throw new Error("Expected a text check up to 60000 bytes.");
+  const checks = profile.verification?.checks ?? {};
+  const ids = Object.keys(checks);
+  if (!ids.some(id => checks[id]!.kind === "outcome")) throw new Error("Declare a customer outcome to test.");
+  if (JSON.stringify(before.revisions) === JSON.stringify(after.revisions))
+    throw new Error("The two checkout sets have identical revisions.");
+  const side = async ({ dirs, revisions }: typeof before) => {
+    const locations = JSON.stringify(dirs);
+    if (Buffer.byteLength(locations) > 60000) throw new Error("Checkout inventory too large for a local check.");
+    const result = await run(["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LOKI_WORKSPACE_DIRS=" + locations, "/bin/sh", "-c", content],
+      { check: true, group: true, cwd: dirname(script) });
+    if (result.exitCode !== 0 || result.timedOut || result.hung || result.silent || result.stdout.length > 65536)
+      throw new Error("The operator check did not complete. No behavior inferred.");
+    let values: unknown;
+    try { values = JSON.parse(result.stdout); } catch { throw new Error("Expected one JSON object from the operator check."); }
+    if (!exact(values, ids) || duplicateKey(result.stdout) !== null) throw new Error("Expected every declared check exactly once.");
+    const outcomes = ids.map(id => {
+      const status = values[id];
+      if (status !== "pass" && status !== "fail") throw new Error("A check did not report pass or fail.");
+      return { id, status, sha256: sha(content) };
+    });
+    return { revisions: Object.fromEntries(revisions.map(row => [row[0]!, row[1]])), checks: outcomes };
+  };
+  // The same operator probe may share a port or database. Do not count a
+  // collision between its two executions as a reproduced failure.
+  const first = await side(before);
+  const last = await side(after);
+  if (content !== readStableEvidence(script)) throw new Error("The operator check changed. Repeat the comparison.");
+  const record = { schema: "autonomi.replay/1", configSha256: sha(config), before: first, after: last };
+  return { ...compareReplay(JSON.stringify(record), config, after.revisions), basis: "local-operator-check", record };
 }

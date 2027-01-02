@@ -116,7 +116,7 @@ Download the configuration and supply a directory containing checkouts at `owner
 loki workspace factory factory.yaml --root ./checkouts --changed acme/pricing
 ```
 
-The JSON includes declared ordering and dependencies, a separate advisory scan of the checkouts, service branch and version declarations, unresolved evidence references and a digest. Repeat with the same arguments and `--expect DIGEST` to detect a changed plan. Read [historical comparison](FACTORY-REPLAY.md) to compare CI results from before and after a fix. Never treat a matching digest as a permission grant, an attestation of all files or evidence of a deployment.
+The JSON includes declared ordering and dependencies, a separate advisory scan of the checkouts, service branch and version declarations, unresolved evidence references and a digest. Repeat with the same arguments and `--expect DIGEST` to detect a changed plan. Read [historical comparison](FACTORY-REPLAY.md) to compare CI results or run a trusted local probe before and after a fix. Compare [model trials](FACTORY-QUALIFY.md) and [deployment evidence](FACTORY-DELIVERY.md) against the same checkout set. Never treat a matching digest as a permission grant, an attestation of all files or evidence of a deployment.
 
 ### Customize dependency declarations
 

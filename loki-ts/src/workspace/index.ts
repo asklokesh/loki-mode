@@ -22,7 +22,7 @@ import { loadSchema, loadWorkspaces, unusedKeys, workspaceEnabled } from "./conf
 import type { Workspaces } from "./config.ts";
 
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
-const USAGE = `Usage: loki workspace factory <factory.yaml> [--root DIR] [--changed owner/repo] [--expect DIGEST] [--replay FILE]
+const USAGE = `Usage: loki workspace factory <factory.yaml> [--root DIR] [--changed owner/repo] [--expect DIGEST] [--replay FILE | --before DIR --probe FILE] [--qualify FILE] [--delivery FILE]
   loki workspace list | show <name> | infer <name> | impact <name> <owner/repo> [--json] | run <name> <owner/repo#N | task text> | status [<run-id>]
 Run options: --no-pr | --pr, --fresh, --parallel N, --max-cost USD (or --budget or --budget-limit),
   --provider NAME, --session-model TIER | --model NAME, --brief TEXT | -- TEXT
@@ -350,7 +350,7 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
   if (!file || file.startsWith("-")) { say(USAGE); return 2; }
   for (let i = 1; i < args.length; i += 2) {
     const key = args[i]!, value = args[i + 1];
-    if (!["--root", "--changed", "--expect", "--replay"].includes(key) || !value || value.startsWith("--") || flags.has(key)) {
+    if (!["--root", "--changed", "--expect", "--replay", "--before", "--probe", "--qualify", "--delivery"].includes(key) || !value || value.startsWith("--") || flags.has(key)) {
       say(USAGE); return 2;
     }
     flags.set(key, value);
@@ -368,22 +368,27 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
     const seed = flags.get("--changed");
     if (seed && !repositories.includes(seed)) throw new Error("The changed repository is outside this application.");
     const { dependencies, edges } = factoryDependencies(repositories, profile.services ?? {}, profile.contracts ?? {});
-    const repos = repositories.map(repo => {
+    const members = (base: string | null) => repositories.map(repo => {
       const after = dependencies[repo]!;
       if (!base) return { repo, after, path: undefined };
       const choices = [join(base, repo), join(base, basename(repo))].filter(p => existsSync(join(p, ".git")));
       if (choices.length !== 1 || realpathSync(choices[0]!) !== choices[0]) throw new Error("Use one non-linked checkout under --root for " + repo);
       return { repo, after, path: choices[0]! };
     });
+    const repos = members(base);
     const ordered = base ? orderRepos({ repos }) : orderByDependencies(repos);
-    const inspect = () => ordered.map(({ repo, path }) => {
+    const inspect = (entries = ordered) => entries.map(({ repo, path }) => {
       if (!path) return [repo, null];
       const origin = safeGitSpawn(path, ["config", "--local", "--get-all", "remote.origin.url"], { encoding: "utf8" });
       const top = safeGitSpawn(path, ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-      if (origin.status || top.status || top.stdout.trim() !== path || realpathSync(path) !== path ||
+      if (origin.status !== 0 || top.status !== 0 || top.stdout.trim() !== path || realpathSync(path) !== path ||
           approvedSlugOnHost(origin.stdout)?.toLowerCase() !== repo.toLowerCase()) throw new Error("Checkout identity mismatch for " + repo);
       const head = cleanHead(path);
       if (!head) throw new Error("Missing or modified tracked revision for " + repo);
+      if (flags.has("--probe")) {
+        const untracked = safeGitSpawn(path, ["ls-files", "--others", "--exclude-standard", "--directory"], { encoding: "utf8" });
+        if (untracked.status !== 0 || untracked.stdout) throw new Error("Probe needs clean checkouts without untracked files: " + repo);
+      }
       return [repo, head];
     });
     const revisions = inspect();
@@ -407,12 +412,25 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
     };
     const digest = sha(JSON.stringify(report));
     if (flags.has("--expect") && (!base || digest !== flags.get("--expect"))) throw new Error("Application plan changed or --root missing. Replan.");
-    const evidence = flags.get("--replay");
-    if (evidence && !base) throw new Error("Replay requires local checkouts under --root.");
-    const replay = evidence ? (await import("./replay.ts")).evaluateReplay(evidence, raw, revisions) : undefined;
-    if (replay && (raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect()))) throw new Error("Changed during replay. Replan.");
-    say(JSON.stringify({ ...report, digest, replay }, null, 2));
-    return replay && !replay.passed ? 1 : 0;
+    const evidence = flags.get("--replay"), cohort = flags.get("--qualify"), rollout = flags.get("--delivery");
+    const probe = flags.get("--probe"), prior = flags.get("--before");
+    if (!!probe !== !!prior || (probe && evidence)) throw new Error("Use --before with --probe instead of --replay.");
+    if ((evidence || cohort || rollout || probe) && !base) throw new Error("Evidence comparison requires local checkouts under --root.");
+    const earlier = prior ? orderRepos({ repos: members(realpathSync(prior)) }) : null;
+    const initial = earlier && inspect(earlier);
+    const dirs = (rows: RepoEntry[]) => Object.fromEntries(rows.map(e => [e.repo, e.path!]));
+    const [replay, qualification, delivery] = await Promise.all([
+      probe && earlier && initial ? import("./replay.ts").then(m => m.runComparison(probe, raw,
+        { dirs: dirs(earlier), revisions: initial }, { dirs: dirs(ordered), revisions })) :
+      evidence ? import("./replay.ts").then(m => m.evaluateReplay(evidence, raw, revisions)) : undefined,
+      cohort ? import("./qualify.ts").then(m => m.evaluateModels(cohort, raw, revisions)) : undefined,
+      rollout ? import("./delivery.ts").then(m => m.evaluateDelivery(rollout, raw, revisions)) : undefined,
+    ]);
+    if (earlier && JSON.stringify(initial) !== JSON.stringify(inspect(earlier))) throw new Error("Baseline changed during comparison.");
+    if ((probe || evidence || cohort || rollout) && (raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect())))
+      throw new Error("Changed during comparison. Replan.");
+    say(JSON.stringify({ ...report, digest, replay, qualification, delivery }, null, 2));
+    return [replay, qualification, delivery].some(r => r && !r.passed) ? 1 : 0;
   } catch (e) {
     const why = e instanceof Error && !("code" in e) ? e.message : "Cannot read the profile or checkout.";
     process.stderr.write("workspace factory: " + why + "\n");

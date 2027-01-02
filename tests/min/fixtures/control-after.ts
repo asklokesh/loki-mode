@@ -344,6 +344,34 @@ await leg("The application preview belongs to this exact import, mode, revision 
   ok(view({ ...factory, edges: [] }).includes("Other consumers may still exist"), "an empty graph cannot imply no impact");
   ok(held.includes("Missing source") && held.includes("import needs attention") && held.includes("requests merge"), held);
 });
+await leg("Only a fresh application can be renamed in the form. Service settings and evidence remain distinct.", async () => {
+  const { namedStarter } = await import(join(ui, "src/lib/connect_many.ts"));
+  const { ApplicationSettings } = await import(join(ui, "src/components/ReposAddMany.tsx"));
+  const { starterFactoryYaml, parseFactoryYaml } = await import(join(ROOT, "loki-ts/src/factory.ts"));
+  const repositories = ["acme/order", "acme/pay"], scopeRef = "hub/tenant/list", name = "Checkout";
+  const yaml = starterFactoryYaml(name, repositories, scopeRef);
+  const policy = { name, repositories, scopeRef, yaml, state: "preview", previous_revision: null, warnings: [],
+    revision: "revision-1", edges: [], effectiveMode: "observe", requestedMode: "observe" };
+  const label = 'Checkout "$&": #2';
+  const renamed = namedStarter(policy, label);
+  const parsed = parseFactoryYaml(renamed);
+  ok(parsed.name === label && parsed.scopeRef === scopeRef && parsed.repositories.join() === repositories.join(), "only the root name may change");
+  ok(renamed.slice(renamed.indexOf("repositories:")) === yaml.slice(yaml.indexOf("repositories:")), "preserve generated fields exactly");
+  for (const change of [{ state: "done" }, { previous_revision: "a" }, { yaml: yaml + "name: other\n" }, { yaml: "# Custom\n" + yaml }])
+    ok(namedStarter({ ...policy, ...change }, "Other") === null, "saved or unexpected YAML must remain untouched");
+  const planning = { branches: { integration: "trunk", supported: ["release/2.7"] }, versions: { serviceVersion: "semver", releaseMode: "independent" },
+    services: { api: { repo: "acme/order" }, client: { repo: "acme/pay", branchMap: { integration: "develop", supported: [] }, versionScheme: "calver" } },
+    verification: { checks: { once: { repo: "acme/order", kind: "outcome", assertion: "Refund exactly once" },
+      optional: { repo: "acme/order", kind: "integration", assertion: "Report totals" } } },
+    changes: { hotfix: { proofRefs: ["once"], requireReproduction: true, approvalRef: "owners" } } };
+  const view = (draft: unknown) => draw(ApplicationSettings, { policy: { ...policy, planning }, draft, disabled: false, onName: noop, onEdit: noop, onReset: noop });
+  const first = view(null);
+  for (const line of ["Application name", "Application branches · trunk · Maintenance release/2.7", "Service branches · develop · No maintenance branches",
+    "Service version · calver", "Refund exactly once", "Required for hotfix", "Reproduction required", "Approval from owners", "No change type requires this check", "have not run"])
+    ok(first.includes(line), line + " missing. " + first);
+  const manual = view({ text: yaml + "# custom", checked: null });
+  ok(!manual.includes("Application name") && !manual.includes("Refund exactly once"), "manual YAML hides the name control and stale rules");
+});
 await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {
   const { parseQuery } = await import(join(ui, "src/lib/router.ts"));
   const to = "montrics?open=" + "x".repeat(400);

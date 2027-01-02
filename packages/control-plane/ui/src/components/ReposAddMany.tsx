@@ -2,7 +2,7 @@
 // one repository; the list and the add of many have their own states (listing, listed, adding, stopped, done, failed). The words are in lib/connect_many.ts.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { authToken, base, HttpError, saveBlob, type WorkCaps } from "../api";
-import { applicationSaved, applicationPreview, applyApplication, getApplications, reviewApplication, type ApplicationPolicy, type ApplicationSummary, addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
+import { namedStarter, applicationSaved, applicationPreview, applyApplication, getApplications, reviewApplication, type ApplicationPolicy, type ApplicationSummary, addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
 import { href } from "../lib/router";
@@ -50,7 +50,7 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
   );
 }
 
-type Draft = { id: string; base: string; text: string; checked: ApplicationPolicy | null };
+type Draft = { id: string; base: string; text: string; starterName?: string; checked: ApplicationPolicy | null };
 
 /** The file declares these links. Indexed commits and observed deployment coverage are separate evidence. */
 function ApplicationImpact({ policy }: { policy: ApplicationPolicy }) {
@@ -75,23 +75,73 @@ function ApplicationImpact({ policy }: { policy: ApplicationPolicy }) {
   </details>;
 }
 
-export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset }: {
-  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onEdit: (text: string) => void; onReset: () => void;
+/** Summarize only the reviewed file. A declared check has no result until the independent verifier reports one. */
+function ApplicationRules({ policy }: { policy: ApplicationPolicy }) {
+  const { branches, versions, services, changes, verification } = policy.planning ?? {};
+  const checks = Object.entries(verification?.checks ?? {});
+  const required = new Map<string, string[]>();
+  for (const [kind, change] of Object.entries(changes ?? {})) {
+    for (const key of change.proofRefs) {
+      const list = required.get(key) ?? [];
+      list.push(kind);
+      required.set(key, list);
+    }
+  }
+  const lines = (rule?: { integration: string; supported?: string[] }) =>
+    rule ? [rule.integration, rule.supported ? (rule.supported.length ? "Maintenance " + rule.supported.join(", ") : "No maintenance branches") : "Maintenance unspecified"].join(" · ") : "Branch unspecified";
+  return <details className="lk-f2 lk-sm">
+    <summary>Release rules and checks ({checks.length})</summary>
+    <div className="lk-sect lk-long">
+      <h3>Application defaults</h3>
+      {branches || versions ? <p>{lines(branches)} · {versions ? versions.serviceVersion + " · " + versions.releaseMode + " releases" : "Version scheme unspecified"}</p> :
+        <p>Define branches and versions under x-autonomi in factory.yaml. The Hub assumes no integration branch or version scheme.</p>}
+      {branches?.hotfixBase ? <p>Hotfix from the deployed version</p> : null}
+      {branches?.forwardPort ? <p>Forward port · {branches.forwardPort}</p> : null}
+      {branches?.backport ? <p>Backport · {branches.backport}</p> : null}
+      {Object.entries(services ?? {}).map(([id, service]) =>
+        <div key={id}>
+          <strong>{id}</strong> · {service.repo}{service.path ? " / " + service.path : ""}
+          <p>{service.branchMap ? "Service branches" : "Application branches"} · {lines(service.branchMap ?? branches)}</p>
+          <p>{service.versionScheme ? "Service version" : "Application version"} · {service.versionScheme ?? versions?.serviceVersion ?? "Unspecified"}</p>
+        </div>)}
+      <h3>Outcome requirements</h3>
+      {checks.length ? <p>From the protected base. These checks have not run in this preview.</p> :
+        <p>Describe an outcome in verification.checks, then reference its name in changes under proofRefs to require it for a change.</p>}
+      {checks.map(([id, check]) => <div key={id}>
+        <strong>{id}</strong> · {check.repo} · {check.kind}
+        <p>{check.assertion}</p>
+        <p>{required.has(id) ? "Required for " + required.get(id)!.join(", ") : "No change type requires this check"}</p>
+      </div>)}
+      {Object.entries(changes ?? {}).filter(([,change]) => change.requireReproduction || change.approvalRef).map(([id, change]) =>
+        <p key={id}>{[id, change.requireReproduction ? "Reproduction required" : "", change.approvalRef ? "Approval from " + change.approvalRef : ""].filter(Boolean).join(" · ")}</p>)}
+    </div>
+  </details>;
+}
+
+const invalidName = (name: string) => !name.trim() || name !== name.trim() || name.length > 128 || /[\u0000-\u001f\u007f\u0085\u2028-\u202e\u2066-\u2069]/.test(name);
+
+export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, onName }: {
+  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onName?: (name: string) => void; onEdit: (text: string) => void; onReset: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const text = draft?.text ?? policy.yaml;
+  const name = draft?.starterName ?? policy.name;
+  const rename = onName && (!draft || draft.starterName !== undefined);
   const source = draft && !draft.checked ? "Changes awaiting review" : draft ? "Reviewed changes" :
     policy.state === "preview" ? "Generated from this list" : policy.state === "held" ? "Saved, import needs attention" :
       policy.state === "running" ? "Saved, connecting repositories" : "Saved in this Hub";
   return <section className="lk-sect" aria-label="Application settings">
-    <div className="lk-line"><strong className="lk-long">{policy.name}</strong><StateWord word="Observe only" weight="quiet" /></div>
+    {rename ? <TextField label="Application name" value={name} autoComplete="off"
+      disabled={disabled} maxLength={128} onChange={e => onName(e.target.value)} help="Choose a name your team will recognise in Saved applications."
+      error={invalidName(name) ? "Enter a name without leading or trailing spaces or control characters." : undefined} /> : null}
+    <div className="lk-line">{rename ? null : <strong className="lk-long">{policy.name}</strong>}<StateWord word="Observe only" weight="quiet" /></div>
     <p className="lk-f2 lk-sm lk-long" role="status">{source} · {policy.repositories.length === 1 ? "1 repository" : `${policy.repositories.length} repositories`} · {policy.revision.slice(0, 10)}</p>
     {policy.saved_at ? <p className="lk-f2 lk-sm lk-long">Saved by {policy.saved_by} <Time at={policy.saved_at} /></p> : null}
     <p className="lk-f2 lk-sm">One shared configuration in this Hub. Connecting writes no files to your repositories and starts no coding runs.</p>
     {policy.requestedMode !== policy.effectiveMode && !policy.warnings.length ? <Note tone="warn">The file requests {policy.requestedMode}. This Hub only records the application for observation.</Note> : null}
     {policy.warnings.map((item, index) => <Note key={index} tone="warn">{item}</Note>)}
     {policy.error ? <Note tone="warn">{policy.error}</Note> : null}
-    {draft && !draft.checked ? null : <ApplicationImpact policy={policy} />}
+    {draft && !draft.checked ? null : <>{policy.planning ? <ApplicationRules policy={policy} /> : null}<ApplicationImpact policy={policy} /></>}
     <Fold label="Configuration and source" open={open} onToggle={() => setOpen(!open)} />
     {open ? <div className="lk-sect">
       <p className="lk-f2 lk-sm lk-long">The Hub assigned <span className="lk-code">{policy.scopeRef}</span> to this import. Keep the scope and repositories unchanged when editing.</p>
@@ -458,7 +508,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const creating = policy?.state === "preview" && !skipPolicy;
   const preview = rec && policy && (creating || edit) ? applicationPreview(rec, edit ? edit.checked : null) : null;
   const mustCheck = edit && (!edit.checked || !preview);
-  const cannotSave = conflict || !!((creating || edit) && (!rec?.review_token || (!mustCheck && !preview) || (mustCheck && !edit?.text.trim())));
+  const cannotSave = conflict || (edit?.starterName !== undefined && invalidName(edit.starterName)) || !!((creating || edit) && (!rec?.review_token || (!mustCheck && !preview) || (mustCheck && !edit?.text.trim())));
   const saved = policy && policy.state !== "preview" && phase === "done";
   const submit = (e: FormEvent): void => {
     e.preventDefault();
@@ -531,6 +581,12 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       {conflict ? <Note tone="warn">The saved configuration changed while you were editing. Download your draft, discard edits and review the current file before saving.</Note> : null}
       {policy && (policy.state !== "preview" || creating) ? <ApplicationSettings key={policy.id} policy={preview ?? policy} draft={edit}
         disabled={busy || unread} onReset={() => { setDraft(null); setError(null); }}
+        onName={creating && !conflict && namedStarter(policy, policy.name) !== null ? name => {
+          const text = namedStarter(policy, name);
+          if (text === null) return;
+          setDraft(name === policy.name ? null : { id: policy.id, base: policy.revision, starterName: name, text, checked: null });
+          setError(null);
+        } : undefined}
         onEdit={text => { setDraft({ id: policy.id, base: edit?.base ?? policy.revision, text, checked: null }); setError(null); }} /> : null}
       {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Review the list first, then connect the repositories as one application. The Hub copies remote repositories onto this machine and keeps them up to date.</p> : null}
       <div className="lk-acts"><Button kind="main" type="submit" disabled={busy || (!unread && (cannotSave || !!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button>

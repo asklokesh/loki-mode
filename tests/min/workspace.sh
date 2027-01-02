@@ -194,7 +194,7 @@ done <<< "$out"
 PRJ="$T/proj"; mkdir -p "$PRJ"; git -C "$PRJ" init -q -b main && printf 'x\n' > "$PRJ/a" && git -C "$PRJ" add -A && git -C "$PRJ" commit -q -m init
 printf 'workspaces:\n  shop:\n    repos:\n      - {repo: acme/api, path: %s}\n      - {repo: acme/web, path: %s, after: [acme/api]}\n    integration: {command: "test -d \\"$LOKI_WS_DIR_ACME_API\\"", timeout_s: 30}\n' "$R/api" "$R/web" > "$PRJ/loki.yaml"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "workspace: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
-for case_name in factory-profile factory-replay; do
+for case_name in factory-profile factory-replay factory-qualify factory-delivery; do
     if result="$(bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$case_name.ts" "$T" 2>&1)"; then
         ok "$case_name"
     else
