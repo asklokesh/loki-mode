@@ -1,7 +1,7 @@
 // Saved applications require live reads and a final checkout check. Keep those separate from the editable import and YAML preview.
 import { useEffect, useRef, useState } from "react";
 import { authToken, base, getWorkCaps, HttpError } from "../api";
-import { getOverview, workDestination, type ApplicationPolicy, type Overview, type OverviewRepository } from "../lib/connect_many";
+import { canReviewBaseline, getOverview, workDestination, type ApplicationPolicy, type Overview, type OverviewRepository } from "../lib/connect_many";
 import { moneyText } from "../lib/model";
 import { href } from "../lib/router";
 import { Button } from "./Controls";
@@ -9,7 +9,7 @@ import { Loading, Note } from "./Status";
 import { NEW_WORK } from "./Shell";
 
 const freshness: Record<OverviewRepository["freshness"], string> = {
-  indexed: "Matches import", changed: "Changed since import", missing: "Missing index", stale: "Index needs refresh", unknown: "Comparison unavailable",
+  indexed: "Matches baseline", changed: "Changed since baseline", missing: "Missing index", stale: "Index needs refresh", unknown: "Comparison unavailable",
 };
 
 function OrderedRows({ rows }: { rows: OverviewRepository[] }) {
@@ -41,9 +41,38 @@ function OrderedRows({ rows }: { rows: OverviewRepository[] }) {
   </>;
 }
 
-export function OverviewDetails({ view, policy, onStart, checking }: {
+export interface OverviewControls {
+  onStart?: (target: string) => void;
+  onBaseline?: (view: Overview) => void;
+  folderImport?: boolean;
+}
+
+function BaselineReview({ view, onConfirm, disabled }: { view: Overview; onConfirm: (view: Overview) => void; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  if (!open) return <div className="lk-acts">
+    <Button disabled={disabled} onClick={() => setOpen(true)}>Review comparison baseline</Button>
+    <span className="lk-sm lk-f2">Keep this application and its configuration.</span>
+  </div>;
+  return <section className="lk-sect" aria-label="Review comparison baseline">
+    <h3>{view.repositories.length === 1 ? "Review one repository" : `Review all ${view.repositories.length} repositories`}</h3>
+    <p className="lk-sm">Use these indexed commits for future comparisons across the entire application. This keeps your YAML, changes no repository and starts no work.</p>
+    <ol className="lk-sm lk-long">
+      {view.repositories.map(row => <li key={row.repository}>
+        <strong>{row.repository}</strong>
+        <div>Saved · <span className="lk-mono">{row.saved ?? "No baseline"}</span></div>
+        <div>Indexed · <span className="lk-mono">{row.indexed}</span></div>
+      </li>)}
+    </ol>
+    <div className="lk-acts">
+      <Button kind="main" disabled={disabled} onClick={() => onConfirm(view)}>Confirm comparison baseline</Button>
+      <Button disabled={disabled} onClick={() => setOpen(false)}>Cancel</Button>
+    </div>
+  </section>;
+}
+
+export function OverviewDetails({ view, policy, onStart, checking, onBaseline, folderImport }: {
   view: Overview; policy: ApplicationPolicy; onStart?: () => void; checking: boolean;
-}) {
+} & Omit<OverviewControls, "onStart">) {
   const byName = new Map(view.repositories.map(r => [r.repository, r]));
   const affected = new Set(view.impact);
   const rows = view.impact.map(name => byName.get(name)!);
@@ -58,20 +87,23 @@ export function OverviewDetails({ view, policy, onStart, checking }: {
       <Button kind="main" icon="plus" busy={checking} onClick={onStart}>{NEW_WORK} in {view.changed}</Button>
       <span className="lk-sm lk-f2">Opens a single repository for review. Nothing starts here.</span>
     </div> : null}
+    {onBaseline && canReviewBaseline(policy, view) ? <BaselineReview view={view} onConfirm={onBaseline} disabled={checking} /> : null}
     {view.state !== "done" ? <Note tone="warn">{view.state === "held" ? "This import needs attention." : "The import is still running."}</Note> : null}
     {notes.length ? <Note tone="warn">{notes[0]}{notes.length > 1 ? <details><summary>More guidance ({notes.length - 1})</summary>{notes.slice(1).map(n => <p key={n}>{n}</p>)}</details> : null}</Note> : null}
     <h3>Dependency order</h3>
     <OrderedRows rows={rows} />
     {other.length ? <details className="lk-sm"><summary>Other repositories to verify ({other.length})</summary><OrderedRows rows={other} /></details> : null}
+    {view.repositories.some(r => r.freshness === "unknown" && !r.indexed) ? <p className="lk-sm">Refresh the index for repositories missing a commit before updating the baseline.</p> : null}
+    {folderImport && view.repositories.some(r => !r.work) ? <p className="lk-sm lk-f2">Work counts require a verified Git host. A folder alone cannot establish the origin.</p> : null}
     <p className="lk-sm lk-f2">Commits come from the Hub index. Live branches, deployments and undeclared consumers are unverified. Counts and costs cover visible work.</p>
     <p className="lk-sm">{view.checks.length ? `${checks.size} required by change type · ${view.checks.length} declared checks. See release rules below. No checks ran here.` : "No outcome checks declared. Add them in the configuration before relying on this plan."}</p>
   </div>;
 }
 
 /** A changed selection remounts this reader, unmount cancels even a pending handoff. */
-export function ApplicationOverview({ policy, changed, onStart }: {
-  policy: ApplicationPolicy; changed: string; onStart?: (target: string) => void;
-}) {
+export function ApplicationOverview({ policy, changed, onStart, ...controls }: {
+  policy: ApplicationPolicy; changed: string;
+} & OverviewControls) {
   const [view, setView] = useState<Overview | null>(null);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
@@ -87,7 +119,7 @@ export function ApplicationOverview({ policy, changed, onStart }: {
   useEffect(() => {
     const request = ++turn.current, token = authToken(), hub = base();
     const current = () => request === turn.current && token === authToken() && hub === base();
-    setError(""); setView(null);
+    busy.current = false; setChecking(false); setError(""); setView(null);
     void getOverview(policy, changed).then(v => { if (current()) setView(v); }, e => { if (current()) fail(e); });
     return () => { turn.current++; };
   }, [policy, changed, retry]);
@@ -110,7 +142,7 @@ export function ApplicationOverview({ policy, changed, onStart }: {
       }
       onStart(destination);
     } catch (e) { if (current()) fail(e); }
-    finally { busy.current = false; if (current()) setChecking(false); }
+    finally { if (current()) { busy.current = false; setChecking(false); } }
   };
-  return <OverviewDetails view={view} policy={policy} onStart={onStart ? () => void handoff() : undefined} checking={checking} />;
+  return <OverviewDetails {...controls} view={view} policy={policy} onStart={onStart ? () => void handoff() : undefined} checking={checking} />;
 }

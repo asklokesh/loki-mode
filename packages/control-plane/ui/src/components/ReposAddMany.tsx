@@ -2,7 +2,7 @@
 // one repository; the list and the add of many have their own states (listing, listed, adding, stopped, done, failed). The words are in lib/connect_many.ts.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { authToken, base, HttpError, saveBlob, type WorkCaps } from "../api";
-import { namedStarter, applicationSaved, applicationPreview, applyApplication, getApplications, reviewApplication, type ApplicationPolicy, type ApplicationSummary, addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
+import { acceptBaseline, type Overview, namedStarter, applicationSaved, applicationPreview, applyApplication, getApplications, reviewApplication, type ApplicationPolicy, type ApplicationSummary, addMany, diskText, DOES, getMany, getManyOpen, headline, importChannelName, listMany, orderRows, countsOf, type ManyNew, type ManyOpen, type ManyRecord, type ManyView } from "../lib/connect_many";
 import { pulse } from "../lib/pulse";
 import { useLive } from "../lib/touch";
 import { href } from "../lib/router";
@@ -10,7 +10,7 @@ import { Button, Checkbox, CopyButton, Fold, Select, TextArea, TextField } from 
 import { StateWord, type Weight } from "./LabelWord";
 import { Loading, Note, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
-import { ApplicationOverview } from "./ApplicationOverview";
+import { ApplicationOverview, type OverviewControls } from "./ApplicationOverview";
 
 type Phase = "idle" | "listing" | "listed" | "starting" | "adding" | "reconciling" | "unread" | "stopped" | "done";
 const SHOWN = 50;
@@ -54,7 +54,7 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
 type Draft = { id: string; base: string; text: string; starterName?: string; checked: ApplicationPolicy | null };
 
 /** The file declares these links. Indexed commits and observed deployment coverage are separate evidence. */
-function ApplicationImpact({ policy, onStart }: { policy: ApplicationPolicy; onStart?: (target: string) => void }) {
+function ApplicationImpact({ policy, ...controls }: { policy: ApplicationPolicy } & OverviewControls) {
   const [repo, setRepo] = useState<string | null>(null);
   const edges = policy.edges ?? [];
   const selected = repo && policy.repositories.includes(repo) ? repo : edges[0]?.from ?? policy.repositories[0];
@@ -67,7 +67,7 @@ function ApplicationImpact({ policy, onStart }: { policy: ApplicationPolicy; onS
     {saved ? <section aria-label="Application overview" className="lk-sect">
       <h3>Changed repository</h3>
       {picker}
-      <ApplicationOverview key={JSON.stringify([policy.id, policy.revision, selected])} policy={policy} changed={selected} onStart={onStart} />
+      <ApplicationOverview key={JSON.stringify([policy.id, policy.revision, selected])} policy={policy} changed={selected} {...controls} />
     </section> : null}
     <details className="lk-f2 lk-sm">
     <summary>Declared connections ({edges.length})</summary>
@@ -130,9 +130,9 @@ function ApplicationRules({ policy }: { policy: ApplicationPolicy }) {
 
 const invalidName = (name: string) => !name.trim() || name !== name.trim() || name.length > 128 || /[\u0000-\u001f\u007f\u0085\u2028-\u202e\u2066-\u2069]/.test(name);
 
-export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, onName, onStart }: {
-  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onStart?: (target: string) => void; onName?: (name: string) => void; onEdit: (text: string) => void; onReset: () => void;
-}) {
+export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, onName, ...controls }: {
+  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onName?: (name: string) => void; onEdit: (text: string) => void; onReset: () => void;
+} & OverviewControls) {
   const [open, setOpen] = useState(false);
   const text = draft?.text ?? policy.yaml;
   const name = draft?.starterName ?? policy.name;
@@ -151,7 +151,7 @@ export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, 
     {policy.requestedMode !== policy.effectiveMode && !policy.warnings.length ? <Note tone="warn">The file requests {policy.requestedMode}. This Hub only records the application for observation.</Note> : null}
     {policy.warnings.map((item, index) => <Note key={index} tone="warn">{item}</Note>)}
     {policy.error ? <Note tone="warn">{policy.error}</Note> : null}
-    {draft && !draft.checked ? null : <><ApplicationImpact policy={policy} onStart={onStart} />{policy.planning ? <ApplicationRules policy={policy} /> : null}</>}
+    {draft && !draft.checked ? null : <><ApplicationImpact policy={policy} {...controls} />{policy.planning ? <ApplicationRules policy={policy} /> : null}</>}
     <Fold label="Configuration and source" open={open} onToggle={() => setOpen(!open)} />
     {open ? <div className="lk-sect">
       <p className="lk-f2 lk-sm lk-long">The Hub assigned <span className="lk-code">{policy.scopeRef}</span> to this import. Keep the scope and repositories unchanged when editing.</p>
@@ -537,6 +537,34 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
   const mustCheck = edit && (!edit.checked || !preview);
   const cannotSave = conflict || (edit?.starterName !== undefined && invalidName(edit.starterName)) || !!((creating || edit) && (!rec?.review_token || (!mustCheck && !preview) || (mustCheck && !edit?.text.trim())));
   const saved = policy && policy.state !== "preview" && phase === "done";
+  const actionable = saved && !busy && !edit && !restoreError && !error && !selectionUnopened;
+  const baseline = async (view: Overview): Promise<void> => {
+    if (!actionable || !policy || !rec || rec.review_token !== policy.review_token || refreshRef.current || addingRef.current || openingRef.current) return;
+    const permitted = fence();
+    if (!permitted()) return;
+    refreshRef.current = true;
+    setRefreshing(true);
+    try {
+      const ack = await acceptBaseline(policy, view);
+      if (!permitted()) return;
+      if (ack.id !== policy.id || ack.previous_revision !== policy.revision || ack.yaml !== policy.yaml || ack.scopeRef !== policy.scopeRef)
+        throw new Error("Unexpected baseline response");
+      const current = await getMany(policy.id);
+      if (!permitted()) return;
+      if (!applicationSaved(current, ack)) throw new Error("Application changed");
+      taken(current, current.running === true);
+      notify();
+    } catch (e) {
+      if (!permitted()) return;
+      if (importUnavailable(e)) { setRec(null); setPhase("idle"); }
+      setError(e instanceof HttpError && e.status === 409
+        ? "The application or indexed commits changed. Refresh the application and review the new commits."
+        : "Could not confirm the comparison baseline. Refresh the application before trying again.");
+    } finally {
+      refreshRef.current = false;
+      if (live.current) setRefreshing(false);
+    }
+  };
   const submit = (e: FormEvent): void => {
     e.preventDefault();
     if (busy || refreshRef.current || addingRef.current ||
@@ -589,6 +617,7 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
       {news.filter((n) => !saved && n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy || unread} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Review new repositories</Button></Note>
       ))}
+      {saved && refreshing ? <p role="status">Confirming the comparison baseline with the Hub</p> : null}
       {phase === "listing" ? <Loading what="Listing what is there" rows={2} /> : null}
       {error ? <Note tone={phase === "reconciling" || unread ? "warn" : "bad"}>{error}</Note> : null}
       {needsReview ? <Note tone="warn">This Hub has not confirmed a review token for these rows. Read the import again before adding.</Note> : null}
@@ -607,7 +636,9 @@ export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null
       {policy?.state === "preview" ? <Checkbox checked={!skipPolicy} disabled={busy || unread} onChange={v => setSkipPolicy(!v)} label="Save these repositories as an application" /> : null}
       {conflict ? <Note tone="warn">The saved configuration changed while you were editing. Download your draft, discard edits and review the current file before saving.</Note> : null}
       {policy && (policy.state !== "preview" || creating) ? <ApplicationSettings key={policy.id} policy={preview ?? policy} draft={edit}
-        onStart={saved && !busy && !edit && !restoreError && !error && caps?.start && caps.act ? onStart : undefined}
+        folderImport={rec?.kind === "folder"}
+        onBaseline={actionable && rec?.review_token === policy.review_token ? baseline : undefined}
+        onStart={actionable && caps?.start && caps.act ? onStart : undefined}
         disabled={busy || unread} onReset={() => { setDraft(null); setError(null); }}
         onName={creating && !conflict && namedStarter(policy, policy.name) !== null ? name => {
           const text = namedStarter(policy, name);

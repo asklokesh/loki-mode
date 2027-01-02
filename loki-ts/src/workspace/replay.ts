@@ -127,6 +127,10 @@ export function evaluateReplay(file: string, config: string, revisions: Heads): 
 }
 
 const ISOLATION_LIMIT = 8;
+class ProbeFailure extends Error {}
+export class IncompleteIsolation extends Error {
+  constructor(message: string, readonly diagnostic: unknown) { super(message); }
+}
 
 // The local operator supplies the check program directly. Never select a
 // program from the application profile or from either version under test.
@@ -169,13 +173,13 @@ export async function runComparison(
       { check: true, group: true, cwd: dirname(script) });
     verifyInputs();
     if (result.exitCode !== 0 || result.timedOut || result.hung || result.silent || result.stdout.length > 65536)
-      throw new Error("The operator check did not complete. No behavior inferred.");
+      throw new ProbeFailure("The operator check did not complete. No behavior inferred.");
     let values: unknown;
-    try { values = JSON.parse(result.stdout); } catch { throw new Error("Expected one JSON object from the operator check."); }
-    if (!exact(values, ids) || duplicateKey(result.stdout) !== null) throw new Error("Expected every declared check exactly once.");
+    try { values = JSON.parse(result.stdout); } catch { throw new ProbeFailure("Expected one JSON object from the operator check."); }
+    if (!exact(values, ids) || duplicateKey(result.stdout) !== null) throw new ProbeFailure("Expected every declared check exactly once.");
     const outcomes = ids.map(id => {
       const status = values[id];
-      if (status !== "pass" && status !== "fail") throw new Error("A check did not report pass or fail.");
+      if (status !== "pass" && status !== "fail") throw new ProbeFailure("A check did not report pass or fail.");
       return { id, status, sha256: sha(content) };
     });
     return { revisions: Object.fromEntries(revisions.map(row => [row[0]!, row[1]])), checks: outcomes };
@@ -191,13 +195,19 @@ export async function runComparison(
 
   // A result only describes this one substitution into the full candidate.
   // Different old checkouts must never accumulate across iterations.
-  const results = [];
+  const results: (Awaited<ReturnType<typeof side>> & { repo: string; classification: string; reproduced: string[]; newFailures: string[] })[] = [];
   if (replay.passed && (!options.seed || replay.changed.includes(options.seed))) {
     const baselineFailures = new Set(first.checks.filter(c => c.status === "fail").map(c => c.id));
     for (const repo of replay.changed) {
       const mixed = await side({
         dirs: { ...after.dirs, [repo]: before.dirs[repo]! },
         revisions: after.revisions.map(row => row[0] === repo ? [repo, first.revisions[repo]!] : row),
+      }).catch(error => {
+        if (!(error instanceof ProbeFailure)) throw error;
+        verifyInputs();
+        const reason = `Incomplete comparison after restoring ${repo}. ${error.message}`;
+        throw new IncompleteIsolation(reason, { ...replay, passed: false, reasons: [...replay.reasons, reason],
+          isolation: { advisoryOnly: true, incomplete: true, failedRepo: repo, extraRuns: results.length + 1, results } });
       });
       const failed = mixed.checks.filter(c => c.status === "fail").map(c => c.id);
       const reproduced = failed.filter(id => baselineFailures.has(id));

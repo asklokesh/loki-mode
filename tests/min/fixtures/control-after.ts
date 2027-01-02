@@ -400,7 +400,7 @@ await leg("Application impact stays on the reviewed revision and only opens a un
     { repositories: repositories.slice(0, 2) }, { checks: [{ repo: "other/foreign" }] }])
     ok(!reviewedOverview(policy, order[0], { ...view, ...patch }), "stale or foreign impact accepted " + JSON.stringify(patch));
   const html = renderToStaticMarkup(createElement(OverviewDetails, { policy, view, checking: false, onStart: noop }));
-  for (const text of ["New work in acme/orders", "2 of 3 in declared impact", "2 need attention", "Cost unknown", "Work unavailable", "Matches import",
+  for (const text of ["New work in acme/orders", "2 of 3 in declared impact", "2 need attention", "Cost unknown", "Work unavailable", "Matches baseline",
     "#work/needs?repo=acme%2Fstore", "#work?repo=acme%2Fstore", "1 required by change type", "No checks ran here", "Review waiting work."])
     ok(html.includes(text), text + " missing. " + html);
   ok(!draw(OverviewDetails, { policy, view }).includes("New work"), "no start permission");
@@ -408,9 +408,33 @@ await leg("Application impact stays on the reviewed revision and only opens a un
     ({ repositories: [{ ...repositories[0], startRepo }, ...repositories.slice(1)] }))])
     ok(workDestination({ ...view, ...patch }) === null, "invalid work destination");
   for (const patch of [{ freshness: "stale" }, { freshness: "changed" }, { freshness: "unknown" }, { freshness: "missing" }, { saved: null },
-    { startRepo: "orders-local" }, { indexed: "b".repeat(40) }]) {
+    { startRepo: "orders-local" }, { indexed: "b".repeat(40) }, { indexed: "0".repeat(40), saved: "0".repeat(40) }]) {
     const blocked = { ...view, repositories: [repositories[0], { ...repositories[1], ...patch }, repositories[2]] };
     ok(!workDestination(blocked) && !draw(OverviewDetails, { policy, view: blocked, onStart: noop }).includes("New work"), "ambiguous checkout or impact");
+  }
+});
+await leg("Comparison baseline review requires every source and does not update a policy on view", async () => {
+  const { canReviewBaseline } = await import(join(ui, "src/lib/connect_many.ts"));
+  const { OverviewDetails } = await import(join(ui, "src/components/ApplicationOverview.tsx"));
+  const order = ["a/web", "a/api"];
+  const policy = { id: "km-000000000123", revision: "r1", review_token: "reviewed", effectiveMode: "observe", state: "done",
+    repositories: order, order, warnings: [], edges: [] };
+  const before = "a".repeat(40), after = "b".repeat(40);
+  const changed = { repository: order[0], freshness: "changed", saved: before, indexed: after, work: null };
+  const other = { repository: order[1], freshness: "unknown", saved: null, indexed: before, work: null };
+  const view = { ...policy, changed: order[0], impact: [order[0]], repositories: [changed, other], checks: [], next: [], baseline_token: "snapshot" };
+  let writes = 0;
+  const controls = { policy, view, onBaseline: () => writes++, folderImport: true };
+  const html = draw(OverviewDetails, controls);
+  ok(canReviewBaseline(policy, view) && html.includes("Review comparison baseline") && html.includes("Changed since baseline") &&
+    html.includes("verified Git host") && !html.includes("Confirm comparison baseline") && !writes, html);
+  const indexed = view.repositories.map(r => ({ ...r, freshness: "indexed", saved: r.indexed }));
+  for (const patch of [{ baseline_token: null }, { state: "held" }, { revision: "old" }, { repositories: indexed },
+    ...[{ indexed: null }, { indexed: "0".repeat(40) }, { freshness: "stale" }, { freshness: "missing" }].map(p =>
+      ({ repositories: [changed, { ...other, ...p }] }))]) {
+    const invalid = { ...view, ...patch };
+    ok(!canReviewBaseline(policy, invalid) && !draw(OverviewDetails, { ...controls, view: invalid }).includes("Review comparison baseline"),
+      "ineligible comparison baseline " + JSON.stringify(patch));
   }
 });
 await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {

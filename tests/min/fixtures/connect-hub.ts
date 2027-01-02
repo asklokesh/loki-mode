@@ -250,6 +250,8 @@ for (const [u, org, role] of [["ann", "red", "admin"], ["vic", "red", "viewer"],
 // Application bindings use the same caller, approved list, generation and add lock as the legacy import.
 const apply = ({ id, review_token, yaml, revision }: { id: string; review_token: string; yaml: string; revision: string }) =>
   ({ id, review_token, yaml, revision, factory: "apply" });
+const accept = (policy: any, view: any) => ({ factory: "baseline", id: policy.id,
+  revision: policy.revision, review_token: policy.review_token, baseline_token: view.baseline_token });
 const factories = POST + "?factories=1";
 let retainedRevision = "";
 {
@@ -285,7 +287,12 @@ let retainedRevision = "";
     !original.text.includes(scratch), original.body.repositories ?? original.body);
   const store = new KnowledgeStore(mine.db.$client, knowledgeDir(), "", undefined, () => "test");
   const api = saved.connected.find((c: any) => c.repository === "local/api");
-  store.noteSync(api.source_id, "e".repeat(40), null);
+  writeFileSync(join(folders[0]!, "a.ts"), "export const revision = 2;\n");
+  execFileSync("git", ["-C", folders[0]!, ...GIT, "commit", "-qam", "advance api"]);
+  const advanced = execFileSync("git", ["-C", folders[0]!, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const index = new CodeIndex(knowledgeDir());
+  try { await new Knowledge(store, index, { env: process.env }).sync(store.source(api.source_id), { drift: false }); }
+  finally { index.close(); }
   const update = { ...apply(saved), factory: "preview" };
   const contracts = `
   branches: {integration: main, supported: [stable]}
@@ -321,12 +328,39 @@ let retainedRevision = "";
   const row = producer.body.repositories?.[0];
   say("O2 dependency impact stays within the reviewed membership and YAML edits never move the baseline", producer.status === 200 &&
     producer.body.impact.join(",") === "local/api,local/worker" && reader.body.impact.join() === "local/worker" &&
-    unlisted.status === 400 && ambiguous.status === 400 && row?.saved === api.commit_sha && row.indexed === "e".repeat(40) &&
+    unlisted.status === 400 && ambiguous.status === 400 && row?.saved === api.commit_sha && row.indexed === advanced &&
     row.freshness === "changed" && !row.startRepo && producer.body.revision === applied.body.revision &&
     row.services[0].integration === "main" && row.services[0].version === "semver" && producer.body.verification.checkSource === "protected-base" &&
     producer.body.checks[0]?.id === "delivered" && !producer.text.includes("private.sh") && !producer.text.includes("deliver-test-text") &&
     !producer.text.includes(api.source_id), {row, producer:producer.body});
-  store.noteSync(api.source_id, api.commit_sha, null);
+  const approve = accept(applied.body, producer.body);
+  const post = (body: object) => call(mine, "POST", POST, O, body);
+  const worker = saved.connected.find((c: any) => c.repository === "local/worker");
+  store.noteSync(worker.source_id, "e".repeat(40), null);
+  const drift = await post(approve);
+  store.noteSync(worker.source_id, worker.commit_sha, "Refresh failed");
+  const blocked = await post(approve);
+  store.noteSync(worker.source_id, worker.commit_sha, null);
+  say("B1 baseline confirmation binds every current commit, the list, the policy and the action", drift.status === 409 && blocked.status === 409 &&
+    (await post({ ...approve, revision: generated.revision })).status === 409 &&
+    (await post({ ...approve, review_token: generated.review_token })).status === 409 &&
+    (await post({ ...approve, baseline_token: "a".repeat(64) })).status === 409 &&
+    (await post({ ...approve, yaml: saved.yaml })).status === 400, { drift, blocked });
+  const accepted = await post(approve), repeat = await post(approve);
+  const refreshed = await overview(id);
+  say("B2 explicit refresh keeps policy, restores New work and records a single audited generation", accepted.status === 200 &&
+    accepted.body.previous_revision === applied.body.revision && accepted.body.yaml === applied.body.yaml &&
+    accepted.body.review_token === applied.body.review_token && accepted.body.scopeRef === applied.body.scopeRef &&
+    repeat.status === 200 && repeat.body.revision === accepted.body.revision && refreshed.body.repositories[0].saved === advanced &&
+    refreshed.body.repositories.every((r: any) => r.freshness === "indexed" && r.startRepo) &&
+    mine.db.$client.query("select count(*) as n from actions where kind = 'knowledge.factory.baseline' and target = ?").get(id)?.n === 1 &&
+    mine.db.$client.query("select indexed_snapshot as s from knowledge_factories where generation=1 and list_id=?").get(id)?.s.includes(api.commit_sha),
+    { status:accepted.status, revision:accepted.body.revision, repeated:repeat.status, view:refreshed.body });
+  const edit = await post({ ...apply(accepted.body), factory: "preview", yaml: accepted.body.yaml + "\n# keep comparison" });
+  const edited = await post(apply(edit.body));
+  retainedRevision = edited.body.revision;
+  say("B3 a newer YAML generation inherits the comparison and rejects stale confirmation", edited.status === 202 &&
+    (await overview(id)).body.repositories[0].saved === advanced && (await post(approve)).status === 409, edited.body);
   const next = await call(mine, "POST", POST, O, { place });
   const joined = await call(mine, "POST", POST, O, apply(next.body.factory));
   const picker = await call(mine, "GET", factories + "&summary=1", O);
@@ -355,8 +389,20 @@ let retainedRevision = "";
   say("F5b interrupted import credits only completed rows and resumes without changing policy", interrupted.body.factory.state === "held" &&
     interrupted.body.factory.connected.length === 1 && resumed.status === 202 && result.body.factory.state === "done" &&
     result.body.factory.connected.length === 2 && result.body.factory.revision === joined.body.revision, { interrupted, resumed, result });
+  const afterRetry = await overview(next.body.id);
+  const fromLegacy = await post(accept(result.body.factory, afterRetry.body));
+  say("B4 legacy baseline requires deliberate acceptance even after a retry", afterRetry.body.repositories.every((r: any) => !r.saved) &&
+    fromLegacy.status === 200 && (await overview(next.body.id)).body.repositories.every((r: any) => r.saved === r.indexed), fromLegacy.body);
+  const pendingList = await post({ place });
   const source = joined.body.connected[0].source_id;
   store.noteLook(source, "Read failed.");
+  const incomplete = await post(apply(pendingList.body.factory));
+  const pending = await overview(pendingList.body.id);
+  const pendingValue = () => mine.db.$client.query("select indexed_snapshot as s from knowledge_factories where generation=1 and list_id=?")
+    .get(pendingList.body.id)?.s;
+  say("B5 a transient note leaves the entire initial comparison pending and no token", incomplete.status === 202 &&
+    pendingValue() === "pending" && pending.body.baseline_token === null && pending.body.repositories.every((r: any) => !r.saved),
+    { status:incomplete.status, value:pendingValue(), pending:pending.body });
   const staleSource = await call(mine, "GET", POST + "/" + next.body.id, O);
   say("F5c a failed refresh cannot advertise a stale indexed commit", staleSource.body.factory.state === "held" &&
     staleSource.body.factory.connected.length === 1, staleSource);
@@ -364,6 +410,12 @@ let retainedRevision = "";
   say("O4 failed refresh blocks handoff even when the last commit matches", staleView.body.state === "held" &&
     staleView.body.repositories.some((r: any) => r.freshness === "stale") && staleView.body.repositories.every((r: any) => !r.startRepo), staleView.body);
   store.noteLook(source, null);
+  const repaired = await overview(pendingList.body.id);
+  const retryBaseline = await post(accept(incomplete.body, repaired.body));
+  const afterRepair = await overview(pendingList.body.id);
+  say("B6 healthy review appends a complete comparison without inventing history", repaired.body.repositories.every((r: any) =>
+    r.freshness === "unknown" && r.saved === null) && retryBaseline.status === 200 && pendingValue() === "pending" &&
+    afterRepair.body.repositories.every((r: any) => r.freshness === "indexed" && r.saved === r.indexed && r.saved), afterRepair.body);
   rememberRepo(mine.db, repo(join(scratch, "collision", "api")));
   const duplicated = await overview(id);
   say("O5 duplicate folder names cannot silently target another checkout", duplicated.body.repositories[0].startRepo === null, duplicated.body);
@@ -371,7 +423,8 @@ let retainedRevision = "";
   moved.rows.find((r: any) => r.state === "already").folder = join(scratch, "replaced");
   writeFileSync(path, JSON.stringify(moved));
   const changed = await call(mine, "GET", POST + "/" + next.body.id, O);
-  say("O6 changed selection blocks readout", (await overview(next.body.id)).status === 409);
+  say("O6 changed selection blocks readout and replays", (await overview(next.body.id)).status === 409 &&
+    (await post(accept(result.body.factory, afterRetry.body))).status === 409);
   say("F6 identical label with a replaced checkout is held", changed.body.factory.state === "held" && !changed.body.factory.connected.length, changed);
 }
 {
@@ -465,7 +518,7 @@ printf '%s\n' '${JSON.stringify(listing)}'
         measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered, started_at)
         values ('overview', ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, ?)`);
       const now = new Date().toISOString();
-      seed.run("one", "red", "atlas/api", "github.com", 0.75, now);
+      seed.run("one", "red", "Atlas/API", "github.com", 0.75, now);
       seed.run("two", "blue", "atlas/api", "github.com", 900, now);
       seed.run("three", "red", "atlas/api", "other.example.test", 42, now);
       seed.run("four", "red", "atlas/worker", "github.com", null, now);
@@ -474,6 +527,12 @@ printf '%s\n' '${JSON.stringify(listing)}'
       say("O10 connect access alone cannot disclose run counts or spend", withoutWork.status === 200 &&
         withoutWork.body.repositories.every((r: any) => r.work === null), withoutWork.body);
       const [live, restricted, deniedViewer, foreign] = await Promise.all(["ann", "pat", "vic", "bo"].map(user => remote(user, overview)));
+      const comparison = accept(registered, live!.body);
+      const [held, viewerDenied, otherTenant, admin] = await Promise.all(["pat", "vic", "bo", "ann"].map(user => remote(user, POST, comparison)));
+      say("B7 only this signed-in tenant administrator can update a healthy comparison", held!.status === 403 && viewerDenied!.status === 403 &&
+        otherTenant!.status === 404 && admin!.status === 200 && admin!.body.previous_revision === registered.revision &&
+        net.db.$client.query("select count(*) as n from actions where org_id='red' and kind='knowledge.factory.baseline' and target=?").get(intent.id)?.n === 1,
+        {held:held!.status, viewerDenied:viewerDenied!.status, otherTenant:otherTenant!.status, admin:admin!.status});
       const [api, worker] = live!.body.repositories ?? [];
       say("O9 signed-in admin sees only work tied to this tenant and Git host with no guessed costs or local controls",
         live!.status === 200 && api?.work?.all === 1 && api.work.costUsd === 0.75 && worker?.work?.all === 1 && worker.work.costUsd === null &&

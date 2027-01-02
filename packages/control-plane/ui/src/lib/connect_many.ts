@@ -48,7 +48,7 @@ export interface OverviewRepository {
 }
 export interface Overview {
   id: string; revision: string; changed: string; state: "held" | "running" | "done"; effectiveMode: "observe";
-  repositories: OverviewRepository[]; order: string[]; impact: string[]; warnings: string[]; next: string[];
+  baseline_token?: string | null; repositories: OverviewRepository[]; order: string[]; impact: string[]; warnings: string[]; next: string[];
   checks: { id: string; kind: string; repo: string; assertion: string | null }[];
 }
 
@@ -81,6 +81,22 @@ export async function getOverview(policy: ApplicationPolicy, changed: string): P
   return answer;
 }
 
+const commit = (s: string | null) => !!s && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s) && !/^0+$/.test(s);
+
+/** The Hub binds this token to the entire application, including repositories outside the changed subset. */
+export function canReviewBaseline(policy: ApplicationPolicy, view: Overview): boolean {
+  return policy.state === "done" && !!policy.review_token && view.state === "done" && !!view.baseline_token &&
+    reviewedOverview(policy, view.changed, view) && view.repositories.some(r => r.freshness !== "indexed") &&
+    view.repositories.every(r => commit(r.indexed) && (r.saved === null ? r.freshness === "unknown" :
+      commit(r.saved) && r.freshness === (r.saved === r.indexed ? "indexed" : "changed")));
+}
+
+export async function acceptBaseline(policy: ApplicationPolicy, view: Overview): Promise<ApplicationPolicy> {
+  if (!canReviewBaseline(policy, view)) throw new Error("Refresh the application and review the indexed commits.");
+  return sendJson("POST", "/v1/knowledge/connect", { factory: "baseline", id: policy.id,
+    revision: view.revision, review_token: policy.review_token, baseline_token: view.baseline_token });
+}
+
 /** Open the ordinary work form only for a unique checkout named by this Hub. Never infer a folder from a repository suffix. */
 export function workDestination(view: Overview): string | null {
   const row = view.repositories.find(r => r.repository === view.changed);
@@ -88,7 +104,7 @@ export function workDestination(view: Overview): string | null {
   if (view.state !== "done" || !target || !/^[a-zA-Z0-9_.-]+$/.test(target) || target === "." || target === ".." ||
       view.repositories.filter(r => r.startRepo === target).length !== 1) return null;
   const within = new Set(view.impact);
-  if (view.repositories.some(r => within.has(r.repository) && (r.freshness !== "indexed" || !r.indexed || r.indexed !== r.saved))) return null;
+  if (view.repositories.some(r => within.has(r.repository) && (r.freshness !== "indexed" || !commit(r.indexed) || r.indexed !== r.saved))) return null;
   return target;
 }
 

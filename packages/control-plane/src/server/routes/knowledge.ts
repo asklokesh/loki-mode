@@ -4,7 +4,7 @@
 // organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
 // loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
-import { applicationOverview, pinFactory, applicationPreview, latestFactory, listFactories, manyReview, persistFactory, savedFactory, ScopeChanged } from "../factory_bindings.ts";
+import { acceptBaseline, applicationOverview, pinFactory, applicationPreview, latestFactory, listFactories, manyReview, persistFactory, savedFactory, ScopeChanged } from "../factory_bindings.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -415,24 +415,49 @@ export function mount(ctx: RouteCtx): void {
     const g = connectGate(c, true);
     if (g instanceof Response) return g;
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "send JSON" }, 415);
-    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown; review_token?: unknown; factory?: unknown; yaml?: unknown; revision?: unknown } | null;
+    const body = (await c.req.json().catch(() => null)) as { place?: unknown; add_anyway?: unknown; go?: unknown; id?: unknown; review_token?: unknown; factory?: unknown; yaml?: unknown; revision?: unknown; baseline_token?: unknown } | null;
     if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "send a JSON object with place" }, 400);
     if (body.factory !== undefined) {
       c.header("Cache-Control", "no-store");
       const apply = body.factory === "apply";
-      if ((!apply && body.factory !== "preview") || body.go !== undefined || body.place !== undefined ||
+      const baseline = body.factory === "baseline";
+      if ((!apply && !baseline && body.factory !== "preview") || body.go !== undefined || body.place !== undefined ||
           ((apply || body.yaml !== undefined) && typeof body.yaml !== "string"))
         return c.json({ error: "Preview or apply an application with its reviewed list and YAML.", code: "bad_factory" }, 400);
       const store = g.store;
       const actor = currentActor();
-      if (g.org !== null && (!actor || actor.kind !== "user" || !actor.userId || actor.orgId !== g.org ||
-          !tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") || standingNow(ctx.db, g.org, actor.userId).repos !== null))
-        return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
+      const canApply = () => g.org === null ? actor?.kind === "owner" : actor?.kind === "user" && actor.userId && actor.orgId === g.org &&
+        tokenScopesNow(ctx.db, actor.tokenId)?.includes("org:admin") && standingNow(ctx.db, g.org, actor.userId).repos === null;
+      if (!canApply()) return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
       const rec = typeof body.id === "string" ? mineOf(body.id, g.org) : null;
       if (!rec || (rec.org ?? "") !== store.tenant) return c.json({ error: "No such list.", code: "no_list" }, 404);
       if (network && (rec.kind !== "owner" || rec.rows.some(r => r.state !== "skipped" && (r.folder !== null || !r.address || r.address.startsWith("file:")))))
         return c.json({ error: "Review an organisation on your code host.", code: "owner_address_only" }, 403);
       const stale = () => c.json({ error: "The list or application changed. Reload and preview the current selection.", code: "factory_changed" }, 409);
+      if (baseline) {
+        const { revision, baseline_token, review_token } = body;
+        if (body.yaml !== undefined || body.add_anyway !== undefined || typeof revision !== "string" ||
+            typeof review_token !== "string" || typeof baseline_token !== "string")
+          return c.json({ error: "Review the current indexed commits before updating the comparison.", code: "bad_factory" }, 400);
+        if (manyReview(rec) !== review_token) return stale();
+        const check = () => {
+          const current = mineOf(rec.id, g.org);
+          if (!current || (current.org ?? "") !== store.tenant || running.has(rec.id) ||
+              manyReview(current) !== review_token || !canApply()) throw new ScopeChanged();
+          return current;
+        };
+        try {
+          const updated = store.db.transaction(() => {
+            const accepted = acceptBaseline(store, check(), revision, baseline_token);
+            check();
+            return accepted;
+          })();
+          return c.json(updated);
+        } catch (e) {
+          if (e instanceof ScopeChanged) return c.json({ error: "The application or indexed commits changed. Refresh and review again.", code: "factory_changed" }, 409);
+          throw e;
+        }
+      }
       const previous = latestFactory(store, rec.id);
       if (apply && previous && previous.revision === body.revision && previous.yaml === body.yaml && previous.review_token === body.review_token)
         return c.json(savedFactory(store, previous, rec, running.has(rec.id)));

@@ -350,6 +350,27 @@ else bad "change isolation misclassified the consumer or unrelated producer"; fi
 if factory_cli --isolate-changes --replay "$T/factory-evidence" >/dev/null 2>&1; then
     bad "isolated a supplied replay without running a check"
 else ok "isolating changes needs a live probe"; fi
+cat > "$T/factory-check-crash.sh" <<PROBE
+exec "$(command -v python3)" -IB - <<'PY'
+import json, os, pathlib
+paths = json.loads(os.environ["LOKI_WORKSPACE_DIRS"])
+api, web = pathlib.Path(paths["acme/api"]), pathlib.Path(paths["acme/web"])
+if api.parent != web.parent and "customer_id" not in (web/"src/view.ts").read_text():
+    raise SystemExit(1)
+print(json.dumps({"view": "pass" if "customer_id" in (web/"src/view.ts").read_text() else "fail"}))
+PY
+PROBE
+factory_cli --before "$T/factory-before" --probe "$(cd "$T" && pwd -P)/factory-check-crash.sh" --isolate-changes > "$T/partial-out" 2> "$T/partial-err"; rc=$?
+if [ "$rc" = 2 ] && grep -q "acme/web" "$T/partial-err" && python3 - "$T/partial-out" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))["replay"]
+i = r["isolation"]
+assert not r["passed"] and i["incomplete"] and i["failedRepo"] == "acme/web"
+assert len(i["results"]) == 1 and i["results"][0]["repo"] == "acme/api"
+assert r["record"]["after"]["checks"][0]["status"] == "pass"
+PY
+then ok "a failed mixed check preserves prior diagnostics without passing"
+else bad "missing or unsafe partial isolation report"; fi
 # Dirty the test-only baseline after the first substitution. Neither the result nor follow-up checks can be trusted.
 cat > "$T/factory-check-drift.sh" <<PROBE
 exec "$(command -v python3)" -IB - <<'PY'

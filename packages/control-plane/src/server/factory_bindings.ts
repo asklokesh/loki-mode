@@ -16,7 +16,7 @@ import { actorLabel, currentActor } from "./actor.ts";
 import { recordAction } from "./audit.ts";
 
 type Binding = {
-  list_id: string; generation: number; previous_revision: string | null; revision: string;
+  list_id: string; generation: number; indexed_snapshot?: string | null; previous_revision: string | null; revision: string;
   name: string; repo_count: number; selection: string; review_token: string; yaml: string; saved_by: string; saved_at: string;
 };
 export type FactoryState = "preview" | "done" | "held" | "running";
@@ -32,7 +32,8 @@ const repositoryOf = (row: ManyRow) => {
   return name.includes("/") ? name : `local/${name}`;
 };
 const revisionOf = (b: Omit<Binding, "saved_at" | "saved_by" | "revision">, tenant: string) =>
-  digest(["loki.application/1", tenant, b.list_id, b.selection, b.generation, b.previous_revision, b.review_token, b.yaml]);
+  digest(["loki.application/1", tenant, b.list_id, b.selection, b.generation, b.previous_revision, b.review_token, b.yaml,
+    ...(b.generation > 1 && b.indexed_snapshot ? [b.indexed_snapshot] : [])]);
 export class ScopeChanged extends Error {}
 export const latestFactory = (store: KnowledgeStore, id: string) =>
   store.db.query("select * from knowledge_factories where tenant = ? and list_id = ? order by generation desc limit 1").get(store.tenant, id) as Binding | null;
@@ -106,37 +107,44 @@ export function persistFactory(store: KnowledgeStore, b: Binding, rec: ManyRecor
     const saved = store.db.query(`insert into knowledge_factories
       (tenant, list_id, generation, revision, previous_revision, review_token, selection, name, repo_count, yaml, saved_at, saved_by, indexed_snapshot)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (tenant, list_id, generation) do nothing returning generation`)
-      .get(store.tenant, b.list_id, b.generation, b.revision, b.previous_revision, b.review_token, b.selection, b.name, b.repo_count, b.yaml, b.saved_at, b.saved_by, b.generation === 1 ? "pending" : null);
+      .get(store.tenant, b.list_id, b.generation, b.revision, b.previous_revision, b.review_token, b.selection, b.name, b.repo_count, b.yaml, b.saved_at, b.saved_by, b.generation === 1 ? "pending" : b.indexed_snapshot ?? null);
     if (!saved) throw new ScopeChanged();
     if (b.generation === 1) pinFactory(store, rec);
-    recordAction(store.db, { kind: "knowledge.factory.apply", org: store.tenant || null, target: b.list_id, result: "ok", detail: b.revision });
+    recordAction(store.db, { kind: b.indexed_snapshot ? "knowledge.factory.baseline" : "knowledge.factory.apply", org: store.tenant || null, target: b.list_id, result: "ok", detail: b.revision });
   })();
 }
 
 const commit = (value: unknown) => typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value) && !/^0+$/.test(value) ? value : null;
-const baselineWhere = "tenant = ? and list_id = ? and selection = ? and generation = 1";
-const baseline = (store: KnowledgeStore, id: string, selection: string) =>
-  (store.db.query("select indexed_snapshot from knowledge_factories where " + baselineWhere)
-    .get(store.tenant, id, selection) as { indexed_snapshot: string | null } | null)?.indexed_snapshot;
+// A policy-only revision inherits the most recent recorded comparison. NULL on the original
+// generation is a pre-upgrade record, and "pending" means the import never had complete evidence.
+const baseline = (store: KnowledgeStore, row: Binding) =>
+  (store.db.query(`select indexed_snapshot from knowledge_factories where tenant = ? and list_id = ? and selection = ?
+    and generation <= ? and indexed_snapshot is not null order by generation desc limit 1`)
+    .get(store.tenant, row.list_id, row.selection, row.generation) as { indexed_snapshot: string } | null)?.indexed_snapshot ?? null;
 
-// Only the first completed import may establish this baseline. NULL is a pre-upgrade row.
-// A later YAML change, retry of a completed list, or read must never rewrite history.
-export function pinFactory(store: KnowledgeStore, rec: ManyRecord) {
-  if (!rec.done_at || (rec.org ?? "") !== store.tenant || selected(rec).some(r => r.state !== "added" && r.state !== "already")) return;
-  const selection = selectionOf(rec);
-  if (baseline(store, rec.id, selection) !== "pending") return;
-  const sources = applicationSources(store);
-  const entries = selected(rec).map(r => {
+function snapshot(store: KnowledgeStore, rec: ManyRecord, sources: Locations) {
+  if (!rec.done_at || (rec.org ?? "") !== store.tenant) return null;
+  const entries: string[][] = [];
+  for (const r of selected(rec)) {
     const location = locationOf(store, r);
     const source = location ? sources.get(location) : undefined;
-    return [repositoryOf(r), source?.id ?? null, commit(source?.commit_sha)];
-  });
-  store.db.query("update knowledge_factories set indexed_snapshot = ? where " + baselineWhere + " and indexed_snapshot = 'pending'")
-    .run(JSON.stringify({ entries, digest: digest([store.tenant, rec.id, selection, entries]) }), store.tenant, rec.id, selection);
+    const sha = commit(source?.commit_sha);
+    if (!source?.id || !sha || (r.state !== "added" && r.state !== "already")) return null;
+    entries.push([repositoryOf(r), source.id, sha]);
+  }
+  return entries.length ? JSON.stringify({ entries, digest: digest([store.tenant, rec.id, selectionOf(rec), entries]) }) : null;
 }
 
-function readPinned(store: KnowledgeStore, row: Binding) {
-  const value = baseline(store, row.list_id, row.selection);
+// Never permanently pin a partial set. A stale first import can later be accepted only as a new, reviewed generation.
+export function pinFactory(store: KnowledgeStore, rec: ManyRecord) {
+  const row = latestFactory(store, rec.id);
+  if (row?.generation !== 1 || row.indexed_snapshot !== "pending" || row.selection !== selectionOf(rec)) return;
+  const value = snapshot(store, rec, applicationSources(store));
+  if (value) store.db.query(`update knowledge_factories set indexed_snapshot = ? where tenant = ? and list_id = ? and selection = ?
+    and generation = 1 and indexed_snapshot = 'pending'`).run(value, store.tenant, rec.id, row.selection);
+}
+
+function readPinned(store: KnowledgeStore, row: Binding, value: string | null) {
   const saved = new Map<string, { id: string; sha: string }>();
   if (!value || value === "pending") return saved;
   try {
@@ -144,10 +152,49 @@ function readPinned(store: KnowledgeStore, row: Binding) {
     if (!Array.isArray(record.entries) || digest([store.tenant, row.list_id, row.selection, record.entries]) !== record.digest) return saved;
     for (const [repo, id, hash] of record.entries) {
       const sha = commit(hash);
-      if (sha && typeof id === "string") saved.set(repo, { id, sha });
+      if (sha && typeof id === "string" && id) saved.set(repo, { id, sha });
     }
   } catch { saved.clear(); }
+  if (saved.size !== row.repo_count) saved.clear();
   return saved;
+}
+
+function comparison(store: KnowledgeStore, row: Binding, rec: ManyRecord, live: Locations) {
+  const previous = baseline(store, row);
+  const saved = readPinned(store, row, previous);
+  const current = snapshot(store, rec, live);
+  const replaced = selected(rec).some(r => {
+    const location = locationOf(store, r);
+    const pin = saved.get(repositoryOf(r));
+    return pin && (!location || live.get(location)?.id !== pin.id);
+  });
+  const token = !current || replaced ? null : digest(["loki.baseline/1", store.tenant, row.revision, manyReview(rec), previous, current]);
+  return { saved, current, token };
+}
+
+// A separate action, never an ordinary policy edit. Replaying the exact request returns its own
+// generation only while the reviewed selection, source identities and indexed commits still match.
+export function acceptBaseline(store: KnowledgeStore, rec: ManyRecord, revision: string, token: string) {
+  const last = latestFactory(store, rec.id);
+  if (!last || last.selection !== selectionOf(rec) || last.revision !== revisionOf(last, store.tenant)) throw new ScopeChanged();
+  const replay = last.revision !== revision;
+  const parent = replay ? store.db.query("select * from knowledge_factories where tenant = ? and list_id = ? and generation = ?")
+    .get(store.tenant, rec.id, last.generation - 1) as Binding | null : last;
+  if (!parent || parent.revision !== revision || parent.selection !== last.selection || parent.revision !== revisionOf(parent, store.tenant))
+    throw new ScopeChanged();
+  const { current, token: expected } = comparison(store, parent, rec, applicationSources(store));
+  if (!current || token !== expected) throw new ScopeChanged();
+  let accepted = last;
+  if (replay) {
+    if (last.previous_revision !== revision || last.indexed_snapshot !== current || last.yaml !== parent.yaml) throw new ScopeChanged();
+  } else {
+    accepted = { ...applicationPreview(store, rec, parent).binding, indexed_snapshot: current };
+    accepted.revision = revisionOf(accepted, store.tenant);
+    persistFactory(store, accepted, rec);
+  }
+  const live = applicationSources(store);
+  if (snapshot(store, rec, live) !== current || latestFactory(store, rec.id)?.revision !== accepted.revision) throw new ScopeChanged();
+  return savedFactory(store, accepted, rec, false, live);
 }
 
 // Select only public policy fields. Free-form assertions and script paths stay in the policy editor.
@@ -174,7 +221,8 @@ export function applicationOverview(db: Db, repoDir: string, store: KnowledgeSto
   const { branches, versions, verification } = planning;
   const { checks: declared, ...rules } = verification ?? {};
   const checks = Object.entries(declared ?? {}).map(([key, { kind, repo }]) => ({ id: key, kind, repo, assertion: null }));
-  const savedByRepo = readPinned(store, row);
+  const { saved: savedByRepo, token } = comparison(store, row, rec, live);
+  const baseline_token = state === "done" ? token : null;
   const byName = new Map(selected(rec).map(r => [repositoryOf(r), r]));
   const next: string[] = [];
   let work: ReturnType<typeof applicationWork> | undefined;
@@ -222,13 +270,13 @@ export function applicationOverview(db: Db, repoDir: string, store: KnowledgeSto
   if (state === "running") next.push("Wait for the import to complete before comparing commits.");
   if (repositories.some(r => r.freshness === "missing" || r.freshness === "stale"))
     next.push("Review missing or stale sources and refresh their index before relying on this plan.");
-  if (state !== "running" && repositories.some(r => !r.saved || r.freshness === "changed"))
-    next.push("Review a new application list to capture a fresh baseline. Editing YAML preserves the original import.");
+  if (baseline_token && repositories.some(r => !r.saved || r.freshness === "changed"))
+    next.push("Review all indexed commits to update the comparison baseline. Your application settings stay in place.");
   if (repositories.some(r => r.work && (r.work.waiting || r.work.ready))) next.push("Open Needs you to review outstanding work.");
   if (repositories.some(r => r.work)) next.push("Counts include only work with a matching Git host. Work links filter by owner and name across hosts.");
   if (order.length > 1 && !edges.length) next.push("Declare service contracts and consumers before relying on impact.");
   if (!checks.length) next.push("Define verification checks against the protected base.");
   return { id, name: /[\\/]/.test(name) ? "Application" : masked(name), revision, state, requestedMode, effectiveMode,
-    changed, order, impact, edges, repositories, branches: branches ?? null, versions: versions ?? null, checks,
+    changed, baseline_token, order, impact, edges, repositories, branches: branches ?? null, versions: versions ?? null, checks,
     verification: verification ? rules : null, next, warnings };
 }

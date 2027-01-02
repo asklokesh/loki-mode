@@ -446,7 +446,7 @@ export function applicationWork(db: Db, tenant: string, hosts: ReadonlyMap<strin
   const rows = db.select({ repo: workIndex.originRepo, state: workIndex.state, n: sql<number>`count(*)`, cost, host: runs.originHost })
     .from(workIndex).innerJoin(runs, and(eq(runs.sourceId, workIndex.latestSource), eq(runs.runId, workIndex.latestRun)))
     .where(and(where(db, { view }, false), local ? sql`${workIndex.orgId} is null and ${inArray(sql`lower(${workIndex.originRepo})`, names)}` : undefined,
-      local ? sql`${runs.orgId} is null` : eq(runs.orgId, tenant), eq(runs.originRepo, workIndex.originRepo)))
+      local ? sql`${runs.orgId} is null` : eq(runs.orgId, tenant), sql`lower(${runs.originRepo}) = lower(${workIndex.originRepo})`))
     .groupBy(workIndex.originRepo, workIndex.state, runs.originHost).all();
   for (const row of rows) {
     if (!row.repo || !row.host || row.host !== hosts.get(row.repo.toLowerCase())) continue;

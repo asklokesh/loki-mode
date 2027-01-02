@@ -472,6 +472,8 @@ async function factoryCommand(args: readonly string[], compare = false): Promise
     say(JSON.stringify({ ...report, digest, replay, qualification, delivery }, null, 2));
     return [replay, qualification, delivery].some(r => r && !r.passed) ? 1 : 0;
   } catch (e) {
+    if (e instanceof (await import("./replay.ts")).IncompleteIsolation)
+      say(JSON.stringify({ replay: e.diagnostic }, null, 2));
     const why = e instanceof Error && !("code" in e) ? e.message : "Cannot read the profile or checkout.";
     process.stderr.write((compare ? "workspace compare: " : "workspace factory: ") + why + "\n");
     return 2;
