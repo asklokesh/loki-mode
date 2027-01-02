@@ -441,9 +441,9 @@ fi
 # ---- Control Plane work queue (lane B1, LOKI_QUEUE=control): driver tests/min/fixtures/control-queue.ts, in-process, stub runner ----
 echo "TEST: control plane work queue (store, routes, loki queue with a Control Plane)"
 mkdir -p "$T/queue"
-res="$(bun "$ROOT/tests/min/fixtures/control-queue.ts" "$ROOT" "$T/queue" 2>&1)"; qrc=$?
+res="$(bun "$ROOT/tests/min/fixtures/control-queue.ts" "$ROOT" "$T/queue" --parallel 2>&1)"; qrc=$?
 while IFS= read -r l; do
-    case "$l" in PASS\ *) ok "queue: ${l#PASS }" ;; FAIL\ *) bad "queue: ${l#FAIL }" ;; COST\ *) echo "  $l" ;; esac
+    case "$l" in PASS\ *) ok "queue: ${l#PASS }" ;; FAIL\ *) bad "queue: ${l#FAIL }" ;; COST\ *|TIME\ *) echo "  $l" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "queue driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 fails="$(grep -c '^FAIL ' <<< "$res")"
@@ -657,7 +657,9 @@ else
     "${pg_fixture_env[@]}" bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
     for fx in tenancy people audit decisions runners queue; do
         mkdir -p "$T/pg/$fx/home"
-        "${pg_fixture_env[@]}" HOME="$T/pg/$fx/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
+        pg_extra=()
+        if [ "$fx" = queue ]; then pg_extra=(--parallel); fi
+        "${pg_fixture_env[@]}" HOME="$T/pg/$fx/home" LOKI_CONTROL=0 bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/control-$fx.ts" "$ROOT" "$T/pg/$fx" ${pg_extra[@]+"${pg_extra[@]}"} >"$T/pg/$fx.log" 2>&1 & pgpids+=("$!")
     done
     pg_rc=()
     for p in "${pgpids[@]}"; do
@@ -675,6 +677,7 @@ else
         while IFS= read -r l; do
             case "$l" in
                 PASS\ *) ok "postgres, $fx: ${l#PASS }" ;;
+                TIME\ *) echo "  postgres, $l" ;;
                 FAIL\ *)
                     bad "postgres, $fx: ${l#FAIL }"
                     pg_fail_count=$((pg_fail_count + 1))
@@ -1020,7 +1023,9 @@ hub_leg() { # hub_leg <fixture>
     LOKI_CONTROL=0 HOME="$T/home-$tag" bun "$ROOT/tests/min/fixtures/$1.ts" "$ROOT" ${dir:+"$dir"}
 }
 _min_parts hub_leg "control-verify-routes control-checks control-setup" "control-programs-routes control-goals" \
-    "control-pages control-scale control-montrics drift-screens"
+    "control-pages control-scale drift-screens"
+# Measure the first 10,000-run response with the other Hub drivers finished.
+_min_parts hub_leg "control-montrics"
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics" "drift-screens:drift-screens:"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
@@ -1029,7 +1034,7 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
     res="$part_out" fixture_rc="$part_rc"
     [ "$fixture_rc" = 0 ] || bad "$tag driver exited $fixture_rc"
     while IFS= read -r l; do
-        case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; esac
+        case "$l" in PASS\ *) ok "$tag: ${l#PASS }" ;; FAIL\ *) bad "$tag: ${l#FAIL }" ;; TIME\ *) echo "  $l" ;; esac
     done <<< "$res"
     case "$res" in *PASS*) ;; *) bad "$tag driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
     # montrics-row-link.ts: an opened row of the Montrics rows dialog, in a browser. Beside control-montrics.ts.
