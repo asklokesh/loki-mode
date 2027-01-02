@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // The import surface is shared by local workspace planning and Hub enrollment.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

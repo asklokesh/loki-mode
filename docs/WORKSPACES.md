@@ -32,7 +32,7 @@ networkPolicy: {}
 workerDefaults: {model: unbound}
 x-autonomi:
   profile: 1
-  scopeRef: demo/commerce/shop
+  scopeRef: acme/commerce/shop
   autonomy: {requestedMode: observe}
   services:
     prices: {repo: acme/pricing, provides: [price-api]}

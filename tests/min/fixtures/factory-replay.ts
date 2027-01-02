@@ -1,3 +1,4 @@
+import "./home-guard.ts";
 // Paired controls exercise the same local evidence comparator as workspace factory.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
