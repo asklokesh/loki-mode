@@ -2,46 +2,7 @@
 
 A workspace lets one goal change several repositories. For example, the price service supplies a total, the shop displays it and a customer expects both to agree. A separate passing test in each project can miss an error between them. Give Loki the example that must work across the projects.
 
-## Connect an application from the Hub
-
-In **Repositories > Applications**, enter an organization URL, a parent folder of local checkouts or a file of repository addresses on a local Hub. Review which repositories are eligible and which were skipped. Use **Connect application** once to index the selection and save its shared configuration. A signed-in organization requires an administrator with access to the whole organization. The host connection must already be authorized. The import covers the reviewed list only. It does not install a GitHub App, edit source files or enroll future repositories.
-
-Open **Saved applications** to return to a selection. In **Configuration and source** edit or download the shared `factory.yaml`. Review and save the revision. Keep the Hub-generated scope and repository set intact. A stale edit needs a fresh review. Use a new selection to change membership. The Hub stores one revision history per import. Existing `loki.yaml` files stay independent.
-
-### Inspect a local change
-
-Download the configuration and supply a directory containing checkouts at `owner/name` or `name`. Each checkout needs one original remote named origin and clean tracked files. The name must match the profile on the configured host. Run without a directory to inspect declarations only.
-
-```bash
-loki workspace factory factory.yaml --root ./checkouts --changed acme/pricing
-```
-
-The JSON includes declared ordering and dependencies, a separate advisory scan of the checkouts, service branch and version declarations, unresolved evidence references and a digest. Repeat with the same arguments and `--expect DIGEST` to detect a changed plan. Read [historical comparison](FACTORY-REPLAY.md) to compare CI results from before and after a fix. Never treat a matching digest as a permission grant, an attestation of all files or evidence of a deployment.
-
-### Customize dependency declarations
-
-The following is an example root for local review. In the Hub keep the generated scopeRef and replace the example repositories with your own. The [editor schema](../schemas/factory.schema.json) describes the supported subset of the Open Factory Spec 0.2.0 root with the Autonomi profile. Runtime checks also enforce references, scope, branch validity and acyclic repository ordering.
-
-```yaml
-schemaVersion: "0.2.0"
-name: shop
-repositories:
-  - {owner: acme, name: pricing}
-  - {owner: acme, name: store}
-networkPolicy: {}
-workerDefaults: {model: unbound}
-x-autonomi:
-  profile: 1
-  scopeRef: acme/commerce/shop
-  autonomy: {requestedMode: observe}
-  services:
-    prices: {repo: acme/pricing, provides: [price-api]}
-    storefront: {repo: acme/store, consumes: [price-api]}
-  contracts:
-    price-api: {source: prices, kind: openapi, path: api.yaml, compatibility: backward}
-```
-
-The root reader is for inventory and planning. It does not load worker files, run scripts, verify live consumers, qualify models, or authorize starting work, publishing or deploying. Unbound is a placeholder. Keep credentials out of the file. Validate the proposed topology and supply trusted local settings and checks separately before using the workspace workflow below.
+For bulk onboarding and local dependency inspection see [Connect an application](#connect-an-application-from-the-hub).
 
 ## Try the cancellation example
 
@@ -140,6 +101,47 @@ Use distinct scenarios and at least two different expected results. In the home 
 ```
 
 A zero exit with a wrong answer holds the program. An operator must review the script and the expected results separately from the work plan. Approve the displayed digest in the terminal. Alternatively, a trusted supervisor can supply that reviewed digest as `LOKI_APPROVED_EXAMPLES_SHA256` on a restart of the same program. Keep it in protected job configuration, outside the repository. Never copy an unreviewed value automatically from a job log. Each invocation checks the exact approval again. Changes to the goal, frozen revision, workspace binding, base branch, script or ordered examples invalidate it. An approval permits the check to run. It supplies no merge or deployment permission.
+
+## Connect an application from the Hub
+
+In **Repositories > Applications**, enter an organization URL, a parent folder of local checkouts or a file of repository addresses on a local Hub. Review which repositories are eligible and which were skipped. Use **Connect application** once to index the selection and save its shared configuration. A signed-in organization requires an administrator with access to the whole organization. The host connection must already be authorized. The import covers the reviewed list only. It does not install a GitHub App, edit source files or enroll future repositories.
+
+Open **Saved applications** to return to a selection. In **Configuration and source** edit or download the shared `factory.yaml`. Review and save the revision. Keep the Hub-generated scope and repository set intact. A stale edit needs a fresh review. Use a new selection to change membership. The Hub stores one revision history per import. Existing `loki.yaml` files stay independent.
+
+### Inspect a local change
+
+Download the configuration and supply a directory containing checkouts at `owner/name` or `name`. Each checkout needs one original remote named origin and clean tracked files. The name must match the profile on the configured host. Run without a directory to inspect declarations only.
+
+```bash
+loki workspace factory factory.yaml --root ./checkouts --changed acme/pricing
+```
+
+The JSON includes declared ordering and dependencies, a separate advisory scan of the checkouts, service branch and version declarations, unresolved evidence references and a digest. Repeat with the same arguments and `--expect DIGEST` to detect a changed plan. Read [historical comparison](FACTORY-REPLAY.md) to compare CI results from before and after a fix. Never treat a matching digest as a permission grant, an attestation of all files or evidence of a deployment.
+
+### Customize dependency declarations
+
+The following is an example root for local review. In the Hub keep the generated scopeRef and replace the example repositories with your own. The [editor schema](../schemas/factory.schema.json) describes the supported subset of the Open Factory Spec 0.2.0 root with the Autonomi profile. Runtime checks also enforce references, scope, branch validity and acyclic repository ordering.
+
+```yaml
+schemaVersion: "0.2.0"
+name: shop
+repositories:
+  - {owner: acme, name: pricing}
+  - {owner: acme, name: store}
+networkPolicy: {}
+workerDefaults: {model: unbound}
+x-autonomi:
+  profile: 1
+  scopeRef: acme/commerce/shop
+  autonomy: {requestedMode: observe}
+  services:
+    prices: {repo: acme/pricing, provides: [price-api]}
+    storefront: {repo: acme/store, consumes: [price-api]}
+  contracts:
+    price-api: {source: prices, kind: openapi, path: api.yaml, compatibility: backward}
+```
+
+The root reader is for inventory and planning. It does not load worker files, run scripts, verify live consumers, qualify models, or authorize starting work, publishing or deploying. Unbound is a placeholder. Keep credentials out of the file. Validate the proposed topology and supply trusted local settings and checks separately before using the workspace workflow below.
 
 ## Keep earlier releases working during a migration
 
