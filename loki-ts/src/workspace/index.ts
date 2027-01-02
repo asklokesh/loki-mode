@@ -400,7 +400,8 @@ async function factoryCommand(args: readonly string[], compare = false): Promise
           approvedSlugOnHost(origin.stdout)?.toLowerCase() !== repo.toLowerCase()) throw new Error("Checkout identity mismatch for " + repo);
       const head = cleanHead(path);
       if (!head) throw new Error("Missing or modified tracked revision for " + repo);
-      if (flags.has("--probe")) {
+      // Candidate comparison checks a stricter inventory in versions() on every snapshot.
+      if (!compare && flags.has("--probe")) {
         const untracked = safeGitSpawn(path, ["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], { encoding: "utf8" });
         if (untracked.status !== 0 || untracked.stdout) throw new Error("Probe needs clean checkouts without untracked files: " + repo);
       }

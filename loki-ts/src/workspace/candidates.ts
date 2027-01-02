@@ -25,10 +25,10 @@ function versions(s: Snapshot) {
   return Object.entries(s.dirs).map(([repo, dir]) => {
     const head = s.revisions.find(r => r[0] === repo)?.[1];
     if (!head) throw new Error("Missing checkout revision for " + repo);
-    const index = git(dir, ["ls-files", "-v", "--stage", "-z"]).split("\0");
-    if (index.some(line => line && !/^H 100(644|755) [a-f0-9]+ 0\t/.test(line)) ||
-        git(dir, ["ls-files", "-z", "--others", "--directory", "--no-empty-directory"]))
-      throw new Error("Use complete clean checkouts with only tracked regular files in " + repo);
+    // One inventory covers the index and all untracked entries, including ignored files.
+    const index = git(dir, ["ls-files", "--cached", "--others", "--directory", "--no-empty-directory", "-v", "--stage", "-z"]).split("\0");
+    if (index.some(line => line && !/^H 100(644|755) [a-f0-9]+ 0\t/.test(line)))
+      throw new Error("Use only tracked regular files without untracked or ignored entries in " + repo);
     return { repo, head, tree: git(dir, ["rev-parse", head + "^{tree}"]).trim() };
   });
 }

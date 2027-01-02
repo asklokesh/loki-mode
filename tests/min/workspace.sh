@@ -326,6 +326,12 @@ for name, reason in [("scratch", "untracked"), ("ignored", "tracked regular file
     scratch.write_text("extra input")
     compare(("a", target), ("b", tiny), code=2, reason=reason)
     scratch.unlink()
+# The stricter inventory must also run between probes, not just on the initial snapshot.
+import shlex
+during = root/"ignored-during.sh"
+during.write_text("touch " + shlex.quote(str(scratch)) + "\n" + probe.read_text())
+compare(("a", target), ("b", tiny), check=during, code=2, reason="ignored")
+scratch.unlink()
 # The earlier checkout is a child of the original web commit, so the original cannot be its candidate.
 compare(("a", root/"repos"), ("b", tiny), code=2, reason="descend")
 git(target/"web", "commit", "--allow-empty", "-qm", "new head, same content")
