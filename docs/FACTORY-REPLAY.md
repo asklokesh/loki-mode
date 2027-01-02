@@ -86,3 +86,44 @@ Loki executes the same script content using /bin/sh, first against the old check
 A completed check exits zero and prints one JSON object. Use exactly the keys from verification.checks. For example, if the sole check is named refund, print `{"refund":"fail"}` when the refund assertion fails and `{"refund":"pass"}` when it succeeds. On a setup error, exit nonzero. Do not translate crashes or missing prerequisites into a failed assertion. A nonzero exit, unknown status or invalid output stops the comparison. The same script digest is recorded for every check. Inspect replay.record to retain the original comparison. External runtime and dependency identities require separate evidence.
 
 Use either --replay or the pair --before and --probe. Both modes can be combined with [model comparison](FACTORY-QUALIFY.md) and [delivery evidence](FACTORY-DELIVERY.md). Any requested comparison that does not pass holds the command. The plan digest covers planning inputs only. Evidence files have separate identities. No comparison grants permission to write to a repository, open a pull request or deploy.
+
+## Find changes that need a second look
+
+When a proposed fix touches several repositories, add `--isolate-changes` to the trusted local probe.
+
+```sh
+loki workspace factory factory.yaml --root ./current --before ./previous \
+  --probe "$HOME/approved/check-order.sh" --isolate-changes
+```
+
+The flag requires both checkout sets and a live probe. It cannot use imported results alone. If more than eight repositories changed, the command stops before running any checks. A normal comparison still works without this flag. Budget for two ordinary probe runs plus one additional run per changed repository. Runs are sequential to avoid sharing a live port or database concurrently. Reset test data between runs and use the checkout paths in `LOKI_WORKSPACE_DIRS`. Each path can point to a different checkout root.
+
+After the baseline reproduces the problem and the full candidate passes, Loki substitutes one repository's baseline checkout at a time. All other repositories come from the candidate. No branch or file is reverted by Loki. The check program remains responsible for any side effects it performs. Loki checks for changes to the input profile, checkout identities, tracked revisions and probe between executions. Invalid output, a changed input or a failed check process aborts the comparison with exit 2.
+
+Inspect `replay.isolation.extraRuns` and `replay.isolation.results`. Each result records the repository restored, the exact mixed revisions, check statuses and probe digest. Use a separate check ID for each assertion, because the comparison can only distinguish failures by ID.
+
+| Classification | Meaning |
+| --- | --- |
+| `required-by-check` | At least one failing baseline check failed again. See `reproduced` for the IDs. |
+| `review-removal` | All checks still passed in this one combination. Review whether the change is necessary or an assertion is missing. |
+| `unexpected-failure` | A previously passing baseline check failed in the mixed state. See `newFailures`. The comparison holds with exit 1, even when another original failure also returned. |
+
+For example, either of two patches might independently fix a defect. Restoring either one alone could pass while restoring both would reintroduce the defect. Retest any reduced candidate as a whole before accepting it. The isolation results are advisory and grant no permission to discard patches, merge changes or deploy.
+
+## Compare two to six candidate fixes
+
+When several branches address one incident, compare the completed changes using the same trusted check on each checkout set. Prepare a baseline directory and a directory per candidate. Each directory holds the complete repository list from the configuration. Git worktrees are supported. Give each candidate a short, unique label.
+
+```sh
+loki workspace compare factory.yaml --before /review/baseline \
+  --probe /review/checks/cart.sh \
+  --candidate focused /review/focused --candidate broader /review/broader
+```
+
+The command runs locally and prints JSON. It does not start a model, choose a provider, upload code or merge anything. The operator must trust the probe and all code that it exercises. Use a disposable runner. The command does not isolate the network or attest to the environment.
+
+Each pair gets its own baseline run. An eligible candidate must reproduce a failing customer outcome on the baseline and pass every check on the candidate. A change with no file changes is ineligible. An inconsistent baseline, missing history, dirty checkout or incomplete probe stops comparison. The input digest covers the profile, check, runtime identifiers, Git revisions, trees and measured changes. Pass it back with `--expect DIGEST` to reject drift. Dependencies outside Git and mutable services are outside that digest.
+
+Only passing candidates enter the ranking. Autonomi minimizes added plus removed lines, then files, then repositories. A rename counts as deletion and addition. Ties list every matching label. Review the per-file measurements and exact commits in the report. A smaller diff does not prove safety. A successful comparison never grants deployment or merge rights.
+
+Use complete checkouts with only tracked regular files and locally available ancestry from the baseline. Binary changes, gitlinks, symlinks, sparse checkouts, mode-only or empty file changes, ignored output files and diffs over 1,000 files are outside this comparison. Run `git diff BASE HEAD` in an individual checkout to inspect the patch. Exit 0 means one or more eligible results, 1 means none, and 2 means the comparison was invalid or could not finish.

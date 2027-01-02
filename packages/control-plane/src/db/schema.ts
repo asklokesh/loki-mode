@@ -731,6 +731,7 @@ export const knowledgeFactories = sqliteTable("knowledge_factories", {
   selection: text("selection").notNull(),
   name: text("name").notNull(),
   repoCount: integer("repo_count").notNull(),
+  indexedSnapshot: text("indexed_snapshot"),
   yaml: text("yaml").notNull(),
   savedAt: text("saved_at").notNull(),
   savedBy: text("saved_by").notNull(),

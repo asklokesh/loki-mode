@@ -22,7 +22,8 @@ import { loadSchema, loadWorkspaces, unusedKeys, workspaceEnabled } from "./conf
 import type { Workspaces } from "./config.ts";
 
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
-const USAGE = `Usage: loki workspace factory <factory.yaml> [--root DIR] [--changed owner/repo] [--expect DIGEST] [--replay FILE | --before DIR --probe FILE] [--qualify FILE] [--delivery FILE]
+const USAGE = `Usage: loki workspace factory <factory.yaml> [--root DIR] [--changed owner/repo] [--expect DIGEST] [--replay FILE | --before DIR --probe FILE [--isolate-changes]] [--qualify FILE] [--delivery FILE]
+  loki workspace compare <factory.yaml> --before DIR --probe FILE --candidate NAME DIR --candidate NAME DIR [--expect DIGEST]
   loki workspace list | show <name> | infer <name> | impact <name> <owner/repo> [--json] | run <name> <owner/repo#N | task text> | status [<run-id>]
 Run options: --no-pr | --pr, --fresh, --parallel N, --max-cost USD (or --budget or --budget-limit),
   --provider NAME, --session-model TIER | --model NAME, --brief TEXT | -- TEXT
@@ -339,17 +340,31 @@ export function status(baseDir: string, runId: string | null, say: (s: string) =
 
 // A factory root supplies inventory and dependency declarations only. Operator
 // settings and permissions never come from the document being inspected.
-async function factoryCommand(args: readonly string[]): Promise<number> {
+async function factoryCommand(args: readonly string[], compare = false): Promise<number> {
   const { parseFactoryYaml, MAX_FACTORY_BYTES } = await import("../factory.ts");
   const { approvedSlugOnHost } = await import("../util/code_host.ts");
   const { createHash } = await import("node:crypto");
   const { realpathSync, lstatSync } = await import("node:fs");
   const sha = (s: string) => createHash("sha256").update(s).digest("hex");
   const flags = new Map<string, string>();
+  const candidates = new Map<string, string>();
   const file = args[0];
   if (!file || file.startsWith("-")) { say(USAGE); return 2; }
-  for (let i = 1; i < args.length; i += 2) {
-    const key = args[i]!, value = args[i + 1];
+  for (let i = 1; i < args.length; i++) {
+    const key = args[i]!;
+    if (compare && key === "--candidate") {
+      const label = args[++i], dir = args[++i];
+      if (!label || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(label) || candidates.has(label) ||
+          !dir || dir.startsWith("--") || candidates.size >= 6) { say(USAGE); return 2; }
+      candidates.set(label, dir);
+      continue;
+    }
+    if (compare && !["--before", "--probe", "--expect"].includes(key)) { say(USAGE); return 2; }
+    if (key === "--isolate-changes" && !flags.has(key)) {
+      flags.set(key, "true");
+      continue;
+    }
+    const value = args[++i];
     if (!["--root", "--changed", "--expect", "--replay", "--before", "--probe", "--qualify", "--delivery"].includes(key) || !value || value.startsWith("--") || flags.has(key)) {
       say(USAGE); return 2;
     }
@@ -386,11 +401,25 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
       const head = cleanHead(path);
       if (!head) throw new Error("Missing or modified tracked revision for " + repo);
       if (flags.has("--probe")) {
-        const untracked = safeGitSpawn(path, ["ls-files", "--others", "--exclude-standard", "--directory"], { encoding: "utf8" });
+        const untracked = safeGitSpawn(path, ["ls-files", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], { encoding: "utf8" });
         if (untracked.status !== 0 || untracked.stdout) throw new Error("Probe needs clean checkouts without untracked files: " + repo);
       }
       return [repo, head];
     });
+    if (compare) {
+      const before = flags.get("--before"), probe = flags.get("--probe");
+      if (!before || !probe || candidates.size < 2) { say(USAGE); return 2; }
+      const { compareCandidates } = await import("./candidates.ts");
+      const comparison = await compareCandidates({
+        raw, read, before, probe, candidates, expect: flags.get("--expect"),
+        snapshot: dir => {
+          const rows = orderRepos({ repos: members(realpathSync(dir)) });
+          return { dirs: Object.fromEntries(rows.map(e => [e.repo, e.path!])), revisions: inspect(rows) };
+        },
+      });
+      say(JSON.stringify(comparison, null, 2));
+      return comparison.preferred.length ? 0 : 1;
+    }
     const revisions = inspect();
     const impact = seed && base ? workspaceImpact(name, seed, { repos }) : undefined;
     if (impact?.preview.unconfirmed.length || raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect()))
@@ -415,20 +444,25 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
     const evidence = flags.get("--replay"), cohort = flags.get("--qualify"), rollout = flags.get("--delivery");
     const probe = flags.get("--probe"), prior = flags.get("--before");
     if (!!probe !== !!prior || (probe && evidence)) throw new Error("Use --before with --probe instead of --replay.");
+    const isolate = flags.has("--isolate-changes");
+    if (isolate && !probe) throw new Error("--isolate-changes requires --before and --probe.");
     if ((evidence || cohort || rollout || probe) && !base) throw new Error("Evidence comparison requires local checkouts under --root.");
     const earlier = prior ? orderRepos({ repos: members(realpathSync(prior)) }) : null;
     const initial = earlier && inspect(earlier);
     const dirs = (rows: RepoEntry[]) => Object.fromEntries(rows.map(e => [e.repo, e.path!]));
+    const recheck = () => {
+      if (earlier && JSON.stringify(initial) !== JSON.stringify(inspect(earlier))) throw new Error("Baseline changed during comparison.");
+      if (raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect()))
+        throw new Error("Changed during comparison. Replan.");
+    };
     const [replay, qualification, delivery] = await Promise.all([
       probe && earlier && initial ? import("./replay.ts").then(m => m.runComparison(probe, raw,
-        { dirs: dirs(earlier), revisions: initial }, { dirs: dirs(ordered), revisions })) :
+        { dirs: dirs(earlier), revisions: initial }, { dirs: dirs(ordered), revisions }, isolate ? { recheck, seed } : undefined)) :
       evidence ? import("./replay.ts").then(m => m.evaluateReplay(evidence, raw, revisions)) : undefined,
       cohort ? import("./qualify.ts").then(m => m.evaluateModels(cohort, raw, revisions)) : undefined,
       rollout ? import("./delivery.ts").then(m => m.evaluateDelivery(rollout, raw, revisions)) : undefined,
     ]);
-    if (earlier && JSON.stringify(initial) !== JSON.stringify(inspect(earlier))) throw new Error("Baseline changed during comparison.");
-    if ((probe || evidence || cohort || rollout) && (raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect())))
-      throw new Error("Changed during comparison. Replan.");
+    if (probe || evidence || cohort || rollout) recheck();
     // An impact seed is a hypothesis until a comparison is requested.
     // A downstream-only change cannot prove that its producer was changed.
     if (seed && replay?.passed && !replay.changed.includes(seed)) {
@@ -439,7 +473,7 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
     return [replay, qualification, delivery].some(r => r && !r.passed) ? 1 : 0;
   } catch (e) {
     const why = e instanceof Error && !("code" in e) ? e.message : "Cannot read the profile or checkout.";
-    process.stderr.write("workspace factory: " + why + "\n");
+    process.stderr.write((compare ? "workspace compare: " : "workspace factory: ") + why + "\n");
     return 2;
   }
 }
@@ -448,7 +482,7 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
 export async function runWorkspaceCli(argv: readonly string[], given?: Workspaces): Promise<number> {
   if (!workspaceEnabled()) { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return 2; }
   if (!argv.length || ["-h", "--help", "help"].includes(argv[0]!)) { say(USAGE); return argv.length ? 0 : 2; }
-  if (argv[0] === "factory") return factoryCommand(argv.slice(1));
+  if (argv[0] === "factory" || argv[0] === "compare") return factoryCommand(argv.slice(1), argv[0] === "compare");
   // The Hub runs the scan in a bounded child. Never consult a user's
   // fallback configuration for a workspace selected in the local checkout.
   if (argv[0] === "impact" && argv.length === 4 && argv[3] === "--snapshot-json") {

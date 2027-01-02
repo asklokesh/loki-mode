@@ -10,6 +10,7 @@ import { Button, Checkbox, CopyButton, Fold, Select, TextArea, TextField } from 
 import { StateWord, type Weight } from "./LabelWord";
 import { Loading, Note, Time } from "./Status";
 import { DataTable, type Column } from "./Table";
+import { ApplicationOverview } from "./ApplicationOverview";
 
 type Phase = "idle" | "listing" | "listed" | "starting" | "adding" | "reconciling" | "unread" | "stopped" | "done";
 const SHOWN = 50;
@@ -53,17 +54,25 @@ function Table({ rec, busy, done, onAnyway }: { rec: ManyRecord; busy: boolean; 
 type Draft = { id: string; base: string; text: string; starterName?: string; checked: ApplicationPolicy | null };
 
 /** The file declares these links. Indexed commits and observed deployment coverage are separate evidence. */
-function ApplicationImpact({ policy }: { policy: ApplicationPolicy }) {
+function ApplicationImpact({ policy, onStart }: { policy: ApplicationPolicy; onStart?: (target: string) => void }) {
   const [repo, setRepo] = useState<string | null>(null);
   const edges = policy.edges ?? [];
   const selected = repo && policy.repositories.includes(repo) ? repo : edges[0]?.from ?? policy.repositories[0];
+  const saved = policy.state === "done" || policy.state === "held";
+  const picker = <Select label="Changed repository" value={selected} options={policy.repositories.map(value => ({ value, label: value }))} onChange={setRepo} />;
   const links = edges.filter(e => e.from === selected || e.to === selected);
   const command = "loki workspace factory factory.yaml --root ./checkouts --changed " +
     (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(selected) ? selected : "owner/repo");
-  return <details className="lk-f2 lk-sm">
+  return <>
+    {saved ? <section aria-label="Application overview" className="lk-sect">
+      <h3>Changed repository</h3>
+      {picker}
+      <ApplicationOverview key={JSON.stringify([policy.id, policy.revision, selected])} policy={policy} changed={selected} onStart={onStart} />
+    </section> : null}
+    <details className="lk-f2 lk-sm">
     <summary>Declared connections ({edges.length})</summary>
     <div className="lk-sect">
-      <Select label="Changed repository" value={selected} options={policy.repositories.map(value => ({ value, label: value }))} onChange={setRepo} />
+      {!saved ? picker : null}
       {links.map(e => <p className="lk-long" key={JSON.stringify(e)}>
         {e.from === selected ? <>Provides <strong>{e.contract}</strong> to {e.to}</> : <>Consumes <strong>{e.contract}</strong> from {e.from}</>}
       </p>)}
@@ -72,7 +81,8 @@ function ApplicationImpact({ policy }: { policy: ApplicationPolicy }) {
       <p className="lk-code lk-long">{command}</p>
       <CopyButton text={command} small label="Copy command" />
     </div>
-  </details>;
+    </details>
+  </>;
 }
 
 /** Summarize only the reviewed file. A declared check has no result until the independent verifier reports one. */
@@ -120,8 +130,8 @@ function ApplicationRules({ policy }: { policy: ApplicationPolicy }) {
 
 const invalidName = (name: string) => !name.trim() || name !== name.trim() || name.length > 128 || /[\u0000-\u001f\u007f\u0085\u2028-\u202e\u2066-\u2069]/.test(name);
 
-export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, onName }: {
-  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onName?: (name: string) => void; onEdit: (text: string) => void; onReset: () => void;
+export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, onName, onStart }: {
+  policy: ApplicationPolicy; draft: Draft | null; disabled: boolean; onStart?: (target: string) => void; onName?: (name: string) => void; onEdit: (text: string) => void; onReset: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const text = draft?.text ?? policy.yaml;
@@ -137,11 +147,11 @@ export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, 
     <div className="lk-line">{rename ? null : <strong className="lk-long">{policy.name}</strong>}<StateWord word="Observe only" weight="quiet" /></div>
     <p className="lk-f2 lk-sm lk-long" role="status">{source} · {policy.repositories.length === 1 ? "1 repository" : `${policy.repositories.length} repositories`} · {policy.revision.slice(0, 10)}</p>
     {policy.saved_at ? <p className="lk-f2 lk-sm lk-long">Saved by {policy.saved_by} <Time at={policy.saved_at} /></p> : null}
-    <p className="lk-f2 lk-sm">One shared configuration in this Hub. Connecting writes no files to your repositories and starts no coding runs.</p>
+    {policy.state === "preview" ? <p className="lk-f2 lk-sm">One shared configuration in this Hub. Connecting writes no files to your repositories and starts no coding runs.</p> : null}
     {policy.requestedMode !== policy.effectiveMode && !policy.warnings.length ? <Note tone="warn">The file requests {policy.requestedMode}. This Hub only records the application for observation.</Note> : null}
     {policy.warnings.map((item, index) => <Note key={index} tone="warn">{item}</Note>)}
     {policy.error ? <Note tone="warn">{policy.error}</Note> : null}
-    {draft && !draft.checked ? null : <>{policy.planning ? <ApplicationRules policy={policy} /> : null}<ApplicationImpact policy={policy} /></>}
+    {draft && !draft.checked ? null : <><ApplicationImpact policy={policy} onStart={onStart} />{policy.planning ? <ApplicationRules policy={policy} /> : null}</>}
     <Fold label="Configuration and source" open={open} onToggle={() => setOpen(!open)} />
     {open ? <div className="lk-sect">
       <p className="lk-f2 lk-sm lk-long">The Hub assigned <span className="lk-code">{policy.scopeRef}</span> to this import. Keep the scope and repositories unchanged when editing.</p>
@@ -165,7 +175,7 @@ export const loadedApplication = (items: ApplicationSummary[], rec: ManyView | n
   rec?.factory && rec.factory.state !== "preview" && items.some(item => item.id === rec.id) ? rec.id : "";
 
 /** The connect route authorizes local owners and organization admins. Work controls have separate permissions. */
-export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded: () => void }) {
+export function ReposAddMany({ caps, onAdded, onStart }: { caps: WorkCaps | null; onAdded: () => void; onStart?: (target: string) => void }) {
   const [place, setPlace] = useState("");
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
   const [appsError, setAppsError] = useState<string | null>(null);
@@ -554,7 +564,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       </div> : null}
       {appsError ? <Note tone="warn">Saved applications could not be read. {appsError} <Button small onClick={() => refreshHistory()}>Try again</Button></Note> : null}
       {restoreError ? <Note tone="warn">Import history could not be read. {restoreError} <Button small onClick={() => refreshHistory()}>Check import history again</Button></Note> : null}
-      {pending.length || (selected && !saved) || openError ? <fieldset className="lk-sect" disabled={busy || unread}>
+      {!saved && (pending.length || selected || openError) ? <fieldset className="lk-sect" disabled={busy || unread}>
         <legend>Pending imports</legend>
         {pending.length || selected ? <>
           <label htmlFor="pending-repository-import">Select an import to review</label>
@@ -575,14 +585,14 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         {openError ? <Note tone="bad">{openError}</Note> : null}
       </fieldset> : null}
 
-      <TextField label="Checkout folder or organisation address" help={caps?.act ? "Use a folder on the Hub computer or an organisation address on your code host." : "Use the address of your organisation on the connected code host."} value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" kind="code" autoComplete="off" disabled={busy || unread} />
-      {news.filter((n) => n.new_rows.length > 0).map((n) => (
+      {!saved ? <TextField label="Checkout folder or organisation address" help={caps?.act ? "Use a folder on the Hub computer or an organisation address on your code host." : "Use the address of your organisation on the connected code host."} value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" kind="code" autoComplete="off" disabled={busy || unread} /> : null}
+      {news.filter((n) => !saved && n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy || unread} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Review new repositories</Button></Note>
       ))}
       {phase === "listing" ? <Loading what="Listing what is there" rows={2} /> : null}
       {error ? <Note tone={phase === "reconciling" || unread ? "warn" : "bad"}>{error}</Note> : null}
       {needsReview ? <Note tone="warn">This Hub has not confirmed a review token for these rows. Read the import again before adding.</Note> : null}
-      {rec && phase !== "listing" ? (
+      {rec && phase !== "listing" && !saved ? (
         <div className="lk-sect">
           <p className="lk-say" role="status">{headline(rec, phase === "adding" || unread || phase === "done")}</p>
           {rec.rows.length === 0 ? <p className="lk-f2 lk-sm">Nothing was listed there. Check the address, and that the sign-in this machine holds may read it.</p> : <Table rec={rec} busy={busy || unread || !fresh} done={phase === "done"} onAnyway={(name) => void list(rec.place, chosenAnyway(rec, anyway, name))} />}
@@ -597,6 +607,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       {policy?.state === "preview" ? <Checkbox checked={!skipPolicy} disabled={busy || unread} onChange={v => setSkipPolicy(!v)} label="Save these repositories as an application" /> : null}
       {conflict ? <Note tone="warn">The saved configuration changed while you were editing. Download your draft, discard edits and review the current file before saving.</Note> : null}
       {policy && (policy.state !== "preview" || creating) ? <ApplicationSettings key={policy.id} policy={preview ?? policy} draft={edit}
+        onStart={saved && !busy && !edit && !restoreError && !error && caps?.start && caps.act ? onStart : undefined}
         disabled={busy || unread} onReset={() => { setDraft(null); setError(null); }}
         onName={creating && !conflict && namedStarter(policy, policy.name) !== null ? name => {
           const text = namedStarter(policy, name);
@@ -606,7 +617,15 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         } : undefined}
         onEdit={text => { setDraft({ id: policy.id, base: edit?.base ?? policy.revision, text, checked: null }); setError(null); }} /> : null}
       {phase === "idle" && !rec && !error ? <p className="lk-f2 lk-sm">Review the list first, then connect the repositories as one application. The Hub copies remote repositories onto this machine and keeps them up to date.</p> : null}
-      <div className="lk-acts"><Button kind="main" type="submit" disabled={busy || (!unread && (cannotSave || !!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button>
+      {saved && rec && !edit ? <details className="lk-f2 lk-sm">
+        <summary>Import details · {headline(rec, true)}</summary>
+        <p className="lk-long">{rec.place}</p>
+        <Table rec={rec} busy={busy} done onAnyway={name => void list(rec.place, chosenAnyway(rec, anyway, name))} />
+      </details> : null}
+      <div className="lk-acts"><Button kind={saved && !edit ? "quiet" : "main"} type="submit" disabled={busy || (!unread && (cannotSave || !!openError || !!restoreError || selectionUnopened || needsReview || where === ""))}>{primary}</Button>
+        {saved && !edit ? <Button disabled={busy} onClick={() => {
+          setSelected(""); keepSelection(""); setRec(null); setPlace(""); setPhase("idle"); setError(null); setAnyway([]); setSkipPolicy(false); refreshHistory();
+        }}>Connect another application</Button> : null}
         {saved && !edit && rec ? <Button disabled={busy || unread} onClick={() => void list(rec.place, chosenAnyway(rec, anyway))}>Review as a new list</Button> : null}
       </div>
     </form>

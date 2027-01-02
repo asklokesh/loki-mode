@@ -85,9 +85,25 @@ export function syncLocalRepos(db: Db, repoDir: string, env: NodeJS.ProcessEnv =
 /** The local directories a repository name can mean: a checkout whose folder has that name, or a checkout whose runs recorded an origin `owner/<name>`
  *  (the dashboard names a repository by its GitHub name, and a checkout of asklokesh/FireLater may sit in a folder called `work`). Existing directories only. */
 export function repoPathsByName(db: Db, name: string): string[] {
-  const rows = db.select({ sourceId: localRepos.sourceId, realpath: localRepos.realpath, name: localRepos.name }).from(localRepos).all();
-  const byOrigin = new Set(db.selectDistinct({ s: runs.sourceId, r: runs.originRepo }).from(runs).all().filter((x) => x.r !== null && x.r.split("/").pop() === name).map((x) => x.s));
-  return [...new Set(rows.filter((r) => r.name === name || byOrigin.has(r.sourceId)).map((r) => r.realpath))].filter((d) => { try { return statSync(d).isDirectory(); } catch { return false; } });
+  return repoPathLookup(db)(name);
+}
+/** Reuse one snapshot when comparing an application with many checkout names. Never send paths to a client. */
+export function repoPathLookup(db: Db): (name: string) => string[] {
+  const paths = new Map<string, Set<string>>();
+  const add = (name: string, path: string) => {
+    if (!paths.has(name)) paths.set(name, new Set());
+    paths.get(name)!.add(path);
+  };
+  const bySource = new Map<string, string>();
+  for (const r of db.select().from(localRepos).all()) {
+    add(r.name, r.realpath);
+    bySource.set(r.sourceId, r.realpath);
+  }
+  for (const { s, r } of db.selectDistinct({ s: runs.sourceId, r: runs.originRepo }).from(runs).all()) {
+    const path = bySource.get(s);
+    if (path && r !== null) add(r.split("/").pop()!, path);
+  }
+  return name => [...(paths.get(name) ?? [])].filter(d => { try { return statSync(d).isDirectory(); } catch { return false; } });
 }
 /** Records a folder as a repository of this Hub (local_repos), so GET /v1/repos, GET /v1/workspace and a start know it at once. addRepo uses it too. */
 export function rememberRepo(db: Db, dir: string): { source_id: string; name: string; folder: string } | null {

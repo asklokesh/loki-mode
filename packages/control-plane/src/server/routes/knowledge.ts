@@ -4,7 +4,7 @@
 // organisations on, and refuse until the organisation has a sign-in set up. The permission check, the audit row and the stale marks are in
 // loki-ts/src/knowledge/knowledge.ts, not here.
 import { execFile } from "node:child_process";
-import { applicationPreview, latestFactory, listFactories, manyReview, persistFactory, savedFactory, ScopeChanged } from "../factory_bindings.ts";
+import { applicationOverview, pinFactory, applicationPreview, latestFactory, listFactories, manyReview, persistFactory, savedFactory, ScopeChanged } from "../factory_bindings.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -394,6 +394,7 @@ export function mount(ctx: RouteCtx): void {
           },
         });
         if (launch.state !== "running") return;
+        if (observing) pinFactory(store, rec);
         remember(k, rec);
         if (!observing) await syncApart(ctx.startBin ?? "loki", null, file, org ?? (store.tenant || null));
         audit(ctx.db, { kind: "knowledge.connect.add", target: id, result: "ok", detail: `${manyCounts(rec.rows).added} added of ${rec.listed}` });
@@ -446,7 +447,7 @@ export function mount(ctx: RouteCtx): void {
       const { view, binding } = planned;
       if (!apply) return c.json(view);
       if (binding.revision !== body.revision) return stale();
-      const bind = () => persistFactory(store, binding);
+      const bind = () => persistFactory(store, binding, rec);
       if (rec.done_at === null) {
         const started = goOn(rec.id, store, g.org, binding.review_token, bind);
         if (started === "refused") return c.json({ error: "Import approval is unavailable.", code: "import_refused" }, 403);
@@ -573,6 +574,24 @@ export function mount(ctx: RouteCtx): void {
   router.post("/v1/knowledge/connect", connectPost);
   router.get("/v1/knowledge/connect", connectList);
   router.get("/v1/knowledge/connect/:id", connectOne);
+  router.get("/v1/knowledge/connect/:id/overview", (c) => {
+    c.header("Cache-Control", "no-store");
+    const g = connectGate(c, false);
+    if (g instanceof Response) return g;
+    const rec = mineOf(c.req.param("id") ?? "", g.org);
+    const row = rec && (rec.org ?? "") === g.store.tenant ? latestFactory(g.store, rec.id) : null;
+    if (!rec || !row) return c.json({ error: "No such application." }, 404);
+    const changed = c.req.queries("changed") ?? [];
+    if (changed.length > 1) return c.json({ error: "Select one repository." }, 400);
+    try {
+      const view = applicationOverview(ctx.db, ctx.repoDir, g.store, row, rec, running.has(rec.id), changed[0] ?? null);
+      if (!view) return c.json({ error: "Select a repository in this application." }, 400);
+      return c.json(view);
+    } catch (e) {
+      if (e instanceof ScopeChanged) return c.json({ error: "The application changed. Review a new list.", code: "factory_changed" }, 409);
+      return c.json({ error: "Application overview unavailable. Refresh and retry." }, 503);
+    }
+  });
   let lookedAt = 0;
   /** Reads what waits; and, every LOOK_EVERY_MS, lets the reader ask the repositories whether one moved without telling the Hub (Knowledge.readPushes). */
   const readWaiting = (): void => {

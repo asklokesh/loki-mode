@@ -433,6 +433,35 @@ export function repoCounts(db: Db, q: Pick<IndexQuery, "view" | "folded">): Repo
   return [...by.values()].sort((a, b) => a.repo.localeCompare(b.repo));
 }
 
+/** Counts for an explicit application roster. Never infer an origin from a folder or include another tenant's work. */
+export function applicationWork(db: Db, tenant: string, hosts: ReadonlyMap<string, string>) {
+  type Totals = { all: number; waiting: number; running: number; ready: number; queued: number; costUsd: number | null };
+  const by = new Map<string, Totals>();
+  const names = [...hosts.keys()];
+  if (!names.length) return by;
+  syncWork(db);
+  const local = !tenant;
+  const view = local ? undefined : { orgs: [tenant], repos: names };
+  const cost = sql<number | null>`case when count(${workIndex.costUsd}) = count(*) and min(${workIndex.costUsd}) >= 0 then sum(${workIndex.costUsd}) else null end`;
+  const rows = db.select({ repo: workIndex.originRepo, state: workIndex.state, n: sql<number>`count(*)`, cost, host: runs.originHost })
+    .from(workIndex).innerJoin(runs, and(eq(runs.sourceId, workIndex.latestSource), eq(runs.runId, workIndex.latestRun)))
+    .where(and(where(db, { view }, false), local ? sql`${workIndex.orgId} is null and ${inArray(sql`lower(${workIndex.originRepo})`, names)}` : undefined,
+      local ? sql`${runs.orgId} is null` : eq(runs.orgId, tenant), eq(runs.originRepo, workIndex.originRepo)))
+    .groupBy(workIndex.originRepo, workIndex.state, runs.originHost).all();
+  for (const row of rows) {
+    if (!row.repo || !row.host || row.host !== hosts.get(row.repo.toLowerCase())) continue;
+    const repo = row.repo.toLowerCase();
+    const sum: Totals = by.get(repo) ?? { all: 0, waiting: 0, running: 0, ready: 0, queued: 0, costUsd: 0 };
+    sum.all += row.n;
+    const state = row.state;
+    if (state === "waiting" || state === "running" || state === "ready" || state === "queued") sum[state] += row.n;
+    sum.costUsd = sum.costUsd === null || row.cost === null || !Number.isFinite(row.cost) || row.cost < 0
+      ? null : Math.round((sum.costUsd + row.cost) * 1e6) / 1e6;
+    by.set(repo, sum);
+  }
+  return by;
+}
+
 /** Every piece that waits on a person (waiting or ready to merge), in the reader's scope, held to a repository and a person when asked: what Needs you orders over the whole queue. */
 export const waitingRows = (db: Db, q: Pick<IndexQuery, "view" | "repo" | "person" | "folded">): IndexRow[] =>
   db.select().from(workIndex).where(and(inArray(workIndex.state, ["waiting", "ready"]), where(db, q, false))).all();

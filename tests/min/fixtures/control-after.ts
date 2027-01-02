@@ -384,6 +384,35 @@ await leg("Only a fresh application can be renamed in the form. Service settings
   const manual = view({ text: yaml + "# custom", checked: null });
   ok(!manual.includes("Application name") && !manual.includes("Refund exactly once"), "manual YAML hides the name control and stale rules");
 });
+await leg("Application impact stays on the reviewed revision and only opens a unique, current checkout", async () => {
+  const { reviewedOverview, workDestination } = await import(join(ui, "src/lib/connect_many.ts"));
+  const { OverviewDetails } = await import(join(ui, "src/components/ApplicationOverview.tsx"));
+  const order = ["acme/orders", "acme/store", "acme/help"];
+  const policy = { id: "km-000000000123", state: "done", effectiveMode: "observe", revision: "r1", repositories: order, order, warnings: [],
+    edges: [{ from: order[0], to: order[1], contract: "orders" }], planning: { changes: { hotfix: { proofRefs: ["once"] } } } };
+  const repositories = order.map((repository, i) => ({ repository, indexed: "a".repeat(40), saved: "a".repeat(40), freshness: "indexed",
+    startRepo: i === 0 ? "orders-local" : null, work: i === 1 ? { all: 3, ready: 1, waiting: 1, running: 1, queued: 0, costUsd: null } : null }));
+  const view = { ...policy, repositories, changed: order[0], impact: order.slice(0, 2), next: ["Review waiting work."],
+    checks: [{ id: "once", repo: order[0], assertion: null, kind: "outcome" }] };
+  ok(reviewedOverview(policy, order[0], view) && workDestination(view) === "orders-local", "eligible local checkout missing");
+  for (const patch of [{ id: "other" }, { revision: "r2" }, { changed: order[2] }, { effectiveMode: "merge" },
+    { order: order.slice().reverse() }, { impact: [order[0]] }, { impact: order }, { impact: [order[0], order[0]] },
+    { repositories: repositories.slice(0, 2) }, { checks: [{ repo: "other/foreign" }] }])
+    ok(!reviewedOverview(policy, order[0], { ...view, ...patch }), "stale or foreign impact accepted " + JSON.stringify(patch));
+  const html = renderToStaticMarkup(createElement(OverviewDetails, { policy, view, checking: false, onStart: noop }));
+  for (const text of ["New work in acme/orders", "2 of 3 in declared impact", "2 need attention", "Cost unknown", "Work unavailable", "Matches import",
+    "#work/needs?repo=acme%2Fstore", "#work?repo=acme%2Fstore", "1 required by change type", "No checks ran here", "Review waiting work."])
+    ok(html.includes(text), text + " missing. " + html);
+  ok(!draw(OverviewDetails, { policy, view }).includes("New work"), "no start permission");
+  for (const patch of [{ state: "held" }, { state: "running" }, ...[null, "../orders", "other/checkout"].map(startRepo =>
+    ({ repositories: [{ ...repositories[0], startRepo }, ...repositories.slice(1)] }))])
+    ok(workDestination({ ...view, ...patch }) === null, "invalid work destination");
+  for (const patch of [{ freshness: "stale" }, { freshness: "changed" }, { freshness: "unknown" }, { freshness: "missing" }, { saved: null },
+    { startRepo: "orders-local" }, { indexed: "b".repeat(40) }]) {
+    const blocked = { ...view, repositories: [repositories[0], { ...repositories[1], ...patch }, repositories[2]] };
+    ok(!workDestination(blocked) && !draw(OverviewDetails, { policy, view: blocked, onStart: noop }).includes("New work"), "ambiguous checkout or impact");
+  }
+});
 await leg("V4: the page to open after sign-in is kept up to the length the sign-in route keeps", async () => {
   const { parseQuery } = await import(join(ui, "src/lib/router.ts"));
   const to = "montrics?open=" + "x".repeat(400);

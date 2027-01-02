@@ -277,8 +277,23 @@ let retainedRevision = "";
     saved.state === "done" && replay.body.revision === generated.revision && saved.connected.length === 2 &&
     saved.connected.every((c: any) => folders.some(folder => execFileSync("git", ["-C", folder, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() === c.commit_sha)) &&
     (await call(mine, "GET", factories, O)).body.factories.length === 1, { a, current, replay });
+  const overview = (key: string, query = "") => call(mine, "GET", POST + "/" + key + "/overview" + query, O);
+  const original = await overview(id);
+  say("O1 only a reviewed, uniquely mapped local checkout can open New work", original.status === 200 &&
+    original.body.changed === null && original.body.impact.length === 2 && original.body.repositories.every((r: any) =>
+      r.repository === "local/" + r.startRepo && r.saved === r.indexed && r.freshness === "indexed" && !r.work) &&
+    !original.text.includes(scratch), original.body.repositories ?? original.body);
+  const store = new KnowledgeStore(mine.db.$client, knowledgeDir(), "", undefined, () => "test");
+  const api = saved.connected.find((c: any) => c.repository === "local/api");
+  store.noteSync(api.source_id, "e".repeat(40), null);
   const update = { ...apply(saved), factory: "preview" };
   const contracts = `
+  branches: {integration: main, supported: [stable]}
+  versions: {serviceVersion: semver, releaseMode: coordinated}
+  verification:
+    checkSource: protected-base
+    checks:
+      delivered: {kind: outcome, repo: local/api, script: checks/private.sh, assertion: "deliver-test-text"}
   services:
     producer: {repo: local/api, provides: [orders]}
     reader: {repo: local/worker, consumes: [orders]}
@@ -287,7 +302,7 @@ let retainedRevision = "";
 `;
   const first = await call(mine, "POST", POST, O, { ...update, yaml: saved.yaml.replace("requestedMode: observe", "requestedMode: production") + contracts });
   const cycle = await call(mine, "POST", POST, O, { ...update, yaml: saved.yaml +
-    contracts.replace("repo: local/api", "repo: local/api, consumes: [updates]").replace("repo: local/worker", "repo: local/worker, provides: [updates]") +
+    contracts.replace("producer: {repo: local/api", "producer: {repo: local/api, consumes: [updates]").replace("repo: local/worker", "repo: local/worker, provides: [updates]") +
     "    updates: {kind: asyncapi, source: reader, path: updates.yaml, compatibility: backward}\n" });
   say("F3b producer precedes its consumer and an application cycle is refused", first.body.order?.join(",") === "local/api,local/worker" &&
     first.body.edges?.[0]?.contract === "orders" && first.body.edges[0].from === "local/api" && first.body.edges[0].to === "local/worker" &&
@@ -299,11 +314,30 @@ let retainedRevision = "";
   say("F4 caller intent never grants deployment, concurrent edit requires new preview", first.body.requestedMode === "production" && applied.body.effectiveMode === "observe" &&
     applied.body.warnings.length > 0 && applied.body.previous_revision === generated.revision && conflict.status === 409 &&
     mine.db.$client.query("select count(*) as n from knowledge_factories where list_id = ?").get(id)?.n === 2, { first, applied, conflict });
+  const [producer, reader, unlisted, ambiguous] = await Promise.all([
+    overview(id, "?changed=local%2Fapi"), overview(id, "?changed=local%2Fworker"),
+    overview(id, "?changed=local%2Fempty"), overview(id, "?changed=local%2Fapi&changed=local%2Fworker"),
+  ]);
+  const row = producer.body.repositories?.[0];
+  say("O2 dependency impact stays within the reviewed membership and YAML edits never move the baseline", producer.status === 200 &&
+    producer.body.impact.join(",") === "local/api,local/worker" && reader.body.impact.join() === "local/worker" &&
+    unlisted.status === 400 && ambiguous.status === 400 && row?.saved === api.commit_sha && row.indexed === "e".repeat(40) &&
+    row.freshness === "changed" && !row.startRepo && producer.body.revision === applied.body.revision &&
+    row.services[0].integration === "main" && row.services[0].version === "semver" && producer.body.verification.checkSource === "protected-base" &&
+    producer.body.checks[0]?.id === "delivered" && !producer.text.includes("private.sh") && !producer.text.includes("deliver-test-text") &&
+    !producer.text.includes(api.source_id), {row, producer:producer.body});
+  store.noteSync(api.source_id, api.commit_sha, null);
   const next = await call(mine, "POST", POST, O, { place });
   const joined = await call(mine, "POST", POST, O, apply(next.body.factory));
   const picker = await call(mine, "GET", factories + "&summary=1", O);
   say("F5 two applications share indexed sources and the picker omits YAML", next.body.done_at && joined.body.state === "done" &&
     joined.body.connected.length === 2 && picker.body.factories.length === 2 && picker.body.factories.every((r: any) => r.count === 2 && !r.yaml), { next, joined, picker });
+  const joinedView = await overview(next.body.id);
+  mine.db.$client.query("update knowledge_factories set indexed_snapshot=null where list_id = ?").run(next.body.id);
+  const legacy = await overview(next.body.id);
+  say("O3 a completed shared checkout pins once, legacy imports never invent a baseline", joinedView.body.repositories.every((r: any) =>
+    r.freshness === "indexed" && r.saved) && legacy.body.repositories.every((r: any) =>
+    r.freshness === "unknown" && r.indexed && r.saved === null && r.startRepo === null), {joinedView:joinedView.body,legacy:legacy.body});
   const path = join(knowledgeDir(), "many", next.body.id + ".json");
   // A process stopped after indexing one row. Resume the rest with the same saved revision.
   const waiting = JSON.parse(readFileSync(path, "utf8"));
@@ -321,17 +355,23 @@ let retainedRevision = "";
   say("F5b interrupted import credits only completed rows and resumes without changing policy", interrupted.body.factory.state === "held" &&
     interrupted.body.factory.connected.length === 1 && resumed.status === 202 && result.body.factory.state === "done" &&
     result.body.factory.connected.length === 2 && result.body.factory.revision === joined.body.revision, { interrupted, resumed, result });
-  const store = new KnowledgeStore(mine.db.$client, knowledgeDir(), "", undefined, () => "test");
   const source = joined.body.connected[0].source_id;
   store.noteLook(source, "Read failed.");
   const staleSource = await call(mine, "GET", POST + "/" + next.body.id, O);
   say("F5c a failed refresh cannot advertise a stale indexed commit", staleSource.body.factory.state === "held" &&
     staleSource.body.factory.connected.length === 1, staleSource);
+  const staleView = await overview(id);
+  say("O4 failed refresh blocks handoff even when the last commit matches", staleView.body.state === "held" &&
+    staleView.body.repositories.some((r: any) => r.freshness === "stale") && staleView.body.repositories.every((r: any) => !r.startRepo), staleView.body);
   store.noteLook(source, null);
+  rememberRepo(mine.db, repo(join(scratch, "collision", "api")));
+  const duplicated = await overview(id);
+  say("O5 duplicate folder names cannot silently target another checkout", duplicated.body.repositories[0].startRepo === null, duplicated.body);
   const moved = JSON.parse(readFileSync(path, "utf8"));
   moved.rows.find((r: any) => r.state === "already").folder = join(scratch, "replaced");
   writeFileSync(path, JSON.stringify(moved));
   const changed = await call(mine, "GET", POST + "/" + next.body.id, O);
+  say("O6 changed selection blocks readout", (await overview(next.body.id)).status === 409);
   say("F6 identical label with a replaced checkout is held", changed.body.factory.state === "held" && !changed.body.factory.connected.length, changed);
 }
 {
@@ -348,6 +388,9 @@ let retainedRevision = "";
   const other = await call(net, "POST", POST, tok.bo!, grant);
   const blue = await call(net, "GET", factories, tok.bo!);
   const redList = await call(net, "GET", factories, tok.ann!);
+  const missing = await call(net, "GET", POST + "/" + id + "/overview", tok.ann!);
+  say("O7 disconnected member is explicitly missing", missing.body.repositories?.[0].freshness === "missing" &&
+    missing.body.repositories[0].indexed === null && missing.body.state === "held", missing.body);
   say("F7 only an unscoped organisation admin can bind their own import, a missing source is never credited", admin.status === 202 &&
     admin.body.state === "held" && viewer.status === 403 && other.status === 404 && blue.status === 200 && blue.body.factories.length === 0 &&
     redList.body.factories.length === 1 && redList.body.factories[0].repositories[0] === "acme/web", { admin, viewer, other, blue, redList });
@@ -402,6 +445,8 @@ printf '%s\n' '${JSON.stringify(listing)}'
       const preview = await remote("ann", POST + "/" + intent.id);
       say("F11 restricted and other-tenant attempts start nothing", denied.status === 403 && other.status === 404 &&
         preview.body.review_token === intent.review_token && preview.body.factory?.state === "preview", { denied, other, preview });
+      const overview = POST + "/" + intent.id + "/overview?changed=atlas%2Fapi";
+      say("O8 unsaved preview is not an application", (await remote("ann", overview)).status === 404);
       const ack = await remote("ann", POST, intent);
       let read = await remote("ann", POST + "/" + intent.id);
       for (let i = 0; i < 300 && read.body.running; i++) {
@@ -416,6 +461,25 @@ printf '%s\n' '${JSON.stringify(listing)}'
         read.body.counts.added === 2 && read.body.counts.skipped === 1 && replay.body.revision === intent.revision &&
         picker.body.factories.filter((r: any) => r.id === intent.id && r.count === 2).length === 1,
         { ack: ack.status, factory: registered, rows: read.body.rows, picker });
+      const seed = net.db.$client.query(`insert into runs(source_id, run_id, org_id, origin_repo, origin_host, cost_usd, partial_usd,
+        measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered, started_at)
+        values ('overview', ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, ?)`);
+      const now = new Date().toISOString();
+      seed.run("one", "red", "atlas/api", "github.com", 0.75, now);
+      seed.run("two", "blue", "atlas/api", "github.com", 900, now);
+      seed.run("three", "red", "atlas/api", "other.example.test", 42, now);
+      seed.run("four", "red", "atlas/worker", "github.com", null, now);
+      tok.limitedRead = tn.createToken(net.db, { orgId: "red", userId: "ann", name: "connect-only", scopes: ["org:admin"] }).token;
+      const withoutWork = await remote("limitedRead", overview);
+      say("O10 connect access alone cannot disclose run counts or spend", withoutWork.status === 200 &&
+        withoutWork.body.repositories.every((r: any) => r.work === null), withoutWork.body);
+      const [live, restricted, deniedViewer, foreign] = await Promise.all(["ann", "pat", "vic", "bo"].map(user => remote(user, overview)));
+      const [api, worker] = live!.body.repositories ?? [];
+      say("O9 signed-in admin sees only work tied to this tenant and Git host with no guessed costs or local controls",
+        live!.status === 200 && api?.work?.all === 1 && api.work.costUsd === 0.75 && worker?.work?.all === 1 && worker.work.costUsd === null &&
+        live!.body.repositories.every((r: any) => r.startRepo === null && r.freshness === "indexed" && expected.get(r.repository) === r.saved) &&
+        !live!.text.includes(scratch) && restricted!.status === 403 && deniedViewer!.status === 403 && foreign!.status === 404,
+        {api, worker, restricted:restricted!.status, deniedViewer:deniedViewer!.status, foreign:foreign!.status});
     }
   } finally {
     for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

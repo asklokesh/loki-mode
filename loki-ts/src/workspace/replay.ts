@@ -126,12 +126,15 @@ export function evaluateReplay(file: string, config: string, revisions: Heads): 
   }
 }
 
+const ISOLATION_LIMIT = 8;
+
 // The local operator supplies the check program directly. Never select a
 // program from the application profile or from either version under test.
 export async function runComparison(
   script: string, config: string,
   before: { dirs: Record<string, string>; revisions: Heads },
   after: { dirs: Record<string, string>; revisions: Heads },
+  options?: { recheck: () => void; seed?: string; checkOnly?: boolean },
 ) {
   const { dirname, isAbsolute, relative, resolve, sep } = await import("node:path");
   const { realpathSync } = await import("node:fs");
@@ -149,13 +152,22 @@ export async function runComparison(
   const checks = profile.verification?.checks ?? {};
   const ids = Object.keys(checks);
   if (!ids.some(id => checks[id]!.kind === "outcome")) throw new Error("Declare a customer outcome to test.");
-  if (JSON.stringify(before.revisions) === JSON.stringify(after.revisions))
-    throw new Error("The two checkout sets have identical revisions.");
+  const original = new Map(before.revisions.map(([repo, head]) => [repo, head]));
+  const changed = after.revisions.filter(([repo, head]) => original.get(repo) !== head);
+  if (!changed.length) throw new Error("The two checkout sets have identical revisions.");
+  const isolate = options && !options.checkOnly;
+  if (isolate && changed.length > ISOLATION_LIMIT)
+    throw new Error(`Isolation supports at most ${ISOLATION_LIMIT} changed repositories. No probes started.`);
+  const verifyInputs = () => {
+    if (content !== readStableEvidence(script)) throw new Error("The operator check changed. Repeat the comparison.");
+    options?.recheck();
+  };
   const side = async ({ dirs, revisions }: typeof before) => {
     const locations = JSON.stringify(dirs);
     if (Buffer.byteLength(locations) > 60000) throw new Error("Checkout inventory too large for a local check.");
     const result = await run(["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "LOKI_WORKSPACE_DIRS=" + locations, "/bin/sh", "-c", content],
       { check: true, group: true, cwd: dirname(script) });
+    verifyInputs();
     if (result.exitCode !== 0 || result.timedOut || result.hung || result.silent || result.stdout.length > 65536)
       throw new Error("The operator check did not complete. No behavior inferred.");
     let values: unknown;
@@ -170,9 +182,33 @@ export async function runComparison(
   };
   // The same operator probe may share a port or database. Do not count a
   // collision between its two executions as a reproduced failure.
+  if (options) verifyInputs();
   const first = await side(before);
   const last = await side(after);
-  if (content !== readStableEvidence(script)) throw new Error("The operator check changed. Repeat the comparison.");
   const record = { schema: "autonomi.replay/1", configSha256: sha(config), before: first, after: last };
-  return { ...compareReplay(JSON.stringify(record), config, after.revisions), basis: "local-operator-check", record };
+  const replay = { ...compareReplay(JSON.stringify(record), config, after.revisions), basis: "local-operator-check", record };
+  if (!isolate) return replay;
+
+  // A result only describes this one substitution into the full candidate.
+  // Different old checkouts must never accumulate across iterations.
+  const results = [];
+  if (replay.passed && (!options.seed || replay.changed.includes(options.seed))) {
+    const baselineFailures = new Set(first.checks.filter(c => c.status === "fail").map(c => c.id));
+    for (const repo of replay.changed) {
+      const mixed = await side({
+        dirs: { ...after.dirs, [repo]: before.dirs[repo]! },
+        revisions: after.revisions.map(row => row[0] === repo ? [repo, first.revisions[repo]!] : row),
+      });
+      const failed = mixed.checks.filter(c => c.status === "fail").map(c => c.id);
+      const reproduced = failed.filter(id => baselineFailures.has(id));
+      const newFailures = failed.filter(id => !baselineFailures.has(id));
+      const classification = newFailures.length ? "unexpected-failure" : reproduced.length ? "required-by-check" : "review-removal";
+      results.push({ repo, classification, ...mixed, reproduced, newFailures });
+      if (newFailures.length) {
+        replay.passed = false;
+        replay.reasons.push(`Restoring ${repo} caused a new failure. Review mixed-version compatibility.`);
+      }
+    }
+  }
+  return { ...replay, isolation: { advisoryOnly: true, extraRuns: results.length, results } };
 }

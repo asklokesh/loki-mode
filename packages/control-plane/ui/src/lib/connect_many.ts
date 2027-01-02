@@ -37,8 +37,59 @@ export interface ApplicationPolicy {
   requestedMode: string; effectiveMode: "observe"; warnings: string[];
   state: "preview" | "running" | "done" | "held"; error?: string | null;
   saved_by?: string; saved_at?: string; planning?: ApplicationPlan;
-  edges: { from: string; to: string; contract: string }[];
+  order?: string[]; edges: { from: string; to: string; contract: string }[];
   connected?: { repository: string; source_id: string; commit_sha: string }[];
+}
+
+export interface OverviewRepository {
+  repository: string; startRepo: string | null; saved: string | null; indexed: string | null;
+  freshness: "indexed" | "changed" | "missing" | "stale" | "unknown";
+  work: { all: number; running: number; waiting: number; ready: number; queued: number; costUsd: number | null } | null;
+}
+export interface Overview {
+  id: string; revision: string; changed: string; state: "held" | "running" | "done"; effectiveMode: "observe";
+  repositories: OverviewRepository[]; order: string[]; impact: string[]; warnings: string[]; next: string[];
+  checks: { id: string; kind: string; repo: string; assertion: string | null }[];
+}
+
+/** Keep the answer tied to the reviewed scope, even when two requests finish out of order. */
+export function reviewedOverview(policy: ApplicationPolicy, changed: string, view: Overview): boolean {
+  if (policy.state === "preview" || policy.effectiveMode !== "observe" || view?.id !== policy.id ||
+      view.revision !== policy.revision || view.changed !== changed || view.effectiveMode !== "observe") return false;
+  const scope = new Set(policy.repositories);
+  const covers = (names: string[]) => names.length === scope.size && new Set(names).size === scope.size && names.every(r => scope.has(r));
+  if (!scope.has(changed) || !Array.isArray(view.order) || !covers(view.order) ||
+      (policy.order && (policy.order.length !== scope.size || policy.order.some((name, i) => name !== view.order[i]))) ||
+      !Array.isArray(view.repositories) || !covers(view.repositories.map(r => r.repository)) ||
+      !Array.isArray(view.impact) || !view.impact.includes(changed) ||
+      !Array.isArray(view.checks) || !view.checks.every(c => scope.has(c.repo)) ||
+      !Array.isArray(view.next) || !Array.isArray(view.warnings)) return false;
+  const affected = new Set([changed]);
+  const downstream = new Map<string, string[]>();
+  for (const { from, to } of policy.edges) {
+    if (!downstream.has(from)) downstream.set(from, []);
+    downstream.get(from)!.push(to);
+  }
+  for (const repo of affected) for (const consumer of downstream.get(repo) ?? []) affected.add(consumer);
+  return affected.size === view.impact.length && view.order.filter(r => affected.has(r)).every((r, i) => r === view.impact[i]);
+}
+
+export async function getOverview(policy: ApplicationPolicy, changed: string): Promise<Overview> {
+  const path = "/v1/knowledge/connect/" + encodeURIComponent(policy.id) + "/overview?changed=" + encodeURIComponent(changed);
+  const answer = await hubGet<Overview>(path, { fresh: true });
+  if (!reviewedOverview(policy, changed, answer)) throw new Error("The selection or configuration changed. Refresh the application before continuing.");
+  return answer;
+}
+
+/** Open the ordinary work form only for a unique checkout named by this Hub. Never infer a folder from a repository suffix. */
+export function workDestination(view: Overview): string | null {
+  const row = view.repositories.find(r => r.repository === view.changed);
+  const target = row?.startRepo;
+  if (view.state !== "done" || !target || !/^[a-zA-Z0-9_.-]+$/.test(target) || target === "." || target === ".." ||
+      view.repositories.filter(r => r.startRepo === target).length !== 1) return null;
+  const within = new Set(view.impact);
+  if (view.repositories.some(r => within.has(r.repository) && (r.freshness !== "indexed" || !r.indexed || r.indexed !== r.saved))) return null;
+  return target;
 }
 
 /** Rename only the single generated root key. A changed template or a saved file stays in the YAML editor. */

@@ -108,6 +108,14 @@ In **Repositories > Applications**, enter an organization URL, a parent folder o
 
 Open **Saved applications** to return to a selection. In **Configuration and source** edit or download the shared `factory.yaml`. Review and save the revision. Keep the Hub-generated scope and repository set intact. A stale edit needs a fresh review. Use a new selection to change membership. The Hub stores one revision history per import. Existing `loki.yaml` files stay independent.
 
+### Review a saved application
+
+Open **Saved applications** and choose a repository to inspect. The overview orders declared consumers, shows which indexed commits have moved and links to work that needs attention. Unavailable costs and unknown freshness stay unknown. The index can lag behind the source host. A declared dependency list cannot prove every real consumer is covered.
+
+The first completed import records its baseline in migration 0071. Existing records without that baseline need a newly reviewed import. Editing the YAML preserves the baseline. For an eligible, unambiguous local checkout, **New work** rechecks the application and permissions before opening the existing work form. This starts no job until the operator submits the form. Work links may include same-named repositories from another host.
+
+For competing branch sets, [compare the same customer outcome](FACTORY-REPLAY.md#compare-two-to-six-candidate-fixes) and use the single-repository reversal checks before deciding what to keep.
+
 ### Inspect a local change
 
 Download the configuration and supply a directory containing checkouts at `owner/name` or `name`. Each checkout needs one original remote named origin and clean tracked files. The name must match the profile on the configured host. Run without a directory to inspect declarations only.
