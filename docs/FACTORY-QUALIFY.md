@@ -28,7 +28,7 @@ The example shows one pair to illustrate the shape. It is intentionally too smal
 ```json
 {
   "schema": "autonomi.qualify/1",
-  "scopeRef": "demo/retail/checkout",
+  "scopeRef": "acme/retail/checkout",
   "reviewedBy": "retail-qa",
   "kind": "bugfix",
   "observedAt": "2026-01-01T12:00:00Z",
