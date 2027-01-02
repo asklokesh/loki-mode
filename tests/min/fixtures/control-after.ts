@@ -315,6 +315,18 @@ await leg("V3: a list with nothing to add says so, and no size is claimed when n
   ok(said === "1 listed. 0 to add, 1 already here.", said);
   ok(diskText({ need_kb: 0, free_kb: 1000 }) === null, String(diskText({ need_kb: 0, free_kb: 1000 })));
 });
+await leg("The connect route decides import access and the picker reflects only the loaded application", async () => {
+  const { ReposAddMany, loadedApplication } = await import(join(ui, "src/components/ReposAddMany.tsx"));
+  for (const caps of [null, { act: false }, { act: true }]) {
+    const wait = draw(ReposAddMany, { caps, onAdded: noop });
+    ok(wait.includes("Checking application access") && !wait.includes("Review repositories"), "work controls must not decide import access: " + wait);
+  }
+  const id = "km-000000000123", saved = [{ id, name: "Checkout", count: 1 }];
+  ok(loadedApplication(saved, null) === "", "a restored pending ID must leave the single saved option selectable");
+  ok(loadedApplication(saved, { id, factory: { state: "preview" } }) === "", "a preview is not a saved app");
+  ok(loadedApplication(saved, { id, factory: { state: "done" } }) === id, "a saved app should be selected once loaded");
+  ok(loadedApplication([], { id, factory: { state: "done" } }) === "", "a missing application must not stay selected");
+});
 await leg("The application preview belongs to this exact import, mode, revision and review", async () => {
   const { applicationPreview, applicationSaved } = await import(join(ui, "src/lib/connect_many.ts"));
   const { ApplicationSettings } = await import(join(ui, "src/components/ReposAddMany.tsx"));

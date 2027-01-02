@@ -216,15 +216,45 @@ x-autonomi:
     reader: {repo: acme/web, consumes: [orders]}
   contracts:
     orders: {kind: library, source: writer, path: package.json, compatibility: backward}
+  verification:
+    checkSource: protected-base
+    checks:
+      view: {repo: acme/web, kind: outcome, script: check-view.sh, assertion: View uses the customer id.}
 YAML
 for part in api web; do git -C "$R/$part" remote add origin "https://github.com/acme/$part.git"; done
 factory_cli() {
-    GH_HOST=github.com bun "$ROOT/loki-ts/dist/loki.js" workspace factory "$T/factory.yaml" --root "$R" --changed acme/api "$@"
+    GH_HOST=github.com bun "$ROOT/loki-ts/dist/loki.js" workspace factory "$T/factory.yaml" --root "$R" --changed "${factory_seed:-acme/api}" "$@"
 }
 if report="$(factory_cli)" && digest="$(python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["declaredImpact"]==["acme/api","acme/web"] and len(r["edges"])==1 and r["effectiveMode"]=="observe" and all(v for _,v in r["revisions"]);print(r["digest"])' <<< "$report")" &&
     factory_cli --expect "$digest" >/dev/null; then
     ok "packaged factory planning checks customer edges and current checkouts"
 else bad "factory CLI plan or readback failed"; fi
+# Only the consumer changed. A provider impact preview alone cannot validate the claim.
+mkdir -p "$T/factory-before"
+for part in api web; do cp -R "$R/$part" "$T/factory-before/$part"; done
+printf 'const a = row.name\n' > "$T/factory-before/web/src/view.ts"
+git -C "$T/factory-before/web" commit -qm baseline -- src/view.ts
+cat > "$T/factory-check.sh" <<PROBE
+exec "$(command -v python3)" -IB - <<'PY'
+import json, os, pathlib
+web = pathlib.Path(json.loads(os.environ["LOKI_WORKSPACE_DIRS"])["acme/web"])
+print(json.dumps({"view": "pass" if "customer_id" in (web/"src/view.ts").read_text() else "fail"}))
+PY
+PROBE
+factory_probe=(--before "$T/factory-before" --probe "$(cd "$T" && pwd -P)/factory-check.sh")
+if factory_seed=acme/web factory_cli "${factory_probe[@]}" > "$T/factory-report" &&
+    python3 -c 'import json,sys; replay=json.load(sys.stdin)["replay"]; assert replay["passed"] and replay["changed"]==["acme/web"]; print(json.dumps(replay["record"]))' < "$T/factory-report" > "$T/factory-evidence" &&
+    factory_seed=acme/web factory_cli --replay "$T/factory-evidence" >/dev/null; then
+    ok "probe and imported replay identify the changed consumer"
+else bad "probe or replay missed the changed consumer"; fi
+for mode in probe replay; do
+    comparison=("${factory_probe[@]}")
+    if [ "$mode" = replay ]; then comparison=(--replay "$T/factory-evidence"); fi
+    factory_cli "${comparison[@]}" > "$T/factory-hold"; rc=$?
+    if [ "$rc" = 1 ] && python3 -c 'import json,sys; r=json.load(sys.stdin)["replay"]; assert not r["passed"] and r["changed"]==["acme/web"] and "--changed" in r["reasons"][0]' < "$T/factory-hold"; then
+        ok "$mode refuses the unchanged producer as the changed repository"
+    else bad "$mode did not hold the wrong impact seed"; fi
+done
 printf '\n' >> "$T/factory.yaml"
 if factory_cli --expect "$digest" >/dev/null 2>&1; then bad "accepted stale plan"; else ok "stale plan refused"; fi
 git -C "$R/api" remote set-url origin https://github.com/another/api

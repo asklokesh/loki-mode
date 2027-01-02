@@ -13,6 +13,8 @@ Use a known incident to check a proposed application plan before granting write 
 loki workspace factory factory.yaml --root ./checkouts --replay ./incident.json
 ```
 
+When you include `--changed owner/name` with `--replay` or `--before` and `--probe`, that repository must have different baseline and candidate revisions. A matching change in another repository alone holds the comparison with exit 1. Inspect `replay.changed` for the complete list. Omit `--changed` to compare the whole application without naming a starting repository. Without a comparison, `--changed` seeds an advisory impact preview only.
+
 A minimal check declaration inside `x-autonomi` looks like this.
 
 ```yaml

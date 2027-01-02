@@ -1,6 +1,6 @@
 import "./home-guard.ts";
 // Connect many on the Hub (GAPS F2): the routes /v1/knowledge/connect, knownToKnowledge and addRepo's reading for search, through the real Hub app on a throwaway
-// HOME. New file: no other fixture holds these routes. Nothing here lists a company: the list itself is knowledge/connect_many.ts's and has its own cases.
+// HOME. New file: no other fixture holds these routes. The organisation leg uses a local host listing and real Git checkouts.
 // Usage: bun tests/min/fixtures/connect-hub.ts <repository root> <scratch folder>   (prints PASS or FAIL per leg; exit 1 on any FAIL)
 // Legs (each turns red only on its own plant):
 //   C1 a folder, an owner's address, a secret in an address and a bad body are answered with a sentence and nothing is added
@@ -36,6 +36,7 @@ const { addedRepos, addRepo, knownToKnowledge, rememberRepo } = await import(`${
 const { Knowledge } = await import(`${root}/loki-ts/src/knowledge/knowledge.ts`);
 const { CodeIndex } = await import(`${root}/loki-ts/src/knowledge/code_index.ts`);
 const { knowledgeDir, KnowledgeStore } = await import(`${root}/loki-ts/src/knowledge/store.ts`);
+const { holdTo } = await import(`${cp}/db/company.ts`);
 const { listPlace } = await import(`${root}/loki-ts/src/knowledge/connect_many.ts`);
 const LOOP = { requestIP: () => ({ address: "127.0.0.1" }) };
 const GIT = ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false"];
@@ -350,6 +351,75 @@ let retainedRevision = "";
   say("F7 only an unscoped organisation admin can bind their own import, a missing source is never credited", admin.status === 202 &&
     admin.body.state === "held" && viewer.status === 403 && other.status === 404 && blue.status === 200 && blue.body.factories.length === 0 &&
     redList.body.factories.length === 1 && redList.body.factories[0].repositories[0] === "acme/web", { admin, viewer, other, blue, redList });
+}
+{
+  // The shared Hub is reached by an authenticated remote peer. Its work controls stay local.
+  // Only the provider listing is stubbed. Git is restricted to this test's local transport.
+  const remote = async (user: string, path: string, data?: object): Promise<Res> => {
+    const response = await net.app.fetch(new Request("https://hub.example.test" + path, {
+      method: data ? "POST" : "GET", headers: { host: "hub.example.test", origin: "https://hub.example.test",
+        authorization: "Bearer " + tok[user], ...(data ? { "content-type": "application/json" } : {}) },
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    }), { requestIP: () => ({ address: "192.0.2.20" }) });
+    const text = await response.text();
+    return { status: response.status, body: JSON.parse(text), text };
+  };
+  tn.createUser(net.db, { id: "pat" });
+  tn.setMembership(net.db, { orgId: "red", userId: "pat", role: "admin" });
+  tn.addProjectRepos(net.db, { orgId: "red", repos: ["atlas/api"] });
+  holdTo(net.db, { org: "red", userId: "pat", repos: ["atlas/api"], teams: [], by: "suite" });
+  tok.pat = tn.createToken(net.db, { orgId: "red", name: "limited", userId: "pat" }).token;
+  const probe = POST + "?pending_only=1";
+  const work = await remote("ann", "/v1/work?state=running&limit=1");
+  const access = await remote("ann", probe), limited = await remote("pat", probe), viewer = await remote("vic", probe);
+  say("F9 signed-in admin can connect while machine controls stay off, restricted admin and viewer cannot",
+    work.status === 200 && work.body.caps?.act === false && access.status === 200 &&
+    Array.isArray(access.body.open) && access.body.new?.length === 0 && limited.status === 403 && viewer.status === 403,
+    { work, access, limited, viewer });
+  const bin = join(scratch, "commands"), repos = join(scratch, "atlas");
+  mkdirSync(bin, { recursive: true });
+  const expected = new Map(["api", "worker"].map(name => {
+    const dir = repo(join(repos, name + ".git"));
+    return ["atlas/" + name, execFileSync("git", ["-C", dir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim()];
+  }));
+  const listing = [...expected.keys(), "atlas/retired"].map(nameWithOwner => ({ nameWithOwner, isArchived: nameWithOwner.endsWith("retired"),
+    isFork: false, isEmpty: false, diskUsage: 10 }));
+  writeFileSync(join(bin, "gh"), `#!/bin/sh
+[ "$1 $2 $3" = "repo list atlas" ] || exit 1
+printf '%s\n' '${JSON.stringify(listing)}'
+`, { mode: 0o700 });
+  const env: Record<string, string> = { PATH: bin + ":" + process.env.PATH, GIT_ALLOW_PROTOCOL: "file",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url." + repos + "/.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/atlas/" };
+  const saved = Object.keys(env).map(k => [k, process.env[k]] as const);
+  Object.assign(process.env, env);
+  try {
+    const list = await remote("ann", POST, { place: "https://github.com/atlas" });
+    say("F10 review includes the two eligible repositories and excludes the archived one",
+      list.status === 200 && list.body.factory?.repositories?.join(",") === "atlas/api,atlas/worker" && list.body.rows.length === 3, list);
+    if (list.body.factory) {
+      const intent = apply(list.body.factory);
+      const denied = await remote("pat", POST, intent), other = await remote("bo", POST, intent);
+      const preview = await remote("ann", POST + "/" + intent.id);
+      say("F11 restricted and other-tenant attempts start nothing", denied.status === 403 && other.status === 404 &&
+        preview.body.review_token === intent.review_token && preview.body.factory?.state === "preview", { denied, other, preview });
+      const ack = await remote("ann", POST, intent);
+      let read = await remote("ann", POST + "/" + intent.id);
+      for (let i = 0; i < 300 && read.body.running; i++) {
+        await Bun.sleep(10);
+        read = await remote("ann", POST + "/" + intent.id);
+      }
+      const registered = read.body.factory, replay = await remote("ann", POST, intent);
+      const picker = await remote("ann", factories + "&summary=1");
+      say("F12 remote admin connects, indexes and reopens the exact revision once", ack.status === 202 &&
+        registered.state === "done" && registered.revision === intent.revision && registered.connected.length === 2 &&
+        registered.connected.every((r: any) => expected.get(r.repository) === r.commit_sha) &&
+        read.body.counts.added === 2 && read.body.counts.skipped === 1 && replay.body.revision === intent.revision &&
+        picker.body.factories.filter((r: any) => r.id === intent.id && r.count === 2).length === 1,
+        { ack: ack.status, factory: registered, rows: read.body.rows, picker });
+    }
+  } finally {
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
 }
 mine.close();
 net.close();

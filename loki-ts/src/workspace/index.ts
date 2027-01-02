@@ -429,6 +429,12 @@ async function factoryCommand(args: readonly string[]): Promise<number> {
     if (earlier && JSON.stringify(initial) !== JSON.stringify(inspect(earlier))) throw new Error("Baseline changed during comparison.");
     if ((probe || evidence || cohort || rollout) && (raw !== read() || JSON.stringify(revisions) !== JSON.stringify(inspect())))
       throw new Error("Changed during comparison. Replan.");
+    // An impact seed is a hypothesis until a comparison is requested.
+    // A downstream-only change cannot prove that its producer was changed.
+    if (seed && replay?.passed && !replay.changed.includes(seed)) {
+      replay.passed = false;
+      replay.reasons.push("The --changed repository has identical baseline and candidate revisions.");
+    }
     say(JSON.stringify({ ...report, digest, replay, qualification, delivery }, null, 2));
     return [replay, qualification, delivery].some(r => r && !r.passed) ? 1 : 0;
   } catch (e) {

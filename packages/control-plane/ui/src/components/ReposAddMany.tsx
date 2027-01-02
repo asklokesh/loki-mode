@@ -160,7 +160,11 @@ export function ApplicationSettings({ policy, draft, disabled, onEdit, onReset, 
   </section>;
 }
 
-/** Drawn on the Repositories page under Add a repository. caps: what this Hub said it can do here; onAdded: the repository list is read again. */
+/** Only an import that has actually loaded selects an application. Restored pending IDs still need a user action. */
+export const loadedApplication = (items: ApplicationSummary[], rec: ManyView | null): string =>
+  rec?.factory && rec.factory.state !== "preview" && items.some(item => item.id === rec.id) ? rec.id : "";
+
+/** The connect route authorizes local owners and organization admins. Work controls have separate permissions. */
 export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded: () => void }) {
   const [place, setPlace] = useState("");
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
@@ -184,22 +188,22 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const selectionScope = useRef<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [news, setNews] = useState<ManyNew[]>([]);
+  const [admitted, setAdmitted] = useState(false);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  const [historyRead, setHistoryRead] = useState({ count: 0, pendingOnly: false });
+  const [historyRead, setHistoryRead] = useState({ count: 0, pendingOnly: true });
   const refreshHistory = useCallback((pendingOnly = false) => setHistoryRead(r => ({ count: r.count + 1, pendingOnly })), []);
   const live = useRef(true);
   const access = useRef({ allowed: false, generation: 0 });
-  if (access.current.allowed !== (caps?.act === true)) access.current = { allowed: caps?.act === true, generation: access.current.generation + 1 };
-  const fence = useCallback(() => {
+  const fence = useCallback((checkingAccess = false) => {
     const generation = access.current.generation, actor = authToken(), hub = base();
-    return () => live.current && access.current.allowed && generation === access.current.generation && actor === authToken() && hub === base();
+    return () => live.current && (checkingAccess || access.current.allowed) && generation === access.current.generation && actor === authToken() && hub === base();
   }, []);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
     selectionScope.current = null;
     setChannel(null);
-    if (!caps?.act) return;
+    if (!admitted) return;
     let live = true, opened: BroadcastChannel | null = null;
     const permitted = fence();
     void importChannelName().then(name => {
@@ -213,7 +217,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       if (typeof BroadcastChannel === "function") { opened = new BroadcastChannel(name); setChannel(opened); }
     }).catch(() => undefined);
     return () => { live = false; opened?.close(); };
-  }, [caps?.act, fence]);
+  }, [admitted, fence]);
   const keepSelection = (id: string): void => {
     const scope = selectionScope.current;
     if (!scope) return;
@@ -229,7 +233,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
 
   // Saved applications remain accessible after an import leaves the pending list.
   useEffect(() => {
-    if (!caps?.act) { expected.current = null; setApplications([]); setDraft(null); return; }
+    if (!admitted) { expected.current = null; setApplications([]); setDraft(null); return; }
     let active = true;
     const permitted = fence();
     void getApplications().then(items => {
@@ -238,7 +242,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       if (active && permitted()) { setApplications([]); setAppsError((e as Error).message); }
     });
     return () => { active = false; };
-  }, [caps?.act, historyRead, fence]);
+  }, [admitted, historyRead, fence]);
 
   const taken = useCallback((v: ManyView, running: boolean): void => {
     setRec(v);
@@ -247,14 +251,17 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
 
   // a list left half done (the Hub restarted, or the page was closed) and the repositories that appeared at a place since it was added
   useEffect(() => {
-    if (!caps?.act) {
-      setRec(null); setPending([]); setNews([]); setSelected(""); setPlace(""); setPhase("idle");
-      return;
-    }
     let current = true;
-    const permitted = fence();
+    const permitted = fence(true);
     void getManyOpen(historyRead.pendingOnly).then((o) => {
       if (!current || !permitted()) return;
+      if (!Array.isArray(o?.open) || !Array.isArray(o.new)) throw new Error("This Hub did not confirm import access.");
+      if (!access.current.allowed) {
+        access.current.allowed = true;
+        setAdmitted(true);
+        setRestoring(false);
+        if (historyRead.pendingOnly) refreshHistory();
+      }
       if (!historyRead.pendingOnly) setNews(o.new);
       setPending(o.open);
       setRestoreError(null);
@@ -262,7 +269,8 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       if (current && permitted()) {
         setPending([]);
         if (importUnavailable(e)) {
-          access.current.generation++;
+          access.current = { allowed: false, generation: access.current.generation + 1 };
+          setAdmitted(false);
           expected.current = null; setApplications([]); setDraft(null);
           setNews([]); setRec(null); setPhase("idle"); setPlace(""); setSelected("");
           setRestoring(false);
@@ -271,7 +279,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       }
     }).finally(() => { if (current && permitted()) setRestoring(false); });
     return () => { current = false; };
-  }, [caps?.act, historyRead, fence]);
+  }, [historyRead, fence, refreshHistory]);
 
   const openImport = async (id: string, saved = false): Promise<void> => {
     if (!IMPORT_ID.test(id) || (saved ? rec?.id !== id && !applications.some(a => a.id === id) : selected !== id) || openingRef.current || addingRef.current || refreshRef.current) return;
@@ -298,7 +306,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   // Another tab may have completed a persisted import. These events only read;
   // they cannot start an import or switch its selected ID.
   useEffect(() => {
-    if (!caps?.act || opening || phase === "listing" || phase === "starting" || phase === "adding" || phase === "reconciling") return;
+    if (!admitted || opening || phase === "listing" || phase === "starting" || phase === "adding" || phase === "reconciling") return;
     let current = true;
     const refresh = (): void => {
       if (document.visibilityState !== "visible" || refreshRef.current || openingRef.current || addingRef.current) return;
@@ -339,8 +347,8 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       channel?.removeEventListener("message", changed);
       reread.current = () => {};
     };
-  }, [caps?.act, rec, phase, opening, taken, onAdded, channel, refreshHistory, fence]);
-  useLive(() => reread.current(), 20_000, !!caps?.act && !opening && !["listing", "starting", "adding", "reconciling"].includes(phase), rec?.id);
+  }, [admitted, rec, phase, opening, taken, onAdded, channel, refreshHistory, fence]);
+  useLive(() => reread.current(), 20_000, admitted && !opening && !["listing", "starting", "adding", "reconciling"].includes(phase), rec?.id);
 
   // while the Hub adds, read the list again until it ends
   useEffect(() => {
@@ -490,8 +498,11 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     }
   };
 
-  if (!caps?.act) return <Note tone="warn" icon="lock">To add many repositories at once, open this Hub on the machine that runs it, or run <span className="lk-code">loki knowledge add</span> with a folder that holds your checkouts there.</Note>;
-  if (restoring) return <Loading what="Looking for an existing import" rows={2} />;
+  if (restoring) return <Loading what="Checking application access" rows={2} />;
+  if (!admitted) return <Note tone="warn" icon="lock">
+    {restoreError || "Open this Hub as its local owner or an administrator with access to the whole organisation."}
+    {" "}<Button small onClick={() => { setRestoring(true); refreshHistory(true); }}>Check access again</Button>
+  </Note>;
   const where = place.trim();
   const fresh = rec !== null && where === rec.place && phase !== "idle" && phase !== "listing";
   const todo = rec ? countsOf(rec.rows) : null;
@@ -529,7 +540,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
     <form className="lk-sect" onSubmit={submit}>
       {applications.length ? <div className="lk-sect">
         <label className="lk-label" htmlFor="saved-application">Saved applications</label>
-        <select id="saved-application" className="lk-in" value={applications.some(a => a.id === selected) ? selected : ""} disabled={busy || unread}
+        <select id="saved-application" className="lk-in" value={loadedApplication(applications, rec)} disabled={busy || unread}
           onChange={e => { if (e.target.value) void openImport(e.target.value, true); }}>
           <option value="" disabled>Open a configuration</option>
           {applications.map(a => <option key={a.id} value={a.id}>{a.name} ({a.count}) · {a.id}</option>)}
@@ -558,7 +569,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
         {openError ? <Note tone="bad">{openError}</Note> : null}
       </fieldset> : null}
 
-      <TextField label="Checkout folder or organisation address" help="Use a folder on the Hub computer or an organisation address on your code host." value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" kind="code" autoComplete="off" disabled={busy || unread} />
+      <TextField label="Checkout folder or organisation address" help={caps?.act ? "Use a folder on the Hub computer or an organisation address on your code host." : "Use the address of your organisation on the connected code host."} value={place} onChange={(e) => setPlace(e.target.value)} placeholder="https://github.com/acme" kind="code" autoComplete="off" disabled={busy || unread} />
       {news.filter((n) => n.new_rows.length > 0).map((n) => (
         <Note key={n.place} tone="ok" icon="plus">{n.new_rows.length === 1 ? "1 new repository" : `${n.new_rows.length} new repositories`} at {n.place}. <Button small disabled={busy || unread} onClick={() => { setPlace(n.place); void list(n.place, []); }}>Review new repositories</Button></Note>
       ))}
@@ -573,7 +584,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
           {disk && phase !== "done" ? <Note tone={tight ? "warn" : "ok"}>{disk}</Note> : null}
           <p className="lk-f2 lk-sm">{rec.said ? rec.said : "Listed: what this sign-in may read."}</p>
           {phase === "stopped" ? <Note tone="warn" icon="alert">The add stopped before it finished. {fresh && left > 0 ? "Choose Continue adding to resume from this list." : "List the repositories again to see what still needs to be added."}</Note> : null}
-          {phase === "done" && todo && todo.added + todo.already > 0 && caps.start !== false ? <Note tone="ok" icon="check">Open an added or already connected repository to give it work.</Note> : null}
+          {phase === "done" && todo && todo.added + todo.already > 0 && caps?.start === true ? <Note tone="ok" icon="check">Open an added or already connected repository to give it work.</Note> : null}
           {phase === "done" && todo && todo.failed + todo.waiting > 0 ? <Note tone="warn" icon="alert">{todo.failed + todo.waiting} did not go in. Sign in again or free some space if a row says so, then review repositories again; what is added stays.</Note> : null}
         </div>
       ) : null}
