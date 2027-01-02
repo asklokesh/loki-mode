@@ -947,7 +947,9 @@ grep -q 'workflow_dispatch' "$wf" && grep -q 'schedule:' "$wf" && grep -q -e '--
 # This suite never passes --write: here docker is a stand-in, and a record written on it would claim a boundary nobody ran.
 # The pinned records use containers. Running Claude on its default host boundary silently skips both comparisons.
 # This checks the pinned container boundary only. It does not certify host file, credential or network isolation.
-conf="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI LOKI_ISOLATION=container PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
+# The stand-in docker holds a session on macOS by itself; on Linux it is asked to (DOCKER_STAND_IN_JAIL), or the containment cases could only fail.
+mkdir -p "$T/jail" && printf '#!/bin/sh\nDOCKER_STAND_IN_JAIL=1 exec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" >"$T/jail/docker" && chmod +x "$T/jail/docker" || exit 2
+conf="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI LOKI_ISOLATION=container PATH="$T/jail:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
 import { existsSync, readFileSync } from "node:fs";
 const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = Object.assign({}, ...Object.values(cat).map((p) => p.agent_pins));
@@ -963,8 +965,6 @@ for (const l of process.env.CONF.split("\n")) {
 while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
 
 # Pi runs through the SDK on the stand-in model, with no agent program installed.
-# The stand-in docker holds a session on macOS by itself; on Linux it is asked to (DOCKER_STAND_IN_JAIL), or the containment cases could only fail.
-mkdir -p "$T/jail" && printf '#!/bin/sh\nDOCKER_STAND_IN_JAIL=1 exec "%s" "$@"\n' "$ROOT/tests/min/fixtures/docker/bin/docker" >"$T/jail/docker" && chmod +x "$T/jail/docker" || exit 2
 stub="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$T/jail:$PATH" bun scripts/conformance.ts --adapter pi --json 2> "$T/conformance-pi.err")"
 stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
 case "$stub" in "ok "*) ok "Pi: the adapter passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "Pi: conformance on the stand-in model: $(cut -c1-600 <<< "$stub")" ;; esac
