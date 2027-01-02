@@ -189,6 +189,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
   const [openError, setOpenError] = useState<string | null>(null);
   const [news, setNews] = useState<ManyNew[]>([]);
   const [admitted, setAdmitted] = useState(false);
+  const firstPoll = useRef(true);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [historyRead, setHistoryRead] = useState({ count: 0, pendingOnly: true });
@@ -258,6 +259,7 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       if (!Array.isArray(o?.open) || !Array.isArray(o.new)) throw new Error("This Hub did not confirm import access.");
       if (!access.current.allowed) {
         access.current.allowed = true;
+        firstPoll.current = true;
         setAdmitted(true);
         setRestoring(false);
         if (historyRead.pendingOnly) refreshHistory();
@@ -348,7 +350,11 @@ export function ReposAddMany({ caps, onAdded }: { caps: WorkCaps | null; onAdded
       reread.current = () => {};
     };
   }, [admitted, rec, phase, opening, taken, onAdded, channel, refreshHistory, fence]);
-  useLive(() => reread.current(), 20_000, admitted && !opening && !["listing", "starting", "adding", "reconciling"].includes(phase), rec?.id);
+  // The first immediate poll must not replace the initial read of newly discovered repositories with a pending-only request.
+  useLive(() => {
+    if (firstPoll.current) firstPoll.current = false;
+    else reread.current();
+  }, 20_000, admitted && !opening && !["listing", "starting", "adding", "reconciling"].includes(phase), rec?.id);
 
   // while the Hub adds, read the list again until it ends
   useEffect(() => {
