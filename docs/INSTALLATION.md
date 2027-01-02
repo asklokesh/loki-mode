@@ -214,7 +214,7 @@ See [control-plane-migration.md](control-plane-migration.md) and [control-plane-
 | `opencode` | Sequential only. Supported in engine10 (`--provider opencode`); cost estimated from the tokens it reports. Install with `npm install -g opencode-ai`; model via `LOKI_OPENCODE_MODEL=provider/model` or `--model`; OpenRouter models are `openrouter/<vendor>/<model>` with `OPENROUTER_API_KEY` set. |
 | `pi` | Use `--provider pi --model <id>` or set `LOKI_PI_MODEL`. With an OpenRouter key, use `openrouter/<vendor>/<model>`. For a local OpenAI-compatible server, set `OPENAI_BASE_URL` and its model ID. |
 
-When `LOKI_PROVIDER` is unset, a run uses the provider saved with `loki provider set <name>`, else `claude`. An explicit `LOKI_PROVIDER` or `--provider NAME` always wins.
+Use `loki config set provider NAME` to save a default. A run checks `--provider NAME` first, then `LOKI_PROVIDER`, then the saved choice. The default is `claude`.
 
 ### Model routes and local models
 

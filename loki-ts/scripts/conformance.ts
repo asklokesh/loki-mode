@@ -399,7 +399,7 @@ async function runCase(c: Case, base: World, sandbox: AdapterSandbox): Promise<R
   writeFileSync(specFile, JSON.stringify(spec));
   const env = childEnv({ stage: "implement", brief: spec.says[0]!, tier: "development", limitS, iterationId: `conformance-${c.name}`, cwd: base.repo, sessionEnv: scratchSessionEnv(scratch), signal: new AbortController().signal } as Parameters<typeof childEnv>[0], { provider });
   const t0 = Date.now();
-  const inside = "/opt/loki-mode/conformance-child.js"; // beside the image's own Loki, so it finds that one
+  const inside = "/opt/loki-mode/loki-ts/dist/conformance-child.js"; // Match the host bundle layout so imports find ../data/finding-schema.json.
   const child = launchSession(sessionExecutor(process.env, provider), process.execPath, [...SAFE_BUN_FLAGS, import.meta.path, "--child", specFile], { cwd: base.repo, env, sessionId: c.name, provider, entry: [inside, "--child", specFile], extra: [{ src: process.env["CONFORMANCE_CHILD"]!, dst: inside, ro: true }] });
   let err = "", printed = "", timedOut = false;
   child.stderr?.on("data", (d: Buffer) => { err = (err + d.toString()).slice(-4000); printed += d.toString(); });

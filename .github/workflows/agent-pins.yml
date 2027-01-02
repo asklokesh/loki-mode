@@ -50,6 +50,8 @@ jobs:
       - name: Build the session image
         run: bash autonomy/sandbox.sh build
       - name: Run every case on every adapter, in containers
+        env:
+          LOKI_ISOLATION: container
         run: |
           set -euo pipefail
           bun loki-ts/scripts/conformance.ts --adapter all --json --write | tee results.jsonl

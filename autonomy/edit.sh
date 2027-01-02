@@ -83,10 +83,9 @@ cmd_edit() {
             source "$_lib" 2>/dev/null || true
             if command -v loki_run_summary >/dev/null 2>&1; then
                 _LOKI_SUMMARY_PRINTED=0
-                LOKI_SUMMARY_BEFORE="$_before" LOKI_SUMMARY_MODELS="$_models" \
                 LOKI_SUMMARY_WORKTREE=1 LOKI_SUMMARY_COST="$_cost" SESSION_START_EPOCH="$_t0" \
                 LOKI_SUMMARY_JSON="$([ "$_j" = true ] && echo 1 || echo 0)" \
-                TARGET_DIR="." loki_run_summary "$_rc" "$_sha" || true
+                TARGET_DIR="." loki_run_summary "$_rc" "$_sha" "$_before" "$_models" || true
             fi
         fi
     fi
